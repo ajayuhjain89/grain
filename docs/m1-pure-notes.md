@@ -13,7 +13,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 |---|---|---|---|
 | 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
 | 8 safety | complete | f6401fd, b898465 | review 1 + fix round 1, clean |
-| 10 layout | in review | d57d64f | |
+| 10 layout | complete | d57d64f, a846906 | review 1 + fix round 1, clean |
 | 11 search | pending | | |
 
 ## Environment
@@ -166,4 +166,7 @@ Per-task self-consistency rows:
 - Task 8: minor (deferred): the descendant walk ignores descendants' `flags::PROTECTED`/stored `Safety::Protected` (per R8.8 text); nothing sets the flag yet.
 - Task 10 review 1 (eb75b64..d57d64f): spec ❌ only for fitting keeping the last pass (ambiguous; ruled R10.8); Important 1 → R10.8; Minors 2 (direct squarify/binary-split tests, a case where split wins), 3 (→ R10.9), 4a (assert aspect ≤ 3.6), 5 (document strip-takes-all-width) sent as fix round 1.
 - Task 10: minor (deferred, plan gap): the pinned thresholds (100×58 before an 8 pt gutter) guarantee only 92×50 after it, below design §26's 90×56 label minimum height; the mockup clears it (min h 68.3). Raise h threshold to 64 if the UI needs the guarantee.
+- Task 10: fix round 1/5 (6 addressed, 0 open — R10.8 best pass, direct squarify/split tests + split-wins case, R10.9 More placement, aspect assert, strip doc, report count; commits d9755b7..a846906)
+- Task 10: complete (commits eb75b64..a846906, review clean). Tests: layout 30 + 1 ignored. Perf (release, best of 20, controller re-run): 5000×4000 → 1,934 blocks 1.04 ms; 5000×4400 → 2,000 blocks 0.95 ms (limit 4 ms). Mockup 17 categories: 13 blocks, min 97.7 × 100.5 after gutter, 2 fitting passes.
+- Task 10: minor (deferred): `best_layout_keeps_squarified_on_a_tie` uses one item, where both layouts are identical (weak test).
 - Task 7: spec gap (not in brief): spec §2.1 "magic bytes" rule step and owner attribution by container/bundle id are not implemented in M1 classify.
