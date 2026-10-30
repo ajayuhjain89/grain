@@ -151,18 +151,18 @@ pub fn group_name(g: u8) -> Option<&'static str> {
 }
 
 /// `$HOME`, when set and valid UTF-8.
-fn home_from_env() -> Option<String> {
+pub(crate) fn home_from_env() -> Option<String> {
     std::env::var("HOME").ok()
 }
 
 /// `home` without trailing slashes; `None` when empty or the root.
-fn normalize_home(home: Option<&str>) -> Option<&str> {
+pub(crate) fn normalize_home(home: Option<&str>) -> Option<&str> {
     home.map(|h| h.trim_end_matches('/'))
         .filter(|h| !h.is_empty())
 }
 
 /// `path` below `dir` (or equal to it): the remainder without the separator.
-fn strip_dir<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn strip_dir<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
     let rest = path.strip_prefix(dir)?;
     match rest.split_first() {
         None => Some(rest),
@@ -172,7 +172,7 @@ fn strip_dir<'a>(path: &'a [u8], dir: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// `prefix` is `path` or one of its ancestors.
-fn matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
+pub(crate) fn matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
     strip_dir(path, prefix).is_some()
 }
 
@@ -187,7 +187,7 @@ fn users_entry(path: &[u8]) -> Option<(&[u8], usize)> {
 
 /// The part of `path` below a home directory: below `home`, or below any
 /// `/Users/<name>` other than `/Users/Shared`.
-fn home_rest<'a>(path: &'a [u8], home: Option<&str>) -> Option<&'a [u8]> {
+pub(crate) fn home_rest<'a>(path: &'a [u8], home: Option<&str>) -> Option<&'a [u8]> {
     if let Some(rest) = home.and_then(|h| strip_dir(path, h.as_bytes())) {
         return Some(rest);
     }
@@ -218,7 +218,7 @@ fn is_home_like(path: &[u8], home: Option<&str>) -> bool {
         || users_entry(path).is_some_and(|(_, end)| end == path.len())
 }
 
-fn ends_with_ci(name: &[u8], suffix: &[u8]) -> bool {
+pub(crate) fn ends_with_ci(name: &[u8], suffix: &[u8]) -> bool {
     name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
@@ -594,7 +594,7 @@ struct Frame {
     parent: Ctx,
 }
 
-fn apply_with_home(index: &mut Index, home: Option<&str>) {
+pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
     let root_display = index.display_path(index.root()).into_bytes();
     // Display path of the node being visited, built from its parent's.
     let mut path: Vec<u8> = Vec::new();
