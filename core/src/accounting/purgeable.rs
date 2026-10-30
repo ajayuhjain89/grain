@@ -24,7 +24,8 @@ pub fn purgeable_bytes(path: &Path) -> Option<u64> {
         let mut value: Option<Retained<AnyObject>> = None;
         // SAFETY: `url` and `key` are valid, retained Foundation objects for the
         // duration of the call; `value` is a valid out-parameter that the callee
-        // fills with a retained object on success. Errors come back as `Err`.
+        // fills with an (autoreleased) object on success, which objc2's
+        // writeback shim retains into `value`. Errors come back as `Err`.
         unsafe { url.getResourceValue_forKey_error(&mut value, key) }.ok()?;
         let value = value?;
         // SAFETY: `isKindOfClass:` takes a class and returns BOOL; every
@@ -66,8 +67,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nonexistent_path_is_none_or_does_not_panic() {
-        let _ = purgeable_bytes(Path::new("/definitely/not/a/real/path"));
+    fn nonexistent_path_is_none() {
+        assert_eq!(
+            purgeable_bytes(Path::new("/definitely/not/a/real/path")),
+            None
+        );
     }
 
     #[test]
