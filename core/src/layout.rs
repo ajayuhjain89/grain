@@ -13,7 +13,8 @@
 //! 4. Floor every layout value so no block is smaller than about 7,000 pt².
 //! 5. Compute a squarified layout and a balanced binary-split layout.
 //! 6. Score both for readability and keep the lower score.
-//! 7. Up to 8 fitting passes enlarge the blocks that still fail and redo 5-6.
+//! 7. Up to 8 fitting passes enlarge the blocks that still fail and redo 5-6;
+//!    the best-scoring pass is kept.
 //! 8. Inset every rect by half the gutter.
 //!
 //! Scoring and fitting run on the rects before the gutter, so a block that
@@ -145,8 +146,11 @@ struct Entry {
 
 /// Lay `items` out in the canvas of `o`.
 ///
-/// Blocks come back largest first, the free strip (if any) last. Items with
-/// a zero value get no block. Empty input, or a canvas that is zero, negative
+/// Blocks come back largest first (a `More` block sits at its value-sorted
+/// position, after kept items of equal value), the free strip (if any) last.
+/// Items with a zero value get no block, and no item gets a block when the
+/// free strip takes the whole width (a canvas at most 112 pt wide, or `free`
+/// at least `total`). Empty input, or a canvas that is zero, negative
 /// or not finite, gives no item blocks (and a zero-sized free block when
 /// `free` is set), never a panic or a NaN.
 pub fn layout(items: &[Item], o: &LayoutOptions) -> Vec<Block> {
@@ -241,13 +245,17 @@ fn prepare(items: &[Item], area: f64) -> Vec<Entry> {
     let tail = &sorted[tail_start..];
     if tail.len() >= MIN_MERGE_COUNT {
         let value = tail.iter().fold(0u64, |s, i| s.saturating_add(i.value));
-        entries.push(Entry {
+        let more = Entry {
             kind: BlockKind::More {
                 keys: tail.iter().map(|i| i.key).collect(),
                 value,
             },
             value,
-        });
+        };
+        // The sum may beat some kept items: keep the list descending, with
+        // kept items ahead of `More` on a tie.
+        let at = entries.partition_point(|e| e.value >= value);
+        entries.insert(at, more);
     } else {
         entries.extend(tail.iter().map(|i| Entry {
             kind: BlockKind::Item(i.key),
@@ -257,28 +265,38 @@ fn prepare(items: &[Item], area: f64) -> Vec<Entry> {
     entries
 }
 
+/// Step 4: each entry's layout value, floored so that its natural area is at
+/// least [`MIN_BLOCK_AREA`] on a `w x h` canvas.
+fn floored_values(entries: &[Entry], w: f64, h: f64) -> Vec<f64> {
+    let sigma: f64 = entries.iter().map(|e| e.value as f64).sum();
+    let floor = sigma * MIN_BLOCK_AREA / (w * h);
+    entries
+        .iter()
+        .map(|e| (e.value as f64).max(floor))
+        .collect()
+}
+
 /// Steps 4 to 7: floor the values, then lay out and enlarge failing blocks.
-/// Returns the pre-gutter rects (one per entry) and the passes that ran.
+///
+/// Each pass grows the blocks that failed in the previous pass, but growing
+/// one block shrinks the others, so a later pass can score worse. The lowest
+/// scoring layout over passes 0 to 8 is returned (the earlier pass on a tie),
+/// and the passes stop early once every block fits. Returns the pre-gutter
+/// rects (one per entry) and the number of passes that ran.
 fn fit(entries: &[Entry], w: f64, h: f64) -> (Vec<R>, usize) {
     if entries.is_empty() {
         return (Vec::new(), 0);
     }
-    let sigma: f64 = entries.iter().map(|e| e.value as f64).sum();
-    let floor = sigma * MIN_BLOCK_AREA / (w * h);
-    let mut values: Vec<f64> = entries
-        .iter()
-        .map(|e| (e.value as f64).max(floor))
-        .collect();
+    let bounds = R {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    let mut values = floored_values(entries, w, h);
 
-    let mut rects = best_layout(
-        &values,
-        R {
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-        },
-    );
+    let mut rects = best_layout(&values, bounds);
+    let mut best = (score(&rects), rects.clone());
     let mut passes = 0;
     while passes < FIT_PASSES {
         let mut any = false;
@@ -291,18 +309,14 @@ fn fit(entries: &[Entry], w: f64, h: f64) -> (Vec<R>, usize) {
         if !any {
             break;
         }
-        rects = best_layout(
-            &values,
-            R {
-                x: 0.0,
-                y: 0.0,
-                w,
-                h,
-            },
-        );
+        rects = best_layout(&values, bounds);
         passes += 1;
+        let s = score(&rects);
+        if s < best.0 {
+            best = (s, rects.clone());
+        }
     }
-    (rects, passes)
+    (best.1, passes)
 }
 
 /// Steps 5 and 6: both candidates for `values`, the lower score wins
@@ -715,6 +729,8 @@ mod tests {
         for b in &non_free {
             assert!(b.rect.w >= 92.0, "{:?}", b);
             assert!(b.rect.h >= 50.0, "{:?}", b);
+            let aspect = (b.rect.w / b.rect.h).max(b.rect.h / b.rect.w);
+            assert!(aspect <= 3.6, "aspect {aspect}: {:?}", b);
         }
         let more = non_free
             .iter()
@@ -944,6 +960,237 @@ mod tests {
         let blocks = layout(&it, &opts(2000.0, 1500.0));
         assert!(blocks.iter().all(finite));
         assert!(!blocks.is_empty());
+    }
+
+    /// Every rect lies inside `bounds`, none overlap, the areas add up to the
+    /// bounds and each is proportional to its value.
+    fn assert_tiles(rects: &[R], areas: &[f64], bounds: R) {
+        assert_eq!(rects.len(), areas.len());
+        let eps = 1e-6 * bounds.w.max(bounds.h);
+        let mut total = 0.0;
+        for (i, (r, want)) in rects.iter().zip(areas).enumerate() {
+            assert!(r.x >= bounds.x - eps && r.x + r.w <= bounds.x + bounds.w + eps);
+            assert!(r.y >= bounds.y - eps && r.y + r.h <= bounds.y + bounds.h + eps);
+            let got = r.w * r.h;
+            assert!(
+                (got - want).abs() <= 1e-6 * bounds.w * bounds.h,
+                "{i}: {got} vs {want}"
+            );
+            total += got;
+            for o in &rects[i + 1..] {
+                let ox = (r.x + r.w).min(o.x + o.w) - r.x.max(o.x);
+                let oy = (r.y + r.h).min(o.y + o.h) - r.y.max(o.y);
+                assert!(ox <= eps || oy <= eps, "{r:?} overlaps {o:?}");
+            }
+        }
+        assert!((total - bounds.w * bounds.h).abs() <= 1e-6 * bounds.w * bounds.h);
+    }
+
+    /// Descending values scaled to fill `bounds`, for the direct tests.
+    fn scaled_areas(values: &[f64], bounds: R) -> Vec<f64> {
+        let sum: f64 = values.iter().sum();
+        values
+            .iter()
+            .map(|v| v * bounds.w * bounds.h / sum)
+            .collect()
+    }
+
+    fn direct_cases() -> Vec<Vec<f64>> {
+        let mut many: Vec<f64> = (1..=60).map(|i| 1000.0 / f64::from(i)).collect();
+        many.push(0.5);
+        vec![
+            vec![1.0],
+            vec![5.0, 5.0],
+            vec![60.0, 30.0, 10.0],
+            vec![99.0, 79.0, 63.0, 33.0],
+            vec![1000.0, 200.0, 150.0, 120.0, 100.0],
+            vec![9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0],
+            vec![1.0; 17],
+            many,
+        ]
+    }
+
+    const DIRECT_BOUNDS: [R; 3] = [
+        R {
+            x: 10.0,
+            y: 20.0,
+            w: 300.0,
+            h: 200.0,
+        },
+        R {
+            x: 0.0,
+            y: 0.0,
+            w: 120.0,
+            h: 900.0,
+        },
+        R {
+            x: 5.0,
+            y: 7.0,
+            w: 1200.0,
+            h: 150.0,
+        },
+    ];
+
+    #[test]
+    fn squarify_tiles_the_rect_proportionally() {
+        for bounds in DIRECT_BOUNDS {
+            for v in direct_cases() {
+                let areas = scaled_areas(&v, bounds);
+                assert_tiles(&squarify(&areas, bounds), &areas, bounds);
+            }
+        }
+    }
+
+    #[test]
+    fn binary_split_tiles_the_rect_proportionally() {
+        for bounds in DIRECT_BOUNDS {
+            for v in direct_cases() {
+                let areas = scaled_areas(&v, bounds);
+                assert_tiles(&binary_split(&areas, bounds), &areas, bounds);
+            }
+        }
+    }
+
+    #[test]
+    fn binary_split_divides_at_the_cumulative_half_along_the_longer_side() {
+        // Total 80, half 40: the cumulative sums are 30, 40, 60, so the cut
+        // falls after the second item. The canvas is wider than tall, so the
+        // cut is vertical, at half the width.
+        let bounds = R {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 100.0,
+        };
+        let areas = scaled_areas(&[30.0, 10.0, 20.0, 20.0], bounds);
+        let rects = binary_split(&areas, bounds);
+        let left: f64 = rects[..2].iter().map(|r| r.w * r.h).sum();
+        assert!((left - 40.0 / 80.0 * 80_000.0).abs() < 1e-6);
+        assert!(rects[..2].iter().all(|r| r.x + r.w <= 400.0 + 1e-9));
+        assert!(rects[2..].iter().all(|r| r.x >= 400.0 - 1e-9));
+    }
+
+    #[test]
+    fn best_layout_picks_the_binary_split_when_it_scores_lower() {
+        let bounds = R {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 500.0,
+        };
+        let values = [99.0, 79.0, 63.0, 33.0];
+        let areas = scaled_areas(&values, bounds);
+        let (sq, split) = (squarify(&areas, bounds), binary_split(&areas, bounds));
+        assert!(
+            score(&split) < score(&sq),
+            "{} vs {}",
+            score(&split),
+            score(&sq)
+        );
+        let best = best_layout(&values, bounds);
+        assert_eq!(score(&best), score(&split));
+        let same = best
+            .iter()
+            .zip(&split)
+            .all(|(a, b)| a.x == b.x && a.w == b.w && a.h == b.h);
+        assert!(same, "the split layout was not returned");
+    }
+
+    #[test]
+    fn best_layout_keeps_squarified_on_a_tie() {
+        let bounds = R {
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            h: 400.0,
+        };
+        let best = best_layout(&[1.0], bounds);
+        assert_eq!(best.len(), 1);
+        assert_eq!(best[0].w, 400.0);
+    }
+
+    #[test]
+    fn fitting_never_returns_a_worse_layout_than_pass_zero() {
+        // A wide strip: pass 0 scores about 22.6 and the last pass about 43.
+        let it = items(&[1000, 200, 150, 120, 100]);
+        let (w, h) = (1200.0, 150.0);
+        let entries = prepare(&it, w * h);
+        assert_eq!(entries.len(), 5);
+        let bounds = R {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        };
+        let pass_zero = best_layout(&floored_values(&entries, w, h), bounds);
+        assert!(
+            pass_zero.iter().any(R::fails_fit),
+            "pass 0 should have failures"
+        );
+        let (rects, passes) = fit(&entries, w, h);
+        assert!(passes > 0, "fitting should run");
+        assert!(
+            score(&rects) <= score(&pass_zero),
+            "{} vs pass 0 {}",
+            score(&rects),
+            score(&pass_zero)
+        );
+    }
+
+    #[test]
+    fn fitting_never_returns_a_worse_layout_than_pass_zero_on_the_perf_input() {
+        let it = perf_items();
+        let (w, h) = (5000.0, 4000.0);
+        let entries = prepare(&it, w * h);
+        let bounds = R {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        };
+        let pass_zero = best_layout(&floored_values(&entries, w, h), bounds);
+        let (rects, _) = fit(&entries, w, h);
+        assert!(score(&rects) <= score(&pass_zero));
+    }
+
+    #[test]
+    fn more_is_placed_at_its_value_sorted_position() {
+        let (blocks, _) = layout_inner(&mockup_categories(), &mockup_options());
+        let values: Vec<u64> = blocks
+            .iter()
+            .filter(|b| !is_free(b))
+            .map(|b| b.real_value)
+            .collect();
+        assert!(values.windows(2).all(|p| p[0] >= p[1]), "{values:?}");
+        // More (43.8 GB) sits between 50.9 GB and 40.8 GB.
+        assert!(matches!(blocks[6].kind, BlockKind::More { .. }));
+    }
+
+    #[test]
+    fn more_goes_after_kept_items_of_equal_value() {
+        // More sums to 600, the same as the second and third items.
+        let it = items(&[1000, 600, 600, 200, 200, 200]);
+        let blocks = layout(&it, &opts(300.0, 200.0));
+        let kinds: Vec<&BlockKind> = blocks.iter().map(|b| &b.kind).collect();
+        assert_eq!(blocks.len(), 4);
+        assert!(matches!(kinds[0], BlockKind::Item(0)));
+        assert!(matches!(kinds[1], BlockKind::Item(1)));
+        assert!(matches!(kinds[2], BlockKind::Item(2)));
+        assert!(matches!(kinds[3], BlockKind::More { .. }));
+    }
+
+    #[test]
+    fn no_items_are_placed_when_the_strip_takes_the_whole_width() {
+        for (w, free, total) in [(100.0, 10, 1000), (112.0, 10, 1000), (500.0, 1000, 1000)] {
+            let o = LayoutOptions {
+                free: Some(free),
+                total,
+                ..opts(w, 300.0)
+            };
+            let blocks = layout(&items(&[5, 4, 3]), &o);
+            assert_eq!(blocks.len(), 1, "width {w}");
+            assert!(is_free(&blocks[0]));
+        }
     }
 
     /// 2,000 pseudo-random values in [1, 2] x 1e9 (R10.4), from a fixed LCG.
