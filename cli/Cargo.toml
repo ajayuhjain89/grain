@@ -8,10 +8,15 @@ name = "grain"
 path = "src/main.rs"
 
 [dependencies]
-grain-core = { path = "../core", features = ["testkit"] }
+grain-core = { path = "../core", features = ["bench-tree"] }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ctrlc = { workspace = true }
 nix = { workspace = true }
 tempfile = { workspace = true }
+
+[dev-dependencies]
+# Test hooks and fixtures for the CLI tests only; resolver 2 keeps them out
+# of the release binary.
+grain-core = { path = "../core", features = ["testkit"] }

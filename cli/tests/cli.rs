@@ -166,6 +166,7 @@ fn bench_small_tree_reports_all_metrics() {
         "scan_ms",
         "snapshot_load_ms",
         "peak_rss_bytes",
+        "scan_peak_rss_bytes",
         "search_p95_ms",
         "layout_ms",
     ];
@@ -179,4 +180,15 @@ fn bench_small_tree_reports_all_metrics() {
         assert!(obj[k].as_f64().is_some_and(|v| v >= 0.0), "{k}: {}", obj[k]);
     }
     assert!(obj["peak_rss_bytes"].as_u64().unwrap() > 1_000_000);
+    assert!(obj["scan_peak_rss_bytes"].as_u64().unwrap() > 1_000_000);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("load="), "child output leaked: {stdout}");
+}
+
+#[test]
+fn bench_load_child_is_hidden() {
+    let out = grain(&["--help"]);
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains("bench"), "{help}");
+    assert!(!help.contains("__bench-load"), "{help}");
 }

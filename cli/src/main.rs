@@ -80,6 +80,10 @@ enum Cmd {
         #[arg(long)]
         keep: bool,
     },
+    /// Internal to `bench`: load a snapshot in a fresh process and print its
+    /// peak RSS.
+    #[command(name = bench::LOAD_CHILD_COMMAND, hide = true)]
+    BenchLoad { snapshot: PathBuf },
 }
 
 /// A size such as `1G`, `1.5GB`, `500m`, `10K` or `123` (bytes). Units are
@@ -196,6 +200,7 @@ fn main() -> ExitCode {
         Cmd::Categories { path } => cmd_categories(&ctx, path),
         Cmd::Large { path, min, top } => cmd_large(&ctx, path, min, top),
         Cmd::Bench { files, keep } => bench::run(&ctx, files, keep),
+        Cmd::BenchLoad { snapshot } => bench::load_child(&snapshot),
     };
     match result.and_then(|()| ctx.check()) {
         Ok(()) => ExitCode::SUCCESS,

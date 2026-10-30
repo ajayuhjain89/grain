@@ -7,7 +7,9 @@ edition.workspace = true
 name = "grain_core"
 
 [features]
-testkit = ["dep:tempfile"]
+testkit = ["dep:tempfile", "bench-tree"]
+# Only `testkit::generate_tree`, for `grain bench`.
+bench-tree = []
 
 [dependencies]
 thiserror = { workspace = true }

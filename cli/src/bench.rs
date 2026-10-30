@@ -4,6 +4,10 @@
 //! The tree lives in a temp dir, or with `--keep` in
 //! `~/Library/Caches/Grain/bench-tree`, where later runs reuse it. Nothing
 //! else is written except a snapshot in a temp dir.
+//!
+//! Peak RSS is a lifetime high-water mark, so the memory target is measured
+//! in a fresh child process (`grain __bench-load`) that only loads the
+//! snapshot; the scan's own peak is reported separately.
 
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -39,14 +43,17 @@ const LAYOUT_RUNS: usize = 21;
 const SEARCH_RUNS: usize = 3;
 const SEARCH_LIMIT: usize = 50;
 
-/// What `--json` prints: exactly these five numbers.
+/// What `--json` prints: exactly these six numbers.
 #[derive(Debug, Serialize)]
 struct Metrics {
     scan_ms: f64,
     snapshot_load_ms: f64,
-    /// Peak RSS of the process after the scan and the snapshot load, before
-    /// the search index is built.
+    /// Peak RSS of a fresh process that only loads the snapshot: the memory
+    /// target.
     peak_rss_bytes: u64,
+    /// Peak RSS of this process after the scan, classification, safety and
+    /// the snapshot save: what `grain scan` peaks at.
+    scan_peak_rss_bytes: u64,
     search_p95_ms: f64,
     layout_ms: f64,
 }
@@ -63,6 +70,8 @@ struct Details {
     search_build: Duration,
     search_heap: u64,
     search_queries: usize,
+    /// Peak RSS of the fresh load process after it also built the search
+    /// index.
     peak_rss_with_search: u64,
     /// Peak RSS right after the scan, before classification and the snapshot.
     rss_after_scan: u64,
@@ -107,12 +116,14 @@ pub fn run(ctx: &Ctx, files: usize, keep: bool) -> Result<(), Failure> {
     let t = Instant::now();
     snapshot::save(&result.index, fsevents_id, &snap)?;
     let snapshot_save = t.elapsed();
+    let scan_peak_rss_bytes = peak_rss();
     drop(result);
     let snapshot_bytes = fs::metadata(&snap).map_or(0, |m| m.len());
+    let fresh = fresh_load_peaks(&snap)?;
+    ctx.check()?;
     let t = Instant::now();
     let (index, _) = snapshot::load(&snap)?;
     let snapshot_load_ms = ms(t.elapsed());
-    let peak_rss_bytes = peak_rss();
     let index_bytes = index_heap_bytes(&index);
     ctx.check()?;
 
@@ -132,7 +143,6 @@ pub fn run(ctx: &Ctx, files: usize, keep: bool) -> Result<(), Failure> {
         }
     }
     let search_p95_ms = percentile(&mut times, 95);
-    let peak_rss_with_search = peak_rss();
     ctx.check()?;
 
     // Layout of the largest files, as the disk map lays out one level. The
@@ -178,7 +188,8 @@ pub fn run(ctx: &Ctx, files: usize, keep: bool) -> Result<(), Failure> {
     let metrics = Metrics {
         scan_ms,
         snapshot_load_ms,
-        peak_rss_bytes,
+        peak_rss_bytes: fresh.load,
+        scan_peak_rss_bytes,
         search_p95_ms,
         layout_ms,
     };
@@ -193,7 +204,7 @@ pub fn run(ctx: &Ctx, files: usize, keep: bool) -> Result<(), Failure> {
         search_build,
         search_heap: search.heap_bytes() as u64,
         search_queries: queries.len(),
-        peak_rss_with_search,
+        peak_rss_with_search: fresh.with_search,
         rss_after_scan,
         index_bytes,
         layout_items: items.len(),
@@ -208,6 +219,56 @@ pub fn run(ctx: &Ctx, files: usize, keep: bool) -> Result<(), Failure> {
             rows.len()
         )));
     }
+    Ok(())
+}
+
+/// Peak RSS of a fresh `grain __bench-load` process.
+struct FreshPeaks {
+    /// After loading the snapshot.
+    load: u64,
+    /// After also building the search index.
+    with_search: u64,
+}
+
+/// The hidden subcommand that measures a fresh load.
+pub const LOAD_CHILD_COMMAND: &str = "__bench-load";
+
+/// Run `grain __bench-load <snapshot>` and read the peaks it prints.
+fn fresh_load_peaks(snap: &Path) -> Result<FreshPeaks, Failure> {
+    let exe = std::env::current_exe()
+        .map_err(|e| Failure::Other(format!("couldn't find the grain binary: {e}")))?;
+    let out = Command::new(&exe)
+        .arg(LOAD_CHILD_COMMAND)
+        .arg(snap)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| Failure::Other(format!("couldn't run {}: {e}", exe.display())))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let field = |key: &str| -> Option<u64> {
+        text.split_whitespace()
+            .find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse().ok())
+    };
+    match (out.status.success(), field("load"), field("search")) {
+        (true, Some(load), Some(with_search)) => Ok(FreshPeaks { load, with_search }),
+        _ => Err(Failure::Other(format!(
+            "the snapshot load process failed ({}): {}",
+            out.status,
+            text.trim()
+        ))),
+    }
+}
+
+/// `grain __bench-load <snapshot>`: load the snapshot, print the peak RSS,
+/// build the search index, print the peak RSS again, as
+/// `load=<bytes> search=<bytes>`.
+pub fn load_child(snap: &Path) -> Result<(), Failure> {
+    let (index, _) = snapshot::load(snap)?;
+    let load = peak_rss();
+    let search = SearchIndex::build(&index);
+    let with_search = peak_rss();
+    std::hint::black_box((&index, &search));
+    println!("load={load} search={with_search}");
     Ok(())
 }
 
@@ -390,7 +451,7 @@ fn rows(m: &Metrics, d: &Details) -> Vec<Row> {
             SNAPSHOT_LOAD_TARGET_MS,
         ),
         Row {
-            measure: "Peak RSS".into(),
+            measure: "Peak RSS, fresh load".into(),
             value: fmt_mb(m.peak_rss_bytes),
             target: format!("< {}", fmt_mb(rss_target)),
             pass: m.peak_rss_bytes < rss_target,
@@ -458,19 +519,20 @@ fn render(m: &Metrics, rows: &[Row], d: &Details) -> String {
     );
     let _ = writeln!(
         out,
-        "Peak RSS after the scan: {}, {}.",
-        fmt_mb(d.rss_after_scan),
-        per_node(d.rss_after_scan)
+        "Scan peak RSS: {}, {} (scan only: {}).",
+        fmt_mb(m.scan_peak_rss_bytes),
+        per_node(m.scan_peak_rss_bytes),
+        fmt_mb(d.rss_after_scan)
     );
     let _ = writeln!(
         out,
-        "Peak RSS after scan and snapshot load: {}, {}.",
+        "Load peak RSS (fresh process, snapshot load only): {}, {}.",
         fmt_mb(m.peak_rss_bytes),
         per_node(m.peak_rss_bytes)
     );
     let _ = writeln!(
         out,
-        "With the search index ({}, built in {}): {}, {}.",
+        "Fresh load with the search index ({}, built in {}): {}, {}.",
         fmt_mb(d.search_heap),
         fmt_ms(ms(d.search_build)),
         fmt_mb(d.peak_rss_with_search),
