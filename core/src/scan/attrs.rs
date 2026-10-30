@@ -108,29 +108,32 @@ mod bulk {
     const VDIR: u32 = 2;
     const VLNK: u32 = 5;
 
-    // Byte offsets inside one record. With FSOPT_PACK_INVAL_ATTRS every
-    // requested attribute is packed (invalid ones zero-filled), so the fixed
-    // part of a record has this layout; the returned bitmap says which values
-    // are valid. Attributes are packed back to back on 4-byte boundaries, so
-    // 8-byte values may be unaligned.
-    pub(super) const OFF_RETURNED: usize = 4; // attribute_set_t: 5 x u32
-    pub(super) const OFF_ERROR: usize = 24; // ATTR_CMN_ERROR packs first
-    pub(super) const OFF_NAME: usize = 28; // attrreference_t
-    pub(super) const OFF_DEVID: usize = 36; // dev_t (i32)
-    pub(super) const OFF_OBJTYPE: usize = 40; // fsobj_type_t (u32)
-    pub(super) const OFF_MODTIME: usize = 44; // timespec: i64 sec, i64 nsec
-    pub(super) const OFF_FLAGS: usize = 60; // u32
-    pub(super) const OFF_FILEID: usize = 64; // u64
-    pub(super) const OFF_LINKCOUNT: usize = 72; // u32
-    pub(super) const OFF_ALLOCSIZE: usize = 76; // off_t
-    pub(super) const OFF_DATALENGTH: usize = 84; // off_t
-    pub(super) const OFF_PRIVATESIZE: usize = 92; // off_t
-    pub(super) const OFF_CLONEID: usize = 100; // u64
-    /// End of the fixed part; variable data (the name) follows it.
-    pub(super) const FIXED_LEN: usize = 108;
+    // Record layout, as observed on APFS (macOS 27, arm64) and documented in
+    // `getattrlist(2)` / `getattrlistbulk(2)`:
+    //
+    //   u32 length
+    //   attribute_set_t returned   (5 x u32: common, vol, dir, file, fork)
+    //   then, for each bit set in `returned`, in this order, packed back to
+    //   back with no padding (so 8-byte values may be unaligned):
+    //     common:   ERROR u32, NAME attrreference_t (i32 offset, u32 length),
+    //               DEVID i32, OBJTYPE u32, MODTIME timespec (i64 sec, i64
+    //               nsec), FLAGS u32, FILEID u64
+    //     file:     LINKCOUNT u32, ALLOCSIZE off_t, DATALENGTH off_t
+    //     extended: PRIVATESIZE off_t, CLONEID u64
+    //   then the variable-length data (the NUL-terminated name).
+    //
+    // The kernel does NOT return the file group for directories, even with
+    // `FSOPT_PACK_INVAL_ATTRS`, so directory records are shorter than file
+    // records. The parser therefore never assumes fixed offsets: it walks the
+    // returned bitmap and reads only what was returned.
+    pub(super) const OFF_RETURNED: usize = 4;
+    /// `attribute_set_t` is five `u32`s.
+    const RETURNED_LEN: usize = 20;
 
     // Indices into the returned attribute_set_t.
     const SET_COMMON: usize = 0;
+    const SET_VOL: usize = 1;
+    const SET_DIR: usize = 2;
     const SET_FILE: usize = 3;
     const SET_CMNEXT: usize = 4; // forkattr carries ATTR_CMNEXT_* bits
 
@@ -141,36 +144,44 @@ mod bulk {
         )
     }
 
-    fn bytes<const N: usize>(rec: &[u8], off: usize, what: &str) -> io::Result<[u8; N]> {
-        off.checked_add(N)
-            .and_then(|end| rec.get(off..end))
-            .and_then(|s| s.try_into().ok())
-            .ok_or_else(|| malformed(what))
+    /// Forward-only reader over one record.
+    struct Cursor<'a> {
+        rec: &'a [u8],
+        pos: usize,
     }
 
-    fn u32_at(rec: &[u8], off: usize, what: &str) -> io::Result<u32> {
-        bytes(rec, off, what).map(u32::from_ne_bytes)
-    }
+    impl Cursor<'_> {
+        fn take<const N: usize>(&mut self, what: &str) -> io::Result<[u8; N]> {
+            let end = self.pos.checked_add(N).ok_or_else(|| malformed(what))?;
+            let out = self
+                .rec
+                .get(self.pos..end)
+                .and_then(|s| s.try_into().ok())
+                .ok_or_else(|| malformed(what))?;
+            self.pos = end;
+            Ok(out)
+        }
 
-    fn i32_at(rec: &[u8], off: usize, what: &str) -> io::Result<i32> {
-        bytes(rec, off, what).map(i32::from_ne_bytes)
-    }
+        fn u32(&mut self, what: &str) -> io::Result<u32> {
+            self.take(what).map(u32::from_ne_bytes)
+        }
 
-    fn u64_at(rec: &[u8], off: usize, what: &str) -> io::Result<u64> {
-        bytes(rec, off, what).map(u64::from_ne_bytes)
-    }
+        fn i32(&mut self, what: &str) -> io::Result<i32> {
+            self.take(what).map(i32::from_ne_bytes)
+        }
 
-    fn i64_at(rec: &[u8], off: usize, what: &str) -> io::Result<i64> {
-        bytes(rec, off, what).map(i64::from_ne_bytes)
-    }
+        fn u64(&mut self, what: &str) -> io::Result<u64> {
+            self.take(what).map(u64::from_ne_bytes)
+        }
 
-    /// Non-negative `off_t` as `u64`.
-    fn size_at(rec: &[u8], off: usize, what: &str) -> io::Result<u64> {
-        u64::try_from(i64_at(rec, off, what)?).map_err(|_| malformed(what))
-    }
+        fn i64(&mut self, what: &str) -> io::Result<i64> {
+            self.take(what).map(i64::from_ne_bytes)
+        }
 
-    fn returned(rec: &[u8], idx: usize) -> io::Result<u32> {
-        u32_at(rec, OFF_RETURNED + 4 * idx, "returned attributes")
+        /// Non-negative `off_t` as `u64`.
+        fn size(&mut self, what: &str) -> io::Result<u64> {
+            u64::try_from(self.i64(what)?).map_err(|_| malformed(what))
+        }
     }
 
     /// Parse the first `count` records of a `getattrlistbulk` result buffer.
@@ -181,44 +192,122 @@ mod bulk {
         let mut out = Vec::with_capacity(count);
         let mut rest = buf;
         for _ in 0..count {
-            let len = u32_at(rest, 0, "record length")? as usize;
-            if len < OFF_ERROR + 4 || len > rest.len() {
+            let len = Cursor { rec: rest, pos: 0 }.u32("record length")? as usize;
+            if len < OFF_RETURNED + RETURNED_LEN || len > rest.len() {
                 return Err(malformed("record length out of bounds"));
             }
             let (rec, tail) = rest.split_at(len);
             rest = tail;
-            if returned(rec, SET_COMMON)? & ATTR_CMN_ERROR != 0
-                && u32_at(rec, OFF_ERROR, "error")? != 0
-            {
-                continue;
-            }
-            out.push(parse_record(rec)?);
+            out.extend(parse_record(rec)?);
         }
         Ok(out)
     }
 
-    fn parse_record(rec: &[u8]) -> io::Result<RawEntry> {
-        if rec.len() < FIXED_LEN {
-            return Err(malformed("record shorter than its fixed attributes"));
+    /// Parse one record by walking its returned-attributes bitmap. `None` for
+    /// an entry the kernel reported with a per-entry error.
+    fn parse_record(rec: &[u8]) -> io::Result<Option<RawEntry>> {
+        let mut c = Cursor {
+            rec,
+            pos: OFF_RETURNED,
+        };
+        let mut set = [0u32; 5];
+        for slot in &mut set {
+            *slot = c.u32("returned attributes")?;
         }
-        let common = returned(rec, SET_COMMON)?;
-        let file = returned(rec, SET_FILE)?;
-        let cmnext = returned(rec, SET_CMNEXT)?;
+        let (common, file, cmnext) = (set[SET_COMMON], set[SET_FILE], set[SET_CMNEXT]);
+        // A bit we did not ask for has an unknown size: the rest of the record
+        // cannot be walked.
+        if common & !REQ_COMMON != 0
+            || set[SET_VOL] != 0
+            || set[SET_DIR] != 0
+            || file & !REQ_FILE != 0
+            || cmnext & !REQ_CMNEXT != 0
+        {
+            return Err(malformed("unrequested attributes returned"));
+        }
+        let valid = |set: u32, bit: u32| set & bit != 0;
 
-        if common & ATTR_CMN_NAME == 0 {
-            return Err(malformed("name not returned"));
+        // Common group, in documented order.
+        if valid(common, ATTR_CMN_ERROR) && c.u32("error")? != 0 {
+            return Ok(None);
         }
-        let name_off = i32_at(rec, OFF_NAME, "name offset")?;
-        let name_len = u32_at(rec, OFF_NAME + 4, "name length")? as usize;
+        let name_ref = if valid(common, ATTR_CMN_NAME) {
+            let at = c.pos;
+            Some((at, c.i32("name offset")?, c.u32("name length")? as usize))
+        } else {
+            None
+        };
+        let dev = if valid(common, ATTR_CMN_DEVID) {
+            c.i32("devid")?
+        } else {
+            0
+        };
+        let kind = if valid(common, ATTR_CMN_OBJTYPE) {
+            match c.u32("object type")? {
+                VREG => ObjType::File,
+                VDIR => ObjType::Dir,
+                VLNK => ObjType::Symlink,
+                _ => ObjType::Other,
+            }
+        } else {
+            ObjType::Other
+        };
+        let mtime = if valid(common, ATTR_CMN_MODTIME) {
+            let secs = c.i64("modtime")?;
+            c.i64("modtime nsec")?;
+            secs
+        } else {
+            0
+        };
+        let flags = if valid(common, ATTR_CMN_FLAGS) {
+            c.u32("flags")?
+        } else {
+            0
+        };
+        let inode = if valid(common, ATTR_CMN_FILEID) {
+            c.u64("fileid")?
+        } else {
+            0
+        };
+
+        // File group (absent for directories).
+        let link_count = if valid(file, ATTR_FILE_LINKCOUNT) {
+            c.u32("linkcount")?
+        } else {
+            1
+        };
+        let allocated = if valid(file, ATTR_FILE_ALLOCSIZE) {
+            c.size("allocsize")?
+        } else {
+            0
+        };
+        let logical = if valid(file, ATTR_FILE_DATALENGTH) {
+            c.size("datalength")?
+        } else {
+            0
+        };
+
+        // Extended common group.
+        let private_size = if valid(cmnext, ATTR_CMNEXT_PRIVATESIZE) {
+            Some(c.size("privatesize")?)
+        } else {
+            None
+        };
+        let clone_id = if valid(cmnext, ATTR_CMNEXT_CLONEID) {
+            Some(c.u64("cloneid")?)
+        } else {
+            None
+        };
+
         // The name lives in the variable part, after every fixed attribute.
-        // A name inside the fixed part means the layout is not what we expect.
-        let start = isize::try_from(name_off)
+        let (at, off, len) = name_ref.ok_or_else(|| malformed("name not returned"))?;
+        let start = isize::try_from(off)
             .ok()
-            .and_then(|off| OFF_NAME.checked_add_signed(off))
-            .filter(|&s| s >= FIXED_LEN)
+            .and_then(|off| at.checked_add_signed(off))
+            .filter(|&s| s >= c.pos)
             .ok_or_else(|| malformed("name offset"))?;
         let mut name = start
-            .checked_add(name_len)
+            .checked_add(len)
             .and_then(|end| rec.get(start..end))
             .ok_or_else(|| malformed("name out of bounds"))?;
         if let [head @ .., 0] = name {
@@ -228,68 +317,25 @@ mod bulk {
             return Err(malformed("empty name"));
         }
 
-        let kind = if common & ATTR_CMN_OBJTYPE != 0 {
-            match u32_at(rec, OFF_OBJTYPE, "object type")? {
-                VREG => ObjType::File,
-                VDIR => ObjType::Dir,
-                VLNK => ObjType::Symlink,
-                _ => ObjType::Other,
-            }
+        // Directories have no data fork: size and allocation are 0.
+        let (logical, allocated) = if kind == ObjType::Dir {
+            (0, 0)
         } else {
-            ObjType::Other
+            (logical, allocated)
         };
-        let valid = |set: u32, bit: u32| set & bit != 0;
-        let is_file_like = kind != ObjType::Dir;
-
-        Ok(RawEntry {
+        Ok(Some(RawEntry {
             name: name.to_vec(),
             kind,
-            dev: if valid(common, ATTR_CMN_DEVID) {
-                i32_at(rec, OFF_DEVID, "devid")?
-            } else {
-                0
-            },
-            inode: if valid(common, ATTR_CMN_FILEID) {
-                u64_at(rec, OFF_FILEID, "fileid")?
-            } else {
-                0
-            },
-            link_count: if valid(file, ATTR_FILE_LINKCOUNT) {
-                u32_at(rec, OFF_LINKCOUNT, "linkcount")?
-            } else {
-                1
-            },
-            logical: if is_file_like && valid(file, ATTR_FILE_DATALENGTH) {
-                size_at(rec, OFF_DATALENGTH, "datalength")?
-            } else {
-                0
-            },
-            allocated: if is_file_like && valid(file, ATTR_FILE_ALLOCSIZE) {
-                size_at(rec, OFF_ALLOCSIZE, "allocsize")?
-            } else {
-                0
-            },
-            private_size: if valid(cmnext, ATTR_CMNEXT_PRIVATESIZE) {
-                Some(size_at(rec, OFF_PRIVATESIZE, "privatesize")?)
-            } else {
-                None
-            },
-            clone_id: if valid(cmnext, ATTR_CMNEXT_CLONEID) {
-                Some(u64_at(rec, OFF_CLONEID, "cloneid")?)
-            } else {
-                None
-            },
-            mtime: if valid(common, ATTR_CMN_MODTIME) {
-                i64_at(rec, OFF_MODTIME, "modtime")?
-            } else {
-                0
-            },
-            flags: if valid(common, ATTR_CMN_FLAGS) {
-                u32_at(rec, OFF_FLAGS, "flags")?
-            } else {
-                0
-            },
-        })
+            dev,
+            inode,
+            link_count,
+            logical,
+            allocated,
+            private_size,
+            clone_id,
+            mtime,
+            flags,
+        }))
     }
 }
 
@@ -549,11 +595,17 @@ mod tests {
     }
 
     /// Hand-built `getattrlistbulk` records, so the macOS parser is tested on
-    /// every host.
+    /// every host. Records are encoded the way the kernel does it: only the
+    /// attributes named in the returned bitmap are packed, in documented order.
     mod parser {
         use super::super::bulk::*;
         use super::super::{ObjType, RawEntry};
         use std::io;
+
+        /// Offset of the name `attrreference_t` in a record that returns
+        /// `ATTR_CMN_ERROR` and `ATTR_CMN_NAME` (4 length + 20 returned + 4
+        /// error). Holds for every record the kernel produced in practice.
+        const NAME_AT: usize = 28;
 
         #[derive(Clone)]
         struct Rec {
@@ -574,11 +626,9 @@ mod tests {
             name: &'static [u8],
         }
 
-        const ALL_COMMON: u32 = REQ_COMMON;
-
         fn file_rec(name: &'static [u8]) -> Rec {
             Rec {
-                common: ALL_COMMON,
+                common: REQ_COMMON,
                 file: REQ_FILE,
                 cmnext: REQ_CMNEXT,
                 error: 0,
@@ -596,44 +646,80 @@ mod tests {
             }
         }
 
+        /// What the kernel returns for a directory: no file attributes.
+        fn dir_rec(name: &'static [u8]) -> Rec {
+            Rec {
+                objtype: 2,
+                file: 0,
+                // Garbage in the unreturned fields must never be read.
+                linkcount: 77,
+                alloc: 77,
+                datalen: 77,
+                ..file_rec(name)
+            }
+        }
+
         fn put(b: &mut [u8], off: usize, v: &[u8]) {
             b[off..off + v.len()].copy_from_slice(v);
         }
 
+        /// Pack the attributes named by the record's bitmaps, in the order the
+        /// kernel uses, then the name, padded to 8 bytes.
         fn encode(r: &Rec) -> Vec<u8> {
-            let mut b = vec![0u8; FIXED_LEN];
-            put(&mut b, OFF_RETURNED, &r.common.to_ne_bytes());
-            put(&mut b, OFF_RETURNED + 12, &r.file.to_ne_bytes());
-            put(&mut b, OFF_RETURNED + 16, &r.cmnext.to_ne_bytes());
-            put(&mut b, OFF_ERROR, &r.error.to_ne_bytes());
-            put(
-                &mut b,
-                OFF_NAME,
-                &((FIXED_LEN - OFF_NAME) as i32).to_ne_bytes(),
-            );
-            put(
-                &mut b,
-                OFF_NAME + 4,
-                &(r.name.len() as u32 + 1).to_ne_bytes(),
-            );
-            put(&mut b, OFF_DEVID, &r.devid.to_ne_bytes());
-            put(&mut b, OFF_OBJTYPE, &r.objtype.to_ne_bytes());
-            put(&mut b, OFF_MODTIME, &r.mtime.to_ne_bytes());
-            put(&mut b, OFF_MODTIME + 8, &999_999_999i64.to_ne_bytes());
-            put(&mut b, OFF_FLAGS, &r.flags.to_ne_bytes());
-            put(&mut b, OFF_FILEID, &r.fileid.to_ne_bytes());
-            put(&mut b, OFF_LINKCOUNT, &r.linkcount.to_ne_bytes());
-            put(&mut b, OFF_ALLOCSIZE, &r.alloc.to_ne_bytes());
-            put(&mut b, OFF_DATALENGTH, &r.datalen.to_ne_bytes());
-            put(&mut b, OFF_PRIVATESIZE, &r.private.to_ne_bytes());
-            put(&mut b, OFF_CLONEID, &r.clone.to_ne_bytes());
-            b.extend_from_slice(r.name);
-            b.push(0);
-            finish(b)
-        }
-
-        /// Pad to 8 bytes and write the record length.
-        fn finish(mut b: Vec<u8>) -> Vec<u8> {
+            let mut b = vec![0u8; 4];
+            for set in [r.common, 0, 0, r.file, r.cmnext] {
+                b.extend_from_slice(&set.to_ne_bytes());
+            }
+            let has = |set: u32, bit: u32| set & bit != 0;
+            if has(r.common, ATTR_CMN_ERROR) {
+                b.extend_from_slice(&r.error.to_ne_bytes());
+            }
+            let name_at = b.len();
+            if has(r.common, ATTR_CMN_NAME) {
+                b.extend_from_slice(&[0; 8]);
+            }
+            if has(r.common, ATTR_CMN_DEVID) {
+                b.extend_from_slice(&r.devid.to_ne_bytes());
+            }
+            if has(r.common, ATTR_CMN_OBJTYPE) {
+                b.extend_from_slice(&r.objtype.to_ne_bytes());
+            }
+            if has(r.common, ATTR_CMN_MODTIME) {
+                b.extend_from_slice(&r.mtime.to_ne_bytes());
+                b.extend_from_slice(&999_999_999i64.to_ne_bytes());
+            }
+            if has(r.common, ATTR_CMN_FLAGS) {
+                b.extend_from_slice(&r.flags.to_ne_bytes());
+            }
+            if has(r.common, ATTR_CMN_FILEID) {
+                b.extend_from_slice(&r.fileid.to_ne_bytes());
+            }
+            if has(r.file, ATTR_FILE_LINKCOUNT) {
+                b.extend_from_slice(&r.linkcount.to_ne_bytes());
+            }
+            if has(r.file, ATTR_FILE_ALLOCSIZE) {
+                b.extend_from_slice(&r.alloc.to_ne_bytes());
+            }
+            if has(r.file, ATTR_FILE_DATALENGTH) {
+                b.extend_from_slice(&r.datalen.to_ne_bytes());
+            }
+            if has(r.cmnext, ATTR_CMNEXT_PRIVATESIZE) {
+                b.extend_from_slice(&r.private.to_ne_bytes());
+            }
+            if has(r.cmnext, ATTR_CMNEXT_CLONEID) {
+                b.extend_from_slice(&r.clone.to_ne_bytes());
+            }
+            if has(r.common, ATTR_CMN_NAME) {
+                let off = (b.len() - name_at) as i32;
+                put(&mut b, name_at, &off.to_ne_bytes());
+                put(
+                    &mut b,
+                    name_at + 4,
+                    &(r.name.len() as u32 + 1).to_ne_bytes(),
+                );
+                b.extend_from_slice(r.name);
+                b.push(0);
+            }
             while !b.len().is_multiple_of(8) {
                 b.push(0);
             }
@@ -644,16 +730,15 @@ mod tests {
 
         /// The short record the kernel emits for an entry it cannot read:
         /// returned set, error, name.
-        fn error_rec(name: &[u8], errno: u32) -> Vec<u8> {
-            let mut b = vec![0u8; OFF_NAME + 8];
-            let common = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME;
-            put(&mut b, OFF_RETURNED, &common.to_ne_bytes());
-            put(&mut b, OFF_ERROR, &errno.to_ne_bytes());
-            put(&mut b, OFF_NAME, &8i32.to_ne_bytes());
-            put(&mut b, OFF_NAME + 4, &(name.len() as u32 + 1).to_ne_bytes());
-            b.extend_from_slice(name);
-            b.push(0);
-            finish(b)
+        fn error_rec(name: &'static [u8], errno: u32) -> Vec<u8> {
+            encode(&Rec {
+                common: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME,
+                file: 0,
+                cmnext: 0,
+                error: errno,
+                name,
+                ..file_rec(name)
+            })
         }
 
         fn parse(records: &[Vec<u8>], count: usize) -> io::Result<Vec<RawEntry>> {
@@ -665,29 +750,120 @@ mod tests {
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
         }
 
+        /// Records captured from a real `getattrlistbulk` call on APFS
+        /// (macOS 27, arm64): the encoder must produce the same bytes.
+        #[test]
+        fn encoder_matches_real_kernel_record_sizes() {
+            // "file.bin": 108 fixed bytes + 9 name bytes, padded to 120.
+            assert_eq!(encode(&file_rec(b"file.bin")).len(), 120);
+            // "sub" directory: no file attributes, 12 bytes shorter.
+            assert_eq!(encode(&dir_rec(b"sub")).len(), 96);
+        }
+
+        #[test]
+        fn parses_real_kernel_records() {
+            // Captured verbatim; see the layout comment in `bulk`.
+            let word = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|x| x.to_ne_bytes()).collect() };
+            let mut file = word(&[
+                120,
+                0xa204_040b,
+                0,
+                0,
+                0x205,
+                0x108,
+                0,
+                0x50,
+                9,
+                0x0100_0012,
+                1,
+                0x6ae4_c14b,
+                0,
+                0x3161_a75f,
+                0,
+                0,
+                0x0678_2286,
+                0,
+                1,
+                0x3000,
+                0,
+                10_000,
+                0,
+                0x3000,
+                0,
+                0x0678_2286,
+                0,
+            ]);
+            file.extend_from_slice(b"file.bin\0\0\0\0");
+            let mut dir = word(&[
+                96,
+                0xa204_040b,
+                0,
+                0,
+                0,
+                0x108,
+                0,
+                0x3c,
+                4,
+                0x0100_0012,
+                2,
+                0x6ae4_c14b,
+                0,
+                0x318e_2ecc,
+                0,
+                0,
+                0x0678_2287,
+                0,
+                0,
+                0,
+                0x0678_2287,
+                0,
+            ]);
+            dir.extend_from_slice(b"sub\0");
+            dir.extend_from_slice(&[0; 4]);
+            assert_eq!((file.len(), dir.len()), (120, 96));
+
+            let got = parse(&[file, dir], 2).unwrap();
+            let (f, d) = (&got[0], &got[1]);
+            assert_eq!(f.name, b"file.bin");
+            assert_eq!(f.kind, ObjType::File);
+            assert_eq!(f.dev, 0x0100_0012);
+            assert_eq!(f.inode, 0x0678_2286);
+            assert_eq!((f.link_count, f.logical, f.allocated), (1, 10_000, 0x3000));
+            assert_eq!(f.private_size, Some(0x3000));
+            assert_eq!(f.clone_id, Some(0x0678_2286));
+            assert_eq!(f.mtime, 0x6ae4_c14b);
+
+            assert_eq!(d.name, b"sub");
+            assert_eq!(d.kind, ObjType::Dir);
+            assert_eq!((d.logical, d.allocated, d.link_count), (0, 0, 1));
+            assert_eq!(d.inode, 0x0678_2287);
+            assert_eq!(d.private_size, Some(0));
+            assert_eq!(d.clone_id, Some(0x0678_2287));
+        }
+
         #[test]
         fn parses_file_dir_and_symlink_records() {
             let file = file_rec(b"report.pdf");
-            // Directory: file attributes not returned (garbage in their
-            // slots must be ignored), no private size.
-            let dir = Rec {
-                objtype: 2,
-                file: 0,
-                cmnext: ATTR_CMNEXT_CLONEID,
-                name: b"Documents",
-                ..file.clone()
-            };
             let link = Rec {
                 objtype: 5,
-                cmnext: 0,
                 datalen: 42,
                 alloc: 0,
+                cmnext: 0,
                 name: b"latest",
                 ..file.clone()
             };
             // Stale bytes after the last record must not be read.
             let stale = vec![0xffu8; 64];
-            let got = parse(&[encode(&file), encode(&dir), encode(&link), stale], 3).unwrap();
+            let got = parse(
+                &[
+                    encode(&file),
+                    encode(&dir_rec(b"Documents")),
+                    encode(&link),
+                    stale,
+                ],
+                3,
+            )
+            .unwrap();
             assert_eq!(got.len(), 3);
 
             let f = &got[0];
@@ -706,14 +882,56 @@ mod tests {
             let d = &got[1];
             assert_eq!(d.name, b"Documents");
             assert_eq!(d.kind, ObjType::Dir);
+            assert_eq!(d.dev, 0x0100_0004);
+            assert_eq!(d.inode, 0x0123_4567_89ab_cdef);
             assert_eq!((d.logical, d.allocated, d.link_count), (0, 0, 1));
-            assert_eq!(d.private_size, None);
+            assert_eq!(d.private_size, Some(8_192));
             assert_eq!(d.clone_id, Some(0xfeed_beef_0000_0001));
+            assert_eq!((d.mtime, d.flags), (1_700_000_123, 0x20));
 
             let l = &got[2];
             assert_eq!(l.kind, ObjType::Symlink);
             assert_eq!(l.logical, 42);
             assert_eq!((l.private_size, l.clone_id), (None, None));
+        }
+
+        #[test]
+        fn directory_record_without_file_attributes_is_shorter_and_parses() {
+            let dir = encode(&dir_rec(b"Library"));
+            assert!(dir.len() < encode(&file_rec(b"Library")).len());
+            let got = parse(std::slice::from_ref(&dir), 1).unwrap();
+            assert_eq!(got[0].name, b"Library");
+            assert_eq!(got[0].kind, ObjType::Dir);
+            assert_eq!(
+                (got[0].logical, got[0].allocated, got[0].link_count),
+                (0, 0, 1)
+            );
+
+            // Also with no extended attributes at all (a file system that
+            // does not report them): even shorter, same result.
+            let bare = Rec {
+                cmnext: 0,
+                ..dir_rec(b"Library")
+            };
+            let got = parse(&[encode(&bare)], 1).unwrap();
+            assert_eq!(got[0].name, b"Library");
+            assert_eq!((got[0].private_size, got[0].clone_id), (None, None));
+        }
+
+        #[test]
+        fn partially_returned_attributes_are_walked_by_bitmap() {
+            // Only some file and extended attributes valid: the later ones
+            // shift forward in the record.
+            let r = Rec {
+                file: ATTR_FILE_DATALENGTH,
+                cmnext: ATTR_CMNEXT_CLONEID,
+                ..file_rec(b"partial")
+            };
+            let got = parse(&[encode(&r)], 1).unwrap();
+            assert_eq!(got[0].logical, 10_000);
+            assert_eq!((got[0].allocated, got[0].link_count), (0, 1));
+            assert_eq!(got[0].private_size, None);
+            assert_eq!(got[0].clone_id, Some(0xfeed_beef_0000_0001));
         }
 
         #[test]
@@ -741,6 +959,13 @@ mod tests {
                 ..file_rec(b"zero")
             };
             assert_eq!(parse(&[encode(&zero_err)], 1).unwrap().len(), 1);
+
+            // Without PACK_INVAL_ATTRS the kernel may omit ATTR_CMN_ERROR.
+            let no_err = Rec {
+                common: REQ_COMMON & !ATTR_CMN_ERROR,
+                ..file_rec(b"noerr")
+            };
+            assert_eq!(parse(&[encode(&no_err)], 1).unwrap()[0].name, b"noerr");
         }
 
         #[test]
@@ -759,8 +984,9 @@ mod tests {
             invalid(&[with_len(0)], 1);
             invalid(&[with_len(good.len() as u32 + 8)], 1);
             invalid(&[with_len(u32::MAX)], 1);
-            // Too short for the fixed attributes (and not an error record).
+            // Too short for the attributes its bitmap promises.
             invalid(&[with_len(64)], 1);
+            invalid(&[with_len(24)], 1);
 
             let patch = |off: usize, v: &[u8]| {
                 let mut b = good.clone();
@@ -769,20 +995,28 @@ mod tests {
             };
             // Name pointing before the record, into the fixed part, or past
             // its end.
-            invalid(&[patch(OFF_NAME, &(-100i32).to_ne_bytes())], 1);
-            invalid(&[patch(OFF_NAME, &i32::MIN.to_ne_bytes())], 1);
-            invalid(&[patch(OFF_NAME, &8i32.to_ne_bytes())], 1);
-            invalid(&[patch(OFF_NAME, &i32::MAX.to_ne_bytes())], 1);
-            invalid(&[patch(OFF_NAME + 4, &1000u32.to_ne_bytes())], 1);
-            invalid(&[patch(OFF_NAME + 4, &u32::MAX.to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT, &(-100i32).to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT, &i32::MIN.to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT, &8i32.to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT, &i32::MAX.to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT + 4, &1000u32.to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT + 4, &u32::MAX.to_ne_bytes())], 1);
             // Empty name.
-            invalid(&[patch(OFF_NAME + 4, &0u32.to_ne_bytes())], 1);
+            invalid(&[patch(NAME_AT + 4, &0u32.to_ne_bytes())], 1);
             // Name not returned.
             let no_name = Rec {
-                common: ALL_COMMON & !ATTR_CMN_NAME,
+                common: REQ_COMMON & !ATTR_CMN_NAME,
                 ..file_rec(b"a")
             };
             invalid(&[encode(&no_name)], 1);
+            // Attributes returned that were never requested (unknown size).
+            for (idx, bit) in [(0usize, 0x0000_0010u32), (1, 1), (2, 1), (3, 0x2), (4, 0x1)] {
+                let at = OFF_RETURNED + 4 * idx;
+                let cur = u32::from_ne_bytes(good[at..at + 4].try_into().unwrap());
+                let mut b = good.clone();
+                put(&mut b, at, &(cur | bit).to_ne_bytes());
+                invalid(&[b], 1);
+            }
             // Negative sizes.
             let neg = Rec {
                 datalen: -1,
