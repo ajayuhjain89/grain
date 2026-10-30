@@ -1,0 +1,146 @@
+//! End-to-end tests of the `grain` binary against fixture trees.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use grain_core::testkit::Fixture;
+use serde_json::Value;
+
+/// A fixture outside the system temp dir: `/private/var/folders` is itself
+/// classified (Caches and temp), which would hide every other category.
+fn fixture() -> Fixture {
+    Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")))
+}
+
+fn grain(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_grain"))
+        .args(args)
+        .output()
+        .expect("run grain")
+}
+
+fn root(f: &Fixture) -> &str {
+    f.root().to_str().expect("fixture path is UTF-8")
+}
+
+fn stdout_json(out: &Output) -> Value {
+    assert!(
+        out.status.success(),
+        "grain failed: {:?}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
+}
+
+#[test]
+fn scan_json_has_totals() {
+    let mut f = fixture();
+    f.file("a.txt", 10_000)
+        .file("sub/b.txt", 20_000)
+        .file("sub/deeper/c.txt", 30_000);
+    let json = stdout_json(&grain(&["scan", root(&f), "--json", "--no-snapshot"]));
+    assert_eq!(json["files"], 3);
+    assert!(json["allocated"].as_u64().unwrap() >= 60_000);
+    assert_eq!(json["skipped"], Value::Array(vec![]));
+}
+
+#[test]
+fn categories_json_lists_videos() {
+    let mut f = fixture();
+    f.file("clip.mov", 2_000_000).file("notes.txt", 1_000);
+    let json = stdout_json(&grain(&["categories", root(&f), "--json"]));
+    let cats = json["categories"].as_array().expect("categories array");
+    let videos = cats
+        .iter()
+        .find(|c| c["category"] == "Videos")
+        .unwrap_or_else(|| panic!("no Videos in {json}"));
+    assert!(videos["bytes"].as_u64().unwrap() >= 2_000_000);
+    // Largest first.
+    assert_eq!(cats[0]["category"], "Videos");
+}
+
+#[test]
+fn large_respects_min_and_top() {
+    let mut f = fixture();
+    f.file("a.bin", 3_000_000)
+        .file("b.bin", 2_000_000)
+        .file("c.bin", 1_000_000)
+        .file("d.bin", 100_000);
+    let names = |args: &[&str]| -> Vec<String> {
+        let json = stdout_json(&grain(args));
+        json["files"]
+            .as_array()
+            .expect("files array")
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let r = root(&f);
+    assert_eq!(
+        names(&["large", r, "--min", "1.5M", "--top", "5", "--json"]),
+        ["a.bin", "b.bin"]
+    );
+    assert_eq!(
+        names(&["large", r, "--min", "500K", "--top", "1", "--json"]),
+        ["a.bin"]
+    );
+    assert_eq!(names(&["large", r, "--json"]).len(), 4);
+}
+
+#[test]
+fn json_escapes_newlines_in_names() {
+    let mut f = fixture();
+    f.file("a\nb.mov", 1_000_000);
+    let out = grain(&["large", root(&f), "--json"]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        text.contains(r#""a\nb.mov""#),
+        "escaped name missing: {text}"
+    );
+    assert!(!text.contains("a\nb.mov"), "raw newline in JSON: {text}");
+    let json = stdout_json(&out);
+    assert_eq!(json["files"][0]["name"], "a\nb.mov");
+    assert!(json["files"][0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("/a\nb.mov"));
+}
+
+#[test]
+fn cli_reports_unreadable_folders() {
+    let mut f = fixture();
+    f.file("ok.txt", 1_000).unreadable_dir("locked");
+    let out = grain(&["scan", root(&f), "--no-snapshot"]);
+    assert!(out.status.success(), "status {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Couldn't read 1 folders. Grant Full Disk Access for a complete scan."),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn unreadable_root_exits_3() {
+    let mut f = fixture();
+    f.unreadable_dir("locked");
+    let locked = f.root().join("locked");
+    let out = grain(&["scan", locked.to_str().unwrap(), "--no-snapshot"]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn bad_arguments_exit_2() {
+    assert_eq!(grain(&["large", "--min", "lots"]).status.code(), Some(2));
+    assert_eq!(grain(&["frobnicate"]).status.code(), Some(2));
+}
