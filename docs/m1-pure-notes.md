@@ -16,6 +16,10 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 | 10 layout | complete | d57d64f, a846906 | review 1 + fix round 1, clean |
 | 11 search | in review | 53a78d6 | |
 
+## Model choice
+
+- The user asked (mid-session, during Task 11 fix round 1) that this work use Opus 5.5. From then on every implementer, re-reviewer and the final review run on Opus. Earlier work: Tasks 7, 8, 10 and the first Task 11 build had Sonnet implementers and re-reviewers and Opus task reviewers. The Sonnet Task 11 fix-round implementer was stopped before it changed anything (clean tree at 495c0b1) and replaced by a fresh Opus implementer.
+
 ## Environment
 
 - Linux container, Rust 1.99.1, 4 cores, 15 GB RAM. `scan` uses the portable
