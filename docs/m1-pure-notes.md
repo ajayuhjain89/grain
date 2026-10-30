@@ -11,7 +11,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 
 | Task | Status | Commits | Review |
 |---|---|---|---|
-| 7 classify | in review | c93dd7c..0793634 | |
+| 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
 | 8 safety | pending | | |
 | 10 layout | pending | | |
 | 11 search | pending | | |
@@ -135,6 +135,9 @@ Per-task self-consistency rows:
 ## Findings and deferred minors
 
 - Task 7 review 1 (c93dd7c..0793634): spec ❌ only for the reported R7.4(c) narrowing (accepted as R7.12); Important 1 → R7.17; Important 2 = R7.12. Minors 3 (IN_PACKAGE test), 4 (per-node Vec alloc), 5 (`.git` file → Git history), 6 (`/Users/.xxx` dot-entries not accounts), 8a (hard-coded 26) sent with fix round 1.
+- Task 7: fix round 1/5 (6 addressed, 0 open — R7.17 user-space project zones, IN_PACKAGE test, no per-node Vec, `.git` file → Git history, `/Users/.x` not accounts, group-table length; commits 0237cc6..1e32562)
+- Task 7: complete (commits c93dd7c..1e32562, review clean). Tests: classify 30; lib 61 + integration 15 pass as uid 1000; as root only the 3 known permission tests fail. apply on 5M nodes ≈ 0.9 s release (implementer's throwaway measurement, not committed).
+- Task 7 re-review out-of-scope (deferred): `~/Library` user-space check and path rules are case-sensitive (`~/library` on case-insensitive APFS); any future Cloud folder rule inside `~/Library` also opens the project zone.
 - Task 7: minor (deferred): `classify_path` alone says Temporary files for a project root in a temp dir while `apply` stores Projects (documented in its doc comment).
 - Task 7: minor (deferred): Category 0 is Videos, so an unclassified node reads as Videos (R7.14).
 - Task 7: minor (deferred): under `sudo` (`HOME=/var/root`) every `/Users/<name>` is Other accounts (R7.15) — the CLI (Task 12) should know.

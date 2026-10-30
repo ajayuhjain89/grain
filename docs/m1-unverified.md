@@ -33,3 +33,8 @@ Steps from the plan that could not run in the Linux development environment
   non-APFS volumes were checked by the reviewer with a C probe, not through `read_dir`.
   Without `FSOPT_PACK_INVAL_ATTRS` it is not confirmed that the kernel still emits
   per-entry error records.
+
+## Task 7 (cloud session, branch `m1-pure`)
+
+- `classify::tests::project_parts` scans a real fixture. On Linux the temp dir is `/tmp/...`; on macOS it is `/private/var/folders/...`, which the "Temporary files" folder rule covers, so the project inside must still be detected through ruling R7.12/R7.17 (`docs/m1-pure-notes.md`). Only the Linux path was run: run `cargo test -p grain-core classify` on the Mac.
+- Rules assume the display paths of a real Data-volume scan (`/private/var/...`, `/Users/<name>/...`). These were tested with in-memory indexes only.
