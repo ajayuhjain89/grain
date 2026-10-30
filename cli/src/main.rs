@@ -6,6 +6,7 @@
 //! Exit codes: 0 OK, 1 any other failure, 2 bad arguments, 3 the root could
 //! not be read (permission denied), 130 cancelled with Ctrl-C.
 
+mod bench;
 mod output;
 
 use std::io::{self, IsTerminal, Write};
@@ -69,6 +70,15 @@ enum Cmd {
         /// Show at most this many files.
         #[arg(long, default_value_t = 50)]
         top: usize,
+    },
+    /// Measure the performance targets on a generated tree.
+    Bench {
+        /// Files in the generated tree.
+        #[arg(long, default_value_t = 1_000_000)]
+        files: usize,
+        /// Keep the tree in ~/Library/Caches/Grain/bench-tree and reuse it.
+        #[arg(long)]
+        keep: bool,
     },
 }
 
@@ -185,6 +195,7 @@ fn main() -> ExitCode {
         Cmd::Accounting => cmd_accounting(&ctx),
         Cmd::Categories { path } => cmd_categories(&ctx, path),
         Cmd::Large { path, min, top } => cmd_large(&ctx, path, min, top),
+        Cmd::Bench { files, keep } => bench::run(&ctx, files, keep),
     };
     match result.and_then(|()| ctx.check()) {
         Ok(()) => ExitCode::SUCCESS,

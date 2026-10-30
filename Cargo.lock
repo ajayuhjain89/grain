@@ -267,8 +267,10 @@ dependencies = [
  "clap",
  "ctrlc",
  "grain-core",
+ "nix",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

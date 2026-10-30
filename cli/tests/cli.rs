@@ -144,3 +144,39 @@ fn bad_arguments_exit_2() {
     assert_eq!(grain(&["large", "--min", "lots"]).status.code(), Some(2));
     assert_eq!(grain(&["frobnicate"]).status.code(), Some(2));
 }
+
+#[test]
+fn bench_small_tree_reports_all_metrics() {
+    let out = grain(&["bench", "--files", "20000", "--json"]);
+    // Exit 1 means a target was missed, which a debug build may do; anything
+    // else is a failure of the bench itself.
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "status {:?}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    let keys = [
+        "scan_ms",
+        "snapshot_load_ms",
+        "peak_rss_bytes",
+        "search_p95_ms",
+        "layout_ms",
+    ];
+    let obj = json.as_object().expect("JSON object");
+    let mut got: Vec<&str> = obj.keys().map(String::as_str).collect();
+    got.sort_unstable();
+    let mut want = keys.to_vec();
+    want.sort_unstable();
+    assert_eq!(got, want);
+    for k in keys {
+        assert!(obj[k].as_f64().is_some_and(|v| v >= 0.0), "{k}: {}", obj[k]);
+    }
+    assert!(obj["peak_rss_bytes"].as_u64().unwrap() > 1_000_000);
+}
