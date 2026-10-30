@@ -1,23 +1,28 @@
-//! Search over an [`Index`]: query tokens and a trigram index over names.
+//! Search over an [`Index`]: query tokens and a compact name index.
 //!
 //! [`parse_query`] splits a query string into free text plus filters
-//! (`>1gb`, `older:1y`, `kind:dev`, `ext:raw`). [`SearchIndex`] answers the
-//! text part without scanning the tree:
+//! (`>1gb`, `older:1y`, `kind:dev`, `ext:raw`). [`SearchIndex`] answers it
+//! without scanning the tree:
 //!
 //! * text of three or more bytes is a substring match on names: the posting
 //!   lists of its trigrams are intersected (smallest first, lazily) and each
 //!   survivor is verified;
-//! * text of one or two bytes is a prefix match on names, served by prefix
-//!   lists keyed on the first one and two lowercased bytes;
-//! * text that contains `/` is a substring match on the display path. Only
-//!   candidates are tested, by walking up their parents, so no display path
-//!   is built for the rest;
-//! * empty text with filters ranks the whole tree.
+//! * text of one or two bytes is a prefix match on names, served by lists
+//!   keyed on the first two lowercased bytes; a one byte prefix merges the
+//!   lists that start with it, in rank order;
+//! * text that contains `/` is a substring match on the display path (see
+//!   [`SearchIndex::search`]);
+//! * empty text with filters walks the nodes in result order. One byte per
+//!   node each for category, extension and age lets a rare filter skip ahead
+//!   without touching the nodes it rules out.
 //!
 //! Posting lists hold *rank positions*, not node ids. A node's rank is its
 //! place in the final order (directories first, then larger first, then lower
 //! id), so every list is already in result order and a query that matches
-//! many nodes stops after the first `limit` of them instead of ranking all.
+//! many nodes stops after the first `limit` of them. A list is stored in
+//! blocks of [`BLOCK`] ranks: a skip header per block (its first rank and
+//! byte offset), then the gaps between ranks as varints. That is one or two
+//! bytes per entry, and a cursor still jumps over blocks it does not need.
 //!
 //! The root and [`flags::HARDLINK_DUP`] nodes are never results. Category
 //! labels are not nodes; callers that want category rows use
@@ -27,11 +32,15 @@ use crate::classify::Category;
 use crate::index::{flags, Index, NodeId};
 use rayon::prelude::*;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::BinaryHeap;
+use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Seconds in an average month (365.2425 days / 12), for `older:`.
 const AVG_MONTH_SECS: i64 = 2_629_746;
+
+/// `parent` of the root.
+const NO_PARENT: u32 = u32::MAX;
 
 /// A parsed search query. A zero or `None` filter is not applied.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,7 +54,9 @@ pub struct Query {
     pub older_than_months: u32,
     /// Keep nodes of this category.
     pub category: Option<Category>,
-    /// Keep nodes whose name ends in `.<ext>` (lowercase, no dot).
+    /// Keep nodes whose lowercased name, after its last `.`, is `ext`
+    /// (lowercase, no dot). So `tar.gz` never matches: the part after the
+    /// last dot of `x.tar.gz` is `gz`.
     pub ext: Option<String>,
 }
 
@@ -56,11 +67,13 @@ pub struct Query {
 /// * `older:Ny` / `older:Nm` (`N` a whole number) sets `older_than_months`;
 /// * `kind:<p>` picks the first [`Category::ALL`] entry whose label starts
 ///   with `p`, ignoring case; with no match the token is dropped;
-/// * `ext:<e>` sets `ext`, lowercased and without a leading dot.
+/// * `ext:<e>` sets `ext`, lowercased and without leading dots. Only the
+///   part after a name's last dot is compared, so `ext:tar.gz` matches
+///   nothing; use `ext:gz`.
 ///
-/// Anything else, including a malformed token such as `>xgb`, stays in
-/// `text`. Repeated size or age tokens combine to the stricter one; for
-/// `kind:` and `ext:` the last one wins.
+/// Anything else, including a malformed token such as `>xgb` or an empty
+/// `ext:` / `ext:.`, stays in `text`. Repeated size or age tokens combine to
+/// the stricter one; for `kind:` and `ext:` the last one wins.
 pub fn parse_query(s: &str) -> Query {
     let mut q = Query::default();
     let mut words = Vec::new();
@@ -103,9 +116,10 @@ fn apply_token(q: &mut Query, tok: &str) -> bool {
         }
         "ext" => {
             let e = val.trim_start_matches('.').to_lowercase();
-            if !e.is_empty() {
-                q.ext = Some(e);
+            if e.is_empty() {
+                return false;
             }
+            q.ext = Some(e);
             true
         }
         _ => false,
@@ -171,6 +185,8 @@ fn category_by_prefix(prefix: &str) -> Option<Category> {
         .find(|c| c.label().to_lowercase().starts_with(&prefix))
 }
 
+// ---- names ----
+
 /// Lowercase `name` into `buf`: the form the indexes and queries share.
 /// Non-UTF-8 bytes become U+FFFD first, like [`Index::display_path`].
 fn lower_into(name: &[u8], buf: &mut Vec<u8>) {
@@ -195,82 +211,500 @@ fn grams_into(bytes: &[u8], out: &mut Vec<u32>) {
     out.dedup();
 }
 
-/// The prefix key of a lowercased name: its first two bytes, zero padded.
-fn prefix_key(lower: &[u8]) -> Option<usize> {
+/// List keys at or above this are prefix keys; below it, trigram keys.
+const PREFIX_KEYS: u32 = 1 << 24;
+
+/// The prefix key of a lowercased name: its first two bytes, a one byte
+/// name padded with zero. Names never contain a zero byte, so the key of a
+/// one byte name `[a]` holds exactly the names equal to it.
+fn prefix_key(lower: &[u8]) -> Option<u32> {
     let first = *lower.first()?;
     let second = lower.get(1).copied().unwrap_or(0);
-    Some((usize::from(first) << 8) | usize::from(second))
+    Some(PREFIX_KEYS | (u32::from(first) << 8) | u32::from(second))
+}
+
+/// Does the lowercased `name` start with `prefix` (lowercase)? Compares
+/// in place when those bytes of `name` are ASCII: lowercasing changes only
+/// the characters it maps, so an ASCII head lowercases on its own.
+fn name_starts(name: &[u8], prefix: &[u8], buf: &mut Vec<u8>) -> bool {
+    match name.get(..prefix.len()) {
+        Some(head) if head.is_ascii() => head.eq_ignore_ascii_case(prefix),
+        None if name.is_ascii() => false,
+        _ => {
+            lower_into(name, buf);
+            buf.starts_with(prefix)
+        }
+    }
+}
+
+/// Is `want` the part of the lowercased `name` after its last dot? No
+/// character lowercases to a dot, so that dot is the last dot of `name`
+/// itself, and an ASCII part compares in place.
+fn name_ext_is(name: &[u8], want: &[u8], buf: &mut Vec<u8>) -> bool {
+    let Some(dot) = name.iter().rposition(|&b| b == b'.') else {
+        return false;
+    };
+    match name.get(dot + 1..) {
+        Some(part) if part.is_ascii() => part.eq_ignore_ascii_case(want),
+        _ => {
+            lower_into(name, buf);
+            ext_of(buf) == Some(want)
+        }
+    }
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Index of the first element of `list[from..]` that is `>= target`, found by
-/// doubling steps, so a short probe list against a long one is cheap.
-fn gallop(list: &[u32], from: usize, target: u32) -> usize {
-    let (mut lo, mut hi, mut step) = (from, from, 1usize);
-    while hi < list.len() && list[hi] < target {
-        lo = hi + 1;
-        hi = hi.saturating_add(step);
-        step = step.saturating_mul(2);
+/// What follows the last `.` of a lowercased name.
+fn ext_of(lower: &[u8]) -> Option<&[u8]> {
+    let dot = lower.iter().rposition(|&b| b == b'.')?;
+    lower.get(dot + 1..)
+}
+
+/// One byte for an extension, `1..=255`; 0 is kept for "no dot".
+fn ext_code(ext: &[u8]) -> u8 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in ext {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
     }
-    let end = hi.saturating_add(1).min(list.len());
-    lo + list[lo.min(end)..end].partition_point(|&x| x < target)
+    (h % 255) as u8 + 1
 }
 
-/// The ranks present in every one of several ascending lists, produced
-/// lazily in ascending order. Leapfrogs: whichever list is behind gallops
-/// forward to the other's position.
-struct Intersection<'a> {
-    /// The shortest list, which bounds the result.
-    lead: &'a [u32],
-    pos: usize,
-    /// The other lists, each with its cursor.
-    rest: Vec<(&'a [u32], usize)>,
+/// Whole average months from `mtime` back from `age_ref` (the newest
+/// `mtime` in the index), 255 for that or more.
+fn age_bucket(age_ref: i64, mtime: i64) -> u8 {
+    let months = age_ref.saturating_sub(mtime).max(0) / AVG_MONTH_SECS;
+    months.min(255) as u8
 }
 
-impl<'a> Intersection<'a> {
-    fn new(mut lists: Vec<&'a [u32]>) -> Self {
-        lists.sort_by_key(|l| l.len());
-        let mut lists = lists.into_iter();
-        Intersection {
-            lead: lists.next().unwrap_or(&[]),
-            pos: 0,
-            rest: lists.map(|l| (l, 0)).collect(),
+// ---- posting lists ----
+
+/// Ranks per block of a posting list.
+const BLOCK: usize = 128;
+
+fn put_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// The varint at `bytes[*pos..]`, moving `pos` past it. Missing bytes read
+/// as zero.
+fn get_varint(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut v = 0u32;
+    let mut shift = 0u32;
+    while let Some(&b) = bytes.get(*pos) {
+        *pos += 1;
+        v |= u32::from(b & 0x7f).checked_shl(shift).unwrap_or(0);
+        if b < 0x80 {
+            break;
+        }
+        shift += 7;
+    }
+    v
+}
+
+/// How many entries of the ascending `list` are `<= target`, found by
+/// doubling steps from the front, so a near target is cheap.
+fn count_le(list: &[u32], target: u32) -> usize {
+    let mut bound = 1;
+    while bound < list.len() && list[bound] <= target {
+        bound <<= 1;
+    }
+    let lo = bound >> 1;
+    let hi = (bound + 1).min(list.len());
+    lo + list[lo.min(hi)..hi].partition_point(|&x| x <= target)
+}
+
+/// One posting list: `len` ascending ranks in blocks of [`BLOCK`]. Block `b`
+/// starts with `firsts[b]`; the gaps to its other ranks are varints from
+/// `bytes[offs[b]..]`. A varint is never longer than the gap it holds and the
+/// gaps of a list add up to less than its last rank, so a list's bytes, and
+/// every `offs` entry, stay below `u32::MAX`.
+#[derive(Debug, Clone, Copy, Default)]
+struct List<'a> {
+    len: usize,
+    firsts: &'a [u32],
+    offs: &'a [u32],
+    bytes: &'a [u8],
+}
+
+impl List<'_> {
+    /// Decode block `b` into `buf`; returns how many ranks it holds.
+    fn decode(&self, b: usize, buf: &mut [u32; BLOCK]) -> usize {
+        let Some(&first) = self.firsts.get(b) else {
+            return 0;
+        };
+        let n = if b + 1 < self.firsts.len() {
+            BLOCK
+        } else {
+            self.len.saturating_sub(BLOCK * b).clamp(1, BLOCK)
+        };
+        let mut pos = self.offs.get(b).map_or(usize::MAX, |&o| o as usize);
+        let mut prev = first;
+        buf[0] = first;
+        for slot in &mut buf[1..n] {
+            prev = prev.wrapping_add(get_varint(self.bytes, &mut pos));
+            *slot = prev;
+        }
+        n
+    }
+}
+
+/// Reads one [`List`] forward, decoding a block at a time.
+struct Cursor<'a> {
+    list: List<'a>,
+    /// The decoded block; past the end when the list is used up.
+    block: usize,
+    /// Ranks in `buf`, and the current one.
+    n: usize,
+    i: usize,
+    buf: [u32; BLOCK],
+}
+
+impl<'a> Cursor<'a> {
+    fn new(list: List<'a>) -> Self {
+        let mut c = Cursor {
+            list,
+            block: 0,
+            n: 0,
+            i: 0,
+            buf: [0; BLOCK],
+        };
+        c.n = list.decode(0, &mut c.buf);
+        c
+    }
+
+    /// The first rank `>= target` at or after the current one. Blocks that
+    /// end before `target` are skipped by their headers, undecoded.
+    fn seek(&mut self, target: u32) -> Option<u32> {
+        loop {
+            let blocks = self.list.firsts.len();
+            if self.block >= blocks {
+                return None;
+            }
+            if self.i < self.n && self.buf[self.n - 1] >= target {
+                if self.buf[self.i] < target {
+                    self.i += self.buf[self.i..self.n].partition_point(|&x| x < target);
+                }
+                return Some(self.buf[self.i]);
+            }
+            let later = &self.list.firsts[self.block + 1..];
+            if later.is_empty() {
+                self.block = blocks;
+                return None;
+            }
+            // The last block that starts at or before `target`, or the next.
+            self.block += count_le(later, target).max(1);
+            self.n = self.list.decode(self.block, &mut self.buf);
+            self.i = 0;
         }
     }
 }
 
-impl Iterator for Intersection<'_> {
-    type Item = u32;
+/// The posting lists of a run of keys, in flat arrays.
+#[derive(Debug, Clone, Default)]
+struct Group {
+    /// List keys, ascending.
+    keys: Vec<u32>,
+    /// Per list: ranks, index of its first block, offset of its bytes.
+    lens: Vec<u32>,
+    block0: Vec<u32>,
+    byte0: Vec<u64>,
+    /// Per block: first rank, and offset of its gaps from its list's bytes.
+    firsts: Vec<u32>,
+    offs: Vec<u32>,
+    bytes: Vec<u8>,
+}
 
-    fn next(&mut self) -> Option<u32> {
-        'candidates: loop {
-            let &c = self.lead.get(self.pos)?;
-            for (list, cur) in &mut self.rest {
-                *cur = gallop(list, *cur, c);
-                let &x = list.get(*cur)?;
-                if x != c {
-                    self.pos = gallop(self.lead, self.pos, x);
-                    continue 'candidates;
+impl Group {
+    fn start_list(&mut self, key: u32) {
+        self.keys.push(key);
+        self.lens.push(0);
+        self.block0
+            .push(u32::try_from(self.firsts.len()).unwrap_or(u32::MAX));
+        self.byte0.push(self.bytes.len() as u64);
+    }
+
+    /// Append `rank` to the last list started. Ranks must ascend; `prev` is
+    /// the rank appended before.
+    fn push(&mut self, rank: u32, prev: &mut u32) {
+        let Some(len) = self.lens.last_mut() else {
+            return;
+        };
+        if (*len as usize).is_multiple_of(BLOCK) {
+            let base = self.byte0.last().copied().unwrap_or(0);
+            let off = (self.bytes.len() as u64).saturating_sub(base);
+            self.offs.push(u32::try_from(off).unwrap_or(u32::MAX));
+            self.firsts.push(rank);
+        } else {
+            put_varint(&mut self.bytes, rank.wrapping_sub(*prev));
+        }
+        *prev = rank;
+        *len = len.saturating_add(1);
+    }
+
+    fn list(&self, i: usize) -> List<'_> {
+        let (Some(&len), Some(&b0), Some(&y0)) =
+            (self.lens.get(i), self.block0.get(i), self.byte0.get(i))
+        else {
+            return List::default();
+        };
+        let b1 = self
+            .block0
+            .get(i + 1)
+            .map_or(self.firsts.len(), |&b| b as usize);
+        let y1 = self
+            .byte0
+            .get(i + 1)
+            .map_or(self.bytes.len(), |&y| usize::try_from(y).unwrap_or(0));
+        let y0 = usize::try_from(y0).unwrap_or(usize::MAX);
+        let blocks = b0 as usize..b1;
+        List {
+            len: len as usize,
+            firsts: self.firsts.get(blocks.clone()).unwrap_or(&[]),
+            offs: self.offs.get(blocks).unwrap_or(&[]),
+            bytes: self.bytes.get(y0..y1).unwrap_or(&[]),
+        }
+    }
+
+    fn shrink(&mut self) {
+        self.keys.shrink_to_fit();
+        self.lens.shrink_to_fit();
+        self.block0.shrink_to_fit();
+        self.byte0.shrink_to_fit();
+        self.firsts.shrink_to_fit();
+        self.offs.shrink_to_fit();
+        self.bytes.shrink_to_fit();
+    }
+
+    fn heap_bytes(&self) -> usize {
+        4 * (self.keys.capacity()
+            + self.lens.capacity()
+            + self.block0.capacity()
+            + self.firsts.capacity()
+            + self.offs.capacity())
+            + 8 * self.byte0.capacity()
+            + self.bytes.capacity()
+    }
+}
+
+// ---- candidate sources ----
+
+/// Candidate ranks, ascending, produced on demand.
+enum Src<'a> {
+    /// Ranks in every list (leapfrog, shortest list first).
+    Inter(Vec<Cursor<'a>>),
+    /// Ranks in any list (a heap merge, started at the first target).
+    Union {
+        curs: Vec<Cursor<'a>>,
+        heap: BinaryHeap<Reverse<(u32, usize)>>,
+        started: bool,
+    },
+    /// Every rank, skipping by the one-byte filter columns.
+    Scan(Scan<'a>),
+    /// The ranks of an ascending list.
+    Ranks { ranks: &'a [u32], pos: usize },
+}
+
+impl<'a> Src<'a> {
+    fn inter(mut lists: Vec<List<'a>>) -> Self {
+        lists.sort_by_key(|l| l.len);
+        Src::Inter(lists.into_iter().map(Cursor::new).collect())
+    }
+
+    fn union(lists: Vec<List<'a>>) -> Self {
+        Src::Union {
+            curs: lists.into_iter().map(Cursor::new).collect(),
+            heap: BinaryHeap::new(),
+            started: false,
+        }
+    }
+
+    /// About how many candidates there are.
+    fn estimate(&self) -> usize {
+        match self {
+            Src::Inter(curs) => curs.iter().map(|c| c.list.len).min().unwrap_or(0),
+            Src::Union { curs, .. } => curs.iter().map(|c| c.list.len).sum(),
+            Src::Scan(s) => s.end,
+            Src::Ranks { ranks, .. } => ranks.len(),
+        }
+    }
+
+    /// The first candidate `>= target`. Targets must not go down.
+    fn seek(&mut self, target: u32) -> Option<u32> {
+        match self {
+            Src::Inter(curs) => {
+                let (lead, rest) = curs.split_first_mut()?;
+                let mut t = target;
+                'candidates: loop {
+                    t = lead.seek(t)?;
+                    for c in rest.iter_mut() {
+                        let x = c.seek(t)?;
+                        if x != t {
+                            t = x;
+                            continue 'candidates;
+                        }
+                    }
+                    return Some(t);
                 }
             }
-            self.pos += 1;
-            return Some(c);
+            Src::Union {
+                curs,
+                heap,
+                started,
+            } => {
+                if !*started {
+                    *started = true;
+                    for (i, c) in curs.iter_mut().enumerate() {
+                        if let Some(v) = c.seek(target) {
+                            heap.push(Reverse((v, i)));
+                        }
+                    }
+                }
+                while let Some(&Reverse((v, i))) = heap.peek() {
+                    if v >= target {
+                        return Some(v);
+                    }
+                    heap.pop();
+                    if let Some(next) = curs.get_mut(i).and_then(|c| c.seek(target)) {
+                        heap.push(Reverse((next, i)));
+                    }
+                }
+                None
+            }
+            Src::Scan(s) => s.seek(target),
+            Src::Ranks { ranks, pos } => {
+                let rest = ranks.get(*pos..)?;
+                *pos += target.checked_sub(1).map_or(0, |t| count_le(rest, t));
+                ranks.get(*pos).copied()
+            }
         }
     }
 }
 
-/// Rank key: smaller is better. Directories first, then larger, then lower id.
+/// Ranks that pass the one-byte filter columns.
+struct Scan<'a> {
+    end: usize,
+    cats: &'a [u8],
+    exts: &'a [u8],
+    ages: &'a [u8],
+    category: Option<u8>,
+    ext: Option<u8>,
+    age_floor: Option<u8>,
+    /// Only the ranks set in this bitset.
+    mask: Option<&'a [u64]>,
+}
+
+impl Scan<'_> {
+    fn ok(&self, r: usize) -> bool {
+        self.mask.is_none_or(|m| bit(m, r as u32))
+            && self.category.is_none_or(|c| self.cats.get(r) == Some(&c))
+            && self.ext.is_none_or(|e| self.exts.get(r) == Some(&e))
+            && self
+                .age_floor
+                .is_none_or(|a| self.ages.get(r).is_some_and(|&b| b > a))
+    }
+
+    fn seek(&mut self, target: u32) -> Option<u32> {
+        let mut t = target as usize;
+        loop {
+            let r = if let Some(c) = self.category {
+                find_eq(self.cats, t, c)?
+            } else if let Some(e) = self.ext {
+                find_eq(self.exts, t, e)?
+            } else if let Some(a) = self.age_floor {
+                find_gt(self.ages, t, a)?
+            } else {
+                t
+            };
+            if r >= self.end {
+                return None;
+            }
+            if self.ok(r) {
+                return u32::try_from(r).ok();
+            }
+            t = r + 1;
+        }
+    }
+}
+
+/// Bytes per step of [`find_eq`] and [`find_gt`].
+const SCAN_STEP: usize = 256;
+
+/// The first index `>= from` holding `want`.
+fn find_eq(bytes: &[u8], from: usize, want: u8) -> Option<usize> {
+    let mut start = from;
+    while start < bytes.len() {
+        let end = (start + SCAN_STEP).min(bytes.len());
+        let chunk = &bytes[start..end];
+        if chunk.contains(&want) {
+            return chunk.iter().position(|&b| b == want).map(|p| start + p);
+        }
+        start = end;
+    }
+    None
+}
+
+/// The first index `>= from` holding more than `floor`.
+fn find_gt(bytes: &[u8], from: usize, floor: u8) -> Option<usize> {
+    let mut start = from;
+    while start < bytes.len() {
+        let end = (start + SCAN_STEP).min(bytes.len());
+        let chunk = &bytes[start..end];
+        if chunk.iter().fold(0, |m, &b| m.max(b)) > floor {
+            return chunk.iter().position(|&b| b > floor).map(|p| start + p);
+        }
+        start = end;
+    }
+    None
+}
+
+// ---- query execution ----
+
+/// The filters of one query.
+struct Filters<'a> {
+    min_bytes: u64,
+    /// Keep nodes with `mtime < cutoff`.
+    cutoff: Option<i64>,
+    category: Option<u8>,
+    /// Lowercased extension and its [`ext_code`].
+    ext: Option<(&'a [u8], u8)>,
+    /// Age buckets up to this one are all too young for `cutoff`.
+    age_floor: Option<u8>,
+}
+
+impl Filters<'_> {
+    /// The filters, checked on the node itself.
+    fn node_ok(&self, index: &Index, id: u32, buf: &mut Vec<u8>) -> bool {
+        let node = index.node(NodeId(id));
+        if node.has(flags::HARDLINK_DUP)
+            || node.allocated < self.min_bytes
+            || self.cutoff.is_some_and(|c| node.mtime >= c)
+            || self.category.is_some_and(|c| node.category != c)
+        {
+            return false;
+        }
+        match self.ext {
+            Some((want, _)) => name_ext_is(index.name(NodeId(id)), want, buf),
+            None => true,
+        }
+    }
+}
+
+/// Per-thread scratch space for checks.
+#[derive(Default)]
+struct Scratch {
+    buf: Vec<u8>,
+}
+
+/// Rank key of a node: smaller is better. Directories first, then larger,
+/// then lower id.
 type Key = (bool, Reverse<u64>, u32);
-
-/// How many candidates a query looks at on one thread before it hands the
-/// rest to all of them. Most queries fill their `limit` well inside this.
-const SERIAL_BUDGET: usize = 8192;
-
-/// Candidates per parallel work item.
-const CHUNK: usize = 1 << 14;
 
 /// The best `limit` keys seen so far.
 struct TopK {
@@ -286,281 +720,496 @@ impl TopK {
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.heap.len() >= self.limit
-    }
-
     /// Would `key` make it into the result?
     fn beats(&self, key: &Key) -> bool {
-        !self.is_full() || self.heap.peek().is_some_and(|worst| key < worst)
-    }
-
-    /// True when the result is full of directories that all have at least
-    /// `allocated` bytes, so nothing of at most that size can get in.
-    fn out_of_reach(&self, allocated: u64) -> bool {
-        self.is_full()
-            && self
-                .heap
-                .peek()
-                .is_some_and(|&(not_dir, Reverse(worst), _)| !not_dir && allocated < worst)
+        self.heap.len() < self.limit || self.heap.peek().is_some_and(|worst| key < worst)
     }
 
     fn push(&mut self, key: Key) {
-        if self.is_full() {
+        if self.heap.len() >= self.limit {
             self.heap.pop();
         }
         self.heap.push(key);
     }
 
-    fn merge(&mut self, other: TopK) {
+    fn merge(mut self, other: TopK) -> TopK {
         for key in other.heap {
             if self.beats(&key) {
                 self.push(key);
             }
         }
+        self
     }
 
-    fn finish(self) -> Vec<NodeId> {
+    fn finish(self) -> Vec<u32> {
         self.heap
             .into_sorted_vec()
             .into_iter()
-            .map(|(_, _, id)| NodeId(id))
+            .map(|(_, _, id)| id)
             .collect()
     }
 }
 
-/// The filters of one query.
-struct Run<'a> {
+fn bit(bits: &[u64], id: u32) -> bool {
+    bits.get(id as usize / 64)
+        .is_some_and(|w| (w >> (id % 64)) & 1 == 1)
+}
+
+fn set_bit(bits: &mut [u64], id: u32) {
+    if let Some(w) = bits.get_mut(id as usize / 64) {
+        *w |= 1 << (id % 64);
+    }
+}
+
+/// The folders a path match can continue from.
+enum Parents {
+    /// Every folder (the text before the last `/` is empty).
+    Dirs,
+    /// A bitset over directory ranks, and whether the root is one.
+    Set { ranks: Vec<u64>, root: bool },
+}
+
+impl Parents {
+    /// Is directory rank `r` one of them?
+    fn has_rank(&self, r: u32) -> bool {
+        match self {
+            Parents::Dirs => true,
+            Parents::Set { ranks, .. } => bit(ranks, r),
+        }
+    }
+
+    fn has_root(&self) -> bool {
+        match self {
+            Parents::Dirs => true,
+            Parents::Set { root, .. } => *root,
+        }
+    }
+}
+
+/// A path query `head/tail`. A node's display path contains it when some
+/// ancestor-or-self `A` other than the root is an *end*: `A`'s name starts
+/// with `tail` and `A`'s parent is in `parents`, the folders whose display
+/// path ends with `head`. The result is the union of the ends' subtrees.
+struct PathQuery<'a> {
     index: &'a Index,
-    min_bytes: u64,
-    /// Keep nodes with `mtime < cutoff`.
-    cutoff: Option<i64>,
-    category: Option<u8>,
-    ext: Option<&'a str>,
-    /// Candidates per parallel work item.
-    chunk: usize,
+    parents: Parents,
+    tail: &'a [u8],
 }
 
-impl Run<'_> {
-    /// Offer node `id` to `top`. `text_ok` is the text check, run last because
-    /// it is the costly one.
-    fn consider(&self, top: &mut TopK, id: u32, mut text_ok: impl FnMut(u32) -> bool) {
-        if id == 0 {
-            return; // the root
-        }
-        let node = self.index.node(NodeId(id));
-        if node.has(flags::HARDLINK_DUP)
-            || node.allocated < self.min_bytes
-            || self.cutoff.is_some_and(|c| node.mtime >= c)
-            || self.category.is_some_and(|c| node.category != c)
-        {
-            return;
-        }
-        let key = (!node.is_dir(), Reverse(node.allocated), id);
-        if top.beats(&key) && self.ext_ok(id) && text_ok(id) {
-            top.push(key);
-        }
-    }
-
-    fn ext_ok(&self, id: u32) -> bool {
-        let Some(want) = self.ext else {
-            return true;
-        };
-        let name = self.index.name(NodeId(id));
-        let Some(dot) = name.iter().rposition(|&b| b == b'.') else {
-            return false;
-        };
-        let part = &name[dot + 1..];
-        if want.is_ascii() {
-            part.eq_ignore_ascii_case(want.as_bytes())
-        } else {
-            String::from_utf8_lossy(part).to_lowercase() == want
-        }
-    }
-
-    /// Consider every node in id order on all threads. For filters so
-    /// selective that ranked order would find too few hits early.
-    fn scan_all(&self, limit: usize) -> TopK {
-        let n = self.index.len() as u32;
-        let chunks = (n as usize).div_ceil(self.chunk) as u32;
-        (0..chunks)
-            .into_par_iter()
-            .map(|c| {
-                let mut top = TopK::new(limit);
-                let start = c as usize * self.chunk;
-                for id in start..(start + self.chunk).min(n as usize) {
-                    self.consider(&mut top, id as u32, |_| true);
-                }
-                top
-            })
-            .reduce(
-                || TopK::new(limit),
-                |mut a, b| {
-                    a.merge(b);
-                    a
-                },
-            )
+impl PathQuery<'_> {
+    fn starts(&self, id: u32, buf: &mut Vec<u8>) -> bool {
+        name_starts(self.index.name(NodeId(id)), self.tail, buf)
     }
 }
 
-/// Posting lists for ⌘K search. Build once per scan with
-/// [`SearchIndex::build`], query on every keystroke.
+/// Where the result of a path query lies, from [`SearchIndex::cover`].
+/// Folders are given by directory rank, the root as `u32::MAX`.
+#[derive(Default)]
+struct Cover {
+    /// Ranks of the folders in the result, ascending, and as a bitset.
+    ranks: Vec<u32>,
+    bits: Vec<u64>,
+    /// Folders whose file children are all in the result (the covered
+    /// ones, and with an empty tail the parents), and how many children
+    /// they have in all.
+    all: Vec<u32>,
+    all_children: u64,
+    /// Parents not covered, whose file children that start with the tail
+    /// are in the result, and how many children they have.
+    some: Vec<u32>,
+    some_children: u64,
+}
+
+/// Children per work item when one folder's children are walked.
+const WALK_PIECE: u32 = 1 << 14;
+
+/// How much a query does on one thread before it hands the rest to all of
+/// them: one unit per candidate the filter columns reject, [`NODE_COST`]
+/// per candidate read from its node. Most queries fill their `limit` well
+/// inside this.
+const SERIAL_BUDGET: usize = 8192;
+
+/// Budget units for a candidate that is read from its node.
+const NODE_COST: usize = 8;
+
+/// Fewest ranks per parallel work item.
+const PIECE: usize = 1 << 14;
+
+/// Up to this many children, a path query finds its files by walking the
+/// folders that hold them; past it, it first tests files in rank order for a
+/// while, which is fast when they are common.
+const WALK_LIMIT: u64 = 1 << 12;
+
+/// Ranks per work item of [`SearchIndex::build`].
+const BUILD_CHUNK: usize = 1 << 16;
+
+/// Posting groups, about equal in size, built in parallel.
+const GROUPS: usize = 64;
+
+/// Posting lists and per-node columns for ⌘K search. Build once per scan
+/// with [`SearchIndex::build`], query on every keystroke.
 ///
-/// Everything is a flat array of `u32` with no per-entry allocation: about
-/// 4 bytes per distinct (name, trigram) pair, 12 bytes per name for the
-/// prefix lists and the rank table.
+/// Holds, per indexed node: its rank entry (4 bytes), three one-byte filter
+/// columns, and its share of the compressed trigram and prefix lists (about
+/// one to two bytes per distinct trigram of its name); per folder, also the
+/// lowercased name, the parent's rank, the child count and where its
+/// children start (12 bytes plus the name).
 #[derive(Debug, Clone)]
 pub struct SearchIndex {
     /// Number of nodes the lists were built from.
     node_count: usize,
-    /// [`SERIAL_BUDGET`] and [`CHUNK`]; fields so tests can shrink them.
+    /// [`SERIAL_BUDGET`], [`PIECE`] and [`WALK_LIMIT`]; fields so tests can
+    /// change them. For path files, `scan_share` divides the children into
+    /// the rank-order candidates to try first (0: no cap), and `name_lists`
+    /// allows the tail's name lists.
     serial_budget: usize,
-    chunk: usize,
+    piece: usize,
+    walk_limit: u64,
+    scan_share: u64,
+    name_lists: bool,
+    /// [`WALK_PIECE`].
+    walk_piece: u32,
     /// Node id of each rank. The root and hard-link duplicates have none.
     by_rank: Vec<u32>,
     /// Ranks below this are directories.
     dir_count: usize,
-    /// Distinct trigram keys, ascending.
-    gram_keys: Vec<u32>,
-    /// `gram_offsets[i]..gram_offsets[i + 1]` is the posting list of
-    /// `gram_keys[i]` in `gram_ids`.
-    gram_offsets: Vec<u32>,
-    /// Posting lists: ranks, ascending and without repeats within a list.
-    gram_ids: Vec<u32>,
-    /// 65 537 offsets into `prefix2_ids`, one slot per two-byte prefix key.
-    prefix2_offsets: Vec<u32>,
-    /// Ranks grouped by the first two lowercased bytes (a one-byte name is
-    /// padded with zero), ascending within a group.
-    prefix2_ids: Vec<u32>,
-    /// 257 offsets into `prefix1_ids`, one slot per first byte.
-    prefix1_offsets: Vec<u32>,
-    /// Ranks grouped by the first lowercased byte, ascending within a group.
-    prefix1_ids: Vec<u32>,
+    /// Per rank: category, [`ext_code`] of the name, [`age_bucket`].
+    cats: Vec<u8>,
+    exts: Vec<u8>,
+    ages: Vec<u8>,
+    /// The newest `mtime`, which [`age_bucket`] counts back from.
+    age_ref: i64,
+    /// How many ranks hold each value of `cats`, `exts` and `ages`.
+    cat_counts: [u32; 256],
+    ext_counts: [u32; 256],
+    age_counts: [u32; 256],
+    /// Lowercased names of the directory ranks, back to back;
+    /// `dir_ends[r]` is where the name of rank `r` ends.
+    dir_names: Vec<u8>,
+    dir_ends: Vec<u64>,
+    /// Per directory rank: the parent's directory rank (`u32::MAX` for the
+    /// root, `u32::MAX - 1` for a folder without a rank), and the number of
+    /// children. A folder is never smaller than its child and has a lower
+    /// id, so it ranks before it.
+    dir_parent: Vec<u32>,
+    dir_fanout: Vec<u32>,
+    /// Per directory rank: the first child's id when its children are the
+    /// ids that follow it (as a scan adds them), else `u32::MAX`.
+    dir_first: Vec<u32>,
+    /// Number of children of the root, and its `dir_first`.
+    root_fanout: u32,
+    root_first: u32,
+    /// First key of each group, ascending.
+    group_lo: Vec<u32>,
+    /// Posting lists: trigram keys, then [`PREFIX_KEYS`] and up.
+    groups: Vec<Group>,
 }
 
-/// Turn per-slot counts into start offsets in place; returns the offsets
-/// (one more than there are slots).
-fn counts_to_offsets(counts: &mut [u32]) -> Vec<u32> {
-    let mut offsets = Vec::with_capacity(counts.len() + 1);
-    let mut total = 0u32;
-    for slot in counts.iter_mut() {
-        offsets.push(total);
-        let count = *slot;
-        *slot = total;
-        total = total.saturating_add(count);
+/// What one [`BUILD_CHUNK`] of ranks contributes to the index.
+#[derive(Default)]
+struct ChunkOut {
+    cats: Vec<u8>,
+    exts: Vec<u8>,
+    ages: Vec<u8>,
+    dir_names: Vec<u8>,
+    dir_lens: Vec<usize>,
+    /// The chunk's own posting lists: per key, its ranks as varint gaps
+    /// from the chunk start.
+    keys: Vec<u32>,
+    counts: Vec<u32>,
+    starts: Vec<usize>,
+    bytes: Vec<u8>,
+}
+
+fn build_chunk(
+    index: &Index,
+    by_rank: &[u32],
+    ranks: Range<usize>,
+    dir_count: usize,
+    age_ref: i64,
+) -> ChunkOut {
+    let mut out = ChunkOut {
+        cats: Vec::with_capacity(ranks.len()),
+        exts: Vec::with_capacity(ranks.len()),
+        ages: Vec::with_capacity(ranks.len()),
+        ..ChunkOut::default()
+    };
+    let mut pairs: Vec<u64> = Vec::with_capacity(ranks.len() * 16);
+    let mut buf = Vec::new();
+    let mut grams = Vec::new();
+    for r in ranks.clone() {
+        let id = NodeId(by_rank[r]);
+        let node = index.node(id);
+        lower_into(index.name(id), &mut buf);
+        out.cats.push(node.category);
+        out.exts.push(ext_of(&buf).map_or(0, ext_code));
+        out.ages.push(age_bucket(age_ref, node.mtime));
+        if r < dir_count {
+            out.dir_names.extend_from_slice(&buf);
+            out.dir_lens.push(buf.len());
+        }
+        grams_into(&buf, &mut grams);
+        let rank = r as u64;
+        pairs.extend(grams.iter().map(|&g| (u64::from(g) << 32) | rank));
+        if let Some(k) = prefix_key(&buf) {
+            pairs.push((u64::from(k) << 32) | rank);
+        }
     }
-    offsets.push(total);
-    offsets
+    pairs.sort_unstable();
+    let lo = ranks.start as u32;
+    let mut prev = lo;
+    for &p in &pairs {
+        let (key, rank) = ((p >> 32) as u32, p as u32);
+        if out.keys.last() != Some(&key) {
+            out.keys.push(key);
+            out.counts.push(0);
+            out.starts.push(out.bytes.len());
+            prev = lo;
+        }
+        put_varint(&mut out.bytes, rank.wrapping_sub(prev));
+        prev = rank;
+        if let Some(c) = out.counts.last_mut() {
+            *c += 1;
+        }
+    }
+    out
+}
+
+/// Join the chunks' lists for `keys` (with their total counts) into one
+/// group; chunk `c` starts at rank `c * BUILD_CHUNK`.
+fn encode_group(keys: &[(u32, u64)], chunks: &[ChunkOut]) -> Group {
+    let mut g = Group::default();
+    let Some(&(first, _)) = keys.first() else {
+        return g;
+    };
+    let blocks: u64 = keys.iter().map(|k| k.1.div_ceil(BLOCK as u64)).sum();
+    let postings: u64 = keys.iter().map(|k| k.1).sum();
+    g.keys.reserve_exact(keys.len());
+    g.lens.reserve_exact(keys.len());
+    g.block0.reserve_exact(keys.len());
+    g.byte0.reserve_exact(keys.len());
+    g.firsts.reserve_exact(blocks as usize);
+    g.offs.reserve_exact(blocks as usize);
+    g.bytes.reserve(postings as usize);
+    let mut pos: Vec<usize> = chunks
+        .iter()
+        .map(|c| c.keys.partition_point(|&k| k < first))
+        .collect();
+    for &(key, _) in keys {
+        g.start_list(key);
+        let mut prev = 0;
+        for (c, (chunk, at)) in chunks.iter().zip(pos.iter_mut()).enumerate() {
+            if chunk.keys.get(*at) != Some(&key) {
+                continue;
+            }
+            let count = chunk.counts.get(*at).copied().unwrap_or(0);
+            let mut byte = chunk.starts.get(*at).copied().unwrap_or(usize::MAX);
+            *at += 1;
+            let mut rank = (c * BUILD_CHUNK) as u32;
+            for _ in 0..count {
+                rank = rank.wrapping_add(get_varint(&chunk.bytes, &mut byte));
+                g.push(rank, &mut prev);
+            }
+        }
+    }
+    g.shrink();
+    g
 }
 
 impl SearchIndex {
-    /// Index the names of `index`, lowercased. The root and
-    /// [`flags::HARDLINK_DUP`] nodes are left out.
+    /// Index the names of `index`, lowercased, on all cores. The root and
+    /// [`flags::HARDLINK_DUP`] nodes are left out. Sizes (for the order) and
+    /// categories (for `kind:`) are read now: classify before building, and
+    /// rebuild after a rescan.
     pub fn build(index: &Index) -> SearchIndex {
         let n = index.len();
-        let indexed =
-            |id: usize| id != 0 && !index.node(NodeId(id as u32)).has(flags::HARDLINK_DUP);
-
         // Rank: dirs first, larger first, lower id first, packed into a
         // `u128` so a plain integer sort gives the order.
-        let mut keys: Vec<u128> = (0..n)
-            .filter(|&id| indexed(id))
-            .map(|id| {
+        let mut keys: Vec<u128> = (1..n)
+            .into_par_iter()
+            .filter_map(|id| {
                 let node = index.node(NodeId(id as u32));
-                (u128::from(!node.is_dir()) << 96)
-                    | (u128::from(u64::MAX - node.allocated) << 32)
-                    | id as u128
+                (!node.has(flags::HARDLINK_DUP)).then(|| {
+                    (u128::from(!node.is_dir()) << 96)
+                        | (u128::from(u64::MAX - node.allocated) << 32)
+                        | id as u128
+                })
             })
             .collect();
         keys.par_sort_unstable();
         let dir_count = keys.partition_point(|&k| k >> 96 == 0);
-        let by_rank: Vec<u32> = keys.iter().map(|&k| k as u32).collect();
+        let by_rank: Vec<u32> = keys.par_iter().map(|&k| k as u32).collect();
         drop(keys);
+        let age_ref = by_rank
+            .par_iter()
+            .map(|&id| index.node(NodeId(id)).mtime)
+            .max()
+            .unwrap_or(0);
 
-        let mut buf = Vec::new();
-        let mut grams = Vec::new();
-        let mut gram_counts = vec![0u32; 1 << 24];
-        let mut prefix2_counts = vec![0u32; 1 << 16];
-        let mut prefix1_counts = vec![0u32; 256];
-
-        // Pass 1, in id order (names are stored in id order): count. Two
-        // passes fill flat arrays without an intermediate pair list.
-        for id in (0..n).filter(|&i| indexed(i)) {
-            lower_into(index.name(NodeId(id as u32)), &mut buf);
-            grams_into(&buf, &mut grams);
-            for &g in &grams {
-                gram_counts[g as usize] += 1;
-            }
-            if let Some(k) = prefix_key(&buf) {
-                prefix2_counts[k] += 1;
-                prefix1_counts[k >> 8] += 1;
+        // Children per node id, and the highest child id.
+        let mut fanout = vec![0u32; n];
+        let mut last = vec![0u32; n];
+        for id in 1..n {
+            let p = index.node(NodeId(id as u32)).parent as usize;
+            if let (Some(c), Some(l)) = (fanout.get_mut(p), last.get_mut(p)) {
+                *c = c.saturating_add(1);
+                *l = id as u32;
             }
         }
+        // Children are added after their parent, in id order, so they are
+        // the ids `first..=last` exactly when there are that many.
+        let first_run = |id: u32| {
+            let (count, last) = (fanout[id as usize], last[id as usize]);
+            let first = index.node(NodeId(id)).first_child;
+            let run = count > 0 && last.checked_sub(first) == Some(count - 1);
+            if run {
+                first
+            } else {
+                u32::MAX
+            }
+        };
+        let dirs = &by_rank[..dir_count];
+        let dir_fanout: Vec<u32> = dirs.iter().map(|&id| fanout[id as usize]).collect();
+        let dir_first: Vec<u32> = dirs.par_iter().map(|&id| first_run(id)).collect();
+        let root_fanout = fanout.first().copied().unwrap_or(0);
+        let root_first = if n > 0 { first_run(0) } else { u32::MAX };
+        drop(fanout);
+        drop(last);
+        let mut dir_rank = vec![u32::MAX; n];
+        for (r, &id) in dirs.iter().enumerate() {
+            dir_rank[id as usize] = r as u32;
+        }
+        let dir_parent: Vec<u32> = dirs
+            .par_iter()
+            .map(|&id| match index.node(NodeId(id)).parent {
+                0 => u32::MAX,
+                // A folder outside the ranks (never for a scan) is no rank.
+                p => dir_rank.get(p as usize).copied().unwrap_or(u32::MAX - 1),
+            })
+            .collect();
+        drop(dir_rank);
 
-        // Start offsets, which also serve as the write cursors below. Only
-        // trigrams that occur get a key.
-        let mut gram_keys = Vec::new();
-        let mut gram_offsets = Vec::new();
-        let mut total = 0u32;
-        for (key, slot) in gram_counts.iter_mut().enumerate() {
-            if *slot != 0 {
-                gram_keys.push(key as u32);
-                gram_offsets.push(total);
-                let count = *slot;
-                *slot = total;
-                total = total.saturating_add(count);
+        let total = by_rank.len();
+        let mut chunks: Vec<ChunkOut> = (0..total.div_ceil(BUILD_CHUNK))
+            .into_par_iter()
+            .map(|c| {
+                let lo = c * BUILD_CHUNK;
+                let hi = (lo + BUILD_CHUNK).min(total);
+                build_chunk(index, &by_rank, lo..hi, dir_count, age_ref)
+            })
+            .collect();
+
+        let mut cats = Vec::with_capacity(total);
+        let mut exts = Vec::with_capacity(total);
+        let mut ages = Vec::with_capacity(total);
+        let mut dir_names = Vec::new();
+        let mut dir_ends = Vec::with_capacity(dir_count);
+        let mut end = 0u64;
+        for c in &mut chunks {
+            cats.append(&mut c.cats);
+            exts.append(&mut c.exts);
+            ages.append(&mut c.ages);
+            dir_names.append(&mut c.dir_names);
+            for &len in &c.dir_lens {
+                end += len as u64;
+                dir_ends.push(end);
+            }
+            c.dir_lens = Vec::new();
+        }
+        dir_names.shrink_to_fit();
+        let counts = |col: &[u8]| {
+            let mut out = [0u32; 256];
+            for &b in col {
+                out[b as usize] = out[b as usize].saturating_add(1);
+            }
+            out
+        };
+
+        // Every key with its total count, ascending, cut into groups of
+        // about equal size.
+        let mut all: Vec<(u32, u64)> = chunks
+            .par_iter()
+            .flat_map_iter(|c| {
+                c.keys
+                    .iter()
+                    .copied()
+                    .zip(c.counts.iter().map(|&n| u64::from(n)))
+            })
+            .collect();
+        all.par_sort_unstable_by_key(|e| e.0);
+        let mut key_counts: Vec<(u32, u64)> = Vec::new();
+        for (k, c) in all {
+            match key_counts.last_mut() {
+                Some(last) if last.0 == k => last.1 += c,
+                _ => key_counts.push((k, c)),
             }
         }
-        gram_offsets.push(total);
-        let prefix2_offsets = counts_to_offsets(&mut prefix2_counts);
-        let prefix1_offsets = counts_to_offsets(&mut prefix1_counts);
-
-        // Pass 2, in rank order, so every list comes out in rank order.
-        let mut gram_ids = vec![0u32; total as usize];
-        let mut prefix2_ids = vec![0u32; by_rank.len()];
-        let mut prefix1_ids = vec![0u32; by_rank.len()];
-        for (rank, &id) in by_rank.iter().enumerate() {
-            let rank = rank as u32;
-            lower_into(index.name(NodeId(id)), &mut buf);
-            grams_into(&buf, &mut grams);
-            for &g in &grams {
-                let cursor = &mut gram_counts[g as usize];
-                gram_ids[*cursor as usize] = rank;
-                *cursor += 1;
-            }
-            if let Some(k) = prefix_key(&buf) {
-                prefix2_ids[prefix2_counts[k] as usize] = rank;
-                prefix2_counts[k] += 1;
-                prefix1_ids[prefix1_counts[k >> 8] as usize] = rank;
-                prefix1_counts[k >> 8] += 1;
+        let postings: u64 = key_counts.iter().map(|e| e.1).sum();
+        let per_group = postings.div_ceil(GROUPS as u64).max(1);
+        let mut cuts = vec![0];
+        let mut acc = 0;
+        for (i, e) in key_counts.iter().enumerate() {
+            acc += e.1;
+            if acc >= per_group && i + 1 < key_counts.len() {
+                cuts.push(i + 1);
+                acc = 0;
             }
         }
+        cuts.push(key_counts.len());
+        let groups: Vec<Group> = cuts
+            .par_windows(2)
+            .map(|w| encode_group(&key_counts[w[0]..w[1]], &chunks))
+            .collect();
+        drop(chunks);
+        let group_lo = groups
+            .iter()
+            .map(|g| g.keys.first().copied().unwrap_or(u32::MAX))
+            .collect();
+
         SearchIndex {
             node_count: n,
             serial_budget: SERIAL_BUDGET,
-            chunk: CHUNK,
+            piece: PIECE,
+            walk_limit: WALK_LIMIT,
+            scan_share: 4,
+            name_lists: true,
+            walk_piece: WALK_PIECE,
             by_rank,
             dir_count,
-            gram_keys,
-            gram_offsets,
-            gram_ids,
-            prefix2_offsets,
-            prefix2_ids,
-            prefix1_offsets,
-            prefix1_ids,
+            cat_counts: counts(&cats),
+            ext_counts: counts(&exts),
+            age_counts: counts(&ages),
+            cats,
+            exts,
+            ages,
+            age_ref,
+            dir_names,
+            dir_ends,
+            dir_parent,
+            dir_fanout,
+            dir_first,
+            root_fanout,
+            root_first,
+            group_lo,
+            groups,
         }
     }
 
-    /// Approximate heap size of the index, in bytes.
+    /// Approximate heap size of the index, in bytes. A diagnostic for tests
+    /// and benchmarks; not part of the search interface.
+    #[doc(hidden)]
     pub fn heap_bytes(&self) -> usize {
-        4 * (self.by_rank.capacity()
-            + self.gram_keys.capacity()
-            + self.gram_offsets.capacity()
-            + self.gram_ids.capacity()
-            + self.prefix2_offsets.capacity()
-            + self.prefix2_ids.capacity()
-            + self.prefix1_offsets.capacity()
-            + self.prefix1_ids.capacity())
+        4 * (self.by_rank.capacity() + self.group_lo.capacity())
+            + self.cats.capacity()
+            + self.exts.capacity()
+            + self.ages.capacity()
+            + self.dir_names.capacity()
+            + 8 * self.dir_ends.capacity()
+            + 4 * (self.dir_parent.capacity()
+                + self.dir_fanout.capacity()
+                + self.dir_first.capacity())
+            + self.groups.capacity() * std::mem::size_of::<Group>()
+            + self.groups.iter().map(Group::heap_bytes).sum::<usize>()
     }
 
     /// Up to `limit` nodes matching `q`, best first: directories, then
@@ -572,9 +1221,10 @@ impl SearchIndex {
     /// and everything below it match `caches/home`. Empty text applies only
     /// the filters; a query with neither text nor a filter matches nothing.
     ///
-    /// The order follows the sizes seen by [`SearchIndex::build`]. `index`
-    /// must be the index this was built from; for any other index of a
-    /// different size the result is empty.
+    /// The order follows the sizes seen by [`SearchIndex::build`], and
+    /// `kind:` candidates come from the categories seen then. `index` must be
+    /// the index this was built from; for any other index of a different size
+    /// the result is empty.
     pub fn search(&self, index: &Index, q: &Query, limit: usize) -> Vec<NodeId> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -590,429 +1240,795 @@ impl SearchIndex {
         if limit == 0 || self.node_count != index.len() || (text.is_empty() && !has_filter) {
             return Vec::new();
         }
-        let run = Run {
-            index,
+        let ext = q.ext.as_deref().map(str::to_lowercase);
+        let cutoff = (q.older_than_months > 0).then(|| {
+            let age = i64::from(q.older_than_months).saturating_mul(AVG_MONTH_SECS);
+            now.saturating_sub(age)
+        });
+        // A bucket b < 255 holds mtimes above `age_ref - (b + 1) months`; all
+        // of them fail `mtime < cutoff` when that is `>= cutoff - 1`.
+        let age_floor = cutoff.and_then(|c| {
+            let span = i128::from(self.age_ref) - i128::from(c) + 1;
+            let full = span.div_euclid(i128::from(AVG_MONTH_SECS)) - 1;
+            (full >= 0).then(|| full.min(254) as u8)
+        });
+        let f = Filters {
             min_bytes: q.min_bytes,
-            cutoff: (q.older_than_months > 0).then(|| {
-                let age = i64::from(q.older_than_months).saturating_mul(AVG_MONTH_SECS);
-                now.saturating_sub(age)
-            }),
+            cutoff,
             category: q.category.map(|c| c as u8),
-            ext: q.ext.as_deref(),
-            chunk: self.chunk,
+            ext: ext
+                .as_deref()
+                .map(|e| (e.as_bytes(), ext_code(e.as_bytes()))),
+            age_floor,
         };
-        let needle = text.as_bytes();
-        // `ext:zip` alone: names containing `.zip` are the candidates.
-        let ext_needle = (text.is_empty())
-            .then(|| {
-                q.ext
-                    .as_deref()
-                    .filter(|e| e.len() >= 2)
-                    .map(|e| format!(".{e}"))
-            })
-            .flatten();
-        let top = if let Some(dotted) = ext_needle {
-            let cands = self.substring_candidates(dotted.as_bytes());
-            self.rank_list(&run, cands, limit, |_, _| true)
-        } else if text.is_empty() {
-            self.rank_everything(&run, limit)
+        let ids = if text.is_empty() {
+            self.collect(index, &f, limit, || self.scan(&f), |_, _| true)
         } else if text.contains('/') {
-            self.search_path(&run, &text, limit)
-        } else if needle.len() <= 2 {
-            self.rank_list(
-                &run,
-                self.prefix_list(needle).iter().copied(),
-                limit,
-                |_, _| true,
-            )
+            self.search_path(index, &f, &text, limit)
         } else {
-            // Three bytes: the one trigram list is already exact.
-            let exact = needle.len() == 3;
-            let cands = self.substring_candidates(needle);
-            self.rank_list(&run, cands, limit, |id, buf| {
-                exact || name_contains(index, id, needle, buf)
-            })
+            self.search_name(index, &f, text.as_bytes(), limit)
         };
-        top.finish()
+        ids.into_iter().map(NodeId).collect()
     }
 
-    /// Rank the candidates in `list` (ranks, ascending) that pass the
-    /// filters and `verify`. Walks the list in order and stops at `limit`
-    /// hits; if a selective filter keeps it from filling up within the serial
-    /// budget, the rest is processed on all threads.
-    fn rank_list(
-        &self,
-        run: &Run,
-        mut cands: impl Iterator<Item = u32>,
+    /// Text without `/`: a prefix (one or two bytes) or substring match on
+    /// names. Driven by the posting lists, or, when a filter column is much
+    /// rarer than the text, by that column.
+    fn search_name(&self, index: &Index, f: &Filters, needle: &[u8], limit: usize) -> Vec<u32> {
+        let matches = |id: u32, s: &mut Scratch| {
+            let name = index.name(NodeId(id));
+            if needle.len() <= 2 {
+                return name_starts(name, needle, &mut s.buf);
+            }
+            lower_into(name, &mut s.buf);
+            contains(&s.buf, needle)
+        };
+        let by_text = self.name_src(needle).estimate();
+        let by_filter = self.filter_estimate(f).map(|c| self.by_rank.len() / 32 + c);
+        if by_filter.is_some_and(|c| c < by_text) {
+            return self.collect(index, f, limit, || self.scan(f), matches);
+        }
+        // Up to three bytes the lists are exact.
+        let exact = needle.len() <= 3;
+        self.collect(
+            index,
+            f,
+            limit,
+            || self.name_src(needle),
+            |id, s| exact || matches(id, s),
+        )
+    }
+
+    /// About how many ranks pass the filter columns, if any is set.
+    fn filter_estimate(&self, f: &Filters) -> Option<usize> {
+        let cat = f.category.map(|c| self.cat_counts[c as usize] as usize);
+        let ext = f.ext.map(|(_, e)| self.ext_counts[e as usize] as usize);
+        let age = f.age_floor.map(|a| {
+            self.age_counts[a as usize + 1..]
+                .iter()
+                .map(|&n| n as usize)
+                .sum()
+        });
+        [cat, ext, age].into_iter().flatten().min()
+    }
+
+    fn scan(&self, f: &Filters) -> Src<'_> {
+        self.scan_masked(f, None)
+    }
+
+    /// [`SearchIndex::scan`] over the ranks set in `mask`.
+    fn scan_masked<'a>(&'a self, f: &Filters, mask: Option<&'a [u64]>) -> Src<'a> {
+        let end = mask.map_or(usize::MAX, |m| m.len().saturating_mul(64));
+        Src::Scan(Scan {
+            end: self.by_rank.len().min(end),
+            cats: &self.cats,
+            exts: &self.exts,
+            ages: &self.ages,
+            category: f.category,
+            ext: f.ext.map(|e| e.1),
+            age_floor: f.age_floor,
+            mask,
+        })
+    }
+
+    /// The ranks that can pass `min_bytes`: sizes fall along each of the two
+    /// runs (directories, then the rest), so each keeps a prefix.
+    fn allowed(&self, index: &Index, min_bytes: u64) -> [Range<u32>; 2] {
+        let reaches = |&id: &u32| index.node(NodeId(id)).allocated >= min_bytes;
+        let (dirs, files) = self
+            .by_rank
+            .split_at(self.dir_count.min(self.by_rank.len()));
+        let keep = |run: &[u32]| {
+            if min_bytes == 0 {
+                run.len()
+            } else {
+                run.partition_point(reaches)
+            }
+        };
+        let d = dirs.len() as u32;
+        [0..keep(dirs) as u32, d..d + keep(files) as u32]
+    }
+
+    /// Up to `limit` node ids, in rank order, of the candidates from `make`
+    /// that pass the filters and `verify`. Walks on one thread until the
+    /// serial budget is spent, then splits the rest into pieces and walks
+    /// them on all threads, a wave at a time, until `limit` are found.
+    fn collect<'s, M, V>(
+        &'s self,
+        index: &Index,
+        f: &Filters,
         limit: usize,
-        verify: impl Fn(u32, &mut Vec<u8>) -> bool + Sync,
-    ) -> TopK {
-        let mut top = TopK::new(limit);
-        let mut buf = Vec::new();
-        for rank in cands.by_ref().take(self.serial_budget) {
-            let id = self.by_rank[rank as usize];
-            run.consider(&mut top, id, |id| verify(id, &mut buf));
-            if top.is_full() {
-                return top;
-            }
-        }
-        let rest: Vec<u32> = cands.collect();
-        let rest = rest
-            .par_chunks(self.chunk)
-            .map(|chunk| {
-                let mut top = TopK::new(limit);
-                let mut buf = Vec::new();
-                for &rank in chunk {
-                    let id = self.by_rank[rank as usize];
-                    run.consider(&mut top, id, |id| verify(id, &mut buf));
-                }
-                top
-            })
-            .reduce(
-                || TopK::new(limit),
-                |mut a, b| {
-                    a.merge(b);
-                    a
-                },
+        make: M,
+        verify: V,
+    ) -> Vec<u32>
+    where
+        M: Fn() -> Src<'s> + Sync,
+        V: Fn(u32, &mut Scratch) -> bool + Sync,
+    {
+        let all = 0..self.by_rank.len() as u32;
+        self.collect_in(index, f, limit, all, usize::MAX, make, verify)
+            .unwrap_or_default()
+    }
+
+    /// [`SearchIndex::collect`] over the ranks in `within`, giving up (`None`)
+    /// after about `cap` budget units.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_in<'s, M, V>(
+        &'s self,
+        index: &Index,
+        f: &Filters,
+        limit: usize,
+        within: Range<u32>,
+        cap: usize,
+        make: M,
+        verify: V,
+    ) -> Option<Vec<u32>>
+    where
+        M: Fn() -> Src<'s> + Sync,
+        V: Fn(u32, &mut Scratch) -> bool + Sync,
+    {
+        let ranges = self.allowed(index, f.min_bytes).map(|r| {
+            r.start.max(within.start)..r.end.min(within.end).max(r.start.max(within.start))
+        });
+        let mut out = Vec::new();
+        let mut s = Scratch::default();
+        let mut cap_left = cap;
+        let serial = self.serial_budget.min(cap_left);
+        let mut budget = serial;
+        let mut src = make();
+        let mut rest = Vec::new();
+        for (i, range) in ranges.iter().enumerate() {
+            let resume = self.walk(
+                index,
+                f,
+                &mut src,
+                range.clone(),
+                limit,
+                &mut budget,
+                &verify,
+                &mut s,
+                &mut out,
             );
-        top.merge(rest);
-        top
-    }
-
-    /// Rank every node that passes the filters, with no text to match.
-    ///
-    /// Only ranks that can pass `min_bytes` are looked at: sizes fall along
-    /// each of the two runs (directories, then the rest), so a binary search
-    /// finds where they drop below it. Those ranks are walked in order,
-    /// stopping at `limit` hits. When hits are rare, a filter-less pass goes
-    /// over all nodes in id order on all threads, and a size-limited one
-    /// over just the eligible ranks.
-    fn rank_everything(&self, run: &Run, limit: usize) -> TopK {
-        let reaches = |&id: &u32| run.index.node(NodeId(id)).allocated >= run.min_bytes;
-        let (dirs, files) = self.by_rank.split_at(self.dir_count);
-        let eligible = [
-            0..dirs.partition_point(reaches),
-            self.dir_count..self.dir_count + files.partition_point(reaches),
-        ];
-        let mut top = TopK::new(limit);
-        let mut seen = 0;
-        for (i, range) in eligible.iter().enumerate() {
-            for rank in range.clone() {
-                if top.is_full() {
-                    return top;
-                }
-                if seen >= self.serial_budget {
-                    let rest = [rank..range.end, eligible[1].clone()];
-                    let rest = if i == 0 { &rest[..] } else { &rest[..1] };
-                    let total: usize = eligible.iter().map(|r| r.len()).sum();
-                    return if total > self.by_rank.len() / 4 {
-                        run.scan_all(limit)
-                    } else {
-                        self.rank_ranges(run, rest, limit)
-                    };
-                }
-                run.consider(&mut top, self.by_rank[rank], |_| true);
-                seen += 1;
+            if out.len() >= limit {
+                return Some(out);
             }
-        }
-        top
-    }
-
-    /// Rank every node whose rank is in `ranges`, on all threads.
-    fn rank_ranges(&self, run: &Run, ranges: &[std::ops::Range<usize>], limit: usize) -> TopK {
-        let pieces: Vec<std::ops::Range<usize>> = ranges
-            .iter()
-            .flat_map(|r| {
-                (r.start..r.end)
-                    .step_by(self.chunk)
-                    .map(|s| s..(s + self.chunk).min(r.end))
-            })
-            .collect();
-        pieces
-            .into_par_iter()
-            .map(|piece| {
-                let mut top = TopK::new(limit);
-                for rank in piece {
-                    run.consider(&mut top, self.by_rank[rank], |_| true);
-                }
-                top
-            })
-            .reduce(
-                || TopK::new(limit),
-                |mut a, b| {
-                    a.merge(b);
-                    a
-                },
-            )
-    }
-
-    /// The posting list of a trigram key.
-    fn gram_list(&self, key: u32) -> &[u32] {
-        let Ok(i) = self.gram_keys.binary_search(&key) else {
-            return &[];
-        };
-        match (self.gram_offsets.get(i), self.gram_offsets.get(i + 1)) {
-            (Some(&s), Some(&e)) => self.gram_ids.get(s as usize..e as usize).unwrap_or(&[]),
-            _ => &[],
-        }
-    }
-
-    /// Ranks of the names whose lowercased bytes start with the one or two
-    /// bytes `p` (empty for any other length).
-    fn prefix_list(&self, p: &[u8]) -> &[u32] {
-        let (offsets, ids, slot) = match *p {
-            [a] => (&self.prefix1_offsets, &self.prefix1_ids, usize::from(a)),
-            [a, b] => (
-                &self.prefix2_offsets,
-                &self.prefix2_ids,
-                (usize::from(a) << 8) | usize::from(b),
-            ),
-            _ => return &[],
-        };
-        match (offsets.get(slot), offsets.get(slot + 1)) {
-            (Some(&s), Some(&e)) => ids.get(s as usize..e as usize).unwrap_or(&[]),
-            _ => &[],
-        }
-    }
-
-    /// A superset of the ranks of names containing `needle` (three or more
-    /// bytes): the ranks whose names have all of its trigrams. Exact for a
-    /// three byte needle.
-    fn substring_candidates(&self, needle: &[u8]) -> Intersection<'_> {
-        let mut grams = Vec::new();
-        grams_into(needle, &mut grams);
-        Intersection::new(grams.iter().map(|&g| self.gram_list(g)).collect())
-    }
-
-    /// Path queries. `text` is lowercased and contains `/`.
-    ///
-    /// A node matches when its display path contains `text`. The match ends
-    /// in some ancestor-or-self `A`, and since `text` after its last `/` has
-    /// no `/`, that tail is a prefix of `A`'s own name. So the nodes to find
-    /// are the `A`s ([`ends_here`]), and the result is each `A` with its
-    /// subtree. Text found inside the root's own path matches every node.
-    ///
-    /// `A`s are found from a *host*: a node whose name carries one of the
-    /// segments of `text` (see [`SearchIndex::path_hosts`]), then following
-    /// the later segments down by name. The segments that are in the root's
-    /// path above the scan have no node, so the root also hosts the segment
-    /// its path ends with.
-    fn search_path(&self, run: &Run, text: &str, limit: usize) -> TopK {
-        let index = run.index;
-        let root_path = index.display_path(index.root()).to_lowercase();
-        if root_path.contains(text) {
-            return self.rank_everything(run, limit);
-        }
-        let segs: Vec<&str> = text.split('/').collect();
-        let k = segs.len() - 1;
-        let test = |&id: &u32| id != 0 && ends_here(index, &root_path, text, &segs, id);
-        let par = |cands: Vec<u32>| -> Vec<u32> {
-            if cands.len() >= self.chunk {
-                cands.into_par_iter().filter(|id| test(id)).collect()
-            } else {
-                cands.into_iter().filter(|id| test(id)).collect()
-            }
-        };
-        let mut ends = Vec::new();
-        match self.path_hosts(index, &segs) {
-            Some((j, hosts)) => ends.extend(par(self.follow(index, &hosts, &segs, j))),
-            None => {
-                let all = (1..index.len() as u32).into_par_iter();
-                ends.extend(all.filter(|id| test(id)).collect::<Vec<u32>>());
-            }
-        }
-        // Segments above the scan root: the root hosts the one its path ends with.
-        let mut end = 0;
-        for j in 0..k {
-            end += segs[j].len();
-            if root_path.ends_with(&text[..end]) {
-                ends.extend(par(self.follow(index, &[0], &segs, j)));
-            }
-            end += 1;
-        }
-        ends.sort_unstable();
-        ends.dedup();
-        rank_subtrees(run, &ends, limit)
-    }
-
-    /// Pick the cheapest segment of a path query to look up, and return its
-    /// index `j` with the nodes that may host it. Hosts of an earlier
-    /// segment are folders, since they have to hold the rest of the path.
-    /// `None` when no segment is usable (all empty or one or two bytes with
-    /// only a name's end to go on), which means every node is a candidate.
-    fn path_hosts(&self, index: &Index, segs: &[&str]) -> Option<(usize, Vec<u32>)> {
-        let k = segs.len() - 1;
-        // Per segment: its posting lists, and whether they cover folders only.
-        let mut best: Option<(usize, usize, Vec<&[u32]>)> = None;
-        for (j, seg) in segs.iter().enumerate() {
-            let lists: Vec<&[u32]> = match seg.len() {
-                0 => continue,
-                // A one or two byte segment is the start of a name (the tail
-                // or a whole interior name), never just the end of one.
-                1 | 2 if j == 0 => continue,
-                1 | 2 => vec![self.prefix_list(seg.as_bytes())],
-                _ => {
-                    let mut grams = Vec::new();
-                    grams_into(seg.as_bytes(), &mut grams);
-                    grams.iter().map(|&g| self.gram_list(g)).collect()
-                }
-            };
-            let smallest = lists.iter().map(|l| l.len()).min().unwrap_or(0);
-            let cost = if j < k {
-                // Folders sort first, so they are a prefix of the list.
-                let l = lists.iter().min_by_key(|l| l.len())?;
-                8 * l.partition_point(|&r| (r as usize) < self.dir_count)
-            } else {
-                smallest
-            };
-            if best.as_ref().is_none_or(|b| cost < b.0) {
-                best = Some((cost, j, lists));
-            }
-        }
-        let (_, j, lists) = best?;
-        let ranks = Intersection::new(lists);
-        let hosts = if j < k {
-            // Keep the folders whose name really fits the segment, so their
-            // children are not read for nothing.
-            let mut buf = Vec::new();
-            ranks
-                .take_while(|&r| (r as usize) < self.dir_count)
-                .map(|r| self.by_rank[r as usize])
-                .filter(|&id| {
-                    lower_into(index.name(NodeId(id)), &mut buf);
-                    if j == 0 {
-                        buf.ends_with(segs[0].as_bytes())
-                    } else {
-                        buf == segs[j].as_bytes()
-                    }
-                })
-                .collect()
-        } else {
-            ranks.map(|r| self.by_rank[r as usize]).collect()
-        };
-        Some((j, hosts))
-    }
-
-    /// From `hosts` of segment `j`, the nodes reached by following the later
-    /// segments down: each middle one is a child's whole name, the last one
-    /// the start of a child's name. For the last segment itself, the hosts.
-    fn follow(&self, index: &Index, hosts: &[u32], segs: &[&str], j: usize) -> Vec<u32> {
-        let k = segs.len() - 1;
-        let mut cur = hosts.to_vec();
-        for (level, seg) in segs.iter().enumerate().take(k + 1).skip(j + 1) {
-            let step = |h: &u32| -> Vec<u32> {
-                let mut buf = Vec::new();
-                index
-                    .children(NodeId(*h))
-                    .filter(|c| {
-                        if level == k && seg.is_empty() {
-                            return true;
-                        }
-                        lower_into(index.name(*c), &mut buf);
-                        if level == k {
-                            buf.starts_with(seg.as_bytes())
-                        } else {
-                            buf == seg.as_bytes()
-                        }
-                    })
-                    .map(|c| c.0)
-                    .collect()
-            };
-            cur = if cur.len() >= self.chunk / 16 {
-                cur.par_iter().flat_map_iter(step).collect()
-            } else {
-                cur.iter().flat_map(step).collect()
-            };
-        }
-        cur
-    }
-}
-
-/// Does the lowercased name of `id` contain `needle`?
-fn name_contains(index: &Index, id: u32, needle: &[u8], buf: &mut Vec<u8>) -> bool {
-    lower_into(index.name(NodeId(id)), buf);
-    contains(buf, needle)
-}
-
-/// Does a match of `text` (split at `/` into `segs`) end in the name of
-/// `id`, i.e. does `text` occur in the lowercased display path of `id` with
-/// its last segment starting where the node's own name starts?
-///
-/// Walks up the parents instead of building the path: the last segment must
-/// begin the node's name, each middle segment must equal an ancestor's name,
-/// and the first segment must end an ancestor's name. Segments left when the
-/// walk reaches the root are matched against the end of the root's path.
-fn ends_here(index: &Index, root_path: &str, text: &str, segs: &[&str], id: u32) -> bool {
-    let mut buf = Vec::new();
-    let k = segs.len() - 1;
-    if !segs[k].is_empty() {
-        lower_into(index.name(NodeId(id)), &mut buf);
-        if !buf.starts_with(segs[k].as_bytes()) {
-            return false;
-        }
-    }
-    let mut cur = id;
-    // Bytes of `text` up to and including segment `j`.
-    let mut end = text.len() - segs[k].len() - 1;
-    for j in (0..k).rev() {
-        let parent = index.node(NodeId(cur)).parent;
-        if parent == 0 {
-            return root_path.ends_with(&text[..end]);
-        }
-        lower_into(index.name(NodeId(parent)), &mut buf);
-        if j == 0 {
-            return buf.ends_with(segs[0].as_bytes());
-        }
-        if buf != segs[j].as_bytes() {
-            return false;
-        }
-        end -= segs[j].len() + 1;
-        cur = parent;
-    }
-    true
-}
-
-/// Rank every node in the subtrees of `ends`.
-///
-/// Best first by `allocated`: a folder's size is at least that of anything
-/// below it, so once the result is full of folders at least as big as what is
-/// left, the rest cannot get in. Nodes under a size filter are not entered.
-fn rank_subtrees(run: &Run, ends: &[u32], limit: usize) -> TopK {
-    let index = run.index;
-    let mut top = TopK::new(limit);
-    let set: HashSet<u32> = ends.iter().copied().collect();
-    let mut queue: BinaryHeap<(u64, Reverse<u32>)> = BinaryHeap::new();
-    let push = |queue: &mut BinaryHeap<_>, id: u32| {
-        let allocated = index.node(NodeId(id)).allocated;
-        if allocated >= run.min_bytes {
-            queue.push((allocated, Reverse(id)));
-        }
-    };
-    for &a in ends {
-        // A match nested in another is reached through that one.
-        let mut up = index.node(NodeId(a)).parent;
-        let mut nested = false;
-        while up != u32::MAX {
-            if set.contains(&up) {
-                nested = true;
+            if let Some(at) = resume {
+                rest.push(at..range.end);
+                rest.extend(ranges[i + 1..].iter().cloned());
                 break;
             }
-            up = index.node(NodeId(up)).parent;
         }
-        if !nested {
-            push(&mut queue, a);
+        drop(src);
+        if cap != usize::MAX {
+            cap_left -= serial - budget;
+            if cap_left == 0 && rest.iter().any(|r| !r.is_empty()) {
+                return None;
+            }
+        }
+        let threads = rayon::current_num_threads().max(1);
+        let left: u64 = rest.iter().map(|r| u64::from(r.end - r.start)).sum();
+        let width = left
+            .div_ceil(8 * threads as u64)
+            .max(self.piece as u64)
+            .max(1);
+        let mut pieces = Vec::new();
+        for r in &rest {
+            let mut at = r.start;
+            while at < r.end {
+                let end = (u64::from(at) + width).min(u64::from(r.end)) as u32;
+                pieces.push(at..end);
+                at = end;
+            }
+        }
+        for wave in pieces.chunks(2 * threads) {
+            let need = limit - out.len();
+            let share = if cap == usize::MAX {
+                usize::MAX
+            } else {
+                (cap_left / wave.len()).max(1)
+            };
+            let found: Vec<(Vec<u32>, usize, bool)> = wave
+                .par_iter()
+                .map(|piece| {
+                    let mut src = make();
+                    let mut s = Scratch::default();
+                    let mut found = Vec::new();
+                    let mut budget = share;
+                    let resume = self.walk(
+                        index,
+                        f,
+                        &mut src,
+                        piece.clone(),
+                        need,
+                        &mut budget,
+                        &verify,
+                        &mut s,
+                        &mut found,
+                    );
+                    // Out of budget before the piece was done (or full).
+                    let gave_up = resume.is_some_and(|at| at < piece.end) && found.len() < need;
+                    (found, share - budget, gave_up)
+                })
+                .collect();
+            let mut gave_up = false;
+            for (v, used, quit) in found {
+                // Pieces after one that gave up are not usable, unless the
+                // ones before already hold enough.
+                if gave_up && out.len() < limit {
+                    return None;
+                }
+                out.extend(v);
+                gave_up |= quit;
+                cap_left = cap_left.saturating_sub(used);
+            }
+            if out.len() >= limit {
+                out.truncate(limit);
+                break;
+            }
+            if gave_up || (cap != usize::MAX && cap_left == 0) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+
+    /// Candidates of `src` in `range`, in order, until `out` holds `need`.
+    /// Returns where to resume when `budget` (see [`SERIAL_BUDGET`]) runs
+    /// out first.
+    #[allow(clippy::too_many_arguments)]
+    fn walk<V: Fn(u32, &mut Scratch) -> bool>(
+        &self,
+        index: &Index,
+        f: &Filters,
+        src: &mut Src,
+        range: Range<u32>,
+        need: usize,
+        budget: &mut usize,
+        verify: &V,
+        s: &mut Scratch,
+        out: &mut Vec<u32>,
+    ) -> Option<u32> {
+        let mut t = range.start;
+        while t < range.end {
+            let r = src.seek(t)?;
+            if r >= range.end {
+                return None;
+            }
+            t = r + 1;
+            let rank = r as usize;
+            let column_ok = f.category.is_none_or(|c| self.cats.get(rank) == Some(&c))
+                && f.ext.is_none_or(|(_, e)| self.exts.get(rank) == Some(&e))
+                && f.age_floor
+                    .is_none_or(|a| self.ages.get(rank).is_some_and(|&b| b > a));
+            if column_ok {
+                if let Some(&id) = self.by_rank.get(rank) {
+                    if f.node_ok(index, id, &mut s.buf) && verify(id, s) {
+                        out.push(id);
+                        if out.len() >= need {
+                            return None;
+                        }
+                    }
+                }
+            }
+            // A candidate read from the node costs a few cache misses.
+            let cost = if column_ok { NODE_COST } else { 1 };
+            *budget = budget.saturating_sub(cost);
+            if *budget == 0 {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    /// The posting list of `key`, empty when there is none.
+    fn list(&self, key: u32) -> List<'_> {
+        let g = self.group_lo.partition_point(|&k| k <= key);
+        let Some(group) = g.checked_sub(1).and_then(|g| self.groups.get(g)) else {
+            return List::default();
+        };
+        match group.keys.binary_search(&key) {
+            Ok(i) => group.list(i),
+            Err(_) => List::default(),
         }
     }
-    while let Some((allocated, Reverse(id))) = queue.pop() {
-        if top.out_of_reach(allocated) {
-            break;
+
+    /// The posting lists of the keys in `lo..=hi`.
+    fn lists_in(&self, lo: u32, hi: u32) -> Vec<List<'_>> {
+        let start = self
+            .group_lo
+            .partition_point(|&k| k <= lo)
+            .saturating_sub(1);
+        let mut out = Vec::new();
+        for group in self.groups.iter().skip(start) {
+            if group.keys.first().is_some_and(|&k| k > hi) {
+                break;
+            }
+            let a = group.keys.partition_point(|&k| k < lo);
+            let b = group.keys.partition_point(|&k| k <= hi);
+            out.extend((a..b).map(|i| group.list(i)));
         }
-        run.consider(&mut top, id, |_| true);
-        for child in index.children(NodeId(id)) {
-            push(&mut queue, child.0);
+        out
+    }
+
+    fn trigram_lists(&self, s: &[u8]) -> Vec<List<'_>> {
+        let mut grams = Vec::new();
+        grams_into(s, &mut grams);
+        grams.iter().map(|&g| self.list(g)).collect()
+    }
+
+    /// Candidates for names that start with `needle` (one or two bytes,
+    /// exact) or contain it (three or more: the names with all of its
+    /// trigrams, exact for three).
+    fn name_src(&self, needle: &[u8]) -> Src<'_> {
+        match *needle {
+            [] => Src::inter(Vec::new()),
+            [a] => {
+                let lo = PREFIX_KEYS | (u32::from(a) << 8);
+                Src::union(self.lists_in(lo, lo | 0xff))
+            }
+            [_, _] => Src::inter(
+                prefix_key(needle)
+                    .map(|k| self.list(k))
+                    .into_iter()
+                    .collect(),
+            ),
+            _ => Src::inter(self.trigram_lists(needle)),
         }
     }
-    top
+
+    /// Candidates for names that start with `s` (not empty); a superset for
+    /// three or more bytes.
+    fn start_src(&self, s: &[u8]) -> Src<'_> {
+        if s.len() <= 2 {
+            return self.name_src(s);
+        }
+        let mut lists = self.trigram_lists(s);
+        lists.extend(prefix_key(s).map(|k| self.list(k)));
+        Src::inter(lists)
+    }
+
+    /// The lowercased name of directory rank `r`.
+    fn dir_name(&self, r: usize) -> Option<&[u8]> {
+        let start = match r.checked_sub(1) {
+            Some(p) => *self.dir_ends.get(p)?,
+            None => 0,
+        };
+        let end = *self.dir_ends.get(r)?;
+        self.dir_names
+            .get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+    }
+
+    /// Directory ranks whose lowercased name is `s` (`exact`) or ends with
+    /// it, ascending: a scan of the folder names on all threads.
+    fn dirs_named(&self, s: &[u8], exact: bool) -> Vec<u32> {
+        let dirs = self.dir_count.min(self.dir_ends.len()) as u32;
+        (0..dirs)
+            .into_par_iter()
+            .with_min_len(1 << 12)
+            .filter(|&r| {
+                self.dir_name(r as usize)
+                    .is_some_and(|n| if exact { n == s } else { n.ends_with(s) })
+            })
+            .collect()
+    }
+
+    /// The folders whose display path (`root` for the root, without a
+    /// trailing `/`) ends with `head`, which has no trailing `/`; `None`
+    /// when there are none.
+    fn path_parents(&self, index: &Index, root: &str, head: &str) -> Option<Parents> {
+        let segs: Vec<&str> = head.split('/').collect();
+        let k = segs.len();
+        let last = segs.last().copied().unwrap_or("");
+        let ranks = if k == 1 {
+            if last.is_empty() {
+                return Some(Parents::Dirs);
+            }
+            self.dirs_named(last.as_bytes(), false)
+        } else {
+            // Byte end of each segment in `head`.
+            let mut ends = Vec::with_capacity(k);
+            let mut e = 0;
+            for s in &segs {
+                e += s.len();
+                ends.push(e);
+                e += 1;
+            }
+            // Folder rank `r` is named `segs[k - 1]`; do its ancestors
+            // carry the segments before?
+            let chain_ok = |buf: &mut Vec<u8>, r: u32| {
+                let Some(&d) = self.by_rank.get(r as usize) else {
+                    return false;
+                };
+                let mut cur = d;
+                for j in (0..k - 1).rev() {
+                    let p = index.node(NodeId(cur)).parent;
+                    if p == NO_PARENT {
+                        return false;
+                    }
+                    if p == 0 {
+                        return head.get(..ends[j]).is_some_and(|h| root.ends_with(h));
+                    }
+                    lower_into(index.name(NodeId(p)), buf);
+                    if j == 0 {
+                        return buf.ends_with(segs[0].as_bytes());
+                    }
+                    if *buf != segs[j].as_bytes() {
+                        return false;
+                    }
+                    cur = p;
+                }
+                true
+            };
+            self.dirs_named(last.as_bytes(), true)
+                .into_par_iter()
+                .with_min_len(1 << 9)
+                .map_init(Vec::new, |buf, r| chain_ok(buf, r).then_some(r))
+                .flatten()
+                .collect()
+        };
+        let root_in = root.ends_with(head);
+        if ranks.is_empty() && !root_in {
+            return None;
+        }
+        let mut bits = vec![0u64; self.dir_count.div_ceil(64)];
+        for &r in &ranks {
+            set_bit(&mut bits, r);
+        }
+        Some(Parents::Set {
+            ranks: bits,
+            root: root_in,
+        })
+    }
+
+    /// Text with `/`: every node whose lowercased display path contains it.
+    ///
+    /// Text inside the root's own path matches every node. Otherwise the
+    /// match ends in the name of some ancestor-or-self (see [`PathQuery`]).
+    /// One pass over the folder ranks finds the folders in the result
+    /// ([`SearchIndex::cover`]); they rank first. The files after them are
+    /// the children of some of those folders ([`SearchIndex::path_files`]).
+    fn search_path(&self, index: &Index, f: &Filters, text: &str, limit: usize) -> Vec<u32> {
+        let root = index.display_path(index.root()).to_lowercase();
+        if root.contains(text) {
+            return self.collect(index, f, limit, || self.scan(f), |_, _| true);
+        }
+        // A child of the root shows as `root/name`, or `/name` for `/`.
+        let root_trim = root.strip_suffix('/').unwrap_or(&root);
+        let Some((head, tail)) = text.rsplit_once('/') else {
+            return Vec::new();
+        };
+        let Some(parents) = self.path_parents(index, root_trim, head) else {
+            return Vec::new();
+        };
+        let q = PathQuery {
+            index,
+            parents,
+            tail: tail.as_bytes(),
+        };
+        let cover = self.cover(&q);
+        let dirs = self.dir_count.min(self.by_rank.len()) as u32;
+        // The folders: from their list, or with a filter column, by that
+        // column over the covered ranks.
+        let mut out = if self.filter_estimate(f).is_some() {
+            let make = || self.scan_masked(f, Some(&cover.bits));
+            self.collect_in(index, f, limit, 0..dirs, usize::MAX, make, |_, _| true)
+        } else {
+            let make = || Src::Ranks {
+                ranks: &cover.ranks,
+                pos: 0,
+            };
+            self.collect_in(index, f, limit, 0..dirs, usize::MAX, make, |_, _| true)
+        }
+        .unwrap_or_default();
+        if out.len() >= limit {
+            return out;
+        }
+        let need = limit - out.len();
+        let all = self.path_files(index, f, &cover.all, cover.all_children, None, need);
+        let some = self.path_files(index, f, &cover.some, cover.some_children, Some(&q), need);
+        let mut top = TopK::new(need);
+        for id in all.into_iter().chain(some) {
+            let key = (true, Reverse(index.node(NodeId(id)).allocated), id);
+            if top.beats(&key) {
+                top.push(key);
+            }
+        }
+        out.extend(top.finish());
+        out
+    }
+
+    /// Where the result of `q` lies. A folder is in when it is an end or its
+    /// parent is in. The ends are found on all threads; then one pass in rank
+    /// order, where a parent comes before its children, spreads them down.
+    fn cover(&self, q: &PathQuery) -> Cover {
+        let dirs = self
+            .dir_count
+            .min(self.by_rank.len())
+            .min(self.dir_parent.len());
+        let parent_in = |p: u32| {
+            if p == u32::MAX {
+                q.parents.has_root()
+            } else {
+                q.parents.has_rank(p)
+            }
+        };
+        // Folder ends, 64 ranks to a word.
+        let mut covered = vec![0u64; dirs.div_ceil(64)];
+        covered
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(64)
+            .for_each(|(w, word)| {
+                for b in 0..64 {
+                    let r = w * 64 + b;
+                    if r >= dirs {
+                        break;
+                    }
+                    if parent_in(self.dir_parent[r])
+                        && self
+                            .dir_name(r)
+                            .is_some_and(|name| name.starts_with(q.tail))
+                    {
+                        *word |= 1 << b;
+                    }
+                }
+            });
+        // A parent is a lower rank: in an earlier word, or earlier in this
+        // one, which is already updated.
+        for (w, parents) in self.dir_parent[..dirs].chunks(64).enumerate() {
+            let mut word = covered[w];
+            for (b, &p) in parents.iter().enumerate() {
+                let (pw, pb) = (p as usize / 64, p % 64);
+                let from = if pw == w {
+                    word
+                } else {
+                    covered.get(pw).copied().unwrap_or(0)
+                };
+                word |= ((from >> pb) & 1) << b;
+            }
+            covered[w] = word;
+        }
+        // Covered folders, and the parents that are not covered, on all
+        // threads, 4096 ranks at a time.
+        let whole = q.tail.is_empty();
+        let gather = |base: usize, words: &[u64]| {
+            let mut c = Cover::default();
+            for (i, &word) in words.iter().enumerate() {
+                let w = base + i;
+                let others = match &q.parents {
+                    Parents::Dirs => !word,
+                    Parents::Set { ranks, .. } => ranks.get(w).copied().unwrap_or(0) & !word,
+                };
+                for (mut bits, is_covered) in [(word, true), (others, false)] {
+                    while bits != 0 {
+                        let r = w * 64 + bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if r >= dirs {
+                            break;
+                        }
+                        let fanout = u64::from(self.dir_fanout.get(r).copied().unwrap_or(0));
+                        if is_covered {
+                            c.ranks.push(r as u32);
+                        }
+                        if is_covered || whole {
+                            c.all.push(r as u32);
+                            c.all_children += fanout;
+                        } else {
+                            c.some.push(r as u32);
+                            c.some_children += fanout;
+                        }
+                    }
+                }
+            }
+            c
+        };
+        let parts: Vec<Cover> = covered
+            .par_chunks(64)
+            .enumerate()
+            .map(|(i, words)| gather(i * 64, words))
+            .collect();
+        let mut c = Cover {
+            ranks: Vec::with_capacity(parts.iter().map(|p| p.ranks.len()).sum()),
+            bits: Vec::new(),
+            all: Vec::with_capacity(parts.iter().map(|p| p.all.len()).sum::<usize>() + 1),
+            some: Vec::with_capacity(parts.iter().map(|p| p.some.len()).sum::<usize>() + 1),
+            ..Cover::default()
+        };
+        for p in parts {
+            c.ranks.extend(p.ranks);
+            c.all.extend(p.all);
+            c.some.extend(p.some);
+            c.all_children += p.all_children;
+            c.some_children += p.some_children;
+        }
+        c.bits = covered;
+        if q.parents.has_root() {
+            let fanout = u64::from(self.root_fanout);
+            if whole {
+                c.all.push(u32::MAX);
+                c.all_children += fanout;
+            } else {
+                c.some.push(u32::MAX);
+                c.some_children += fanout;
+            }
+        }
+        c
+    }
+
+    /// Node id of a folder in a [`Cover`].
+    fn folder_id(&self, r: u32) -> Option<u32> {
+        if r == u32::MAX {
+            Some(0)
+        } else {
+            self.by_rank.get(r as usize).copied()
+        }
+    }
+
+    /// The best `need` files (non-folders) among the children of `folders`
+    /// (`children` of them in all), or with `tail` among those that start
+    /// with its tail. Taken from the tail's name lists when those are
+    /// shorter than the walk; else tried in rank order for a while when that
+    /// should find them soon; else found by walking the folders.
+    fn path_files(
+        &self,
+        index: &Index,
+        f: &Filters,
+        folders: &[u32],
+        children: u64,
+        tail: Option<&PathQuery>,
+        need: usize,
+    ) -> Vec<u32> {
+        if folders.is_empty() || need == 0 {
+            return Vec::new();
+        }
+        let dirs = self.dir_count.min(self.by_rank.len()) as u32;
+        let files = dirs..self.by_rank.len() as u32;
+        let file_count = u64::from(files.end - files.start).max(1);
+        let tail_est = tail.map(|q| self.start_src(q.tail).estimate() as u64);
+        // A name-list candidate or a candidate in rank order is a few cache
+        // misses ([`NODE_COST`]); a child in a walk is next to the one
+        // before.
+        let node_cost = NODE_COST as u64;
+        let by_names = self.name_lists
+            && tail_est.is_some_and(|est| est.saturating_mul(node_cost) <= children);
+        // In rank order, about `need * files / matching` candidates should
+        // do if the matching files are spread evenly.
+        let matching = match tail_est {
+            Some(est) => children.saturating_mul(est.min(file_count)) / file_count,
+            None => children,
+        };
+        let expect = (need as u64).saturating_mul(file_count) / matching.max(1);
+        let try_scan = !by_names
+            && children > self.walk_limit
+            && (self.scan_share == 0 || expect.saturating_mul(node_cost) <= children);
+        if !by_names && !try_scan {
+            return self.walk_files(index, f, folders, tail, need);
+        }
+        let mut bits = vec![0u64; index.len().div_ceil(64)];
+        for &r in folders {
+            if let Some(id) = self.folder_id(r) {
+                set_bit(&mut bits, id);
+            }
+        }
+        let parent_in = |id: u32| bit(&bits, index.node(NodeId(id)).parent);
+        if let (true, Some(q)) = (by_names, tail) {
+            let exact = q.tail.len() <= 2;
+            let make = || self.start_src(q.tail);
+            let verify = |id, s: &mut Scratch| parent_in(id) && (exact || q.starts(id, &mut s.buf));
+            return self
+                .collect_in(index, f, need, files, usize::MAX, make, verify)
+                .unwrap_or_default();
+        }
+        // Give up well past the expected count, and before the attempt
+        // costs a `1 / scan_share` part of the walk (in budget units, where a
+        // walked child is one).
+        let cap = match self.scan_share {
+            0 => usize::MAX,
+            share => {
+                let past = (expect.saturating_mul(4) + 256).saturating_mul(node_cost);
+                usize::try_from((children / share).min(past)).unwrap_or(usize::MAX)
+            }
+        };
+        let verify =
+            |id, s: &mut Scratch| parent_in(id) && tail.is_none_or(|q| q.starts(id, &mut s.buf));
+        if let Some(found) = self.collect_in(index, f, need, files, cap, || self.scan(f), verify) {
+            return found;
+        }
+        self.walk_files(index, f, folders, tail, need)
+    }
+
+    /// [`SearchIndex::path_files`] by walking the children of `folders` on
+    /// all threads. A large folder whose children are a run of ids (as a
+    /// scan adds them) is cut into slices of that run.
+    fn walk_files(
+        &self,
+        index: &Index,
+        f: &Filters,
+        folders: &[u32],
+        tail: Option<&PathQuery>,
+        need: usize,
+    ) -> Vec<u32> {
+        // (folder id, or the start of a run of child ids, and its length)
+        let mut items: Vec<(u32, u32, bool)> = Vec::with_capacity(folders.len());
+        for &r in folders {
+            let Some(id) = self.folder_id(r) else {
+                continue;
+            };
+            // Nothing in a folder is larger than the folder.
+            if index.node(NodeId(id)).allocated < f.min_bytes {
+                continue;
+            }
+            let (first, count) = if r == u32::MAX {
+                (self.root_first, self.root_fanout)
+            } else {
+                let i = r as usize;
+                let first = self.dir_first.get(i).copied().unwrap_or(u32::MAX);
+                (first, self.dir_fanout.get(i).copied().unwrap_or(0))
+            };
+            if first == u32::MAX || count <= self.walk_piece {
+                items.push((id, 0, false));
+                continue;
+            }
+            let end = u64::from(first) + u64::from(count);
+            let mut at = first;
+            while u64::from(at) < end {
+                let len = (end - u64::from(at)).min(u64::from(self.walk_piece.max(1))) as u32;
+                items.push((at, len, true));
+                at += len;
+            }
+        }
+        let offer = |top: &mut TopK, buf: &mut Vec<u8>, c: u32| {
+            let n = index.node(NodeId(c));
+            let key = (true, Reverse(n.allocated), c);
+            if !n.is_dir()
+                && top.beats(&key)
+                && tail.is_none_or(|q| q.starts(c, buf))
+                && f.node_ok(index, c, buf)
+            {
+                top.push(key);
+            }
+        };
+        items
+            .par_iter()
+            .fold(
+                || (TopK::new(need), Vec::new()),
+                |(mut top, mut buf), &(at, len, run)| {
+                    if run {
+                        for c in at..at + len {
+                            offer(&mut top, &mut buf, c);
+                        }
+                    } else {
+                        for c in index.children(NodeId(at)) {
+                            offer(&mut top, &mut buf, c.0);
+                        }
+                    }
+                    (top, buf)
+                },
+            )
+            .map(|(top, _)| top)
+            .reduce(|| TopK::new(need), TopK::merge)
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -1429,6 +2445,127 @@ mod tests {
         assert!(s.search(&other, &parse_query("dock"), 10).is_empty());
     }
 
+    #[test]
+    fn empty_ext_token_stays_in_text() {
+        for s in ["ext:", "ext:.", "EXT:.."] {
+            let q = parse_query(&format!("foo {s}"));
+            assert_eq!(q.ext, None, "{s}");
+            assert_eq!(q.text, format!("foo {s}"));
+        }
+        // Only the part after the last dot counts, so `tar.gz` never matches.
+        let idx = sample();
+        assert!(run(&idx, "ext:tar.gz").is_empty());
+        assert_eq!(run(&idx, "ext:gz"), ["bottle.tar.gz"]);
+    }
+
+    #[test]
+    fn path_queries_on_the_root_volume() {
+        // `/` and the Data volume both show as `/`: a child is `/name`.
+        for root_path in ["/", "/System/Volumes/Data"] {
+            let mut b = IndexBuilder::new(Path::new(root_path));
+            let root = b.root();
+            let users = dir(&mut b, root, "Users");
+            file(&mut b, users, "note.txt", 5);
+            file(&mut b, root, "users.txt", 1);
+            let idx = b.finish();
+            assert!(run(&idx, "//users").is_empty(), "{root_path}");
+            assert_eq!(run(&idx, "/users"), ["Users", "note.txt", "users.txt"]);
+            assert_eq!(run(&idx, "users/"), ["note.txt"]);
+            assert_eq!(run(&idx, "/users/n"), ["note.txt"]);
+            assert!(run(&idx, "x/users").is_empty());
+            assert_eq!(run(&idx, "/").len(), 3);
+        }
+    }
+
+    #[test]
+    fn path_query_with_filters() {
+        let idx = sample();
+        assert_eq!(
+            run(&idx, "data/ >0.0003mb"),
+            [
+                "Docker",
+                "Library",
+                "Caches",
+                "Homebrew",
+                "image.raw",
+                "bottle.tar.gz"
+            ]
+        );
+        assert_eq!(run(&idx, "docker/ ext:txt"), ["readme.txt"]);
+        assert_eq!(run(&idx, "library/ ext:gz"), ["bottle.tar.gz"]);
+        assert!(run(&idx, "library/ ext:raw").is_empty());
+    }
+
+    #[test]
+    fn posting_blocks_round_trip_and_seek() {
+        let mut rng = Lcg(3);
+        let mut lists: Vec<Vec<u32>> = Vec::new();
+        for (i, len) in [0usize, 1, 2, 127, 128, 129, 255, 256, 257, 1000, 5000]
+            .into_iter()
+            .enumerate()
+        {
+            let mut v = Vec::with_capacity(len);
+            let mut r = rng.next(5) as u32;
+            for _ in 0..len {
+                v.push(r);
+                let gap = match i % 3 {
+                    0 => 1 + rng.next(3),
+                    1 => 1 + rng.next(300),
+                    _ => 1 + rng.next(1 << 20),
+                };
+                r = r.saturating_add(gap as u32);
+            }
+            v.dedup();
+            lists.push(v);
+        }
+        lists.push(vec![0, 1 << 31, u32::MAX - 1]);
+        let mut g = Group::default();
+        for (k, l) in lists.iter().enumerate() {
+            g.start_list(k as u32);
+            let mut prev = 0;
+            for &r in l {
+                g.push(r, &mut prev);
+            }
+        }
+        for (k, l) in lists.iter().enumerate() {
+            let list = g.list(k);
+            assert_eq!(list.len, l.len());
+            let mut c = Cursor::new(list);
+            let mut got = Vec::new();
+            let mut t = 0u32;
+            while let Some(r) = c.seek(t) {
+                got.push(r);
+                match r.checked_add(1) {
+                    Some(n) => t = n,
+                    None => break,
+                }
+            }
+            assert_eq!(&got, l, "list {k}");
+            let mut c = Cursor::new(list);
+            let mut t = 0u32;
+            for _ in 0..300 {
+                let step = rng.next(1 << 12) as u32 * if k % 2 == 0 { 1 } else { 97 };
+                t = t.saturating_add(step);
+                let want = l.get(l.partition_point(|&x| x < t)).copied();
+                assert_eq!(c.seek(t), want, "list {k} target {t}");
+                // Seeking the same target again stays put.
+                assert_eq!(c.seek(t), want);
+            }
+        }
+        assert!(g.list(lists.len()).len == 0);
+    }
+
+    #[test]
+    fn count_le_matches_partition_point() {
+        let list: Vec<u32> = (0..100).map(|i| i * 3).collect();
+        for n in [0, 1, 2, 3, 7, 64, 100] {
+            for t in 0..310 {
+                let l = &list[..n];
+                assert_eq!(count_le(l, t), l.partition_point(|&x| x <= t), "{n} {t}");
+            }
+        }
+    }
+
     // ---- brute force comparison ----
 
     struct Lcg(u64);
@@ -1442,8 +2579,11 @@ mod tests {
         }
     }
 
-    fn random_index() -> Index {
-        const WORDS: [&str; 14] = [
+    /// A 1500-node tree with dups, categories, ages and Unicode names. Nodes
+    /// are added in creation order (children scattered), or with `by_folder`
+    /// folder by folder, each folder's children in one run like a scan.
+    fn random_index(root_path: &str, by_folder: bool) -> Index {
+        const WORDS: [&str; 16] = [
             "Cache",
             "cache",
             "Docker",
@@ -1458,43 +2598,77 @@ mod tests {
             "home",
             "caf\u{e9}",
             "x.y",
+            "Users",
+            "s",
         ];
-        const EXTS: [&str; 5] = ["", ".raw", ".TXT", ".txt", ".tar.gz"];
+        const EXTS: [&str; 6] = ["", ".raw", ".TXT", ".txt", ".tar.gz", ".c"];
         let mut rng = Lcg(7);
-        let mut b = IndexBuilder::new(Path::new("/data/Users"));
-        let root = b.root();
-        let mut dirs = vec![root];
-        for i in 0..1500 {
-            let parent = dirs[rng.next(dirs.len())];
+        let mut parent = vec![usize::MAX];
+        let mut is_dir = vec![true];
+        let mut dirs = vec![0];
+        for v in 1..=1500 {
+            parent.push(dirs[rng.next(dirs.len())]);
+            is_dir.push(rng.next(4) == 0);
+            if is_dir[v] {
+                dirs.push(v);
+            }
+        }
+        let order: Vec<usize> = if by_folder {
+            let mut order = Vec::new();
+            let mut queue = std::collections::VecDeque::from([0]);
+            while let Some(d) = queue.pop_front() {
+                for v in 1..parent.len() {
+                    if parent[v] == d {
+                        order.push(v);
+                        if is_dir[v] {
+                            queue.push_back(v);
+                        }
+                    }
+                }
+            }
+            order
+        } else {
+            (1..parent.len()).collect()
+        };
+        let mut b = IndexBuilder::new(Path::new(root_path));
+        let mut real = vec![b.root(); parent.len()];
+        let mut cats = vec![0u8; parent.len()];
+        for &v in &order {
+            let mut rng = Lcg(v as u64 * 7919 + 13);
             let w = WORDS[rng.next(WORDS.len())];
             let name = format!(
                 "{w}{}",
                 if rng.next(3) == 0 {
-                    i.to_string()
+                    v.to_string()
                 } else {
                     String::new()
                 }
             );
-            if rng.next(4) == 0 {
-                dirs.push(dir(&mut b, parent, &name));
+            let mtime = NOW - (rng.next(40) as i64) * 2_629_746 - rng.next(5) as i64;
+            let id = if is_dir[v] {
+                let e = entry(name.as_bytes(), ObjType::Dir, 0, mtime);
+                b.add(real[parent[v]], &e, 0)
             } else {
                 let full = format!("{name}{}", EXTS[rng.next(EXTS.len())]);
                 let size = (rng.next(1000) as u64) * 1000 + rng.next(3) as u64 * 1_000_000;
-                let mtime = NOW - (rng.next(40) as i64) * 2_629_746 - rng.next(5) as i64;
-                let id = b.add(
-                    parent,
-                    &entry(full.as_bytes(), ObjType::File, size, mtime),
-                    0,
-                );
+                let e = entry(full.as_bytes(), ObjType::File, size, mtime);
+                let id = b.add(real[parent[v]], &e, 0);
                 if rng.next(15) == 0 {
                     b.add_flags(id, flags::HARDLINK_DUP);
                 }
-            }
+                id
+            };
+            real[v] = id;
+            // Mostly three common categories, now and then a rare one.
+            cats[id.index()] = if rng.next(40) == 0 {
+                Category::Messages as u8
+            } else {
+                rng.next(3) as u8
+            };
         }
         let mut idx = b.finish();
-        let ids: Vec<NodeId> = idx.ids().collect();
-        for id in ids {
-            idx.node_mut(id).category = rng.next(3) as u8;
+        for (i, &c) in cats.iter().enumerate() {
+            idx.node_mut(NodeId(i as u32)).category = c;
         }
         idx
     }
@@ -1542,85 +2716,201 @@ mod tests {
     }
 
     #[test]
-    fn matches_brute_force_on_a_random_tree() {
-        let idx = random_index();
-        let mut s = SearchIndex::build(&idx);
-        // Small batches, so the parallel paths run on this small tree too.
-        (s.serial_budget, s.chunk) = (16, 64);
-        let queries = [
-            "a",
-            "A",
-            "d",
-            "i",
-            "ab",
-            "do",
-            "ca",
-            "cache",
-            "CACHE",
-            "doc",
-            "img",
-            "node_modules",
-            "e1",
-            "9",
-            "report1",
-            "x.y",
-            "caf\u{e9}",
-            "\u{e9}",
-            "zzz",
-            "cache >1mb",
-            "doc ext:txt",
-            "img older:6m",
-            "img older:2y",
-            "kind:vid",
-            "kind:dev cache",
-            "ext:raw",
-            "ext:gz",
-            ">2mb",
-            ">0.0015gb",
-            "older:3y",
-            "ab ext:raw",
-            "/",
-            "users/",
-            "users/doc",
-            "/data/users/c",
-            "data/users/cache",
-            "cache/doc",
-            "docker/",
-            "cache/cache",
-            "a/",
-            "a/b",
-            "ab/a",
-            "doc/img/",
-            "cache/doc/img",
-            "x.y/",
-            "caf\u{e9}/",
-            "//",
-            "a//b",
-            "node_modules/doc",
-            "ers/c",
-            "nomatch/nothing",
-            "cache/ doc",
-        ];
-        let mut checked_nonempty = 0;
-        for text in queries {
+    fn path_files_from_runs_of_children() {
+        // Files straight under the root and in one folder, each a run of
+        // ids, walked in slices of three, or tested in rank order.
+        let mut b = IndexBuilder::new(Path::new("/data"));
+        let root = b.root();
+        let d = dir(&mut b, root, "flat");
+        for i in 0..20 {
+            file(&mut b, root, &format!("top{i}.txt"), 100 + i);
+        }
+        for i in 0..20 {
+            file(&mut b, d, &format!("f{i}.c"), 50 + i * 7 % 13);
+        }
+        let idx = b.finish();
+        let built = SearchIndex::build(&idx);
+        let mut walk = built.clone();
+        (walk.walk_limit, walk.name_lists, walk.walk_piece) = (u64::MAX, false, 3);
+        let mut scan = built.clone();
+        (scan.walk_limit, scan.scan_share) = (0, 0);
+        for text in [
+            "data/",
+            "data/t",
+            "data/top1",
+            "flat/",
+            "flat/f1",
+            "/ ext:c",
+            "data/ ext:txt",
+        ] {
             let q = parse_query(text);
-            for limit in [5, 1000] {
-                let got = s.search_at(&idx, &q, limit, NOW);
+            for limit in [1, 7, 100] {
                 let want = brute(&idx, &q, limit, NOW);
-                assert_eq!(got, want, "query {text:?} limit {limit}");
-                checked_nonempty += usize::from(!want.is_empty());
+                assert!(!want.is_empty(), "{text:?}");
+                for (name, s) in [("default", &built), ("walk", &walk), ("scan", &scan)] {
+                    assert_eq!(
+                        s.search_at(&idx, &q, limit, NOW),
+                        want,
+                        "{text:?} {limit} {name}"
+                    );
+                }
             }
         }
-        assert!(
-            checked_nonempty > 60,
-            "queries should mostly hit: {checked_nonempty}"
-        );
+    }
+
+    const BRUTE_QUERIES: [&str; 96] = [
+        "a",
+        "A",
+        "d",
+        "i",
+        "s",
+        "ab",
+        "do",
+        "ca",
+        "cache",
+        "CACHE",
+        "doc",
+        "img",
+        "node_modules",
+        "e1",
+        "9",
+        "report1",
+        "x.y",
+        "caf\u{e9}",
+        "\u{e9}",
+        "zzz",
+        "cachedoc",
+        "cache >1mb",
+        "doc ext:txt",
+        "img older:6m",
+        "img older:2y",
+        "kind:vid",
+        "kind:mess",
+        "kind:dev cache",
+        "a kind:mess",
+        "do kind:mess",
+        "ext:raw",
+        "ext:gz",
+        "ext:c",
+        "ext:tar.gz",
+        "ext:zzz",
+        "a ext:c",
+        "ext: a",
+        "ext:.",
+        ">2mb",
+        ">0.0015gb",
+        "older:3y",
+        "older:100y",
+        "older:1m",
+        ">1mb older:2y kind:dev",
+        "ab ext:raw",
+        "/",
+        "users/",
+        "users/doc",
+        "/data/users/c",
+        "data/users/cache",
+        "cache/doc",
+        "docker/",
+        "cache/cache",
+        "a/",
+        "s/",
+        "e/",
+        "a/b",
+        "ab/a",
+        "ab/x",
+        "doc/img/",
+        "cache/doc/img",
+        "x.y/",
+        "caf\u{e9}/",
+        "//",
+        "a//b",
+        "node_modules/doc",
+        "ers/c",
+        "nomatch/nothing",
+        "cache/ doc",
+        "/a",
+        "/ab/",
+        "/cache",
+        "/s/a",
+        "b/a/",
+        "doc/ab",
+        "/users/doc",
+        "//users",
+        "users/ >1mb",
+        "doc/ ext:txt",
+        "cache/ kind:mess",
+        "a/ older:2y",
+        "/ab >2mb",
+        "data/ ext:raw",
+        "users/cache ext:txt older:1y",
+        "img/ >0.5mb kind:dev",
+        "x.y/ ext:gz",
+        "cache/ ext:tar.gz",
+        "s/ ext:c",
+        "a/ kind:mess",
+        "users/ older:100y",
+        "/a ext:zzz",
+        "s/s/s",
+        "data/",
+        "ta/",
+        "volumes/",
+        "a/b/ >1mb older:1y",
+    ];
+
+    #[test]
+    fn matches_brute_force_on_a_random_tree() {
+        let roots = ["/data/Users", "/", "/System/Volumes/Data/Users"];
+        for (root, by_folder) in roots.into_iter().flat_map(|r| [(r, false), (r, true)]) {
+            let idx = random_index(root, by_folder);
+            let built = SearchIndex::build(&idx);
+            // Defaults; small batches, so the parallel paths run on this
+            // small tree too, with path files tested in rank order under a
+            // small cap that often runs out; path files only ever tested in
+            // rank order; and only ever found by walking folders.
+            let mut tiny = built.clone();
+            (tiny.serial_budget, tiny.piece, tiny.walk_piece) = (16, 64, 2);
+            (tiny.walk_limit, tiny.scan_share) = (0, 50);
+            let mut scan = built.clone();
+            (scan.walk_limit, scan.scan_share) = (0, 0);
+            let mut walk = built.clone();
+            (walk.walk_limit, walk.name_lists, walk.walk_piece) = (u64::MAX, false, 3);
+            let settings = [
+                ("default", &built),
+                ("tiny", &tiny),
+                ("scan", &scan),
+                ("walk", &walk),
+            ];
+            let mut nonempty = 0;
+            for text in BRUTE_QUERIES {
+                let q = parse_query(text);
+                for limit in [1, 5, 1000] {
+                    let want = brute(&idx, &q, limit, NOW);
+                    for (name, s) in settings {
+                        let got = s.search_at(&idx, &q, limit, NOW);
+                        assert_eq!(
+                            got, want,
+                            "root {root} by_folder {by_folder} query {text:?} limit {limit} {name}"
+                        );
+                    }
+                    nonempty += usize::from(!want.is_empty());
+                }
+            }
+            assert!(
+                nonempty > 150,
+                "root {root} by_folder {by_folder}: queries should mostly hit: {nonempty}"
+            );
+        }
     }
 
     // ---- performance ----
 
-    /// Deterministic 5M-node index with varied names, in memory.
-    fn big_index(nodes: usize) -> Index {
+    /// Deterministic index of `nodes` nodes, in memory, under `/`: a home
+    /// folder grown at random below a few fixed folders, with one flat cache
+    /// folder of `flat` files named by 16 hex digits. Folders are Other;
+    /// files take their category from the extension, so Developer and Photos
+    /// are common, Videos rare, and a few files are Messages or Backups.
+    /// Like a scan, each folder's children are added in one run.
+    fn big_index(nodes: usize, flat: usize) -> Index {
         const WORDS: [&str; 64] = [
             "report",
             "invoice",
@@ -1629,7 +2919,7 @@ mod tests {
             "backup",
             "cache",
             "docker",
-            "node_modules",
+            "node",
             "project",
             "screenshot",
             "movie",
@@ -1687,137 +2977,495 @@ mod tests {
             "package",
             "vendor",
         ];
-        const EXTS: [&str; 16] = [
-            "", ".txt", ".pdf", ".jpg", ".png", ".raw", ".mov", ".mp4", ".json", ".log", ".rs",
-            ".js", ".zip", ".dmg", ".plist", ".tar.gz",
+        const DIR_WORDS: [&str; 32] = [
+            "src",
+            "lib",
+            "docs",
+            "test",
+            "assets",
+            "build",
+            "node_modules",
+            "vendor",
+            "images",
+            "photos",
+            "music",
+            "videos",
+            "projects",
+            "work",
+            "archive",
+            "backup",
+            "data",
+            "media",
+            "cache",
+            "logs",
+            "tmp",
+            "bin",
+            "include",
+            "java",
+            "go",
+            "js",
+            "a",
+            "ab",
+            "x",
+            "res",
+            "config",
+            "clients",
         ];
+        const SOURCE: [&str; 12] = [
+            "index", "main", "mod", "lib", "util", "test", "app", "server", "types", "api",
+            "model", "store",
+        ];
+        // (extension, category, per mille of files)
+        let exts: [(&str, Category, usize); 22] = [
+            ("", Category::Other, 60),
+            (".txt", Category::Documents, 60),
+            (".pdf", Category::Documents, 60),
+            (".docx", Category::Documents, 20),
+            (".jpg", Category::Photos, 100),
+            (".png", Category::Photos, 80),
+            (".heic", Category::Photos, 40),
+            (".js", Category::Developer, 150),
+            (".rs", Category::Developer, 40),
+            (".c", Category::Developer, 10),
+            (".h", Category::Developer, 10),
+            (".json", Category::Developer, 60),
+            (".ts", Category::Developer, 40),
+            (".mp3", Category::Audio, 20),
+            (".zip", Category::Archives, 10),
+            (".dmg", Category::Archives, 5),
+            (".mov", Category::Videos, 3),
+            (".mp4", Category::Videos, 2),
+            (".plist", Category::SystemInternals, 30),
+            (".log", Category::Other, 40),
+            (".tar.gz", Category::Archives, 10),
+            (".dat", Category::Other, 150),
+        ];
+        assert_eq!(exts.iter().map(|e| e.2).sum::<usize>(), 1000);
+        let mut slots = Vec::with_capacity(1000);
+        for (i, e) in exts.iter().enumerate() {
+            slots.extend(std::iter::repeat_n(i, e.2));
+        }
+        let hex = |rng: &mut Lcg, n: usize, out: &mut Vec<u8>| {
+            for _ in 0..n {
+                out.push(b"0123456789abcdef"[rng.next(16)]);
+            }
+        };
+
+        // A file name and its category, drawn from `rng`.
+        let file_name = |rng: &mut Lcg, name: &mut Vec<u8>| -> Category {
+            let (ext, mut cat, _) = exts[slots[rng.next(1000)]];
+            match rng.next(100) {
+                0..=39 => {
+                    let w = WORDS[rng.next(WORDS.len())];
+                    name.extend_from_slice(w.as_bytes());
+                    if rng.next(2) == 0 {
+                        name.push(b'_');
+                        name.extend_from_slice(w.to_uppercase().as_bytes());
+                    }
+                    name.push(b'-');
+                    name.extend_from_slice(rng.next(100_000).to_string().as_bytes());
+                    name.extend_from_slice(ext.as_bytes());
+                }
+                40..=59 => {
+                    name.extend_from_slice(SOURCE[rng.next(SOURCE.len())].as_bytes());
+                    if rng.next(2) == 0 {
+                        name.extend_from_slice(rng.next(100).to_string().as_bytes());
+                    }
+                    name.extend_from_slice(ext.as_bytes());
+                }
+                60..=69 => {
+                    name.extend_from_slice(b"IMG_");
+                    name.extend_from_slice(format!("{:04}", rng.next(10_000)).as_bytes());
+                    name.extend_from_slice(if rng.next(2) == 0 { b".JPG" } else { b".HEIC" });
+                    cat = Category::Photos;
+                }
+                70..=71 => {
+                    hex(rng, 38, name);
+                    cat = Category::Developer;
+                }
+                72..=74 => {
+                    let dot = [".DS_Store", ".gitignore", ".env", ".localized"];
+                    name.extend_from_slice(dot[rng.next(dot.len())].as_bytes());
+                }
+                _ => {
+                    let w1 = WORDS[rng.next(WORDS.len())];
+                    let w2 = WORDS[rng.next(WORDS.len())];
+                    let title = |w: &str| w[..1].to_uppercase() + &w[1..];
+                    name.extend_from_slice(title(w1).as_bytes());
+                    name.push(b' ');
+                    name.extend_from_slice(w2.as_bytes());
+                    name.push(b' ');
+                    name.extend_from_slice((2000 + rng.next(26)).to_string().as_bytes());
+                    name.extend_from_slice(ext.as_bytes());
+                }
+            }
+            if rng.next(5000) == 0 {
+                cat = Category::Messages;
+            } else if rng.next(2000) == 0 {
+                cat = Category::Backups;
+            }
+            cat
+        };
+
+        // The shape first: per node its parent, and whether it is a file
+        // (0), a folder (1) or a flat-folder file (2). Mostly any folder is
+        // the parent, sometimes a recent one, so chains get deep.
         let mut rng = Lcg(42);
-        let mut b = IndexBuilder::new(Path::new("/Users/test"));
-        let root = b.root();
-        let mut e = entry(b"", ObjType::Dir, 0, 0);
-        let mut dirs: Vec<NodeId> = vec![root];
-        for i in 1..nodes {
-            // Mostly shallow parents, sometimes the most recent folder, so
-            // some chains get deep.
-            let parent = if rng.next(4) == 0 {
+        let mut parent: Vec<u32> = vec![u32::MAX];
+        let mut kind: Vec<u8> = vec![1];
+        let mut fixed: std::collections::HashMap<u32, &str> = Default::default();
+        let add = |parent: &mut Vec<u32>, kind: &mut Vec<u8>, p: u32, k: u8| {
+            parent.push(p);
+            kind.push(k);
+            (parent.len() - 1) as u32
+        };
+        let mut fixed_dir = |parent: &mut Vec<u32>, kind: &mut Vec<u8>, p: u32, name| {
+            let v = add(parent, kind, p, 1);
+            fixed.insert(v, name);
+            v
+        };
+        let mut dirs = Vec::new();
+        for top in ["Applications", "Library", "System"] {
+            dirs.push(fixed_dir(&mut parent, &mut kind, 0, top));
+        }
+        let users = fixed_dir(&mut parent, &mut kind, 0, "Users");
+        let home = fixed_dir(&mut parent, &mut kind, users, "test");
+        for d in [
+            "Documents",
+            "Downloads",
+            "Desktop",
+            "Pictures",
+            "Movies",
+            "Music",
+            "Projects",
+            "go",
+        ] {
+            dirs.push(fixed_dir(&mut parent, &mut kind, home, d));
+        }
+        let lib = fixed_dir(&mut parent, &mut kind, home, "Library");
+        let caches = fixed_dir(&mut parent, &mut kind, lib, "Caches");
+        for d in ["Application Support", "Containers", "Mail", "Messages"] {
+            dirs.push(fixed_dir(&mut parent, &mut kind, lib, d));
+        }
+        dirs.extend([home, lib, caches]);
+        let flat_dir = fixed_dir(&mut parent, &mut kind, caches, "ThumbnailCache");
+        let mut flat_left = flat;
+        while parent.len() < nodes {
+            if flat_left > 0 && parent.len() >= nodes / 2 {
+                for _ in 0..flat_left.min(nodes - parent.len()) {
+                    add(&mut parent, &mut kind, flat_dir, 2);
+                }
+                flat_left = 0;
+                continue;
+            }
+            let p = if rng.next(4) == 0 {
                 dirs[dirs.len() - 1 - rng.next(dirs.len().min(8))]
             } else {
                 dirs[rng.next(dirs.len())]
             };
-            let w = WORDS[rng.next(WORDS.len())];
-            let name = &mut e.name;
-            name.clear();
-            name.extend_from_slice(w.as_bytes());
-            if rng.next(2) == 0 {
-                name.push(b'_');
-                name.extend_from_slice(w.to_uppercase().as_bytes());
-            }
-            name.push(b'-');
-            name.extend_from_slice((rng.next(100_000) + i % 7).to_string().as_bytes());
-            if rng.next(20) == 0 {
-                e.kind = ObjType::Dir;
-                e.allocated = 0;
-                e.logical = 0;
-                e.mtime = NOW - rng.next(3000) as i64 * 86_400;
-                let id = b.add(parent, &e, 0);
-                dirs.push(id);
+            if rng.next(100) < 8 {
+                dirs.push(add(&mut parent, &mut kind, p, 1));
             } else {
-                name.extend_from_slice(EXTS[rng.next(EXTS.len())].as_bytes());
-                e.kind = ObjType::File;
-                let size = (rng.next(1 << 20) as u64) << rng.next(12);
-                e.allocated = size;
-                e.logical = size;
-                e.mtime = NOW - rng.next(3000) as i64 * 86_400;
-                b.add(parent, &e, 0);
+                add(&mut parent, &mut kind, p, 0);
+            }
+        }
+
+        // Then the index, folder by folder (breadth first), each folder's
+        // children added in one run like the scanner does. A node's name,
+        // size and age come from its own seed.
+        let n = parent.len();
+        let mut start = vec![0usize; n + 1];
+        for &p in &parent[1..] {
+            start[p as usize + 1] += 1;
+        }
+        for i in 0..n {
+            start[i + 1] += start[i];
+        }
+        let mut order = vec![0u32; n.saturating_sub(1)];
+        let mut fill = start.clone();
+        for (v, &p) in parent.iter().enumerate().skip(1) {
+            order[fill[p as usize]] = v as u32;
+            fill[p as usize] += 1;
+        }
+        drop(fill);
+        let mut b = IndexBuilder::new(Path::new("/"));
+        let mut cats: Vec<u8> = vec![Category::Other as u8];
+        let mut e = entry(b"", ObjType::Dir, 0, NOW);
+        let mut queue = std::collections::VecDeque::from([(0u32, b.root())]);
+        while let Some((v, id)) = queue.pop_front() {
+            for &c in &order[start[v as usize]..start[v as usize + 1]] {
+                let mut rng = Lcg(u64::from(c).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 42);
+                e.name.clear();
+                e.mtime = NOW - rng.next(3650) as i64 * 86_400 - rng.next(86_400) as i64;
+                let cat = match kind[c as usize] {
+                    1 => {
+                        if let Some(name) = fixed.get(&c) {
+                            e.name.extend_from_slice(name.as_bytes());
+                        } else {
+                            let w = DIR_WORDS[rng.next(DIR_WORDS.len())];
+                            e.name.extend_from_slice(w.as_bytes());
+                            if rng.next(5) < 2 {
+                                e.name.push(b'-');
+                                e.name
+                                    .extend_from_slice(rng.next(1000).to_string().as_bytes());
+                            }
+                        }
+                        e.kind = ObjType::Dir;
+                        e.allocated = 0;
+                        Category::Other
+                    }
+                    2 => {
+                        hex(&mut rng, 16, &mut e.name);
+                        e.kind = ObjType::File;
+                        e.allocated = 4096 * (1 + rng.next(64) as u64);
+                        e.mtime = NOW - rng.next(400) as i64 * 86_400;
+                        Category::CachesTemp
+                    }
+                    _ => {
+                        e.kind = ObjType::File;
+                        e.allocated = (rng.next(1 << 16) as u64) << rng.next(18);
+                        file_name(&mut rng, &mut e.name)
+                    }
+                };
+                let cid = b.add(id, &e, 0);
+                cats.push(cat as u8);
+                if e.kind == ObjType::Dir {
+                    queue.push_back((c, cid));
+                }
             }
         }
         let mut idx = b.finish();
-        let ids: Vec<NodeId> = idx.ids().collect();
-        for id in ids {
-            idx.node_mut(id).category = rng.next(Category::ALL.len()) as u8;
+        for (i, &c) in cats.iter().enumerate() {
+            idx.node_mut(NodeId(i as u32)).category = c;
         }
         idx
     }
 
+    /// Query classes of the perf gate. Each must stay under 16 ms.
+    const PERF_CLASSES: [(&str, &[&str]); 12] = [
+        ("prefix-1", &["a", "e", "m", "s", "x", "z", "i", "."]),
+        (
+            "prefix-2",
+            &["do", "ph", "re", "im", "in", "zz", "qx", "1f"],
+        ),
+        (
+            "substring",
+            &[
+                "rep",
+                "ima",
+                "ing",
+                "log",
+                "invoice",
+                "screenshot",
+                "node_modules",
+                "backup-1",
+                "report_rep",
+                "index.js",
+                "img_12",
+                "holiday 2",
+            ],
+        ),
+        (
+            "zero-hit common trigrams",
+            &[
+                "screenshot_report",
+                "invoice_photo",
+                "image_release",
+                "music_model",
+                "draft_final",
+                "budget_report",
+                "export_texture",
+            ],
+        ),
+        (
+            "filter-only",
+            &[
+                "kind:vid",
+                "kind:messages",
+                "kind:backups",
+                "kind:audio",
+                "kind:dev",
+                "ext:c",
+                "ext:h",
+                "ext:mov",
+                "ext:zzz",
+                "ext:q",
+                ">4gb",
+                ">100gb",
+                "older:9y",
+                "older:20y",
+                ">1gb older:5y kind:doc",
+                "kind:messages older:5y",
+            ],
+        ),
+        (
+            "text+filter",
+            &[
+                "photo >1mb",
+                "report ext:pdf",
+                "kind:dev cache",
+                "movie kind:vid >100mb",
+                "index ext:js older:2y",
+                "a ext:c",
+                "a kind:messages",
+                "do kind:vid",
+                "s ext:zzz",
+                "invoice ext:pdf older:2y",
+                "render >1gb",
+                "img ext:mov",
+            ],
+        ),
+        (
+            "path short segments",
+            &[
+                "go/", "a/", "ab/x", "s/", "x/", "/x", "js/a", "a/b/c", "a/s", "o/", "/a/",
+            ],
+        ),
+        (
+            "path long",
+            &[
+                "library/caches/",
+                "users/test/documents/",
+                "caches/home",
+                "projects/src/main",
+                "test/download",
+                "/users/test/music",
+                "node_modules/index",
+            ],
+        ),
+        (
+            "path flat folder",
+            &[
+                "thumbnailcache/",
+                "thumbnailcache/a",
+                "thumbnailcache/ab",
+                "thumbnailcache/abc",
+                "thumbnailcache/zzz",
+                "caches/thumbnailcache/1f",
+                "/thumbnailcache/",
+            ],
+        ),
+        (
+            "path + filter",
+            &[
+                "users/ >1mb",
+                "documents/ ext:pdf",
+                "go/ kind:dev",
+                "thumbnailcache/ >1mb",
+                "a/ ext:c",
+                "src/ kind:vid",
+                "music/ older:5y",
+                "thumbnailcache/ ext:c",
+                "projects/ kind:messages",
+            ],
+        ),
+        ("root path", &["/users", "/users/test", "/"]),
+        (
+            "adversarial",
+            &[
+                "users/ older:20y",
+                "projects/ older:9y",
+                "music/ older:9y",
+                "s/ older:9y kind:messages",
+                "/x older:20y",
+                "a older:20y",
+                "e ext:zzz",
+                "/ ext:zzz",
+                "s/s/s/s",
+                "a/a/a/",
+                "zz/",
+                "test/ kind:messages >1gb",
+                "thumbnailcache/ older:2y",
+                "documents/ older:9y ext:pdf",
+            ],
+        ),
+    ];
+
     #[test]
     #[ignore = "5M nodes; run with --release -- --ignored --nocapture"]
     fn search_5m_names_under_16ms() {
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
         let t = Instant::now();
-        let idx = big_index(5_000_000);
+        let idx = big_index(5_000_000, 500_000);
         println!("generated {} nodes in {:?}", idx.len(), t.elapsed());
+        // Peak memory of the build over what was there before (Linux only).
+        let status = |field: &str| -> Option<u64> {
+            let text = std::fs::read_to_string("/proc/self/status").ok()?;
+            let line = text.lines().find(|l| l.starts_with(field))?;
+            line.split_whitespace().nth(1)?.parse().ok()
+        };
+        let _ = std::fs::write("/proc/self/clear_refs", "5");
+        let rss_before = status("VmRSS:");
         let t = Instant::now();
         let s = SearchIndex::build(&idx);
-        println!(
-            "search index built in {:?}, ~{} MB heap",
-            t.elapsed(),
-            s.heap_bytes() / 1_000_000
-        );
-        let queries = [
-            "a",
-            "e",
-            "m",
-            "s",
-            "p",
-            "d",
-            "do",
-            "ph",
-            "re",
-            "pr",
-            "ba",
-            "tr",
-            "rep",
-            "ima",
-            "bac",
-            "ing",
-            "202",
-            "log",
-            "invoice",
-            "screenshot",
-            "node_modules",
-            "backup-1",
-            "report_rep",
-            "holiday-12",
-            "budget_budget",
-            "project/",
-            "cache-1/",
-            "library/doc",
-            "photo-1/report",
-            "/users/test/music",
-            "test/design",
-            "photo >1mb",
-            "backup older:1y",
-            "report ext:pdf",
-            "kind:dev cache",
-            "movie kind:vid >100mb",
-            "invoice ext:pdf older:2y",
-            "render >1gb",
-            "log older:6m",
-            "ext:raw >1gb",
-            ">4gb",
-            "client design ext:json",
-            "recipe",
-            "tax",
-            "ticket",
-            "vendor",
-            "mockup",
-            "texture ext:png",
-            "ext:zip",
-            "older:8y",
-        ];
-        assert_eq!(queries.len(), 50);
-        let mut times = Vec::new();
-        for text in queries {
-            let q = parse_query(text);
-            let t = Instant::now();
-            let got = s.search_at(&idx, &q, 50, NOW);
-            let dt = t.elapsed();
-            println!("{:>8.2?}  {:>3} hits  {text:?}", dt, got.len());
-            times.push(dt);
+        let built = t.elapsed();
+        if let (Some(before), Some(peak)) = (rss_before, status("VmHWM:")) {
+            println!(
+                "build peak RSS +{:.0} MB over the {:.0} MB before it",
+                (peak.saturating_sub(before)) as f64 / 1e3,
+                before as f64 / 1e3
+            );
         }
-        times.sort();
-        let (p50, p95, max) = (times[24], times[47], times[49]);
-        println!("p50 {p50:?}  p95 {p95:?}  max {max:?}");
-        assert!(p95.as_secs_f64() * 1000.0 < 16.0, "p95 {p95:?} >= 16 ms");
+        let heap = s.heap_bytes();
+        println!(
+            "search index built in {built:?} on {} threads, {:.1} MB heap ({:.1} B/node)",
+            rayon::current_num_threads(),
+            heap as f64 / 1e6,
+            heap as f64 / idx.len() as f64
+        );
+        let mut all: Vec<(Duration, &str, usize)> = Vec::new();
+        let mut failed = Vec::new();
+        for (class, queries) in PERF_CLASSES {
+            let mut times = Vec::new();
+            let mut worst = (Duration::ZERO, "");
+            for &text in queries {
+                let q = parse_query(text);
+                let mut hits = 0;
+                // Three runs each; the class max covers all of them.
+                for _ in 0..3 {
+                    let t = Instant::now();
+                    hits = s.search_at(&idx, &q, 50, NOW).len();
+                    let dt = t.elapsed();
+                    times.push(dt);
+                    all.push((dt, text, hits));
+                    worst = worst.max((dt, text));
+                }
+                if class.starts_with("zero-hit") {
+                    assert_eq!(hits, 0, "{text:?} should match nothing");
+                    let shortest = s.trigram_lists(text.as_bytes()).iter().map(|l| l.len).min();
+                    assert!(
+                        shortest.is_some_and(|n| n >= 10_000),
+                        "{text:?}: every trigram should be common, shortest list {shortest:?}"
+                    );
+                }
+            }
+            times.sort();
+            let max = times[times.len() - 1];
+            let p95 = times[(times.len() * 95).div_ceil(100) - 1];
+            println!(
+                "{class:<26} max {max:>9.2?}  p95 {p95:>9.2?}  ({} runs, slowest {:?})",
+                times.len(),
+                worst.1
+            );
+            if max.as_secs_f64() * 1000.0 >= 16.0 {
+                failed.push((class, max));
+            }
+        }
+        all.sort_by_key(|a| Reverse(a.0));
+        println!("slowest:");
+        for (dt, text, hits) in &all[..12] {
+            println!("  {dt:>9.2?}  {hits:>3} hits  {text:?}");
+        }
+        let mut sorted: Vec<Duration> = all.iter().map(|a| a.0).collect();
+        sorted.sort();
+        println!(
+            "all {} runs: p50 {:?}  p95 {:?}  max {:?}",
+            sorted.len(),
+            sorted[sorted.len() / 2],
+            sorted[(sorted.len() * 95).div_ceil(100) - 1],
+            sorted[sorted.len() - 1]
+        );
+        assert!(heap <= 160_000_000, "search index heap {heap} B > 160 MB");
+        assert!(failed.is_empty(), "classes at or over 16 ms: {failed:?}");
     }
 }
