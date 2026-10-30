@@ -12,7 +12,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 | Task | Status | Commits | Review |
 |---|---|---|---|
 | 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
-| 8 safety | in review | f6401fd | |
+| 8 safety | complete | f6401fd, b898465 | review 1 + fix round 1, clean |
 | 10 layout | pending | | |
 | 11 search | pending | | |
 
@@ -151,4 +151,10 @@ Per-task self-consistency rows:
 - Task 8 review 1 (e0fab51..f6401fd): spec ✅, quality Approved, no Critical/Important. Load-bearing controller ruling R8.8 (refuse targets containing protected things) + R8.10 + R8.11 and Minors 1 (decision-order assertions), 3 (isolate size check), 4 (isolate type check), 6 (document canonical-path precondition) sent as fix round 1.
 - Task 8: minor (deferred): `recheck` follows symlinks in parent folders and does not compare `dev`; the action layer should recheck ancestors or use `openat(O_NOFOLLOW)`.
 - Task 8: minor (deferred): `safety::apply` pre-order walk nearly duplicates `classify::apply_with_home`'s walk; a shared helper later (file boundaries prevented it here). The in-memory `Tree` test helper could move to testkit if Tasks 9/12 need it.
+- Task 8: fix round 1/5 (7 addressed, 0 open — R8.8 containment refusal, R8.10, R8.11 running app, decision-order pins, isolated size/type rechecks, canonical-path doc; commits 105e35c..b898465)
+- Task 8: complete (commits e0fab51..b898465, review clean). Tests: safety 36; lib 97 + integration 15 pass as uid 1000; root run fails only the 3 known permission tests.
+- Task 8: minor (deferred): `plan_cleanup` walks descendants once per distinct target before dropping nested ones (O(nodes × nesting) for a folder plus many of its subfolders); skip walks under an accepted ancestor or process shallowest first. Not timed at 5M nodes.
+- Task 8: minor (deferred): `contains_protected` calls `is_protected_in` per descendant, whose photoslibrary scan is O(path length).
+- Task 8: minor (deferred): a non-bundled running executable (CLI, `target/debug/grain`) makes all its ancestor folders unplannable via R8.8(a)+R8.11 — broad for dev runs; consider protecting only the exe for non-bundles in the ancestor rule.
+- Task 8: minor (deferred): the descendant walk ignores descendants' `flags::PROTECTED`/stored `Safety::Protected` (per R8.8 text); nothing sets the flag yet.
 - Task 7: spec gap (not in brief): spec §2.1 "magic bytes" rule step and owner attribution by container/bundle id are not implemented in M1 classify.

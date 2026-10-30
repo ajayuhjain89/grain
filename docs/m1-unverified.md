@@ -38,3 +38,10 @@ Steps from the plan that could not run in the Linux development environment
 
 - `classify::tests::project_parts` scans a real fixture. On Linux the temp dir is `/tmp/...`; on macOS it is `/private/var/folders/...`, which the "Temporary files" folder rule covers, so the project inside must still be detected through ruling R7.12/R7.17 (`docs/m1-pure-notes.md`). Only the Linux path was run: run `cargo test -p grain-core classify` on the Mac.
 - Rules assume the display paths of a real Data-volume scan (`/private/var/...`, `/Users/<name>/...`). These were tested with in-memory indexes only.
+
+## Task 8 (cloud session, branch `m1-pure`)
+
+- `recheck` compares the `symlink_metadata` inode, mtime (seconds) and length with what the scan stored. On Linux the scan uses the same std calls; on macOS the scan values come from `getattrlistbulk`. Run `cargo test -p grain-core safety` on the Mac to confirm both sources agree (`recheck_*` tests scan a real fixture).
+- `symlink_target_is_never_planned` asserts `bytes == the link's allocated && < 1 MB` (ruling R8.6). On Linux that is 0; APFS may give a symlink an allocation block.
+- R8.11 (protect the running app): `current_exe()` under App Translocation points into `/private/var/folders/.../AppTranslocation/...`, not `/Applications/Grain.app`. Check with the signed app in milestone 2.
+- Real `.app`, `.fcpbundle` and `.photoslibrary` trees: PACKAGE/IN_PACKAGE flags come from the scan's extension list. Tested with Linux fixtures and in-memory indexes only.
