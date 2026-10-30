@@ -14,7 +14,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 | 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
 | 8 safety | complete | f6401fd, b898465 | review 1 + fix round 1, clean |
 | 10 layout | complete | d57d64f, a846906 | review 1 + fix round 1, clean |
-| 11 search | pending | | |
+| 11 search | in review | 53a78d6 | |
 
 ## Environment
 
@@ -144,6 +144,11 @@ Per-task self-consistency rows:
 - R11.2 Ruling: `search` returns nodes only, ranked directories first, then everything else, then `allocated` descending, then id; category-label matches are not nodes and are left to the caller (`Category::ALL` + `label`) — the interface returns `Vec<NodeId>` — cost if wrong: the UI adds its own Categories rows.
 - R11.3 Ruling: text without `/` matches node names (lowercased ASCII-and-Unicode `to_lowercase` on the lossy UTF-8 name) as a substring; text containing `/` matches the display path as a substring, with candidates taken from the trigram postings of its longest `/`-free segment (≥ 3 bytes; otherwise a full scan). Text of 1–2 bytes (after lowercasing, no `/`) is a prefix match on names via a prefix index keyed by the first 1 and 2 lowercased bytes. Empty text with filters scans every node. The root and HARDLINK_DUP nodes are never results — cost if wrong: path queries slower than name queries.
 - R11.4 Ruling: the trigram index stores `HashMap<[u8; 3], Vec<u32>>` (or an equivalent sorted structure) over lowercased name bytes, each list sorted and deduplicated; queries intersect lists smallest first, then verify the substring on candidates — the plan's step 3 — cost if wrong: none.
+
+- R11.5 Ruling (implementer concern 1): posting lists hold rank positions (directories first, then allocated descending, then id, as computed at `build`) instead of NodeIds, so a query stops after `limit` hits; ranking uses the sizes seen at build time — NodeId lists measured p95 187 ms, over budget; the Index is immutable after scan apart from classification, and a rescan rebuilds the SearchIndex — cost if wrong: stale ranking if sizes changed without a rebuild.
+- R11.6 Ruling (implementer concern 2, supersedes R11.3's candidate rule): R11.3's "candidates from the longest segment" misses matches that end in a descendant (`caches/home` → `~/Library/Caches/Homebrew`); a path query instead tests candidates by walking parents (no display paths built) and returns every node whose display path contains the text — each match plus its subtree, the literal reading — ranked best-first with pruning — cost if wrong: path queries return whole subtrees (limit caps them).
+- R11.7 Ruling (implementer concern 4): a query with no text and no filter returns nothing (design: an empty query shows recents, a UI concern); repeated `>N` / `older:` tokens keep the stricter value; `ext:` compares with the part after the last dot — cost if wrong: none.
+- R11.8 (open, see review): search index heap ≈ 367 MB at 5M names, larger than the 320 MB Index; delta-varint posting blocks would roughly halve it.
 
 ## Findings and deferred minors
 
