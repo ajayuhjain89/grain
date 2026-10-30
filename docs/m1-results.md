@@ -209,8 +209,8 @@ updates and cryptex churn).
 
 The remaining −10.30 GB on System Data is space that Grain assigns to a user-facing
 category while System Settings puts it in System Data:
-- **Apps:** Grain counts 42.4 GB, against System Settings' 26.77 GB, so +15.6 GB on
-  Grain's side.
+- **Apps:** Grain counts 42.4 GB (scan without Full Disk Access; 42.18 GB with it),
+  against System Settings' 26.77 GB, so about +15.5 GB on Grain's side.
 - **Documents-like:** Grain's Videos + Projects + Archives + Photos + Documents + Audio
   come to 51.6 GB, against Documents + Developer + the small rows at 51.97 GB, which
   matches closely.
@@ -352,9 +352,10 @@ decompression overhead (a fresh load peaks at 92 B/node), classification adds ab
 per 1M nodes, and real names are longer. Building the search index briefly needs about
 5 times its final heap (208 MB peak for a 21 MB index), which matters if the target counts
 the search index. No bounded fix gets under 80 B/node, because the node array alone is
-64 B/node. Meeting 400 MB at 5M means a smaller `Node` or an index that is not fully
-resident. That needs a decision for milestone 2 (see R11.12 in `docs/m1-pure-notes.md`,
-which also asks whether the search index counts).
+64 B/node. Meeting the original 400 MB at 5M would need a smaller `Node` or an index that
+is not fully resident. **Resolved:** the user revised the target to about 500 MB at 5M,
+plus the search index (spec §5, 2026-10-31; see open finding 2). A smaller `Node` is the
+fallback only if the app ever feels heavy.
 
 ### Other timings re-run on the Mac
 
@@ -366,7 +367,17 @@ which also asks whether the search index counts).
 
 1. **Local snapshot sizes.** There is no public API for the size of one local APFS snapshot. Their space is part of Unattributed, and `grain accounting` says "includes N local snapshots" when N > 0. This Mac has none right now, so the 8.37 GB Unattributed (with Full Disk Access) is the unreadable root-only folders plus APFS overhead. Still open.
 2. ~~**Peak RSS over the 80 B/node target.**~~ **Closed** by the user's decision (2026-10-31, spec §5 "Memory for a 5M-node index"): about 500 MB peak at 5M nodes (about 100 B/node) for the index, plus the search index (about 40 B/node). Measured: fresh-load peak 88–92 B/node on the bench (about 440–461 MB at 5M), and on the real disk 98 B/node (`accounting`) and 106 B/node (`scan`). The bench now passes. The search-index build's transient peak (about 5x its heap) is an M2 item.
-3. ~~**Real-disk scan time** is about 9–10 s per million files, against 5–7 s on the bench tree.~~ **Closed** with finding 2 (this finding was held open with the memory decision of 2026-10-31, spec §5). The spec target, 1M files in under 10 s, is met on the bench (5.1–7.2 s) and only just on this real disk (24.3 s for 2.28M files). The real disk's memory is covered by the revised target: 98–106 B/node, about 490–530 MB at 5M nodes.
+3. **Real-disk scan time. Open, watch in M2.**
+   - The spec target, 1M files in under 10 s, is met on the bench (5.1–7.2 s).
+   - It is slightly over on this real disk: 24.3 s for 2.28M files is about 10.7 s per
+     1M files, or about 9.1 s per 1M index nodes (2.66M nodes). The scan is kernel-bound.
+   - Candidates for M2:
+     - a per-thread `getattrlistbulk` buffer instead of a fresh 256 KiB one per folder
+     - pre-sizing the index builder
+   - The app shows the snapshot instantly on launch, so a full rescan is never on the
+     launch path.
+   - The real disk's memory is covered by the revised target: 98–106 B/node, about
+     490–530 MB at 5M nodes.
 4. ~~**System Data mapping:** the 46.78 GB of Other is the likely reason for most of the difference from System Settings.~~ **Closed** in the fix wave: confirmed against the user's System Settings numbers, and `SettingsView` now counts Other (and the VM volume) as System Data and Apple Intelligence as macOS. Live result: macOS 33.88 GB against 35.06 GB, System Data 98.25 GB against 110.48 GB (see "System Settings comparison").
 5. **Clearly misclassified on the real disk.** The top 10 "Other" folders by size, as a hint (allocated bytes of Other-category files, grouped by their 5-component display path):
 
