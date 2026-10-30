@@ -11,7 +11,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 
 | Task | Status | Commits | Review |
 |---|---|---|---|
-| 7 classify | pending | | |
+| 7 classify | in review | c93dd7c..0793634 | |
 | 8 safety | pending | | |
 | 10 layout | pending | | |
 | 11 search | pending | | |
@@ -102,6 +102,12 @@ Per-task self-consistency rows:
 - R7.9 Ruling: `apply` walks the tree pre-order once with an explicit stack and builds each display path incrementally from the parent's (no per-node `Index::display_path`), and keeps per-node "inherited folder classification" state in a side vector — 5M nodes must classify in seconds — cost if wrong: none functionally.
 - R7.10 Ruling: tests that need absolute macOS paths (`folder_rule_wins_over_extension`, Other accounts, totals) build an in-memory index with `IndexBuilder::new("/System/Volumes/Data")` + `RawEntry`; `apply` delegates to an internal `apply_with_home(index, home: Option<&str>)` so tests inject the home; `classify_path` delegates to an internal function taking the home likewise, reading `$HOME` once in the public wrapper — pure-function testability — cost if wrong: none.
 - R7.11 Ruling: `classify_ext` lowercases the last extension (`tar.gz` → `gz`), and a name without a dot (or a leading-dot-only name like `.zip`) is Other — Finder semantics — cost if wrong: dotfiles named like extensions.
+
+- R7.12 Ruling (implementer concern 1): R7.4(c) narrowed — projects may start below the group "Temporary files" or category Cloud, not below all of Caches and temp (App caches, System caches, Trash) — `~/Library/Caches/<app>` is full of `package.json` that are not user projects — cost if wrong: a project kept in the Trash counts as Trash, not Projects (arguably right).
+- R7.13 Ruling (implementer concern 2): `category_totals` omits categories with 0 bytes; `group_totals` omits nodes without a group — callers look up by name and treat a missing entry as 0 — cost if wrong: Task 9 must default missing groups to 0.
+- R7.14 Ruling (implementer concern 3): `Category` keeps plan discriminants (Videos = 0); categories are read only after `classify::apply` — the plan fixes the enum order and Task 9/12 run apply in the pipeline — cost if wrong: an unclassified index reads as Videos.
+- R7.15 Ruling (implementer concern 4): with `$HOME` unset no account is "Other"; with `$HOME` outside `/Users` every `/Users/<name>` is Other accounts — Grain runs as a logged-in user whose home is `/Users/<name>` — cost if wrong: a root/daemon context misreports homes.
+- R7.16 Ruling (implementer concern 5/6): plain directories without a rule are Other and `classify_ext` runs only on non-directories (packages handled by R7.5); no `Classification::from_node` — Task 8 combines `Category::from_u8`, `group_name`, `ProjectPart::from_u8` — cost if wrong: none.
 
 ### Task 8
 - R8.1 Ruling: `Safety` keeps the plan's variant order but with explicit discriminants `Safe = 1, Review = 2, Managed = 3, Protected = 4`, plus `Safety::from_u8`; `Node.safety == 0` means "not computed" — a default-zero node must never read as Safe — cost if wrong: consumers must use `from_u8`, not raw numbers.
