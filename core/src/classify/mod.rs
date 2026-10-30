@@ -176,11 +176,13 @@ fn matches_prefix(path: &[u8], prefix: &[u8]) -> bool {
     strip_dir(path, prefix).is_some()
 }
 
-/// The user name of `/Users/<name>...` and the length of `/Users/<name>`.
+/// The user name of `/Users/<name>...` and the length of `/Users/<name>`;
+/// `None` for dot-entries.
 fn users_entry(path: &[u8]) -> Option<(&[u8], usize)> {
     let rest = path.strip_prefix(b"/Users/")?;
     let end = rest.iter().position(|&b| b == b'/').unwrap_or(rest.len());
-    Some((&rest[..end], b"/Users/".len() + end))
+    // Dot-entries (`/Users/.localized`) are not accounts.
+    (!rest.starts_with(b".")).then(|| (&rest[..end], b"/Users/".len() + end))
 }
 
 /// The part of `path` below a home directory: below `home`, or below any
@@ -412,10 +414,11 @@ struct NodeInfo<'a> {
 /// The project part of a direct child of a project root.
 fn part_for_child(name: &[u8], is_dir: bool) -> ProjectPart {
     let named = |list: &[&str]| list.iter().any(|n| n.as_bytes() == name);
-    if !is_dir {
-        ProjectPart::Source
-    } else if name == b".git" {
+    // `.git` is a file in worktrees and submodules.
+    if name == b".git" {
         ProjectPart::GitHistory
+    } else if !is_dir {
+        ProjectPart::Source
     } else if named(&rules::DEPENDENCY_DIRS) {
         ProjectPart::Dependencies
     } else if named(&rules::BUILD_DIRS) {
@@ -432,11 +435,37 @@ fn is_marker(name: &[u8]) -> bool {
 /// A project may start below a folder rule only in temporary files and cloud
 /// storage; below any other folder rule (package caches, apps, backups) the
 /// markers belong to the folder.
-fn allows_project(parent: &Ctx) -> bool {
+fn inherits_no_blocking_rule(parent: &Ctx) -> bool {
     match parent.flow {
         Flow::Plain => true,
         Flow::Folder => parent.category == Category::Cloud || parent.group == rules::TEMPORARY,
         Flow::ProjectRoot | Flow::ProjectPart => false,
+    }
+}
+
+/// Where a project root may start: user space. That is below a home
+/// directory (not in a hidden top-level folder such as `~/.oh-my-zsh`, and
+/// not in `~/Library` unless the inherited rule is Cloud), below
+/// `/Users/Shared`, below `/tmp` and `/private/tmp`, and in temporary files.
+/// System and tool trees (`/opt/homebrew`, `/usr/local/lib/node_modules`) are
+/// never projects.
+fn in_project_zone(path: &[u8], parent: &Ctx, home: Option<&str>) -> bool {
+    if parent.flow == Flow::Folder && parent.group == rules::TEMPORARY {
+        return true;
+    }
+    if [&b"/tmp/"[..], b"/private/tmp/", b"/Users/Shared/"]
+        .iter()
+        .any(|p| path.starts_with(p))
+    {
+        return true;
+    }
+    let Some(rest) = home_rest(path, home) else {
+        return false;
+    };
+    let top = rest.split(|&b| b == b'/').next().unwrap_or_default();
+    match top {
+        b"Library" => parent.flow == Flow::Folder && parent.category == Category::Cloud,
+        _ => !top.starts_with(b"."),
     }
 }
 
@@ -485,7 +514,8 @@ fn decide(
     }
     if info.is_dir
         && info.node_flags & flags::IN_PACKAGE == 0
-        && allows_project(parent)
+        && inherits_no_blocking_rule(parent)
+        && in_project_zone(info.path, parent, home)
         && !is_home_like(info.path, home)
         && has_marker()
     {
@@ -602,12 +632,11 @@ fn apply_with_home(index: &mut Index, home: Option<&str>) {
         let ctx = decide(&info, &parent, home, || {
             index.children(id).any(|c| is_marker(index.name(c)))
         });
-        let children: Vec<NodeId> = index.children(id).collect();
         let node = index.node_mut(id);
         node.category = ctx.category as u8;
         node.group = ctx.group;
         node.part = ctx.part;
-        stack.extend(children.into_iter().map(|id| Frame {
+        stack.extend(index.children(id).map(|id| Frame {
             id,
             depth: depth + 1,
             parent: ctx,
@@ -1232,15 +1261,8 @@ mod tests {
     #[test]
     fn group_table_is_exact_and_consistent() {
         assert_eq!(group_name(0), None);
-        assert_eq!(group_name(26), None);
         assert_eq!(group_name(255), None);
-        let names: Vec<&str> = (1..26).map(|g| group_name(g).expect("group")).collect();
-        let mut unique = names.clone();
-        unique.sort_unstable();
-        unique.dedup();
-        assert_eq!(unique.len(), names.len(), "group names are unique");
-        // Every label the plan names is reachable by its exact name.
-        for wanted in [
+        let expected = [
             "Docker",
             "Xcode",
             "Simulators",
@@ -1262,9 +1284,21 @@ mod tests {
             "iCloud Drive",
             "Photos Library",
             "Other accounts",
-        ] {
-            assert!(names.contains(&wanted), "{wanted}");
-        }
+            "Final Cut libraries",
+            "Messages attachments",
+            "Mail",
+            "WhatsApp",
+        ];
+        // Ids 1..=len are exactly these names in order, and the next id is unknown.
+        let names: Vec<&str> = (1..=expected.len() as u8)
+            .map(|g| group_name(g).expect("group"))
+            .collect();
+        assert_eq!(names, expected);
+        assert_eq!(group_name(expected.len() as u8 + 1), None);
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "group names are unique");
         // Constants are aligned with the table.
         assert_eq!(group_name(rules::DOCKER), Some("Docker"));
         assert_eq!(group_name(rules::TEMPORARY), Some("Temporary files"));
@@ -1599,6 +1633,133 @@ mod tests {
         assert_eq!(
             class(&index, &format!("{cloud}/readme.md")),
             (Category::Cloud, Some("iCloud Drive"), None)
+        );
+    }
+
+    #[test]
+    fn projects_start_only_in_user_space() {
+        let mut t = Tree::new();
+        t.file("opt/homebrew/.git/HEAD", 1)
+            .file("opt/homebrew/Cellar/foo/1.0/bin/foo", 1)
+            .file("opt/src/foo/Cargo.toml", 1)
+            .file("usr/local/lib/node_modules/x/package.json", 1)
+            .file("usr/local/lib/node_modules/x/node_modules/y/index.js", 1)
+            .file("Library/Foo/proj/Cargo.toml", 1)
+            .file("Users/me/.oh-my-zsh/.git/HEAD", 1)
+            .file("Users/me/.oh-my-zsh/plugins/a.zsh", 1)
+            .file(
+                "Users/me/Library/Application Support/Foo/ext/package.json",
+                1,
+            )
+            .file("Users/me/code/app/Cargo.toml", 1)
+            .file("Users/me/code/app/node_modules/z/index.js", 1)
+            .file("tmp/x/app/Cargo.toml", 1)
+            .file("private/tmp/x/app/go.mod", 1)
+            .file("Users/Shared/proj/.git/HEAD", 1)
+            .file(
+                "Users/me/Library/Mobile Documents/com~apple~CloudDocs/proj/package.json",
+                1,
+            );
+        let index = t.classified();
+        for p in [
+            "/opt/homebrew",
+            "/opt/homebrew/Cellar/foo/1.0/bin/foo",
+            "/opt/src/foo",
+            "/usr/local/lib/node_modules/x",
+            "/usr/local/lib/node_modules/x/node_modules/y/index.js",
+            "/Library/Foo/proj",
+            "/Users/me/.oh-my-zsh",
+            "/Users/me/.oh-my-zsh/plugins/a.zsh",
+            "/Users/me/Library/Application Support/Foo/ext",
+        ] {
+            let (category, _, part) = class(&index, p);
+            assert_ne!(category, Category::Projects, "{p}");
+            assert_eq!(part, None, "{p}");
+        }
+        for p in [
+            "/Users/me/code/app",
+            "/tmp/x/app",
+            "/private/tmp/x/app",
+            "/Users/Shared/proj",
+            "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/proj",
+        ] {
+            assert_eq!(class(&index, p), (Category::Projects, None, None), "{p}");
+        }
+        assert_eq!(
+            class(&index, "/Users/me/code/app/node_modules/z/index.js").2,
+            Some(ProjectPart::Dependencies)
+        );
+    }
+
+    #[test]
+    fn markers_inside_unknown_packages_do_not_start_projects() {
+        let mut t = Tree::new();
+        t.package("Users/me/code/Plug.component");
+        t.add(
+            "Users/me/code/Plug.component/Contents",
+            ObjType::Dir,
+            0,
+            flags::IN_PACKAGE,
+        );
+        t.add(
+            "Users/me/code/Plug.component/Contents/package.json",
+            ObjType::File,
+            1,
+            flags::IN_PACKAGE,
+        );
+        // Control: the same layout without the package flag is a project.
+        t.file("Users/me/code/plain/Contents/package.json", 1);
+        let index = t.classified();
+        assert_ne!(
+            cat(&index, "/Users/me/code/Plug.component/Contents"),
+            Category::Projects
+        );
+        assert_eq!(
+            class(
+                &index,
+                "/Users/me/code/Plug.component/Contents/package.json"
+            )
+            .2,
+            None
+        );
+        assert_eq!(
+            cat(&index, "/Users/me/code/plain/Contents"),
+            Category::Projects
+        );
+    }
+
+    #[test]
+    fn git_file_at_a_project_root_is_git_history() {
+        let mut t = Tree::new();
+        t.file("Users/me/code/wt/.git", 1)
+            .file("Users/me/code/wt/main.rs", 1);
+        let index = t.classified();
+        assert_eq!(
+            class(&index, "/Users/me/code/wt/.git").2,
+            Some(ProjectPart::GitHistory)
+        );
+        assert_eq!(
+            class(&index, "/Users/me/code/wt/main.rs").2,
+            Some(ProjectPart::Source)
+        );
+    }
+
+    #[test]
+    fn dot_entries_under_users_are_not_accounts_or_homes() {
+        let mut t = Tree::new();
+        t.file("Users/.localized", 1)
+            .file("Users/.hidden/.ollama/m", 2)
+            .file("Users/ana/a", 3);
+        let index = t.classified();
+        assert_eq!(
+            class(&index, "/Users/.localized"),
+            (Category::Other, None, None)
+        );
+        assert_eq!(cat(&index, "/Users/.hidden/.ollama/m"), Category::Other);
+        assert_eq!(cat(&index, "/Users/ana/a"), Category::OtherAccounts);
+        assert_eq!(
+            classify_path_with_home("/Users/.hidden/.ollama/m", false, false, None),
+            None
         );
     }
 
