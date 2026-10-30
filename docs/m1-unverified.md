@@ -45,3 +45,12 @@ Steps from the plan that could not run in the Linux development environment
 - `symlink_target_is_never_planned` asserts `bytes == the link's allocated && < 1 MB` (ruling R8.6). On Linux that is 0; APFS may give a symlink an allocation block.
 - R8.11 (protect the running app): `current_exe()` under App Translocation points into `/private/var/folders/.../AppTranslocation/...`, not `/Applications/Grain.app`. Check with the signed app in milestone 2.
 - Real `.app`, `.fcpbundle` and `.photoslibrary` trees: PACKAGE/IN_PACKAGE flags come from the scan's extension list. Tested with Linux fixtures and in-memory indexes only.
+
+## Task 10 (cloud session, branch `m1-pure`)
+
+- `layout_2000_blocks_under_4ms` was timed on a 4-core Linux container (best of 20: 0.8 ms for 1,934 blocks, 1.1 ms for 2,000). Re-run on the Mac in Task 13: `cargo test --release -p grain-core layout -- --ignored --nocapture`.
+
+## Task 11 (cloud session, branch `m1-pure`)
+
+- The 5M-name gate (`search_5m_names_under_16ms`) ran on a generated in-memory tree on a 4-core Linux container: SearchIndex 146 MB (29 B/node), build 2.45 s, max query 11 ms. Per-node memory depends on the name mix, and the cost constants were tuned there. Re-run on the Mac in Task 13 (`cargo test --release -p grain-core --features testkit search -- --ignored --nocapture`), and measure the SearchIndex on a real Data-volume scan.
+- Total memory at 5M nodes is about 470–480 MB with the Index arena (320 MB). See R11.12 in `docs/m1-pure-notes.md`: the user decides whether spec §5's 400 MB target includes the search index.
