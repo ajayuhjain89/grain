@@ -8,13 +8,14 @@
 //!
 //! [`safety_for`] decides in this order, first match wins:
 //!
-//! 1. [`is_protected`] path: Protected.
-//! 2. Category Other accounts or macOS: Protected.
-//! 3. Final Cut render, proxy and optimized media inside a `*.fcpbundle`:
+//! 1. Category Other accounts or macOS: Protected.
+//! 2. Swap and sleep image, Spotlight index, FSEvents history, Apple
+//!    Intelligence and speech assets, outside a package: Managed (the system
+//!    owns them), even on a protected path such as `/System/Library/AssetsV2`.
+//! 3. [`is_protected`] path: Protected.
+//! 4. Final Cut render, proxy and optimized media inside a `*.fcpbundle`:
 //!    Safe, although the files are inside a package.
-//! 4. Inside a package (`IN_PACKAGE`): Protected.
-//! 5. Swap and sleep image, Spotlight index, FSEvents history, Apple
-//!    Intelligence and speech assets: Managed (the system owns them).
+//! 5. Inside a package (`IN_PACKAGE`): Protected.
 //! 6. The Safe list: Xcode DerivedData, package manager caches, project
 //!    dependencies and build output, app caches, logs and diagnostics, iOS
 //!    software updates: Safe.
@@ -22,8 +23,9 @@
 //!
 //! The stored level is never trusted for a decision: [`plan_cleanup`] works
 //! out protection again, and it refuses everything inside a package, so Final
-//! Cut media is Safe to look at but is not planned. It also refuses a target
-//! that contains protected items, so a whole folder cannot carry them away.
+//! Cut media is Safe to look at but is not planned. It refuses Managed items
+//! too, since macOS frees that space itself. It also refuses a target that
+//! contains protected items, so a whole folder cannot carry them away.
 
 use crate::classify::{
     ends_with_ci, group_name, home_from_env, home_rest, matches_prefix, normalize_home, strip_dir,
@@ -212,6 +214,19 @@ fn is_fcp_media(path: &[u8]) -> bool {
     false
 }
 
+/// The groups whose space the system owns and frees itself.
+fn is_managed_group(group: Option<&str>) -> bool {
+    matches!(
+        group,
+        Some(
+            "Swap and sleep image"
+                | "Spotlight index"
+                | "FSEvents history"
+                | "Apple Intelligence and speech"
+        )
+    )
+}
+
 /// `path` is at or below `~/Library/Developer/Xcode/DerivedData`.
 fn is_derived_data(path: &[u8], home: Option<&str>) -> bool {
     home_rest(path, home)
@@ -227,23 +242,23 @@ pub fn safety_for(c: &Classification, display_path: &str, flags: u16) -> Safety 
 }
 
 fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, env: &Env) -> Safety {
-    if is_protected_in(path, env) || matches!(c.category, Category::OtherAccounts | Category::MacOS)
-    {
+    let in_package = node_flags & flags::IN_PACKAGE != 0;
+    if matches!(c.category, Category::OtherAccounts | Category::MacOS) {
+        return Safety::Protected;
+    }
+    if is_managed_group(c.group) && !in_package {
+        return Safety::Managed;
+    }
+    if is_protected_in(path, env) {
         return Safety::Protected;
     }
     if is_fcp_media(path) {
         return Safety::Safe;
     }
-    if node_flags & flags::IN_PACKAGE != 0 {
+    if in_package {
         return Safety::Protected;
     }
     match c.group {
-        Some(
-            "Swap and sleep image"
-            | "Spotlight index"
-            | "FSEvents history"
-            | "Apple Intelligence and speech",
-        ) => return Safety::Managed,
         Some(
             "Package managers" | "App caches" | "Logs and diagnostics" | "iOS software updates",
         ) => return Safety::Safe,
@@ -314,7 +329,8 @@ pub struct Plan {
     /// clone that shares all its blocks counts 0.
     pub reclaimable: u64,
     /// Targets that were turned down, with the reason: `Protected` for a
-    /// protected item, `NotFound` for an id that is not in the index.
+    /// protected or Managed item, `NotFound` for an id that is not in the
+    /// index.
     pub refused: Vec<(NodeId, GrainError)>,
 }
 
@@ -389,12 +405,17 @@ fn is_other_account_or_macos(category: u8) -> bool {
 
 /// The reason `id` must not be planned, if any. Protection is worked out
 /// here again from the path and the flags, not read from `Node.safety` alone,
-/// and covers what the target contains.
+/// and covers what the target contains. A Managed target, stored or derived
+/// from its group, is refused as well: macOS frees that space itself.
 fn refusal(index: &Index, id: NodeId, env: &Env, roots: &[Vec<u8>]) -> Option<GrainError> {
     let node = index.node(id);
     let display = index.display_path(id);
     let protected = node.flags & (flags::IN_PACKAGE | flags::PROTECTED) != 0
-        || Safety::from_u8(node.safety) == Some(Safety::Protected)
+        || matches!(
+            Safety::from_u8(node.safety),
+            Some(Safety::Protected | Safety::Managed)
+        )
+        || is_managed_group(group_name(node.group))
         || is_other_account_or_macos(node.category)
         || is_protected_in(display.as_bytes(), env)
         || is_ancestor_of_any(display.as_bytes(), roots)
@@ -421,9 +442,10 @@ fn has_ancestor_in(index: &Index, id: NodeId, set: &HashSet<NodeId>) -> bool {
 
 /// Plan removing `targets`. A target is refused with
 /// [`GrainError::Protected`] when it is protected (see [`is_protected`]), is
-/// inside a package, belongs to another account or macOS, is an ancestor of a
-/// protected path (`/Users`, `~/Library/Application Support`) or contains a
-/// node that is protected by path or belongs to another account or macOS (a
+/// Managed (by its stored level or by its group), is inside a package,
+/// belongs to another account or macOS, is an ancestor of a protected path
+/// (`/Users`, `~/Library/Application Support`) or contains a node that is
+/// protected by path or belongs to another account or macOS (a
 /// `.photoslibrary` inside `~/Pictures`). Packages inside a target do not
 /// block it. Ids outside the index are refused with [`GrainError::NotFound`].
 ///
@@ -938,7 +960,7 @@ mod tests {
     #[test]
     fn decision_order() {
         let nonsense = class(Category::Developer, Some("Package managers"), None);
-        // 1. Protected path beats everything, even a Safe group.
+        // 3. A protected path beats every later step, even a Safe group.
         assert_eq!(
             safety_for_in(&nonsense, b"/usr/lib/x", 0, &env()),
             Safety::Protected
@@ -952,7 +974,7 @@ mod tests {
             ),
             Safety::Protected
         );
-        // 2. Other accounts and macOS.
+        // 1. Other accounts and macOS.
         for category in [Category::OtherAccounts, Category::MacOS] {
             assert_eq!(
                 safety_for_in(
@@ -964,7 +986,7 @@ mod tests {
                 Safety::Protected
             );
         }
-        // 3. Final Cut media is Safe even inside the package ...
+        // 4. Final Cut media is Safe even inside the package ...
         let fcp = "/Users/me/Movies/Lib.fcpbundle";
         for media in [
             "Event/Render Files/r.mov",
@@ -977,7 +999,7 @@ mod tests {
             let path = format!("{fcp}/{media}");
             assert_eq!(plain(&path, flags::IN_PACKAGE), Safety::Safe, "{path}");
         }
-        // ... but originals in the same package are not (4).
+        // ... but originals in the same package are not (5).
         for original in [
             "Event/Original Media/a.mov",
             "Event/CurrentVersion.fcpevent",
@@ -990,7 +1012,7 @@ mod tests {
             plain("/Users/me/Movies/Render Files/r.mov", 0),
             Safety::Review
         );
-        // 4. Anything else in a package is protected, whatever its group.
+        // 5. Anything else in a package is protected, whatever its group.
         assert_eq!(
             grouped(
                 "App caches",
@@ -999,7 +1021,7 @@ mod tests {
             ),
             Safety::Protected
         );
-        // Steps 2 and 3 in order: another account's Final Cut media stays
+        // Steps 1 and 4 in order: another account's Final Cut media stays
         // protected.
         assert_eq!(
             safety_for_in(
@@ -1010,8 +1032,8 @@ mod tests {
             ),
             Safety::Protected
         );
-        // Steps 4 and 5 in order: a package node in a Managed group stays
-        // protected.
+        // A Managed group applies outside a package only: a package node in
+        // a Managed group stays protected (5).
         assert_eq!(
             grouped(
                 "Spotlight index",
@@ -1020,7 +1042,28 @@ mod tests {
             ),
             Safety::Protected
         );
-        // 5. Managed beats the default; 6. Safe list; 7. Review.
+        // 2. A Managed group is decided before path protection (R8.12): its
+        // real paths can sit below a protected prefix. A Safe group there
+        // stays protected (3, above).
+        assert_eq!(
+            grouped(
+                "Apple Intelligence and speech",
+                "/System/Library/AssetsV2/x",
+                0
+            ),
+            Safety::Managed
+        );
+        // ... but another account or macOS still beats a Managed group (1).
+        assert_eq!(
+            safety_for_in(
+                &class(Category::MacOS, Some("Spotlight index"), None),
+                b"/System/Library/AssetsV2/x",
+                0,
+                &env()
+            ),
+            Safety::Protected
+        );
+        // 7. Everything else is Review.
         assert_eq!(plain("/Users/me/Downloads/a.bin", 0), Safety::Review);
     }
 
@@ -1043,6 +1086,34 @@ mod tests {
             grouped("Swap and sleep image", "/private/var/vm/swapfile0", 0),
             Safety::Managed
         );
+    }
+
+    #[test]
+    fn managed_groups_on_their_real_paths() {
+        // Classified from the path, as the scan pipeline does. AssetsV2 is
+        // below `/System`, a protected prefix, and still reads Managed.
+        let paths = [
+            "private/var/vm/sleepimage",
+            "private/var/vm/swapfile0",
+            ".Spotlight-V100/Store-V2/x",
+            ".fseventsd/0000000000000001",
+            "System/Library/AssetsV2/com_apple_MobileAsset_UAF_Siri/x.asset/AssetData/m.bin",
+        ];
+        let mut t = Tree::new();
+        for path in paths {
+            t.file(path, 10);
+        }
+        let index = t.finish();
+        for path in paths {
+            assert_eq!(
+                level(&index, &format!("/{path}")),
+                Safety::Managed,
+                "{path}"
+            );
+        }
+        assert_eq!(level(&index, "/System/Library/AssetsV2"), Safety::Managed);
+        // The rest of /System stays protected.
+        assert_eq!(level(&index, "/System/Library"), Safety::Protected);
     }
 
     #[test]
@@ -1279,6 +1350,43 @@ mod tests {
         assert_eq!(
             refused,
             vec![sys, lib, lib_root, grain, home_dir, ana, stored]
+        );
+        for (id, err) in &plan.refused {
+            assert!(
+                matches!(err, GrainError::Protected(p) if p == &index.path(*id)),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_refuses_managed_targets() {
+        let mut t = Tree::new();
+        let sleep = t.file("private/var/vm/sleepimage", 10);
+        let vm = t.id("private/var/vm");
+        let spot = t.dir(".Spotlight-V100", 0);
+        t.file(".Spotlight-V100/Store-V2/x", 10);
+        let fse = t.file(".fseventsd/0001", 10);
+        let assets = t.file("System/Library/AssetsV2/a/m.bin", 10);
+        // Derived only: classified, but safety never applied.
+        let unapplied = t.file("private/var/vm/swapfile0", 10);
+        // Stored only: no Managed group, but `Node.safety` says Managed.
+        let stored = t.file("Users/me/Downloads/stored.bin", 10);
+        let fine = t.file("Users/me/Downloads/fine.bin", 10);
+        let mut index = t.finish();
+        index.node_mut(unapplied).safety = 0;
+        index.node_mut(stored).safety = Safety::Managed as u8;
+        assert_eq!(level(&index, "/private/var/vm/sleepimage"), Safety::Managed);
+        assert_eq!(level(&index, "/.Spotlight-V100"), Safety::Managed);
+
+        let all = [sleep, vm, spot, fse, assets, unapplied, stored, fine];
+        let plan = plan_cleanup_in(&index, &all, &env());
+
+        assert_eq!(plan.targets, vec![fine]);
+        let refused: Vec<NodeId> = plan.refused.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            refused,
+            vec![sleep, vm, spot, fse, assets, unapplied, stored]
         );
         for (id, err) in &plan.refused {
             assert!(
