@@ -302,7 +302,7 @@ grain bench <path>
 |---|---|
 | Cold full scan, 1M files, internal SSD | < 10 s |
 | Launch to usable UI with snapshot | < 3 s |
-| Memory for a 5M-node index | < 400 MB (+ < 150 MB UI) |
+| Memory for a 5M-node index | ≈ 500 MB peak (about 100 B/node measured on a real disk), plus the search index (about 40 B/node) and < 150 MB UI. Revised from < 400 MB after milestone 1's measurements (docs/m1-results.md); a smaller `Node` is the fallback if the app ever feels heavy |
 | Hover response | < 8 ms (120 Hz) |
 | Zoom transition start | < 16 ms after click |
 | Search, per keystroke, 5M files | < 16 ms |
