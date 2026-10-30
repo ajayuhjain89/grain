@@ -18,7 +18,8 @@ use serde::Serialize;
 pub struct ScanSummary {
     /// The scanned root, as given to the scan after canonicalization.
     pub root: String,
-    /// Non-directory entries (files, symlinks, others).
+    /// Non-directory entries (files, symlinks, others), hard links counted
+    /// once, like `allocated`.
     pub files: u64,
     /// Allocated bytes of the whole tree, hard links counted once.
     pub allocated: u64,

@@ -150,9 +150,44 @@ pub fn group_name(g: u8) -> Option<&'static str> {
     }
 }
 
-/// `$HOME`, when set and valid UTF-8.
+/// The home of the user whose disk this is, when known: `$HOME` (set and
+/// valid UTF-8), except under `sudo` (see [`sudo_user`]), where it is the home
+/// of `SUDO_USER` from the user database, so "your" files stay yours and
+/// root's home is not mistaken for it.
 pub(crate) fn home_from_env() -> Option<String> {
-    std::env::var("HOME").ok()
+    select_home(sudo_user(), std::env::var("HOME").ok(), user_home_dir)
+}
+
+/// The user who ran `sudo`, when this process runs as root under `sudo`:
+/// the effective uid is 0 and `SUDO_USER` names a user other than root.
+pub fn sudo_user() -> Option<String> {
+    sudo_user_from(
+        nix::unistd::geteuid().is_root(),
+        std::env::var("SUDO_USER").ok(),
+    )
+}
+
+fn sudo_user_from(euid_is_root: bool, sudo_user: Option<String>) -> Option<String> {
+    sudo_user.filter(|u| euid_is_root && !u.is_empty() && u != "root")
+}
+
+/// The home directory of `user` from the user database.
+fn user_home_dir(user: &str) -> Option<String> {
+    let user = nix::unistd::User::from_name(user).ok().flatten()?;
+    user.dir.into_os_string().into_string().ok()
+}
+
+/// The home to classify with: the sudo user's (looked up with `home_of`;
+/// `None` if that fails, never root's `$HOME`) when there is one, else `home`.
+fn select_home(
+    sudo_user: Option<String>,
+    home: Option<String>,
+    home_of: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    match sudo_user {
+        Some(user) => home_of(&user),
+        None => home,
+    }
 }
 
 /// `home` without trailing slashes; `None` when empty or the root.
@@ -1109,6 +1144,46 @@ mod tests {
             other.map(|c| (c.category, c.group)),
             Some((Category::CachesTemp, Some("App caches")))
         );
+    }
+
+    #[test]
+    fn home_is_the_sudo_users_under_sudo() {
+        let lookup = |u: &str| (u == "me").then(|| "/Users/me".to_owned());
+        let root_home = Some("/var/root".to_owned());
+        // Under sudo: the invoking user's home, not root's.
+        let sudo = sudo_user_from(true, Some("me".into()));
+        assert_eq!(sudo.as_deref(), Some("me"));
+        assert_eq!(
+            select_home(sudo, root_home.clone(), lookup).as_deref(),
+            Some("/Users/me")
+        );
+        // An unknown sudo user: no home rather than root's.
+        assert_eq!(
+            select_home(
+                sudo_user_from(true, Some("ghost".into())),
+                root_home.clone(),
+                lookup
+            ),
+            None
+        );
+        // Not root, no SUDO_USER, or SUDO_USER=root: `$HOME` as it is.
+        for (euid_is_root, var) in [
+            (false, Some("me".to_owned())),
+            (true, None),
+            (true, Some("root".to_owned())),
+            (true, Some(String::new())),
+        ] {
+            let sudo = sudo_user_from(euid_is_root, var);
+            assert_eq!(sudo, None);
+            assert_eq!(select_home(sudo, root_home.clone(), lookup), root_home);
+        }
+    }
+
+    #[test]
+    fn real_user_home_lookup_works() {
+        // The user database knows root.
+        assert!(user_home_dir("root").is_some_and(|h| h.starts_with('/')));
+        assert_eq!(user_home_dir("no-such-user-grain"), None);
     }
 
     #[test]

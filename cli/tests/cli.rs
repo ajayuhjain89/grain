@@ -51,6 +51,19 @@ fn scan_json_has_totals() {
 }
 
 #[test]
+fn scan_counts_hard_links_once() {
+    let mut f = fixture();
+    f.file("a.bin", 100_000)
+        .hardlink("a.bin", "sub/b.bin")
+        .file("c.bin", 10_000);
+    let json = stdout_json(&grain(&["scan", root(&f), "--json", "--no-snapshot"]));
+    // Two distinct files, like `allocated`.
+    assert_eq!(json["files"], 2);
+    let allocated = json["allocated"].as_u64().unwrap();
+    assert!((110_000..200_000).contains(&allocated), "{allocated}");
+}
+
+#[test]
 fn categories_json_lists_videos() {
     let mut f = fixture();
     f.file("clip.mov", 2_000_000).file("notes.txt", 1_000);

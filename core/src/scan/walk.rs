@@ -520,6 +520,14 @@ pub(super) fn run(
     if cancel.is_cancelled() {
         return Err(GrainError::Cancelled);
     }
+    // Belt and braces: the walk never opens a dataless object, and with this
+    // the kernel refuses to download one even if something did. A failure
+    // leaves only the first guard, so it is not fatal.
+    if let Err(e) = super::attrs::disable_dataless_materialization() {
+        if cfg!(debug_assertions) {
+            eprintln!("grain-core: couldn't turn off dataless materialization: {e}");
+        }
+    }
     let root = fs::canonicalize(&opts.root).map_err(|e| root_error(&opts.root, e))?;
     // lstat: the canonical root is not a symlink, and its dev is the one the
     // walk must stay on.

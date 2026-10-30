@@ -279,6 +279,7 @@ version = "0.1.0"
 dependencies = [
  "bincode",
  "libc",
+ "nix",
  "objc2 0.5.3",
  "objc2-foundation",
  "plist",

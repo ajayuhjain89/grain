@@ -20,7 +20,7 @@ use grain_core::accounting::{self, Container};
 use grain_core::classify::{self, Category};
 use grain_core::index::fsevents::current_fsevents_id;
 use grain_core::index::snapshot;
-use grain_core::index::Index;
+use grain_core::index::{flags, Index};
 use grain_core::scan::{
     self, default_root, CancelToken, NoProgress, ProgressSink, ScanOptions, ScanProgress,
     ScanResult,
@@ -346,7 +346,16 @@ fn snapshot_file(container: &Container) -> Option<PathBuf> {
 }
 
 /// Save a whole-volume `index` to `path`; a failure is only a warning.
+///
+/// Under `sudo` nothing is saved: the file would be owned by root inside the
+/// user's Library, where the user's own `grain` couldn't replace it.
 fn save_snapshot(index: &Index, fsevents_id: u64, path: &Path) -> Option<PathBuf> {
+    if let Some(user) = classify::sudo_user() {
+        warn(&format!(
+            "running as root under sudo; the snapshot is not saved (it would be owned by root). Run `grain scan` as {user} to save one."
+        ));
+        return None;
+    }
     match snapshot::save(index, fsevents_id, path) {
         Ok(()) => Some(path.to_path_buf()),
         Err(e) => {
@@ -374,8 +383,13 @@ fn volume_index(ctx: &Ctx, container: Option<&Container>) -> Result<Index, Failu
     let path = container.and_then(snapshot_file);
     if let Some(p) = path.as_deref().filter(|p| p.exists()) {
         match snapshot::load(p) {
-            Ok((index, _)) => {
+            Ok((mut index, _)) => {
                 ctx.check()?;
+                // Classify again, so a snapshot saved by an older binary never
+                // shows stale categories or safety levels. Costs about 1 s at
+                // 2.5M nodes.
+                classify::apply(&mut index);
+                safety::apply(&mut index);
                 let age = std::fs::metadata(p)
                     .and_then(|m| m.modified())
                     .ok()
@@ -450,10 +464,12 @@ fn cmd_scan(ctx: &Ctx, path: Option<PathBuf>, no_snapshot: bool) -> Result<(), F
         (scan_tree(ctx, &root)?, None)
     };
     let index = &result.index;
+    // Like `allocated`: hard links counted once.
     let files = index
         .ids()
         .skip(1)
-        .filter(|&i| !index.node(i).is_dir())
+        .map(|i| index.node(i))
+        .filter(|n| !n.is_dir() && n.flags & flags::HARDLINK_DUP == 0)
         .count() as u64;
     let summary = ScanSummary {
         root: lossy(&index.root_path()),

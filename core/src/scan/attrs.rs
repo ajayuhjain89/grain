@@ -579,6 +579,51 @@ pub fn read_dir_detailed(dir: &Path) -> io::Result<DirListing> {
 }
 
 // ---------------------------------------------------------------------------
+// Dataless materialization policy
+// ---------------------------------------------------------------------------
+
+/// Constants from the macOS SDK's `sys/resource.h` (checked against
+/// `MacOSX.sdk` on the build Mac); `libc` has no binding for them.
+#[cfg(target_os = "macos")]
+mod iopolicy {
+    use libc::c_int;
+
+    pub(super) const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: c_int = 3;
+    pub(super) const IOPOL_SCOPE_PROCESS: c_int = 0;
+    pub(super) const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: c_int = 1;
+
+    extern "C" {
+        /// `int setiopolicy_np(int iotype, int scope, int policy)`, from
+        /// `sys/resource.h`; returns 0, or -1 with `errno` set.
+        pub(super) fn setiopolicy_np(iotype: c_int, scope: c_int, policy: c_int) -> c_int;
+    }
+}
+
+/// Turn off the materialization of dataless (iCloud placeholder) files and
+/// directories for the whole process: an access that would download one fails
+/// instead. The scan never opens a dataless object anyway; this is the second
+/// line of defence. A no-op on other platforms.
+pub fn disable_dataless_materialization() -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use iopolicy::*;
+        // SAFETY: `setiopolicy_np` takes three integers by value and touches
+        // no memory of ours; the arguments are the SDK's documented values.
+        let rc = unsafe {
+            setiopolicy_np(
+                IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                IOPOL_SCOPE_PROCESS,
+                IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // clonefile (test fixture support)
 // ---------------------------------------------------------------------------
 
@@ -607,6 +652,13 @@ pub(crate) fn clonefile(src: &Path, dst: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::testkit::Fixture;
+
+    #[test]
+    fn dataless_materialization_can_be_disabled() {
+        disable_dataless_materialization().unwrap();
+        // Idempotent: a second call succeeds too.
+        disable_dataless_materialization().unwrap();
+    }
 
     fn find<'a>(entries: &'a [RawEntry], name: &str) -> &'a RawEntry {
         entries
