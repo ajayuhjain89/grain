@@ -109,6 +109,8 @@ Per-task self-consistency rows:
 - R7.15 Ruling (implementer concern 4): with `$HOME` unset no account is "Other"; with `$HOME` outside `/Users` every `/Users/<name>` is Other accounts — Grain runs as a logged-in user whose home is `/Users/<name>` — cost if wrong: a root/daemon context misreports homes.
 - R7.16 Ruling (implementer concern 5/6): plain directories without a rule are Other and `classify_ext` runs only on non-directories (packages handled by R7.5); no `Classification::from_node` — Task 8 combines `Category::from_u8`, `group_name`, `ProjectPart::from_u8` — cost if wrong: none.
 
+- R7.17 Ruling (Task 7 review, Important 1 — defect in R7.4): project roots may start only in user space: below a home (`$HOME` or `/Users/<name>`), except inside `~/Library` (unless the inherited rule is Cloud) and inside a hidden top-level folder of a home (`~/.oh-my-zsh`, `~/.config`, `~/.nvm` …); below `/Users/Shared`; below `/tmp` or `/private/tmp`; and below the "Temporary files" group (R7.12). Everything else (`/opt/homebrew` with its `.git`, `/usr/local/lib/node_modules/<pkg>`, `/Library/...`) is never a project — otherwise tens of GB of Homebrew Cellar become "Your projects" and global npm packages' `node_modules` become Safe in Task 8 — cost if wrong: a project kept outside these zones (e.g. `/opt/src/foo`) counts as Other.
+
 ### Task 8
 - R8.1 Ruling: `Safety` keeps the plan's variant order but with explicit discriminants `Safe = 1, Review = 2, Managed = 3, Protected = 4`, plus `Safety::from_u8`; `Node.safety == 0` means "not computed" — a default-zero node must never read as Safe — cost if wrong: consumers must use `from_u8`, not raw numbers.
 - R8.2 Ruling: `safety_for` decides in this order: (1) `is_protected(display_path)` → Protected; (2) category Other accounts or macOS → Protected; (3) Final Cut media → Safe: a path below a `*.fcpbundle` component that contains a component named `Render Files`, `Proxy Media`, `High Quality Media` or `Optimized Media` (case-insensitive; FCP stores optimized media under `Transcoded Media/High Quality Media`); (4) `IN_PACKAGE` → Protected; (5) group Swap and sleep image, Spotlight index, FSEvents history or Apple Intelligence and speech → Managed; (6) Safe list: below `~/Library/Developer/Xcode/DerivedData` (group Xcode, the DerivedData folder itself included), group Package managers, project part Dependencies or BuildOutput, group App caches, Logs and diagnostics, iOS software updates → Safe; (7) everything else → Review — protected beats everything (spec), the user ruled FCP media Safe despite being in a package — cost if wrong: an item shows a different badge; `plan_cleanup` still refuses in-package items.
@@ -132,4 +134,9 @@ Per-task self-consistency rows:
 
 ## Findings and deferred minors
 
-(none yet)
+- Task 7 review 1 (c93dd7c..0793634): spec ❌ only for the reported R7.4(c) narrowing (accepted as R7.12); Important 1 → R7.17; Important 2 = R7.12. Minors 3 (IN_PACKAGE test), 4 (per-node Vec alloc), 5 (`.git` file → Git history), 6 (`/Users/.xxx` dot-entries not accounts), 8a (hard-coded 26) sent with fix round 1.
+- Task 7: minor (deferred): `classify_path` alone says Temporary files for a project root in a temp dir while `apply` stores Projects (documented in its doc comment).
+- Task 7: minor (deferred): Category 0 is Videos, so an unclassified node reads as Videos (R7.14).
+- Task 7: minor (deferred): under `sudo` (`HOME=/var/root`) every `/Users/<name>` is Other accounts (R7.15) — the CLI (Task 12) should know.
+- Task 7: minor (deferred): `apply_is_idempotent` repeats its snapshot closure; RED run showed 25 tests, final 26.
+- Task 7: spec gap (not in brief): spec §2.1 "magic bytes" rule step and owner attribution by container/bundle id are not implemented in M1 classify.
