@@ -33,6 +33,22 @@ impl Fixture {
     /// Create an empty fixture in a fresh temporary directory.
     pub fn new() -> Fixture {
         let tmp = tempfile::tempdir().expect("create fixture temp dir");
+        Self::from_tempdir(tmp)
+    }
+
+    /// Create an empty fixture in a fresh temporary directory inside `dir`,
+    /// creating `dir` first if needed. Use this when the system temp dir must
+    /// not be part of the tree under test.
+    pub fn new_in(dir: &Path) -> Fixture {
+        fs::create_dir_all(dir).unwrap_or_else(|e| panic!("create dir {}: {e}", dir.display()));
+        let tmp = tempfile::Builder::new()
+            .prefix("grain-fixture-")
+            .tempdir_in(dir)
+            .unwrap_or_else(|e| panic!("create fixture temp dir in {}: {e}", dir.display()));
+        Self::from_tempdir(tmp)
+    }
+
+    fn from_tempdir(tmp: TempDir) -> Fixture {
         Fixture {
             root: tmp.path().to_path_buf(),
             locked: Vec::new(),

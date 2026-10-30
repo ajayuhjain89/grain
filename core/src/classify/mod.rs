@@ -1423,7 +1423,10 @@ mod tests {
 
     #[test]
     fn project_parts() {
-        let mut f = Fixture::new();
+        // The system temp dir is itself classified (/private/var/folders is
+        // Caches and temp on macOS), so build the fixture under target/ instead.
+        let mut f =
+            Fixture::new_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-fixtures"));
         f.file("proj/Cargo.toml", 100)
             .file("proj/README.md", 100)
             .file("proj/src/main.rs", 100)
