@@ -27,7 +27,7 @@ Snapshot       /Users/ayushjain/Library/Application Support/Grain/snapshots/46C6
 | Files | 2,193,425 non-directory entries; 308,520 folders; 2,501,945 index nodes |
 | Unreadable | 933 folders |
 | Full Disk Access | **Not granted** to the process that ran the scan (Claude Code's shell). 624 of the 933 folders are TCC-protected folders under `~/Library` (AddressBook, CallHistoryDB, Mail and Messages data, FaceTime, Knowledge, ...). Most of the other 309 are root-only system folders (`/private/var/folders` of other users: 186, `/private/var/db`: 60, `/private/var/spool`: 15, ...), which Full Disk Access may not open either |
-| Scan with Full Disk Access | Not measured: granting it needs the user in System Settings. To do: grant Full Disk Access to the terminal, rerun `grain scan`, and record the unreadable count here |
+| Scan with Full Disk Access | Measured later the same day, after the user granted Full Disk Access to Claude. See "With Full Disk Access" below |
 | Cloud-only folders | 0 |
 | Peak RSS | `scan`: 257 MB (103 B/node); `categories` from the snapshot: 242 MB (97 B/node) |
 | Snapshot | 57 MB on disk; `grain categories` (load + totals) runs in 1.35 s |
@@ -45,6 +45,26 @@ Rayon thread counts (`RAYON_NUM_THREADS`, same scan, `--no-snapshot`):
 | 24 | 25.6 s | 124 s |
 
 The default is already the best of these, so the thread count was not changed.
+
+### With Full Disk Access
+
+The same release binary, re-run after Full Disk Access was granted. `/bin/ls ~/Library/Messages` succeeds:
+
+| | Without Full Disk Access | With Full Disk Access |
+|---|---|---|
+| Files | 2,193,425 | **2,320,968** |
+| Scanned | 175.07 GB | **188.68 GB** |
+| Unreadable folders | 933 | **236** (0 under `~/Library`; the rest are root-only system folders) |
+| Unattributed | 20.85 GB | **8.34 GB** |
+| Elapsed | 22.4 s | 25.5 s |
+| Peak RSS (`/usr/bin/time -l`) | 257 MB | 284 MB |
+| `settings.macos` (plan mapping) | 32.50 GB | 32.50 GB |
+| `settings.system_data` (plan mapping) | 54.76 GB | 42.47 GB |
+| Other | 46.78 GB | 57.11 GB |
+| Messages | 0 | 0.98 GB |
+
+Full Disk Access moves about 12.5 GB from Unattributed into categories: mostly Other
+(+10.3 GB), plus Messages, Documents, Photos and Videos.
 
 ## Accounting
 
@@ -171,6 +191,22 @@ category while System Settings puts it in System Data:
 - **Documents-like:** Grain's Videos + Projects + Archives + Photos + Documents + Audio
   come to 51.6 GB, against Documents + Developer + the small rows at 51.97 GB, which
   matches closely.
+
+**With Full Disk Access:** "Apple Intelligence and speech" stays at about 7.80 GB, since
+System internals moved by only 0.03 GB.
+
+| | Grain, corrected, with Full Disk Access | System Settings | Difference |
+|---|---|---|---|
+| macOS | 13.66 + 10.84 + 1.54 + 0.02 + 7.80 = **33.86 GB** | 35.06 GB | **−1.20 GB: passes** |
+| System Data | 42.47 − 7.80 + 6.44 + 57.11 = **98.22 GB** | 110.48 GB | **−12.26 GB** |
+
+The −12.26 GB reconciles to within 0.1 GB:
+- Apps: +15.4 GB on Grain's side (42.18 against 26.77).
+- Documents-like: +2.3 GB (54.29 against 51.97).
+- Used space: System Settings shows 5.38 GB less than APFS (224.28 against 229.66 GB),
+  mostly purgeable space and some movement between the two readings.
+
+15.4 + 2.3 − 5.4 ≈ 12.3 GB.
 
 So the System Data gap is the Apps difference: System Settings sizes apps more tightly
 than Grain, for example by not counting app-adjacent data or cloned bytes. That is a
