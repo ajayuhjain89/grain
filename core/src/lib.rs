@@ -2,6 +2,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod error;
+pub mod scan;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub mod units;
 
 pub use error::{GrainError, Result};
