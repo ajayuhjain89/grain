@@ -13,7 +13,12 @@ testkit = ["dep:tempfile"]
 thiserror = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true }
+rayon = { workspace = true }
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[[test]]
+name = "scan_integration"
+required-features = ["testkit"]

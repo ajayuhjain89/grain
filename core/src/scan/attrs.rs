@@ -19,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 
 /// `SF_DATALESS` from `sys/stat.h`: the object is an iCloud placeholder whose
 /// data is not on disk.
-const SF_DATALESS: u32 = 0x40000000;
+pub(crate) const SF_DATALESS: u32 = 0x40000000;
 
 /// Object type of a directory entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
