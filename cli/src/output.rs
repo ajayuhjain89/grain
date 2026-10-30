@@ -338,6 +338,7 @@ mod tests {
                 capacity: 245 * GB,
                 free: 40 * GB,
                 volumes: vec![vol("Data", "Data", 180 * GB), vol("", "VM", 2 * GB)],
+                ..Default::default()
             },
             scanned: 150 * GB,
             unattributed: 30 * GB,

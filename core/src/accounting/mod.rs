@@ -34,13 +34,22 @@ pub struct Volume {
 }
 
 /// The APFS container holding the system volume group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Container {
     /// `CapacityCeiling`: total bytes of the container.
     pub capacity: u64,
     /// `CapacityFree`: unallocated bytes in the container.
     pub free: u64,
     pub volumes: Vec<Volume>,
+    /// `APFSVolumeUUID` of the running system's Data volume, when known and
+    /// in this container. [`read_container`] sets it; the parsers do not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booted_data_uuid: Option<String>,
+    /// `APFSVolumeUUID` of the running system's System volume, when known and
+    /// in this container. On a Mac with several installs in one container it
+    /// tells the booted System volume from the others.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booted_system_uuid: Option<String>,
 }
 
 impl Volume {
@@ -51,9 +60,25 @@ impl Volume {
 }
 
 impl Container {
-    /// The volume with the `Data` role.
+    /// The volume with `role` whose UUID is `uuid`.
+    fn volume_with(&self, role: &str, uuid: Option<&str>) -> Option<&Volume> {
+        let uuid = uuid?;
+        self.volumes
+            .iter()
+            .find(|v| v.uuid == uuid && v.has_role(role))
+    }
+
+    /// The Data volume: the booted one ([`Container::booted_data_uuid`])
+    /// when known, otherwise the first volume with the `Data` role.
     pub fn data_volume(&self) -> Option<&Volume> {
-        self.volumes.iter().find(|v| v.has_role("Data"))
+        self.volume_with("Data", self.booted_data_uuid.as_deref())
+            .or_else(|| self.volumes.iter().find(|v| v.has_role("Data")))
+    }
+
+    /// The booted System volume, when [`Container::booted_system_uuid`] names
+    /// a System volume of this container.
+    pub fn booted_system_volume(&self) -> Option<&Volume> {
+        self.volume_with("System", self.booted_system_uuid.as_deref())
     }
 }
 
@@ -154,21 +179,79 @@ pub fn parse_container_ref(plist_bytes: &[u8], container_ref: Option<&str>) -> R
         capacity: get_u64(system, "CapacityCeiling")?,
         free: get_u64(system, "CapacityFree")?,
         volumes,
+        booted_data_uuid: None,
+        booted_system_uuid: None,
     })
 }
 
-/// The `APFSContainerReference` (for example `"disk3"`) of the container
-/// holding the running system's Data volume, via `diskutil info -plist`.
-fn running_container_ref() -> Option<String> {
-    let out = Command::new(DISKUTIL)
-        .args(["info", "-plist", "/System/Volumes/Data"])
-        .output()
-        .ok()?;
+/// The running system, as `diskutil` reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Running {
+    /// `APFSContainerReference` of the container (for example `"disk3"`).
+    container_ref: Option<String>,
+    /// `VolumeUUID` of the booted Data volume.
+    data_uuid: Option<String>,
+    /// `APFSVolumeUUID` of the booted System volume.
+    system_uuid: Option<String>,
+}
+
+/// Runs `diskutil <args>` and parses its plist output; `None` on any failure.
+fn diskutil_plist(args: &[&str]) -> Option<plist::Value> {
+    let out = Command::new(DISKUTIL).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let info = plist::Value::from_reader(io::Cursor::new(out.stdout)).ok()?;
-    get_str(info.as_dictionary()?, "APFSContainerReference")
+    plist::Value::from_reader(io::Cursor::new(out.stdout)).ok()
+}
+
+/// The System volume's UUID in the volume group `group_id`, from the output
+/// of `diskutil apfs listVolumeGroups -plist`.
+fn parse_group_system(plist_bytes: &[u8], group_id: &str) -> Option<String> {
+    let root = plist::Value::from_reader(io::Cursor::new(plist_bytes)).ok()?;
+    let containers = root.as_dictionary()?.get("Containers")?.as_array()?;
+    containers
+        .iter()
+        .filter_map(plist::Value::as_dictionary)
+        .filter_map(|c| c.get("VolumeGroups")?.as_array())
+        .flatten()
+        .filter_map(plist::Value::as_dictionary)
+        .filter(|g| get_str(g, "APFSVolumeGroupUUID").as_deref() == Some(group_id))
+        .filter_map(|g| g.get("Volumes")?.as_array())
+        .flatten()
+        .filter_map(plist::Value::as_dictionary)
+        .find(|v| get_str(v, "Role").as_deref() == Some("System"))
+        .and_then(|v| get_str(v, "DiskUUID"))
+}
+
+/// The container and the booted Data and System volumes of the running
+/// system.
+///
+/// `diskutil info -plist /System/Volumes/Data` gives the container reference,
+/// the Data volume's `VolumeUUID` and its `APFSVolumeGroupID`. The System
+/// volume is the System member of that volume group in `diskutil apfs
+/// listVolumeGroups -plist`. (`diskutil info -plist /` is no help here: on a
+/// sealed system `/` is a snapshot, and its `VolumeUUID` is the snapshot's,
+/// not the System volume's.)
+fn running_system() -> Running {
+    let Some(info) = diskutil_plist(&["info", "-plist", "/System/Volumes/Data"]) else {
+        return Running::default();
+    };
+    let Some(info) = info.as_dictionary() else {
+        return Running::default();
+    };
+    let system_uuid = get_str(info, "APFSVolumeGroupID").and_then(|group| {
+        let out = Command::new(DISKUTIL)
+            .args(["apfs", "listVolumeGroups", "-plist"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        parse_group_system(&out.stdout, &group)
+    });
+    Running {
+        container_ref: get_str(info, "APFSContainerReference"),
+        data_uuid: get_str(info, "VolumeUUID"),
+        system_uuid,
+    }
 }
 
 /// Runs `diskutil apfs list -plist` and parses the system container.
@@ -177,6 +260,10 @@ fn running_container_ref() -> Option<String> {
 /// `diskutil info -plist /System/Volumes/Data` (`APFSContainerReference`). If
 /// that lookup fails, falls back to the first container with a System volume
 /// (see [`parse_container`]).
+///
+/// It also records the booted Data and System volumes
+/// ([`Container::booted_data_uuid`], [`Container::booted_system_uuid`]) when
+/// `diskutil` names them and they are in the chosen container.
 pub fn read_container() -> Result<Container> {
     let out = Command::new(DISKUTIL)
         .args(["apfs", "list", "-plist"])
@@ -191,7 +278,20 @@ pub fn read_container() -> Result<Container> {
             source: io::Error::other(format!("diskutil exited with {}", out.status)),
         });
     }
-    parse_container_ref(&out.stdout, running_container_ref().as_deref())
+    let running = running_system();
+    let mut c = parse_container_ref(&out.stdout, running.container_ref.as_deref())?;
+    c.booted_data_uuid = running.data_uuid;
+    c.booted_system_uuid = running.system_uuid;
+    // Keep only UUIDs that name a volume of this container.
+    if c.volume_with("Data", c.booted_data_uuid.as_deref())
+        .is_none()
+    {
+        c.booted_data_uuid = None;
+    }
+    if c.booted_system_volume().is_none() {
+        c.booted_system_uuid = None;
+    }
+    Ok(c)
 }
 
 /// APFS roles whose volumes System Settings shows as "macOS".
@@ -226,7 +326,8 @@ pub const SYSTEM_DATA_DEVELOPER_GROUPS: [&str; 6] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingsView {
     /// `in_use` of the volumes with a role in [`MACOS_ROLES`], each counted
-    /// once, plus the [`MACOS_GROUP`] bytes.
+    /// once, plus the [`MACOS_GROUP`] bytes. When the booted System volume is
+    /// known, other System volumes are left out.
     pub macos: u64,
     /// System internals without [`MACOS_GROUP`], Caches and temp without the
     /// Trash, the [`SYSTEM_DATA_DEVELOPER_GROUPS`], Other, Other accounts, the
@@ -266,6 +367,10 @@ pub struct Accounting {
 ///   Other accounts + the VM volume + unattributed.
 /// - `everything_else` = `capacity - free - macos - system_data`.
 ///
+/// When the booted System volume is known ([`Container::booted_system_volume`]),
+/// it is the only System-role volume counted; Preboot, Recovery and Update
+/// count container-wide, and the Data volume is [`Container::data_volume`].
+///
 /// This mapping was reconciled against System Settings on 2026-10-31 on one
 /// Mac (macOS 27.0.1, 26A434; see `docs/m1-results.md`).
 ///
@@ -298,10 +403,16 @@ pub fn account(
     };
 
     let has_any = |v: &Volume, roles: &[&str]| roles.iter().any(|r| v.has_role(r));
+    let booted_system = c.booted_system_volume().map(|v| v.uuid.as_str());
+    // A System volume other than the booted one belongs to another install.
+    let counts_as_macos = |v: &Volume| {
+        has_any(v, &MACOS_ROLES)
+            && !(v.has_role("System") && booted_system.is_some_and(|u| u != v.uuid))
+    };
     let role_sum = c
         .volumes
         .iter()
-        .filter(|v| has_any(v, &MACOS_ROLES))
+        .filter(|v| counts_as_macos(v))
         .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
     let ai = group(Category::SystemInternals, MACOS_GROUP);
     let macos = role_sum.saturating_add(ai);
@@ -535,6 +646,7 @@ mod tests {
                 vol("Data", &["Data"], 80 * GB),
                 vol("xART", &["xART"], 7 * GB),
             ],
+            ..Default::default()
         };
         let a = account(&empty_index(), c, None, Vec::new());
         // 13.7 + 10.8 + 1.5 + 0: the VM volume is System Data.
@@ -550,6 +662,7 @@ mod tests {
                 vol("Macintosh HD", &["System", "Update"], 13 * GB),
                 vol("Data", &["Data"], 50 * GB),
             ],
+            ..Default::default()
         };
         let a = account(&empty_index(), c, None, Vec::new());
         assert_eq!(a.settings.macos, 13 * GB);
@@ -562,11 +675,93 @@ mod tests {
                 vol("Macintosh HD", &["System", "VM"], 9 * GB),
                 vol("Data", &["Data"], 50 * GB),
             ],
+            ..Default::default()
         };
         let a = account(&empty_index(), c, None, Vec::new());
         assert_eq!(a.settings.macos, 9 * GB);
         assert_eq!(a.settings.system_data, 50 * GB);
         assert_eq!(a.settings.everything_else, 90 * GB - 9 * GB - 50 * GB);
+    }
+
+    #[test]
+    fn booted_volumes_win_over_other_installs() {
+        // Two installs in one container; the second System and Data are the
+        // booted ones.
+        let volumes = vec![
+            vol("Old HD", &["System"], 12 * GB),
+            vol("Old Data", &["Data"], 30 * GB),
+            vol("Macintosh HD", &["System"], 14 * GB),
+            vol("Data", &["Data"], 60 * GB),
+            vol("Preboot", &["Preboot"], 10 * GB),
+            vol("Recovery", &["Recovery"], GB),
+            vol("VM", &["VM"], 2 * GB),
+        ];
+        let c = Container {
+            capacity: 200 * GB,
+            free: 20 * GB,
+            volumes: volumes.clone(),
+            booted_data_uuid: Some("uuid-Data".into()),
+            booted_system_uuid: Some("uuid-Macintosh HD".into()),
+        };
+        assert_eq!(c.data_volume().unwrap().name, "Data");
+        assert_eq!(c.booted_system_volume().unwrap().name, "Macintosh HD");
+        let a = account(&empty_index(), c, None, Vec::new());
+        // Only the booted System volume; Preboot and Recovery container-wide.
+        assert_eq!(a.settings.macos, 14 * GB + 10 * GB + GB);
+        // The booted Data volume is the one compared with the scan.
+        assert_eq!(a.unattributed, 60 * GB);
+        assert_eq!(a.settings.system_data, 60 * GB + 2 * GB);
+
+        // Unknown or mismatched UUIDs fall back to the first Data volume and
+        // every System volume.
+        let c = Container {
+            capacity: 200 * GB,
+            free: 20 * GB,
+            volumes,
+            booted_data_uuid: Some("uuid-gone".into()),
+            booted_system_uuid: Some("uuid-Data".into()),
+        };
+        assert_eq!(c.data_volume().unwrap().name, "Old Data");
+        assert!(c.booted_system_volume().is_none());
+        let a = account(&empty_index(), c, None, Vec::new());
+        assert_eq!(a.settings.macos, 12 * GB + 14 * GB + 10 * GB + GB);
+        assert_eq!(a.unattributed, 30 * GB);
+    }
+
+    #[test]
+    fn booted_uuids_are_left_out_of_json_when_unknown() {
+        let c = Container {
+            capacity: 1,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&c).unwrap();
+        assert!(json.get("booted_data_uuid").is_none(), "{json}");
+        let c = Container {
+            booted_data_uuid: Some("u".into()),
+            ..c
+        };
+        assert_eq!(serde_json::to_value(&c).unwrap()["booted_data_uuid"], "u");
+    }
+
+    #[test]
+    fn volume_group_gives_the_system_volume() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Containers</key><array>
+<dict><key>ContainerReference</key><string>disk1</string><key>VolumeGroups</key><array/></dict>
+<dict><key>ContainerReference</key><string>disk3</string><key>VolumeGroups</key><array>
+<dict><key>APFSVolumeGroupUUID</key><string>G-OLD</string><key>Volumes</key><array>
+<dict><key>Role</key><string>System</string><key>DiskUUID</key><string>SYS-OLD</string></dict>
+<dict><key>Role</key><string>Data</string><key>DiskUUID</key><string>G-OLD</string></dict>
+</array></dict>
+<dict><key>APFSVolumeGroupUUID</key><string>G-NEW</string><key>Volumes</key><array>
+<dict><key>Role</key><string>Data</string><key>DiskUUID</key><string>G-NEW</string></dict>
+<dict><key>Role</key><string>System</string><key>DiskUUID</key><string>SYS-NEW</string></dict>
+</array></dict>
+</array></dict></array></dict></plist>"#;
+        assert_eq!(parse_group_system(xml, "G-NEW").as_deref(), Some("SYS-NEW"));
+        assert_eq!(parse_group_system(xml, "G-OLD").as_deref(), Some("SYS-OLD"));
+        assert_eq!(parse_group_system(xml, "G-NONE"), None);
+        assert_eq!(parse_group_system(b"garbage", "G-NEW"), None);
     }
 
     #[test]
@@ -578,6 +773,7 @@ mod tests {
             capacity: 100 * GB,
             free: 90 * GB,
             volumes: vec![vol("Data", &["Data"], 5 * GB)],
+            ..Default::default()
         };
         let a = account(&index, c.clone(), Some(3), vec!["snap".into()]);
         assert_eq!(a.scanned, 10 * GB);
@@ -594,6 +790,7 @@ mod tests {
             capacity: 10,
             free: 9,
             volumes: vec![vol("Macintosh HD", &["System"], 5)],
+            ..Default::default()
         };
         let a = account(&index, c, None, Vec::new());
         assert_eq!(a.unattributed, 0);
@@ -650,6 +847,7 @@ mod tests {
                 vol("Data", &["Data"], scanned + unattributed),
                 vol("VM", &["VM"], vm),
             ],
+            ..Default::default()
         };
         let a = account(&index, c, None, Vec::new());
         assert_eq!(a.scanned, scanned);
@@ -707,6 +905,9 @@ mod tests {
             .volumes
             .iter()
             .filter(|v| MACOS_ROLES.iter().any(|r| v.has_role(r)))
+            .filter(|v| {
+                !v.has_role("System") || c.booted_system_volume().is_none_or(|b| b.uuid == v.uuid)
+            })
             .map(|v| v.in_use)
             .sum();
         let ai = classify::group_totals(&index)
@@ -751,7 +952,10 @@ mod tests {
     fn live_read_container_has_data_volume() {
         let c = read_container().unwrap();
         assert!(c.data_volume().is_some());
-        println!("running container ref: {:?}", running_container_ref());
+        // Every Mac on the macOS floor boots a System + Data volume group.
+        assert!(c.booted_data_uuid.is_some(), "{c:?}");
+        assert!(c.booted_system_volume().is_some(), "{c:?}");
+        println!("running system: {:?}", running_system());
         let gb = |b: u64| b as f64 / 1e9;
         println!(
             "capacity {:.2} GB, free {:.2} GB",

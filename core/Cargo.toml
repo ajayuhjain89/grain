@@ -25,6 +25,7 @@ objc2-foundation = { workspace = true, features = ["NSURL", "NSString", "NSDicti
 
 [dev-dependencies]
 tempfile = { workspace = true }
+serde_json = { workspace = true }
 
 [[test]]
 name = "scan_integration"
