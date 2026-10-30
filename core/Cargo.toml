@@ -17,6 +17,11 @@ bincode = { workspace = true }
 zstd = { workspace = true }
 rayon = { workspace = true }
 tempfile = { workspace = true, optional = true }
+plist = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSURL", "NSString", "NSDictionary", "NSValue", "NSArray", "NSError", "NSObject"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod accounting;
 pub mod error;
 pub mod index;
 pub mod scan;
