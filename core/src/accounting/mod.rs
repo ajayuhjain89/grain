@@ -195,13 +195,24 @@ pub fn read_container() -> Result<Container> {
 }
 
 /// APFS roles whose volumes System Settings shows as "macOS".
-pub const MACOS_ROLES: [&str; 5] = ["System", "Preboot", "Recovery", "VM", "Update"];
+///
+/// System Settings counts VM (swap) as System Data, so `VM` is in
+/// [`SYSTEM_DATA_ROLES`] instead.
+pub const MACOS_ROLES: [&str; 4] = ["System", "Preboot", "Recovery", "Update"];
+
+/// APFS roles whose volumes System Settings counts as System Data.
+pub const SYSTEM_DATA_ROLES: [&str; 1] = ["VM"];
+
+/// The System internals group that System Settings shows in macOS: the
+/// Data-volume part of Apple Intelligence (`/System/Library/AssetsV2`). The
+/// rest of Apple Intelligence (model cryptexes) lives on Preboot, which is
+/// already counted in full.
+pub const MACOS_GROUP: &str = "Apple Intelligence and speech";
 
 /// Developer groups that System Settings counts as System Data.
 ///
-/// This is the plan's pinned arithmetic for `settings.system_data` (plan,
-/// Task 9, "Pinned arithmetic"); other Developer groups, such as Xcode, count
-/// as everything else.
+/// This is the mapping reconciled with System Settings (docs/m1-results.md);
+/// other Developer groups, such as Xcode, count as everything else.
 pub const SYSTEM_DATA_DEVELOPER_GROUPS: [&str; 6] = [
     "Docker",
     "AI models",
@@ -215,11 +226,12 @@ pub const SYSTEM_DATA_DEVELOPER_GROUPS: [&str; 6] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingsView {
     /// `in_use` of the volumes with a role in [`MACOS_ROLES`], each counted
-    /// once.
+    /// once, plus the [`MACOS_GROUP`] bytes.
     pub macos: u64,
-    /// System internals, caches and temp (without the Trash), the
-    /// [`SYSTEM_DATA_DEVELOPER_GROUPS`], other accounts, and everything on the
-    /// Data volume the scan did not see.
+    /// System internals without [`MACOS_GROUP`], Caches and temp without the
+    /// Trash, the [`SYSTEM_DATA_DEVELOPER_GROUPS`], Other, Other accounts, the
+    /// VM volume (roles in [`SYSTEM_DATA_ROLES`]), and everything on the Data
+    /// volume the scan did not see.
     pub system_data: u64,
     /// The rest of the used space: `capacity - free - macos - system_data`,
     /// never below 0.
@@ -244,6 +256,19 @@ pub struct Accounting {
 
 /// Reconciles a scanned, classified `index` against the container `c`.
 ///
+/// The System Settings view maps Grain's numbers like this:
+///
+/// - `macos` = the `in_use` of the [`MACOS_ROLES`] volumes (System, Preboot,
+///   Recovery, Update), each counted once, + the [`MACOS_GROUP`] bytes
+///   (Apple Intelligence on the Data volume).
+/// - `system_data` = System internals without [`MACOS_GROUP`] + Caches and
+///   temp without the Trash + the [`SYSTEM_DATA_DEVELOPER_GROUPS`] + Other +
+///   Other accounts + the VM volume + unattributed.
+/// - `everything_else` = `capacity - free - macos - system_data`.
+///
+/// This mapping was reconciled against System Settings on 2026-10-31 on one
+/// Mac (macOS 27.0.1, 26A434; see `docs/m1-results.md`).
+///
 /// The numbers mean what System Settings means only when `index` is a scan of
 /// the whole Data volume.
 pub fn account(
@@ -256,12 +281,6 @@ pub fn account(
     let unattributed = c
         .data_volume()
         .map_or(0, |d| d.in_use.saturating_sub(scanned));
-
-    let macos = c
-        .volumes
-        .iter()
-        .filter(|v| MACOS_ROLES.iter().any(|r| v.has_role(r)))
-        .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
 
     let categories = classify::category_totals(index);
     let category = |cat: Category| -> u64 {
@@ -277,15 +296,35 @@ pub fn account(
             .filter(|&&(c, g, _)| c == cat && g == name)
             .fold(0u64, |sum, &(_, _, bytes)| sum.saturating_add(bytes))
     };
+
+    let has_any = |v: &Volume, roles: &[&str]| roles.iter().any(|r| v.has_role(r));
+    let role_sum = c
+        .volumes
+        .iter()
+        .filter(|v| has_any(v, &MACOS_ROLES))
+        .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
+    let ai = group(Category::SystemInternals, MACOS_GROUP);
+    let macos = role_sum.saturating_add(ai);
+
+    // Volumes that also carry a macOS role are already in `macos`.
+    let vm = c
+        .volumes
+        .iter()
+        .filter(|v| has_any(v, &SYSTEM_DATA_ROLES) && !has_any(v, &MACOS_ROLES))
+        .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
+
     let developer = SYSTEM_DATA_DEVELOPER_GROUPS.iter().fold(0u64, |sum, g| {
         sum.saturating_add(group(Category::Developer, g))
     });
     let system_data = category(Category::SystemInternals)
+        .saturating_sub(ai)
         .saturating_add(
             category(Category::CachesTemp).saturating_sub(group(Category::CachesTemp, "Trash")),
         )
         .saturating_add(developer)
+        .saturating_add(category(Category::Other))
         .saturating_add(category(Category::OtherAccounts))
+        .saturating_add(vm)
         .saturating_add(unattributed);
 
     let everything_else = c
@@ -483,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_macos_is_system_preboot_recovery_vm_update() {
+    fn settings_macos_is_system_preboot_recovery_update() {
         let c = Container {
             capacity: 245 * GB,
             free: 100 * GB,
@@ -498,7 +537,10 @@ mod tests {
             ],
         };
         let a = account(&empty_index(), c, None, Vec::new());
-        assert_eq!(a.settings.macos, 32_400_000_000);
+        // 13.7 + 10.8 + 1.5 + 0: the VM volume is System Data.
+        assert_eq!(a.settings.macos, 26_000_000_000);
+        // 80 GB unattributed (empty index) + 6.4 GB VM.
+        assert_eq!(a.settings.system_data, 86_400_000_000);
 
         // A volume holding several of the roles counts once.
         let c = Container {
@@ -511,6 +553,20 @@ mod tests {
         };
         let a = account(&empty_index(), c, None, Vec::new());
         assert_eq!(a.settings.macos, 13 * GB);
+
+        // A volume with a macOS role and the VM role counts in macOS only.
+        let c = Container {
+            capacity: 100 * GB,
+            free: 10 * GB,
+            volumes: vec![
+                vol("Macintosh HD", &["System", "VM"], 9 * GB),
+                vol("Data", &["Data"], 50 * GB),
+            ],
+        };
+        let a = account(&empty_index(), c, None, Vec::new());
+        assert_eq!(a.settings.macos, 9 * GB);
+        assert_eq!(a.settings.system_data, 50 * GB);
+        assert_eq!(a.settings.everything_else, 90 * GB - 9 * GB - 50 * GB);
     }
 
     #[test]
@@ -555,6 +611,10 @@ mod tests {
         let other_account = 600_000;
         let xcode = 7_000_000;
         let unattributed = 80_000_000;
+        let ai = 200_000_000;
+        let other = 3_000_000_000;
+        let vm = 40_000_000_000;
+        let system = 5_000_000;
         let index = Tree::new()
             .file("Users/me/Library/Caches/com.example.app/blob", caches)
             .file("Users/me/.Trash/old.zip", trash)
@@ -570,26 +630,67 @@ mod tests {
                 "Users/me/Library/Developer/Xcode/DerivedData/App/x.o",
                 xcode,
             )
+            // Apple Intelligence on the Data volume: macOS.
+            .file(
+                "System/Library/AssetsV2/com_apple_MobileAsset_x/a.asset",
+                ai,
+            )
+            // Other: System Data.
+            .file("Users/me/Library/Application Support/Foo/blob", other)
             .classified();
-        let scanned = caches + trash + docker + swap + documents + other_account + xcode;
+        let scanned =
+            caches + trash + docker + swap + documents + other_account + xcode + ai + other;
+        let capacity = 100_000_000_000;
+        let free = 10_000_000_000;
         let c = Container {
-            capacity: 1_000_000_000,
-            free: 100_000_000,
+            capacity,
+            free,
             volumes: vec![
-                vol("Macintosh HD", &["System"], 5_000_000),
+                vol("Macintosh HD", &["System"], system),
                 vol("Data", &["Data"], scanned + unattributed),
+                vol("VM", &["VM"], vm),
             ],
         };
         let a = account(&index, c, None, Vec::new());
         assert_eq!(a.scanned, scanned);
         assert_eq!(a.unattributed, unattributed);
-        let system_data = caches + docker + swap + other_account + unattributed;
-        assert_eq!(a.settings.system_data, system_data);
-        assert_eq!(a.settings.macos, 5_000_000);
+        assert_eq!(a.settings.macos, 205_000_000);
+        assert_eq!(a.settings.macos, system + ai);
+        // Documents, Xcode and the Trash are outside.
+        assert_eq!(a.settings.system_data, 43_080_604_301);
+        assert_eq!(
+            a.settings.system_data,
+            caches + docker + swap + other_account + other + vm + unattributed
+        );
+        assert_eq!(a.settings.everything_else, 46_714_395_699);
         assert_eq!(
             a.settings.everything_else,
-            1_000_000_000 - 100_000_000 - 5_000_000 - system_data
+            capacity - free - (system + ai) - 43_080_604_301
         );
+    }
+
+    #[test]
+    fn group_names_used_by_accounting_and_safety_exist_in_classify() {
+        let known: Vec<&str> = (1..=255).filter_map(classify::group_name).collect();
+        // The groups `safety` matches by name (see `core/src/safety.rs`).
+        let safety = [
+            "Swap and sleep image",
+            "Spotlight index",
+            "FSEvents history",
+            "Apple Intelligence and speech",
+            "Xcode",
+            "Package managers",
+            "App caches",
+            "Logs and diagnostics",
+            "iOS software updates",
+        ];
+        for name in SYSTEM_DATA_DEVELOPER_GROUPS
+            .iter()
+            .chain([&MACOS_GROUP, &"Trash"])
+            .chain(safety.iter())
+        {
+            assert!(known.contains(name), "{name} is not a classify group");
+        }
     }
 
     #[test]
@@ -605,20 +706,21 @@ mod tests {
         let role_sum: u64 = c
             .volumes
             .iter()
-            .filter(|v| {
-                ["System", "Preboot", "Recovery", "VM", "Update"]
-                    .iter()
-                    .any(|r| v.has_role(r))
-            })
+            .filter(|v| MACOS_ROLES.iter().any(|r| v.has_role(r)))
             .map(|v| v.in_use)
             .sum();
+        let ai = classify::group_totals(&index)
+            .iter()
+            .filter(|&&(cat, g, _)| cat == Category::SystemInternals && g == MACOS_GROUP)
+            .map(|&(_, _, bytes)| bytes)
+            .sum::<u64>();
         let a = account(
             &index,
             c,
             purgeable_bytes(Path::new("/")),
             local_snapshots(),
         );
-        assert_eq!(a.settings.macos, role_sum);
+        assert_eq!(a.settings.macos, role_sum + ai);
 
         let gb = |b: u64| format!("{:.2} GB", b as f64 / 1e9);
         println!("scanned root: {}", root.display());

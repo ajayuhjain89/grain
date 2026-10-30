@@ -619,6 +619,9 @@ Expected: PASS
   - `pub fn account(index: &Index, c: Container, purgeable: Option<u64>, snapshots: Vec<String>) -> Accounting`
 
 **Pinned arithmetic:**
+
+> **Note:** Superseded by the reconciliation in docs/m1-results.md (2026-10-31): Apple Intelligence counts as macOS; VM and Other count as System Data.
+
 - `unattributed = Data.in_use.saturating_sub(index.root.allocated)`
 - **`settings.macos`** = the sum of `in_use` over the volumes with roles System, Preboot, Recovery, VM and Update. This matches System Settings on this Mac: 13.7 + 10.8 + 1.5 + 6.4 = 32.4 GB against 33.99 GB.
 - **`settings.system_data`** = the sum of:
