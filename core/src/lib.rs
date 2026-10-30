@@ -7,6 +7,7 @@ pub mod index;
 pub mod layout;
 pub mod safety;
 pub mod scan;
+pub mod search;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod units;
