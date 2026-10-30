@@ -104,6 +104,10 @@ fn large_respects_min_and_top() {
         ["a.bin"]
     );
     assert_eq!(names(&["large", r, "--json"]).len(), 4);
+    assert!(names(&["large", r, "--top", "0", "--json"]).is_empty());
+    let out = grain(&["large", r, "--top", "0"]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "No files.\n");
 }
 
 #[test]

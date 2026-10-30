@@ -402,6 +402,8 @@ fn volume_index(ctx: &Ctx, container: Option<&Container>) -> Result<Index, Failu
             }
             Err(e) => warn(&format!("couldn't read the snapshot ({e}); scanning again")),
         }
+    } else if container.is_none() {
+        ctx.note("Can't locate the snapshot (no APFS container); scanning the Data volume.");
     } else {
         ctx.note("No snapshot yet: scanning the Data volume first.");
     }
@@ -441,8 +443,18 @@ fn lossy(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+/// What `grain scan [path]` walks: the Data volume for no path and for `/`
+/// (the startup disk as Finder shows it, whose user files live on the Data
+/// volume), otherwise `path`.
+fn scan_root(path: Option<PathBuf>) -> PathBuf {
+    match path {
+        Some(p) if p != Path::new("/") => p,
+        _ => default_root(),
+    }
+}
+
 fn cmd_scan(ctx: &Ctx, path: Option<PathBuf>, no_snapshot: bool) -> Result<(), Failure> {
-    let root = path.unwrap_or_else(default_root);
+    let root = scan_root(path);
     let whole_volume = is_data_volume_root(&root);
     let (result, saved) = if whole_volume {
         let save_to = if no_snapshot {
@@ -541,7 +553,23 @@ fn cmd_large(ctx: &Ctx, path: Option<PathBuf>, min: u64, top: usize) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_size;
+    use super::{default_root, is_data_volume_root, parse_size, scan_root};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn scan_of_slash_is_a_whole_volume_scan() {
+        assert_eq!(scan_root(Some(PathBuf::from("/"))), default_root());
+        assert_eq!(scan_root(None), default_root());
+        assert_eq!(
+            scan_root(Some(PathBuf::from("/tmp/x"))),
+            Path::new("/tmp/x")
+        );
+        // So `grain scan /` saves the whole-volume snapshot.
+        if default_root().exists() {
+            assert!(is_data_volume_root(&scan_root(Some(PathBuf::from("/")))));
+            assert!(!is_data_volume_root(Path::new("/")));
+        }
+    }
 
     #[test]
     fn sizes_parse_in_decimal_units() {

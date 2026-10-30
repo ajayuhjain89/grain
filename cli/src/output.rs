@@ -162,6 +162,9 @@ pub fn render_categories(r: &CategoriesReport) -> String {
 }
 
 pub fn render_large(r: &LargeReport) -> String {
+    if r.files.is_empty() && (r.top == 0 || r.min == 0) {
+        return "No files.\n".to_owned();
+    }
     let width = r
         .files
         .iter()
@@ -315,6 +318,21 @@ mod tests {
         });
         assert_eq!(text.lines().count(), 2, "{text}");
         assert!(text.contains(r"/tmp/x/a\nb.mov"), "{text}");
+    }
+
+    #[test]
+    fn large_with_no_files_says_so_plainly() {
+        let report = |min, top| LargeReport {
+            root: "/tmp/x".into(),
+            min,
+            top,
+            files: Vec::new(),
+        };
+        assert_eq!(render_large(&report(0, 0)), "No files.\n");
+        assert_eq!(render_large(&report(500_000_000, 0)), "No files.\n");
+        assert_eq!(render_large(&report(0, 50)), "No files.\n");
+        let text = render_large(&report(500_000_000, 50));
+        assert!(text.ends_with("No files of 500 MB or more.\n"), "{text}");
     }
 
     #[test]
