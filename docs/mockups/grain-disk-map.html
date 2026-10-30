@@ -1,0 +1,1001 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grain</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+:root{
+ --win:rgba(234,231,225,.74);--sheet:#FFFFFF;--pop:rgba(252,251,249,.97);--ink:#1d1d1b;--ink2:#5c5a55;--ink3:#7f7c75;
+ --line:rgba(28,25,20,.08);--line2:rgba(28,25,20,.14);--hover:rgba(28,25,20,.045);--active:rgba(28,25,20,.08);
+ --accent:#007AFF;--accent-soft:rgba(0,122,255,.11);--glass:rgba(255,255,255,.78);--ok:#34C759;
+ --spring:cubic-bezier(.2,.9,.25,1);
+ --wall:radial-gradient(60% 70% at 15% 20%,#f6d8c2 0,transparent 70%),radial-gradient(55% 60% at 85% 25%,#d6e2f3 0,transparent 70%),radial-gradient(60% 60% at 60% 95%,#e6dcf2 0,transparent 70%),#efe8df;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+ --win:rgba(30,29,27,.72);--sheet:#232220;--pop:rgba(44,43,40,.97);--ink:#f2f0ec;--ink2:#bcb9b1;--ink3:#8f8c85;
+ --line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.13);--hover:rgba(255,255,255,.05);--active:rgba(255,255,255,.09);
+ --accent:#0A84FF;--accent-soft:rgba(10,132,255,.18);--glass:rgba(44,43,40,.78);--ok:#30D158;
+ --wall:radial-gradient(60% 70% at 15% 20%,#3a2a24 0,transparent 70%),radial-gradient(55% 60% at 85% 25%,#1f2b3d 0,transparent 70%),radial-gradient(60% 60% at 60% 95%,#2b2236 0,transparent 70%),#141312;
+}}
+:root[data-theme="dark"]{
+ --win:rgba(30,29,27,.72);--sheet:#232220;--pop:rgba(44,43,40,.97);--ink:#f2f0ec;--ink2:#bcb9b1;--ink3:#8f8c85;
+ --line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.13);--hover:rgba(255,255,255,.05);--active:rgba(255,255,255,.09);
+ --accent:#0A84FF;--accent-soft:rgba(10,132,255,.18);--glass:rgba(44,43,40,.78);--ok:#30D158;
+ --wall:radial-gradient(60% 70% at 15% 20%,#3a2a24 0,transparent 70%),radial-gradient(55% 60% at 85% 25%,#1f2b3d 0,transparent 70%),radial-gradient(60% 60% at 60% 95%,#2b2236 0,transparent 70%),#141312;
+}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--wall);color:var(--ink);font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden;display:flex;align-items:center;justify-content:center}
+button,input,select{font:inherit;color:inherit;background:none;border:none}
+button{cursor:pointer}
+.num{font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}
+#fit{width:1280px;height:800px;flex:none;transform-origin:center}
+.win{position:relative;width:1280px;height:800px;border-radius:18px;background:var(--win);-webkit-backdrop-filter:blur(40px) saturate(1.6);backdrop-filter:blur(40px) saturate(1.6);box-shadow:0 0 0 .5px var(--line2),0 30px 80px rgba(0,0,0,.22),0 8px 24px rgba(0,0,0,.10);overflow:hidden}
+.lights{position:absolute;left:18px;top:18px;display:flex;gap:8px}.lights span{width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)}
+.lights span:nth-child(1){background:#FF5F57}.lights span:nth-child(2){background:#FEBC2E}.lights span:nth-child(3){background:#28C840}
+.side{position:absolute;left:0;top:0;bottom:0;width:228px;padding:52px 12px 12px;display:flex;flex-direction:column;overflow:auto}
+.sec{font-size:11px;font-weight:600;color:var(--ink3);padding:20px 10px 6px;letter-spacing:.01em}
+.row{display:flex;align-items:center;gap:10px;height:30px;padding:0 10px;border-radius:7px;color:var(--ink);cursor:pointer;transition:background .12s,color .12s;white-space:nowrap;font-size:13px}
+.row:hover{background:var(--hover)}.row.on{background:var(--active)}.row.on i{color:var(--accent)}
+.row i{font-size:16px;color:var(--ink2);width:18px;text-align:center;transition:color .12s}.row .v{margin-left:auto;font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.dcard{padding:10px 12px 12px;border-radius:10px;cursor:pointer;transition:background .12s;margin-bottom:4px}
+.dcard:hover{background:var(--hover)}.dcard.on{background:var(--sheet);box-shadow:0 0 0 .5px var(--line),0 1px 2px rgba(0,0,0,.05)}
+.dcard .t{display:flex;align-items:center;gap:8px;font-weight:500}.dcard .t i{font-size:16px;color:var(--ink2)}
+.dbar{display:flex;gap:1px;height:5px;border-radius:3px;overflow:hidden;background:var(--line);margin:8px 0 5px}
+.dbar>div{height:100%;transition:width .35s var(--spring)}
+.dcard .d{font-size:11px;color:var(--ink3);font-variant-numeric:tabular-nums}
+.fcast{margin:18px 0 10px;padding:12px 14px;border-radius:10px;background:var(--hover);font-size:11px;color:var(--ink3);line-height:1.45}
+.fcast b{display:block;font-size:12px;font-weight:600;color:var(--ink);margin-bottom:1px}
+.foot{margin-top:auto;display:flex;align-items:center;gap:2px;padding:4px 0 0 4px}
+.sheet{position:absolute;left:228px;top:8px;right:8px;bottom:8px;border-radius:14px;background:var(--sheet);box-shadow:0 0 0 .5px var(--line),0 1px 2px rgba(0,0,0,.05),0 6px 20px rgba(0,0,0,.05);display:flex;flex-direction:column;overflow:hidden}
+.tool{position:relative;height:56px;flex:none;display:flex;align-items:center;gap:8px;padding:0 16px 0 12px}
+.prog{position:absolute;left:0;bottom:0;height:1.5px;background:var(--ink3);opacity:.55;border-radius:2px;transition:width .3s linear,opacity .4s}
+#ctxbar{display:flex;align-items:center;gap:6px;padding:0 18px 8px;font-size:12px;color:var(--ink2);white-space:nowrap;overflow:hidden}
+#ctxbar:empty{display:none}
+.lg{display:inline-flex;align-items:center;gap:6px;padding:3px 9px 3px 7px;border-radius:999px;cursor:pointer;transition:background .12s,opacity .15s;white-space:nowrap}
+.lg:hover{background:var(--hover)}.lg.on{background:var(--active)}.lg.off{opacity:.45}
+.ib{height:28px;min-width:30px;padding:0 7px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:var(--ink2);font-size:12px;position:relative;white-space:nowrap}
+.ib i{font-size:17px}.ib:hover{background:var(--hover)}.ib.off{opacity:.3;pointer-events:none}.ib.on{color:var(--accent);background:var(--accent-soft)}
+.badge{position:absolute;top:2px;right:2px;min-width:14px;height:14px;border-radius:7px;background:var(--accent);color:#fff;font-size:9px;font-weight:600;display:grid;place-items:center;padding:0 3px}
+#crumbs{display:flex;align-items:center;gap:2px;white-space:nowrap;min-width:0;overflow:hidden;font-size:13px}
+.cr{color:var(--ink2);padding:3px 6px;border-radius:6px;cursor:pointer}.cr:hover{background:var(--hover)}.cr.cur{color:var(--ink);font-weight:600;cursor:default;background:none}
+.seg{display:flex;padding:2px;border-radius:9px;background:var(--hover);box-shadow:inset 0 0 0 .5px var(--line)}
+.seg button{font-size:12px;padding:4px 12px;border-radius:7px;color:var(--ink2);display:flex;align-items:center;gap:4px}
+.seg button i{font-size:15px}
+.seg button.on{background:var(--sheet);color:var(--ink);font-weight:500;box-shadow:0 0 0 .5px var(--line2),0 1px 2px rgba(0,0,0,.08)}
+#lens{position:absolute;left:50%;transform:translateX(-50%)}
+#chips{display:flex;gap:6px;padding:0 16px 6px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:3px 6px 3px 10px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-weight:500}
+.chip i{cursor:pointer;font-size:13px}
+.body{flex:1;min-height:0;display:flex;position:relative}
+#stage{flex:1;min-width:0;position:relative;overflow:auto}
+#insp{width:300px;flex:none;border-left:.5px solid var(--line);padding:26px 26px 30px;overflow:auto;transition:margin .3s var(--spring),opacity .2s}
+#insp.hide{margin-right:-300px;opacity:0}
+.tm{position:relative;margin:6px 20px 20px}
+.tb{position:absolute;border-radius:12px;cursor:pointer;overflow:hidden;transition:left .4s var(--spring),top .4s var(--spring),width .4s var(--spring),height .4s var(--spring),background-color .35s,color .35s,opacity .25s,filter .12s}
+.notr .tb{transition:none}
+.tb:hover{filter:brightness(1.04) saturate(1.06)}
+.tb.dim{opacity:.16}
+.tb.kf{box-shadow:0 0 0 2px var(--accent),0 0 0 5px var(--accent-soft)!important;z-index:2}
+.tb .op{position:absolute;bottom:11px;right:11px;width:20px;height:20px;display:grid;place-items:center;opacity:0;transition:opacity .12s;font-size:15px}.tb:hover .op{opacity:.65}
+.tt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.2;word-break:break-word}
+.ctx{font-weight:400;opacity:.62}
+.tb .sb{position:absolute;left:0;bottom:0;height:3px;background:currentColor;opacity:.22;border-radius:0 2px 2px 0;transition:width .3s linear}
+.tb.settle{animation:settle .5s var(--spring)}
+@keyframes settle{40%{transform:scale(1.02)}100%{transform:none}}
+.tb.pulse{animation:pulse 1.1s ease-out 2}
+@keyframes pulse{0%{box-shadow:0 0 0 0 var(--accent)}30%{box-shadow:0 0 0 4px var(--accent)}100%{box-shadow:0 0 0 10px transparent}}
+.zov{position:absolute;border-radius:12px;z-index:5;pointer-events:none}
+.lbl{font-weight:600;opacity:.85}
+.tb .num{white-space:nowrap}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{position:sticky;top:0;background:var(--sheet);text-align:left;font-weight:500;color:var(--ink3);font-size:11px;padding:8px 10px;border-bottom:.5px solid var(--line);cursor:pointer;white-space:nowrap;z-index:1}
+.tbl th.r,.tbl td.r{text-align:right}.tbl th:hover{color:var(--ink)}
+.tbl td{padding:0 10px;height:34px;border-bottom:.5px solid var(--line);white-space:nowrap}
+.tbl tr.rw{cursor:pointer}.tbl tr.rw:hover td{background:var(--hover)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:22px;padding:8px 28px 90px}
+.card{border-radius:12px;padding:7px;cursor:pointer;transition:background .12s}.card:hover{background:var(--hover)}.card.sel{background:var(--accent-soft)}
+.thumb{aspect-ratio:4/3;border-radius:9px;display:grid;place-items:center;position:relative}
+.ck{position:absolute;top:9px;right:9px;font-size:20px;color:var(--accent);animation:pop .18s var(--spring)}
+@keyframes pop{from{transform:scale(.5);opacity:0}}
+.cap{position:sticky;bottom:18px;display:flex;justify-content:center;pointer-events:none;margin-top:-70px;height:52px}
+.cap>div{pointer-events:auto;display:flex;align-items:center;gap:16px;padding:7px 7px 7px 18px;border-radius:999px;background:var(--glass);-webkit-backdrop-filter:blur(24px) saturate(1.6);backdrop-filter:blur(24px) saturate(1.6);box-shadow:0 0 0 .5px var(--line2),0 10px 30px rgba(0,0,0,.14);transition:transform .22s var(--spring),opacity .2s}
+.btn{padding:6px 14px;border-radius:999px;background:var(--accent);color:#fff;font-weight:500;font-size:12px;white-space:nowrap}
+.btn2{padding:5px 12px;border-radius:8px;box-shadow:inset 0 0 0 .5px var(--line2);font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.btn2:hover{background:var(--hover)}
+.btn2.pri{background:var(--accent);color:#fff;box-shadow:none}
+.k{font-size:11px;font-weight:600;color:var(--ink3);margin:30px 0 10px}
+.ir{display:flex;align-items:center;gap:10px;padding:7px 0;font-size:12px;line-height:1.35}
+.ir span{min-width:0}.ir .sq{align-self:flex-start;margin-top:4px}.ir .s{align-self:flex-start;margin-left:auto;color:var(--ink2);white-space:nowrap;flex:none;padding-left:8px}
+.sq{width:8px;height:8px;border-radius:2px;flex:none;box-shadow:inset 0 0 0 .5px var(--line)}
+.popv{position:absolute;z-index:30;min-width:220px;padding:6px;border-radius:12px;background:var(--pop);-webkit-backdrop-filter:blur(30px) saturate(1.6);backdrop-filter:blur(30px) saturate(1.6);box-shadow:0 0 0 .5px var(--line2),0 16px 40px rgba(0,0,0,.18);animation:popin .16s var(--spring);transform-origin:top right}
+@keyframes popin{from{opacity:0;transform:scale(.96) translateY(-4px)}}
+.mi{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;font-size:13px;cursor:pointer;width:100%;text-align:left}
+.mi:hover{background:var(--accent);color:#fff}.mi .ck2{width:14px;font-size:14px}
+.mh{font-size:11px;font-weight:600;color:var(--ink3);padding:8px 10px 4px}
+.cz{display:flex;flex-wrap:wrap;gap:6px;padding:2px 8px 8px}
+.cz button{font-size:12px;padding:4px 10px;border-radius:999px;box-shadow:inset 0 0 0 .5px var(--line2)}
+.cz button.on{background:var(--accent);color:#fff;box-shadow:none}
+.sw{width:32px;height:19px;border-radius:10px;background:var(--line2);position:relative;transition:background .2s;flex:none;cursor:pointer}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .2s var(--spring)}
+.sw.on{background:var(--accent)}.sw.on::after{transform:translateX(13px)}
+.veil{position:absolute;inset:0;z-index:40;background:rgba(0,0,0,.24);display:flex;justify-content:center;animation:fade .18s}
+@keyframes fade{from{opacity:0}}
+.pal{margin-top:110px;width:620px;height:fit-content;max-height:520px;border-radius:16px;background:var(--pop);-webkit-backdrop-filter:blur(40px) saturate(1.7);backdrop-filter:blur(40px) saturate(1.7);box-shadow:0 0 0 .5px var(--line2),0 30px 80px rgba(0,0,0,.3);overflow:hidden;animation:popin .2s var(--spring);transform-origin:top center;display:flex;flex-direction:column}
+.pal input{width:100%;font-size:20px;padding:18px 20px 16px 52px;outline:none}
+.pr{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:9px;cursor:pointer}
+.pr.on{background:var(--accent);color:#fff}.pr.on .mut{color:rgba(255,255,255,.75)}
+.mut{color:var(--ink3)}
+.setw{margin-top:60px;width:720px;height:fit-content;max-height:640px;border-radius:14px;background:var(--sheet);box-shadow:0 0 0 .5px var(--line2),0 30px 80px rgba(0,0,0,.3);overflow:hidden;animation:popin .22s var(--spring);transform-origin:top center;display:flex;flex-direction:column}
+.stabs{display:flex;justify-content:center;gap:2px;padding:34px 12px 10px;border-bottom:.5px solid var(--line);background:var(--hover)}
+.stab{display:flex;flex-direction:column;align-items:center;gap:3px;padding:5px 9px;border-radius:8px;font-size:11px;color:var(--ink2);min-width:62px}
+.stab i{font-size:20px}.stab.on{background:var(--active);color:var(--ink)}
+.spane{flex:1;overflow:auto;padding:22px 44px}
+.sg{border-radius:10px;box-shadow:inset 0 0 0 .5px var(--line2);margin-bottom:18px}
+.sr{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:.5px solid var(--line);font-size:13px}.sr:last-child{border-bottom:none}
+.sr .d{font-size:11px;color:var(--ink3);margin-top:1px}
+.sr select{margin-left:auto;font-size:12px;padding:3px 6px;border-radius:6px;box-shadow:inset 0 0 0 .5px var(--line2);background:var(--sheet)}
+.fade-in{animation:fadein .26s var(--spring)}
+@keyframes fadein{from{opacity:0;transform:scale(.985)}}
+.card2{display:flex;gap:16px;align-items:center;padding:18px 20px;border-radius:14px;box-shadow:inset 0 0 0 .5px var(--line2);margin-bottom:12px;animation:fadein .3s var(--spring) backwards;transition:opacity .25s,transform .3s var(--spring),margin .3s,padding .3s,height .3s}
+.card2.gone{opacity:0;transform:translateX(40px)}
+.tag{font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex:none}
+.page{padding:16px 44px 56px;max-width:860px}
+.phead{display:flex;align-items:flex-end;justify-content:space-between;gap:24px}
+.psub{font-size:13px;color:var(--ink2);margin-top:4px}
+.ititle{font-size:15px;font-weight:600}
+.ip{font-size:12px;color:var(--ink2);line-height:1.6}
+.step{display:flex;gap:12px;margin-top:16px}.stepn{width:22px;height:22px;border-radius:50%;background:var(--hover);display:grid;place-items:center;font-size:11px;font-weight:600;flex:none;color:var(--ink2)}
+.dgroup{padding:18px 20px;border-radius:14px;box-shadow:inset 0 0 0 .5px var(--line2);margin-top:14px;animation:fadein .3s var(--spring) backwards}
+.rvgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(136px,1fr));gap:14px;margin-top:14px}
+.rvt{border-radius:10px;padding:6px;cursor:pointer;transition:background .12s}.rvt:hover{background:var(--hover)}.rvt.sel{background:var(--accent-soft)}
+.drow{display:flex;align-items:center;gap:12px;padding:9px 10px;border-radius:8px;cursor:pointer;transition:background .12s}.drow:hover{background:var(--hover)}.drow.keep{background:var(--hover)}
+.chart{margin-top:26px;padding:18px 18px 10px;border-radius:14px;box-shadow:inset 0 0 0 .5px var(--line2)}
+.h1n{font-size:36px;font-weight:600;line-height:1.1;letter-spacing:-.02em}
+.grp{font-size:12px;font-weight:600;margin:32px 0 6px;display:flex;align-items:center;gap:8px}
+.srow{display:flex;align-items:center;gap:16px;padding:14px 4px;border-bottom:.5px solid var(--line)}
+.hb{margin:10px 0}.hbt{height:6px;border-radius:3px;background:var(--line);margin-top:5px;overflow:hidden}.hbt>div{height:100%;border-radius:3px;transition:width .35s var(--spring)}
+.pe{font-size:11px;font-weight:600;color:var(--ink3)}
+.ph{font-size:32px;font-weight:600;line-height:1.1;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums}
+.ps{font-size:12px;color:var(--ink2);margin-top:3px}
+.pbar{display:flex;gap:2px;height:8px;border-radius:4px;overflow:hidden;margin-top:16px;background:var(--line)}
+.pleg{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:11px;color:var(--ink2)}.pleg span{display:inline-flex;align-items:center;gap:5px}
+.pitem{display:flex;align-items:flex-start;gap:10px}.pitem .ico{width:34px;height:34px;border-radius:9px}
+.pchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.pchip{font-size:11px;padding:3px 8px;border-radius:999px;background:var(--hover);color:var(--ink2)}
+.ppath{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--ink2);line-height:1.5;word-break:break-all}
+.pwhat{margin-top:22px;padding:12px 14px;border-radius:10px;background:var(--hover);font-size:12px;color:var(--ink2);line-height:1.5}
+.pwhat b{color:var(--ink);font-weight:600}
+details.about{margin-top:30px;border-top:.5px solid var(--line);padding-top:14px}
+details.about summary{list-style:none;cursor:pointer;font-size:12px;color:var(--ink2);display:flex;align-items:center;gap:6px}
+details.about summary::-webkit-details-marker{display:none}
+details.about summary i{transition:transform .2s var(--spring);font-size:13px}details.about[open] summary i{transform:rotate(90deg)}
+details.about p{font-size:12px;color:var(--ink3);line-height:1.6;margin-top:10px}
+.tcard{display:flex;align-items:center;gap:12px;min-width:360px;max-width:520px;padding:12px 12px 12px 14px;border-radius:14px;background:var(--pop);-webkit-backdrop-filter:blur(30px) saturate(1.6);backdrop-filter:blur(30px) saturate(1.6);box-shadow:0 0 0 .5px var(--line2),0 14px 40px rgba(0,0,0,.18);position:relative;overflow:hidden}
+.tcard .ti-c{width:32px;height:32px;border-radius:50%;background:var(--hover);display:grid;place-items:center;flex:none;color:var(--ink2);font-size:16px}
+.tcard .tt1{font-size:13px;font-weight:600;color:var(--ink)}.tcard .tt2{font-size:12px;color:var(--ink3);margin-top:1px}
+.tcard .tu{color:var(--accent);font-weight:600;font-size:12px;padding:6px 10px;border-radius:8px}.tcard .tu:hover{background:var(--accent-soft)}
+.tcard .tx{color:var(--ink3);font-size:15px;width:26px;height:26px;border-radius:7px;display:grid;place-items:center}.tcard .tx:hover{background:var(--hover)}
+.tcard .tbar{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);opacity:.5;animation:tbar linear forwards}
+.tcard:hover .tbar{animation-play-state:paused}
+@keyframes tbar{from{width:100%}to{width:0}}
+.csheet{margin-top:150px;width:420px;height:fit-content;border-radius:16px;background:var(--pop);-webkit-backdrop-filter:blur(40px) saturate(1.7);backdrop-filter:blur(40px) saturate(1.7);box-shadow:0 0 0 .5px var(--line2),0 30px 80px rgba(0,0,0,.3);padding:24px;animation:popin .2s var(--spring);transform-origin:top center;text-align:center}
+#toast{position:absolute;left:calc(50% + 114px);bottom:24px;transform:translate(-50%,20px);opacity:0;pointer-events:none;transition:all .25s var(--spring);z-index:60}
+#toast.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}
+#toast>div.old{display:flex;align-items:center;gap:14px;padding:8px 8px 8px 16px;border-radius:999px;background:var(--ink);color:var(--sheet);font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.2)}
+#toast .old button{color:var(--sheet);font-weight:600;padding:4px 10px;border-radius:999px;background:rgba(127,127,127,.25)}
+</style>
+</head>
+<body>
+<div id="fit"><div class="win" id="win">
+ <aside class="side">
+  <div class="lights"><span></span><span></span><span></span></div>
+  <div class="sec" style="padding-top:2px">Storage</div>
+  <div class="dcard on" data-scr="disk"><div class="t"><i class="ti ti-device-laptop" aria-hidden="true"></i>Macintosh HD</div><div class="dbar" id="dbar"></div><div class="d" id="freeTxt">Scanning…</div></div>
+  <div class="dcard" data-scr="ssd" title="Connected · not scanned yet"><div class="t"><i class="ti ti-device-sd-card" aria-hidden="true"></i>Archive SSD<span style="margin-left:auto;font-size:10px;color:var(--ink3);font-weight:400">External</span></div><div class="dbar"><div style="width:39%;background:var(--ink3);opacity:.5"></div></div><div class="d">1.2 TB free of 2 TB</div></div>
+  <div class="sec">Free up space</div>
+  <div class="row" data-scr="foryou"><i class="ti ti-sparkles" aria-hidden="true"></i>Suggestions<span class="v" id="fyv">…</span></div>
+  <div class="row" data-scr="dupes"><i class="ti ti-copy" aria-hidden="true"></i>Duplicates<span class="v" id="dupv">…</span></div>
+  <div class="row" data-scr="junk"><i class="ti ti-recycle" aria-hidden="true"></i>Junk files<span class="v" id="junkv">…</span></div>
+  <div class="row" data-scr="review"><i class="ti ti-file-search" aria-hidden="true"></i>Files to review<span class="v" id="rvv">…</span></div>
+  <div class="row" data-scr="organize"><i class="ti ti-wand" aria-hidden="true"></i>Organize</div>
+  <div class="sec">Your Mac</div>
+  <div class="row" data-scr="macos"><i class="ti ti-brand-apple" aria-hidden="true"></i>macOS<span class="v" id="mov">…</span></div>
+  <div class="row" data-scr="sysdata"><i class="ti ti-cpu" aria-hidden="true"></i>System Data<span class="v" id="sdv">…</span></div>
+  <div class="sec">Over time</div>
+  <div class="row" data-scr="timeline"><i class="ti ti-chart-line" aria-hidden="true"></i>Growth</div>
+  <div class="row" data-scr="live"><i class="ti ti-activity" aria-hidden="true"></i>Live activity</div>
+  <div class="row" data-scr="history"><i class="ti ti-history" aria-hidden="true"></i>Cleanup history</div>
+  <div class="fcast" id="fcast" style="display:none"></div>
+  <div class="foot"><button class="ib" id="rescan" title="Rescan" aria-label="Rescan"><i class="ti ti-refresh"></i></button><div style="flex:1"></div><button class="ib" id="gear" title="Settings (⌘,)" aria-label="Settings"><i class="ti ti-settings"></i></button></div>
+ </aside>
+ <main class="sheet">
+  <header class="tool">
+   <button class="ib off" id="back" aria-label="Back" title="Back (Esc)"><i class="ti ti-chevron-left"></i></button>
+   <div id="crumbs"></div>
+   <div class="seg" id="lens"></div>
+   <div style="margin-left:auto;display:flex;gap:4px;align-items:center">
+    <div class="seg" id="viewSeg"></div>
+    <button class="ib" id="arr"></button>
+    <button class="ib" id="flt" title="Filter" aria-label="Filter"><i class="ti ti-filter"></i></button>
+    <button class="ib" id="srch" title="Search (⌘K)" aria-label="Search"><i class="ti ti-search"></i></button>
+    <button class="ib on" id="insT" title="Inspector (⌥⌘I)" aria-label="Toggle inspector"><i class="ti ti-layout-sidebar-right"></i></button>
+   </div>
+   <div class="prog" id="prog" style="width:0"></div>
+  </header>
+  <div id="ctxbar"></div>
+  <div id="chips"></div>
+  <div class="body"><section id="stage"></section><aside id="insp"></aside></div>
+ </main>
+ <div id="layer"></div>
+ <div id="toast"></div>
+</div></div>
+<script>
+/* ---------- theme ---------- */
+let DK=false;
+const RAMP={purple:['#CECBF6','#AFA9EC','#EEEDFE','#3C3489','#534AB7','#26215C'],teal:['#9FE1CB','#5DCAA5','#E1F5EE','#085041','#0F6E56','#04342C'],coral:['#F5C4B3','#F0997B','#FAECE7','#712B13','#993C1D','#4A1B0C'],pink:['#F4C0D1','#ED93B1','#FBEAF0','#72243E','#993556','#4B1528'],gray:['#D3D1C7','#B4B2A9','#F1EFE8','#444441','#5F5E5A','#2C2C2A'],blue:['#B5D4F4','#85B7EB','#E6F1FB','#0C447C','#185FA5','#042C53'],green:['#C0DD97','#97C459','#EAF3DE','#27500A','#3B6D11','#173404'],amber:['#FAC775','#EF9F27','#FAEEDA','#633806','#854F0B','#412402'],
+ sky:['#BEE3F5','#93CFEC','#E3F3FB','#0E4560','#1A6386','#082B3C'],rose:['#F7C7C9','#F09FA3','#FCE9EA','#6E2226','#8F3036','#45141A'],sand:['#E9D9C2','#DCC4A1','#F6EFE4','#5A4630','#745B3E','#3A2C1D'],olive:['#DCDDA8','#C6C87F','#F1F1DC','#4A4B1C','#666828','#2E2F10'],slate:['#CBD5E1','#AFBCCD','#E8EDF3','#334155','#475569','#1E293B'],stone:['#C9C3BA','#B3ABA0','#E7E3DD','#4A453F','#625B53','#2F2B27']};
+const INKS={purple:['#26215C','#EEEDFE'],teal:['#04342C','#E1F5EE'],coral:['#4A1B0C','#FAECE7'],pink:['#4B1528','#FBEAF0'],gray:['#2C2C2A','#F1EFE8'],blue:['#042C53','#E6F1FB'],green:['#173404','#EAF3DE'],amber:['#412402','#FAEEDA'],sky:['#062435','#E3F3FB'],rose:['#45141A','#FCE9EA'],sand:['#33261A','#F6EFE4'],olive:['#2A2B0D','#F3F3E1'],slate:['#1E293B','#E8EDF3'],stone:['#2B2723','#EFEBE6']};
+const SOFT={};function soften(h){if(SOFT[h])return SOFT[h];let n=parseInt(h.slice(1),16),r=(n>>16)/255,g=((n>>8)&255)/255,b=(n&255)/255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b);let H=0,S0=0,L0=(mx+mn)/2;
+ if(mx!==mn){const d=mx-mn;S0=L0>.5?d/(2-mx-mn):d/(mx+mn);H=mx===r?(g-b)/d+(g<b?6:0):mx===g?(b-r)/d+2:(r-g)/d+4;H/=6}
+ const S1=S0*.78,L1=Math.min(.42,L0+.035),q=L1<.5?L1*(1+S1):L1+S1-L1*S1,pp=2*L1-q,f=t=>{t=(t+1)%1;return t<1/6?pp+(q-pp)*6*t:t<.5?q:t<2/3?pp+(q-pp)*(2/3-t)*6:pp};
+ const o='#'+[f(H+1/3),f(H),f(H-1/3)].map(v=>Math.round(v*255).toString(16).padStart(2,'0')).join('');return SOFT[h]=o}
+const tone=(r,i)=>{const R=RAMP[r];return DK?soften(R[3+(i%3)]):R[i%3]};const inkOf=r=>INKS[r][DK?1:0];
+const KR={Videos:'coral',Developer:'pink',Photos:'teal',macOS:'gray','System internals':'stone',Apps:'blue',Projects:'amber',Backups:'sky','Caches and temp':'sand',Archives:'purple',Audio:'rose',Documents:'green',Cloud:'olive',Messages:'slate','Other accounts':'gray',Other:'gray',Unattributed:'gray'};
+const ICON={Videos:'ti-movie',Developer:'ti-terminal-2',Photos:'ti-photo',macOS:'ti-brand-apple','System internals':'ti-cpu',Apps:'ti-app-window',Projects:'ti-folder-code',Backups:'ti-device-mobile','Caches and temp':'ti-bolt',Archives:'ti-file-zip',Audio:'ti-music',Documents:'ti-file-text',Cloud:'ti-cloud',Messages:'ti-message',Other:'ti-dots','Other accounts':'ti-users',Unattributed:'ti-question-mark'};
+const AGEL=['Last month','1–6 months','6–12 months','1–2 years','Over 2 years'];
+const ageB=m=>m<1?0:m<6?1:m<12?2:m<24?3:4;
+function relLum(h){const n=parseInt(h.slice(1),16);return[n>>16,(n>>8)&255,n&255].map(v=>{v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)}).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0)}
+function ageCol(b){const L=['#FAEEDA','#FAC775','#EF9F27','#9A5E0D','#633806'],D=['#3A3631','#633806','#854F0B','#C98522','#EF9F27'],bg=(DK?D:L)[b];return{bg,fg:relLum(bg)>.25?'#412402':'#FAEEDA'}}
+function safeCol(s){return s==='safe'?{bg:tone('teal',0),fg:inkOf('teal')}:s==='review'?{bg:DK?'#7A5A1F':'#F6DDB0',fg:inkOf('amber')}:s==='managed'?{bg:tone('sky',0),fg:inkOf('sky')}:{bg:tone('gray',1),fg:inkOf('gray')}}
+const SAFL={safe:'safe',review:'review',managed:'macOS manages',protected:'protected'};
+/* ---------- data: the whole disk ---------- */
+const L=(n,x,f={})=>Array.isArray(x)?{n,c:x,...f}:{n,s:x,...f};
+const TREE=[
+ L('Videos',[L('Final Cut libraries',[L('Tokyo trip.fcpbundle',[L('Media',14),L('Render files',6),L('Proxy media',3),L('Optimized media',2)]),L('Wedding edit.fcpbundle',[L('Media',11),L('Render files',4),L('Optimized media',3)]),L('Client reel 2026.fcpbundle',[L('Media',9),L('Render files',5),L('Proxy media',2)]),L('Short film.fcpbundle',[L('Media',5),L('Render files',2)])]),
+  L('Screen recordings',[L('2026',18,{m:2}),L('2025',22,{m:9}),L('2024',12,{m:20})]),L('Camera footage',[L('2026',9,{m:3}),L('2025',7,{m:14})]),L('Downloaded video',11,{m:16}),L('Movies and TV',6,{m:5})]),
+ L('Developer',[L('Docker',[L('Images',41,{m:4}),L('Volumes',15,{m:2}),L('Build cache',8,{m:5,sf:1}),L('Containers',2,{m:1})]),
+  L('Xcode',[L('DerivedData',[L('ios-habits',9.1,{m:3}),L('storefront-ios',7.4,{m:7}),L('Grain',6.2,{m:0}),L('Old projects',4.3,{m:19})],{sf:1}),L('Device support',[L('iOS 26.1',4.8,{m:1,rv:1}),L('iOS 18.5',4.6,{m:11,sf:1}),L('iOS 17.5',4.2,{m:22,sf:1})]),L('Archives',6,{m:8}),L('Previews',3.1,{m:2,sf:1}),L('Documentation',1.2,{m:6,sf:1})]),
+  L('AI models',[L('Ollama',[L('qwen3 32B',19,{m:5}),L('deepseek-r1 14B',9,{m:7}),L('llama3.1 8B',4.7,{m:1})]),L('Hugging Face cache',5.1,{m:9})]),
+  L('Simulators',[L('Runtimes',[L('iOS 26.1',7.9,{m:1}),L('iOS 18.5',7.2,{m:10}),L('watchOS 11',3.1,{m:13})]),L('Devices',[L('Available',2.4,{m:1}),L('Unavailable',3.8,{m:15,virt:1,sf:1})])]),
+  L('Package managers',[L('npm',6.1,{m:1}),L('Cargo',5.2,{m:0}),L('Homebrew',3.4,{m:1}),L('pip and uv',2.8,{m:3}),L('pnpm',2.3,{m:2}),L('CocoaPods',1.9,{m:8}),L('Go modules',1.1,{m:12})],{sf:1}),
+  L('Toolchains',[L('rustup',4.6,{m:0}),L('Node versions',2.9,{m:2}),L('Python versions',2.2,{m:4}),L('JDKs',1.8,{m:16})]),
+  L('Editors and tools',[L('JetBrains caches',2.6,{m:6,sf:1}),L('VS Code extensions',1.4,{m:0})])]),
+ L('Photos',[L('Photos Library',78,{m:0,prot:1,pkg:1}),L('RAW files',[L('2025',11,{m:8}),L('2024',7,{m:19})]),L('Screenshots',[L('2026',1.8,{m:1}),L('2025',2.6,{m:9}),L('2024',1.1,{m:21})]),L('Design files',[L('Photoshop',3.2,{m:6}),L('Sketch',1.1,{m:26}),L('Affinity',0.9,{m:4})])]),
+ L('System internals',[L('Local snapshots',[L('Time Machine',31,{m:0}),L('Software update',7,{m:1})]),L('Sleep image',16,{m:0}),L('Apple Intelligence models',7.2,{m:0}),L('Swap',6,{m:0}),L('Staged updates',5.8,{m:1}),L('Spotlight index',3.4,{m:0}),L('Logs and diagnostics',2.4,{m:0,sf:1,mg:0}),L('APFS metadata',2.1,{m:0}),L('Speech and dictation',1.6,{m:3}),L('FSEvents history',.4,{m:0})],{mg:1}),
+ L('Projects',[L('storefront-web',[L('Dependencies',9.8,{sf:1}),L('Build output',5,{sf:1}),L('Source',1.2),L('Git history',.6)],{m:7}),L('ml-experiments',[L('Dependencies',8.1,{sf:1}),L('Build output',3.2,{sf:1}),L('Source',2.9),L('Git history',.9)],{m:11}),L('ios-habits',[L('Build output',7.4,{sf:1}),L('Source',.8),L('Git history',.3)],{m:3}),L('grain',[L('Build output',6.1,{sf:1}),L('Source',.4),L('Git history',.1)],{m:0}),L('game-jam-2025',[L('Build output',3.1,{sf:1}),L('Source',1.6),L('Git history',.2)],{m:13}),L('blog',[L('Dependencies',1.9,{sf:1}),L('Build output',.3,{sf:1}),L('Source',.3)],{m:2})]),
+ L('Apps',[L('Steam',[L('Games data',14.2),L('App bundle',.3)],{m:6}),L('Xcode',[L('App bundle',11.8),L('Support data',1.1),L('Caches',.6,{sf:1})],{m:0}),L('Final Cut Pro',[L('App bundle',6.1),L('Support data',3.2),L('Caches',1.4,{sf:1})],{m:1}),L('Logic Pro',[L('App bundle',2.1),L('Support data',.4)],{m:9}),L('Blender',1.3,{m:17}),L('Other apps',8.4,{m:4})]),
+ L('Backups',[L('iPhone 17 Pro',24,{m:1}),L('iPad Air',9,{m:14}),L('iOS software updates',7.8,{m:11,sf:1})]),
+ L('Caches and temp',[L('Temporary files',11.3,{m:0}),L('App caches',[L('Spotify',3.9),L('Slack',1.8),L('Other apps',6.2)],{m:0,sf:1}),L('Browser caches',[L('Chrome',4.6),L('Arc',3.2),L('Safari',2.1)],{m:0,sf:1}),L('Trash',4.2,{m:1,trash:1}),L('System caches',2.8,{m:0,prot:1,admin:1})]),
+ L('Archives',[L('macOS installers',13.1,{m:12}),L('Disk images',12.4,{m:10}),L('Compressed archives',9.6,{m:18}),L('Installers',4.1,{m:15})]),
+ L('macOS',[L('Sealed system volume',[L('System frameworks',6.1),L('Built-in apps',3.2),L('Fonts and languages',1.9),L('iPhone and iPad app support',1.4),L('Drivers and extensions',.9),L('Other system files',.7)]),L('Preboot',[L('Boot files',4.5),L('Cryptexes',2.1),L('Rapid Security Responses',.5)]),L('Recovery',1.3)],{prot:1,m:0}),
+ L('Documents',[L('PDFs',8.2,{m:7}),L('Office and iWork',6.1,{m:5}),L('Scans',4.4,{m:20}),L('Ebooks',1.9,{m:30})]),
+ L('Audio',[L('Music library',9.4,{m:2}),L('Logic and GarageBand',[L('Content packs',6.8,{m:9}),L('Projects',3.1,{m:11})]),L('Voice memos',.6,{m:4})]),
+ L('Messages',[L('Messages attachments',[L('2026',2.1,{m:1}),L('2025',4.4,{m:8}),L('2024',3,{m:20})]),L('Mail attachments',2.6,{m:10}),L('WhatsApp',1.9,{m:3})]),
+ L('Cloud',[L('iCloud Drive',9.2,{m:7}),L('Dropbox',4.1,{m:12})]),
+ L('Other',9,{m:8}),
+ L('Other accounts',6.3,{m:4,prot:1,admin:1}),
+ L('Unattributed',1.2,{m:0,mg:1,unat:1})];
+const TOTAL=994,PURGE=21;let uid=0;const ALL=[];
+const SAFE=/Render|Proxy|Optimized/;
+const hsh=s=>[...s].reduce((a,c)=>(a*31+c.charCodeAt(0))>>>0,7);
+function fin(n,kind,par,depth){n.id='n'+(uid++);n.k=kind;n.p=par;n.d=depth;ALL.push(n);
+ if(par){['prot','mg','sf','admin'].forEach(f=>{if(n[f]===undefined&&par[f])n[f]=par[f]})}
+ if(n.c){n.c.forEach(c=>{if(c.m===undefined&&n.m!==undefined)c.m=n.m;fin(c,kind,n,depth+1)});n.s=n.c.reduce((a,c)=>a+c.s,0);n.cnt=n.c.reduce((a,c)=>a+c.cnt,0);
+  if(n.m===undefined)n.m=Math.round(n.c.reduce((a,c)=>a+c.m*c.s,0)/n.s);
+  const by={};n.c.forEach(c=>by[c.saf]=(by[c.saf]||0)+c.s);n.saf=Object.entries(by).sort((a,b)=>b[1]-a[1])[0][0];}
+ else{if(n.m===undefined)n.m=hsh(n.n+(par?par.n:''))%30;n.cnt=n.pkg||n.prot||n.mg?1+hsh(n.n)%40:Math.max(3,Math.round(n.s*(40+hsh(n.n)%400)));
+  n.saf=n.prot?'protected':n.mg?'managed':n.rv?'review':(n.sf||SAFE.test(n.n))?'safe':'review';}}
+TREE.forEach(t=>fin(t,t.n,null,0));
+const USED=TREE.reduce((a,t)=>a+t.s,0),FREE=TOTAL-USED;
+const find=(name,root)=>ALL.find(n=>n.n===name&&(!root||anc(n).includes(root)));
+const anc=n=>{const a=[];while(n){a.unshift(n);n=n.p}return a};
+const leavesOf=n=>!n.c?[n]:n.c.flatMap(leavesOf);
+function syn(n,kids,k,extra={}){const o={id:extra.id||'s'+(uid++),n,c:kids,k,syn:1,d:0,...extra};o.s=kids.reduce((a,c)=>a+c.s,0);o.cnt=kids.reduce((a,c)=>a+(c.cnt||1),0);o.m=Math.round(kids.reduce((a,c)=>a+c.m*c.s,0)/(o.s||1));o.saf='review';return o}
+function owners(){const D=find('Developer'),A=find('Apps');
+ const list=[syn('You',[find('Screen recordings'),find('Camera footage'),find('Downloaded video'),find('Screenshots'),find('Documents'),find('RAW files')],'Videos'),
+  syn('macOS and system',[...find('macOS').c,...find('System internals').c],'macOS'),syn('Photos',[find('Photos Library')],'Photos'),syn('Docker',find('Docker').c,'Developer'),syn('Final Cut Pro',[find('Final Cut libraries'),find('Final Cut Pro',A)],'Videos'),
+  syn('Xcode',[find('Xcode',D),find('Simulators'),find('Xcode',A)],'Developer'),syn('AI models',find('AI models').c,'Developer'),syn('Device backups',find('Backups').c,'Backups'),
+  syn('Your projects',find('Projects').c,'Projects'),syn('Steam',[find('Steam')],'Apps'),syn('Browsers',[find('Browser caches')],'Caches and temp')];
+ const used=list.reduce((a,o)=>a+o.s,0);return[...list,{id:'s'+(uid++),n:'Everything else',s:USED-used,cnt:41022,m:6,k:'Other',saf:'review',d:0}]}
+function ages(){const leaves=ALL.filter(n=>!n.c);return AGEL.map((l,b)=>{const lv=leaves.filter(x=>ageB(x.m)===b),by={};lv.forEach(x=>(by[x.k]=by[x.k]||[]).push(x));
+ const o=syn(l,Object.entries(by).map(([k,xs])=>syn(k,xs,k,{grp:1})),'Other');o.age=b;return o})}
+const LENS={Kind:TREE,Owner:owners(),Age:ages()};
+const SYSDATA=()=>[...find('System internals').c,...find('Caches and temp').c.filter(x=>!x.trash),find('Docker'),find('AI models'),find('Package managers'),find('Toolchains'),find('Simulators'),find('Editors and tools'),find('Other accounts'),find('Unattributed')];
+const sysTotal=()=>SYSDATA().reduce((a,x)=>a+x.s,0);
+const EXPL={'Local snapshots':['Hourly Time Machine and software-update snapshots. macOS deletes them on its own when space runs low.','APFS snapshots of /'],'Time Machine':['Hourly local snapshots kept while your backup disk is away.','APFS snapshots'],'Software update':['A snapshot macOS keeps so it can roll back an update.','APFS snapshots'],
+ 'Sleep image':['A copy of memory used when your Mac hibernates. Its size matches your RAM.','/private/var/vm/sleepimage'],Swap:['Virtual memory. It shrinks after a restart.','/private/var/vm'],'Apple Intelligence models':['On-device models. Removed if you turn off Apple Intelligence in System Settings.','/System/Library/AssetsV2'],
+ 'Staged updates':['A downloaded macOS update waiting to install. Install or cancel it in Software Update.','/System/Library/AssetsV2'],'Spotlight index':['Makes search fast. macOS rebuilds it automatically.','/.Spotlight-V100'],'Logs and diagnostics':['System and app logs and crash reports. Safe to remove.','/private/var/log, ~/Library/Logs'],
+ 'APFS metadata':['Bookkeeping the file system needs. Grain reads it from the volume itself.','volume metadata'],'Speech and dictation':['Voices and dictation models you downloaded.','/System/Library/AssetsV2'],'FSEvents history':['A record of file changes that Time Machine and Grain use to stay up to date.','/.fseventsd'],
+ 'Temporary files':['Per-app temporary files. Most are cleared when you restart.','/private/var/folders'],'App caches':['Data apps keep for speed. Re-created as needed.','~/Library/Caches'],'Browser caches':['Pages and media browsers keep for speed.','~/Library/Caches'],'System caches':['Shared caches. Cleaning needs an administrator.','/Library/Caches'],
+ Docker:['Docker\'s virtual disk: images, volumes and build cache. Clean with docker system prune.','~/Library/Containers/com.docker.docker'],'AI models':['Local language models from Ollama and Hugging Face.','~/.ollama, ~/.cache/huggingface'],'Package managers':['Download caches for npm, Cargo, Homebrew and others. Re-downloaded when needed.','~/.npm, ~/.cargo, ~/Library/Caches/Homebrew'],
+ Toolchains:['Installed compiler and runtime versions.','~/.rustup, ~/.nvm, ~/.pyenv'],Simulators:['iOS and watchOS simulator runtimes and devices.','~/Library/Developer/CoreSimulator'],'Editors and tools':['Editor extensions and IDE caches.','~/.vscode, ~/Library/Caches/JetBrains'],
+ 'Sealed system volume':['A read-only snapshot of macOS, cryptographically verified at every start.','/ (sealed system volume)'],Preboot:['Files needed before macOS starts, plus Cryptexes.','/System/Volumes/Preboot'],Recovery:['macOS Recovery, used to repair or reinstall.','Recovery volume'],
+ 'System frameworks':['The libraries every app is built on.','/System/Library/Frameworks'],'Built-in apps':['Safari, Mail, Photos and the other apps that come with macOS.','/System/Applications'],'Fonts and languages':['System fonts, dictionaries and language files.','/System/Library/Fonts'],'iPhone and iPad app support':['Lets iPhone and iPad apps run on your Mac.','/System/iOSSupport'],
+ 'Drivers and extensions':['Hardware drivers and system extensions.','/System/Library/Extensions'],'Other system files':['Everything else in the system volume.','/System'],'Boot files':['Kernel and boot data used before macOS starts.','/System/Volumes/Preboot'],Cryptexes:['Safari and security updates delivered separately from macOS.','/System/Cryptexes'],'Rapid Security Responses':['Small security fixes macOS can apply between updates.','/System/Volumes/Preboot'],
+ 'Other accounts':['Files in other users\' home folders. Grain needs an administrator to look inside.','/Users/…'],Unattributed:['Space the disk reports as used that no file accounts for, measured from the APFS container.','APFS container']};
+/* files for leaves */
+const GROUP={'Screen recordings':['Screen Recording {d}.mov'],'Camera footage':['C{n}.MP4','DJI_0{n}.MP4'],'Downloaded video':['conference-talk.mp4','lecture-07.mp4','drone-raw-0412.mov','movie-night.mkv','tutorial-swiftui.mp4','webinar.mp4','demo-reel.mp4','keynote-2025.mp4'],
+ Ollama:['model blob sha256:{n}e1f','model blob sha256:{n}9ac','params','template'],'Hugging Face cache':['models--mistralai--Mistral-7B','models--openai--whisper-large-v3','datasets--squad'],
+ Images:['pytorch/pytorch:2.4','postgres:16','node:22','redis:7','ubuntu:24.04','grafana/grafana:11','python:3.13'],Volumes:['pgdata','redis-data','ml-cache','grafana-storage'],'Build cache':['buildkit cache'],Containers:['api-dev','db-dev'],
+ 'RAW files':['DSC_{n}.NEF','IMG_{n}.CR3'],Screenshots:['Screenshot {d}.png'],'Messages attachments':['IMG_{n}.HEIC','video-{n}.mov'],'macOS installers':['Install macOS Tahoe.app','Install macOS Sequoia.app'],
+ 'Disk images':['Xcode_26.dmg','Blender-4.4.dmg','Docker.dmg','Steam.dmg','Figma.dmg','OBS.dmg'],'Compressed archives':['dataset-2025.zip','photos-backup.7z','site-export.tar.gz','fonts.zip'],Installers:['Office.pkg','Zoom.pkg','Wacom.pkg'],
+ 'Time Machine':['com.apple.TimeMachine.2026-10-30-0900','com.apple.TimeMachine.2026-10-30-0800','com.apple.TimeMachine.2026-10-29-2100'],PDFs:['Thesis final.pdf','Tax return 2025.pdf','Portfolio.pdf','Manual.pdf','Lease.pdf'],Scans:['Scan {d}.pdf'],
+ 'Temporary files':['com.apple.Safari','com.docker.backend','com.microsoft.VSCode','com.spotify.client'],Trash:['old-render.mov','backup.zip','Untitled.psd'],'iOS software updates':['iPhone18,1_26.1_Restore.ipsw','iPad14,3_26.0_Restore.ipsw']};
+function files(n){
+ if(n.pkg||((n.prot||n.mg)&&!GROUP[n.n]))return[{n:n.pkg?'Photos Library.photoslibrary':n.n,s:n.s,m:n.m,lock:1,id:n.id+'f0'}];
+ const pat=GROUP[n.n]||GROUP[n.p&&n.p.n]||[n.n+' {n}'],k=Math.max(3,Math.min(14,Math.round(n.s/2.5)+3));let w=[],t=0;for(let i=0;i<k;i++){const v=Math.pow(.74,i)*(1+(hsh(n.n+i)%30)/100);w.push(v);t+=v}
+ const yr=/^\d{4}$/.test(n.n)?n.n:'2025';
+ return w.map((v,i)=>{const p=pat[i%pat.length];const mo=String(1+(i*5+hsh(n.n))%12).padStart(2,'0'),dd=String(1+(i*7)%28).padStart(2,'0');
+  return{n:p.replace('{d}',`${yr}-${mo}-${dd}`).replace('{n}',String(4100+i*37+hsh(n.n)%300)),s:n.s*v/t,m:Math.max(0,n.m+((i*3)%7)-3),id:n.id+'f'+i}})}
+/* ---------- state ---------- */
+const S={lens:'Kind',path:[],view:'map',gv:{},color:'kind',sort:{k:'size',d:-1},filt:{min:0,age:0,hideProt:false},sel:new Set(),scr:'disk',insp:true,scanning:false,p:{},cleaned:new Set(),rm:matchMedia('(prefers-reduced-motion: reduce)').matches};
+const MEDIA=['Videos','Photos','Messages'];
+const gview=()=>S.gv[cur().k]||(MEDIA.includes(cur().k)?'grid':'list');
+const fmt=g=>g>=100?Math.round(g)+' GB':g>=10?g.toFixed(0)+' GB':g>=1?g.toFixed(1)+' GB':Math.round(g*1000)+' MB';
+const fnum=n=>n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?Math.round(n/1e3)+'K':String(n);
+const fage=m=>m<1?'this month':m<12?m+' mo ago':Math.floor(m/12)+' yr ago';
+const $=id=>document.getElementById(id);
+const cur=()=>S.path.at(-1);
+const MAPSCR=['disk','sysdata','macos'];
+const isMapScr=()=>MAPSCR.includes(S.scr);
+const rootName=()=>({disk:'Macintosh HD',sysdata:'System Data',macos:'macOS'})[S.scr];
+const kids=()=>cur()?cur().c||null:S.scr==='sysdata'?SYSDATA():S.scr==='macos'?find('macOS').c:LENS[S.lens];
+const isLeaf=()=>cur()&&!cur().c;
+function match(n){const f=S.filt;return n.s>=f.min&&(f.age?n.m>=f.age:true)&&!(f.hideProt&&(n.saf==='protected'||n.saf==='managed'))&&(S.scr!=='sysdata'||!S.sdF||n.saf===S.sdF)}
+const nf=()=>(S.filt.min?1:0)+(S.filt.age?1:0)+(S.filt.hideProt?1:0);
+function colorOf(n,i){if(n.unat&&S.color==='kind')return{bg:tone('gray',2),fg:inkOf('gray')};if(n.age!==undefined&&S.color==='kind')return ageCol(n.age);if(S.color==='age')return ageCol(ageB(n.m));if(S.color==='safety')return safeCol(n.saf);const r=KR[n.k]||'gray';return{bg:tone(r,n.more||n.k==='Other'||n.k==='Other accounts'?2:(S.path.length&&!n.grp?i:0)),fg:inkOf(r)}}
+const ctxOf=n=>n.p&&!n.syn&&(cur()?n.p!==cur():S.scr==='sysdata'&&!['System internals','Caches and temp'].includes(n.p.n))?n.p.n:'';
+function sq(items,x,y,w,h){const out=[],tot=items.reduce((a,b)=>a+b.v,0)||1,k=w*h/tot;let rest=items.map(d=>({...d,a:d.v*k}));
+ while(rest.length){const s0=Math.max(1e-6,Math.min(w,h));let row=[rest.shift()],best=1/0;
+  while(rest.length){const c=row.concat(rest[0]),s=c.reduce((a,b)=>a+b.a,0),mx=Math.max(...c.map(z=>z.a)),mn=Math.max(1e-9,Math.min(...c.map(z=>z.a))),wr=Math.max(s0*s0*mx/(s*s),s*s/(s0*s0*mn));if(wr<=best){best=wr;row=c;rest.shift()}else break}
+  const s=row.reduce((a,b)=>a+b.a,0);
+  if(w>=h){const rw=s/h;let cy=y;row.forEach(r=>{const rh=r.a/rw;out.push({...r,x,y:cy,w:rw,h:rh});cy+=rh});x+=rw;w-=rw}
+  else{const rh=s/w;let cx=x;row.forEach(r=>{const r2=r.a/rh;out.push({...r,x:cx,y,w:r2,h:rh});cx+=r2});y+=rh;h-=rh}}
+ return out}
+/* ---------- toolbar ---------- */
+const SCRN={review:'Files to review',shrink:'Shrink files',tmx:'Time Machine',live:'Live activity',ssd:'Archive SSD',foryou:'Suggestions',dupes:'Duplicates',junk:'Junk files',timeline:'Growth',history:'Cleanup history',organize:'Organize'};
+function ctxbar(){const b=$('ctxbar');
+ if(S.scr==='sysdata'&&!S.path.length){const G=[['managed','Shrinks on its own'],['safe','Safe to clear'],['review','Worth reviewing'],['protected','Needs an administrator']],items=SYSDATA();
+  b.innerHTML=`<span style="color:var(--ink3)">Coloured by what you can do</span>`+G.map(g=>{const s=items.filter(x=>x.saf===g[0]).reduce((a,x)=>a+x.s,0);return`<span class="lg${S.sdF===g[0]?' on':S.sdF?' off':''}" data-g="${g[0]}"><span class="sq" style="width:9px;height:9px;border-radius:3px;background:${safeCol(g[0]).bg}"></span>${g[1]} <span class="num mut">${fmt(s)}</span></span>`}).join('');
+  b.querySelectorAll('[data-g]').forEach(e=>e.onclick=()=>{S.sdF=S.sdF===e.dataset.g?null:e.dataset.g;ctxbar();drawMap()})}
+ else if(S.scr==='macos'&&!S.path.length){b.innerHTML=`<span style="display:inline-flex;align-items:center;gap:6px"><i class="ti ti-shield-check" style="font-size:15px;color:var(--ok)"></i>Sealed and read-only · macOS Tahoe 26.1 · verified at every start</span><span style="flex:1"></span><span class="lg" id="toSD" style="color:var(--accent)">Nothing here can be removed. See System Data <i class="ti ti-arrow-right" style="font-size:12px"></i></span>`;$('toSD').onclick=()=>go('sysdata')}
+ else b.innerHTML=''}
+function toolbar(){
+ const parts=[rootName(),...S.path.map((p,i)=>{const prev=i?S.path[i-1].n:rootName();return p.n===prev&&p.p?`${p.n} · ${p.p.n}`:p.n})],disk=isMapScr();ctxbar();
+ $('crumbs').innerHTML=!disk?`<span class="cr cur">${SCRN[S.scr]}</span>`:parts.map((p,i)=>(i?'<i class="ti ti-chevron-right" aria-hidden="true" style="font-size:12px;color:var(--ink3)"></i>':'')+`<span class="cr${i===parts.length-1?' cur':''}" data-b="${i}">${p}</span>`).join('');
+ $('crumbs').querySelectorAll('[data-b]').forEach(e=>e.onclick=()=>{const n=+e.dataset.b;if(n<S.path.length){const from=S.path[n];S.path=S.path.slice(0,n);S.sel.clear();zoomOut(from)}});
+ $('back').classList.toggle('off',!disk||!S.path.length);
+ $('lens').style.display=S.scr==='disk'&&!S.path.length?'flex':'none';
+ const LN={Kind:'Type',Owner:'App',Age:'Age'};$('lens').innerHTML=['Kind','Owner','Age'].map(l=>`<button class="${l===S.lens?'on':''}" data-l="${l}" title="Group by ${LN[l].toLowerCase()}">${LN[l]}</button>`).join('');
+ $('lens').querySelectorAll('button').forEach(b=>b.onclick=()=>{if(S.lens===b.dataset.l)return;S.lens=b.dataset.l;S.color='kind';render(false,true)});
+ const leaf=disk&&isLeaf();
+ $('viewSeg').style.display=disk?'flex':'none';
+ const vs=leaf?[['grid','ti-layout-grid','Grid'],['list','ti-list','List']]:[['map','ti-layout-board','Map'],['list','ti-list','List']];
+ const vcur=leaf?gview():S.view;
+ $('viewSeg').innerHTML=vs.map(v=>`<button class="${v[0]===vcur?'on':''}" data-v="${v[0]}" title="${v[2]} (⌘${v[0]==='list'?2:1})" aria-label="${v[2]}"><i class="ti ${v[1]}"></i></button>`).join('');
+ $('viewSeg').querySelectorAll('button').forEach(b=>b.onclick=()=>setView(b.dataset.v));
+ const isMap=!leaf&&S.view==='map';
+ $('arr').style.display=disk?'inline-flex':'none';
+ $('arr').innerHTML=isMap?`<i class="ti ti-palette"></i>Colour: ${{kind:'Type',age:'Age',safety:'Safety'}[S.color]}<i class="ti ti-chevron-down" style="font-size:12px"></i>`:`<i class="ti ti-arrows-sort"></i>${{size:'Size',name:'Name',age:'Last opened',cnt:'Items'}[S.sort.k]}<i class="ti ti-chevron-down" style="font-size:12px"></i>`;
+ $('arr').title=isMap?'Colour blocks by':'Sort by';
+ $('flt').style.display=disk?'inline-flex':'none';
+ $('flt').classList.toggle('on',nf()>0);$('flt').innerHTML='<i class="ti ti-filter"></i>'+(nf()?`<span class="badge">${nf()}</span>`:'');
+ const ch=[];if(S.filt.min)ch.push(['min',`Size ≥ ${fmt(S.filt.min)}`]);if(S.filt.age)ch.push(['age',`Not opened in ${S.filt.age>=12?S.filt.age/12+' yr':S.filt.age+' mo'}`]);if(S.filt.hideProt)ch.push(['hideProt','Hiding system items']);
+ $('chips').innerHTML=disk&&ch.length?ch.map(c=>`<span class="chip">${c[1]}<i class="ti ti-x" data-x="${c[0]}" aria-label="Remove filter"></i></span>`).join('')+(isMap?'<span style="font-size:11px;color:var(--ink3);align-self:center">Items that don\'t match are dimmed, not moved</span>':''):'';
+ $('chips').querySelectorAll('[data-x]').forEach(x=>x.onclick=()=>{const k=x.dataset.x;S.filt[k]=k==='hideProt'?false:0;refresh()});}
+function setView(v){if(isLeaf()){if(gview()===v)return;S.gv[cur().k]=v}else{if(S.view===v)return;S.view=v}render(true)}
+/* ---------- map ---------- */
+const NEED=7000;
+function mapItems(){const live=S.scanning&&S.scr==='disk'&&!S.path.length&&S.lens==='Kind';
+ const list=(kids()||[]).map((n,i)=>({n,v:live?n.s*(S.p[n.id]||0):n.s,key:n.id,i})).filter(x=>x.v>0);list.sort((a,b)=>b.n.s-a.n.s);return{list,live}}
+function bs(items,x,y,w,h){if(!items.length)return[];if(items.length===1)return[{...items[0],x,y,w,h}];const tot=items.reduce((a,b)=>a+b.v,0);let acc=items[0].v,k=1;
+ while(k<items.length-1&&Math.abs(acc+items[k].v-tot/2)<Math.abs(acc-tot/2)){acc+=items[k].v;k++}const f=acc/tot,A=items.slice(0,k),B=items.slice(k);
+ return w>=h?[...bs(A,x,y,w*f,h),...bs(B,x+w*f,y,w*(1-f),h)]:[...bs(A,x,y,w,h*f),...bs(B,x,y+h*f,w,h*(1-f))]}
+const badR=r=>r.w<100||r.h<58||Math.max(r.w,r.h)/Math.min(r.w,r.h)>3.6;
+const score=R=>R.reduce((a,r)=>a+(r.w<100||r.h<58?10:0)+Math.max(0,Math.max(r.w,r.h)/Math.max(1,Math.min(r.w,r.h))-2.5),0);
+function best(L,W,H){const a=sq(L,0,0,W,H),b=bs(L,0,0,W,H);return score(a)<=score(b)?a:b}
+function fitLayout(items,W,H){let L=items.map(x=>({...x})),R=best(L,W,H);
+ for(let pass=0;pass<8&&!S.scanning;pass++){const bad=R.filter(badR);if(!bad.length)break;bad.forEach(b=>{const it=L.find(x=>x.key===b.key);it.v*=1.4});R=best(L,W,H)}
+ return R}
+function shape(list,W,H){const area=W*H;if(!area||!list.length)return list;let L=list.slice();const tot=L.reduce((a,x)=>a+x.v,0);
+ const small=L.filter((x,i)=>i>=3&&x.v/tot*area<NEED);
+ if(small.length>=3&&!S.scanning){L=L.filter(x=>!small.includes(x));const k=cur()?cur().k:'Other';
+  const node=syn(`${small.length} smaller ${cur()?'items':'categories'}`,small.map(x=>x.n),k,{id:'more_'+(cur()?cur().id:S.lens),more:1,short:`${small.length} more`});L.push({n:node,v:small.reduce((a,x)=>a+x.v,0),key:node.id,i:99})}
+ const floor=tot*NEED/area;return L.map(x=>({...x,real:x.v,v:Math.max(x.v,floor)}))}
+function label(r0,w,h,total){const r={...r0,v:r0.real??r0.v},A=w*h,n=r.n,pct=Math.round(r.v/total*100);
+ const nm=r.free?'Free':r.un?'Scanning…':n.short||n.n,g=n&&n.prot&&!n.syn&&(!n.p||!n.p.prot)?' <i class="ti ti-lock" style="font-size:.9em;opacity:.7"></i>':n&&n.virt?' <span style="opacity:.6">✦</span>':'';
+ const ctx=n?ctxOf(n):'',sub=r.free?`available${PURGE?` · +${PURGE} GB purgeable`:''}`:r.un?'not yet read':n&&n.more?'tap to see them':(S.path.length?'of '+cur().n:S.scr==='disk'?'of disk':'of '+rootName());
+ const arrow=!r.free&&!r.un;
+ if(A>60000&&h>130&&w>150)return`<div class="lbl tt" style="font-size:15px">${nm}${g}</div>${ctx?`<div class="ctx tt" style="font-size:12px">${ctx}</div>`:''}<div class="num" style="font-size:${Math.round(Math.min(48,26+Math.sqrt(A)/26))}px;font-weight:600;margin-top:4px;line-height:1.05">${fmt(r.v)}</div><div style="font-size:12px;opacity:.6;margin-top:6px">${pct}% ${sub}</div>`;
+ if(A>18000&&h>84&&w>100)return`<div class="lbl tt" style="font-size:13px;-webkit-line-clamp:3">${nm}${g}</div>${ctx?`<div class="ctx tt" style="font-size:11px">${ctx}</div>`:''}<div class="num" style="font-size:24px;font-weight:600;margin-top:4px">${fmt(r.v)}</div>${r.free?'<div style="font-size:12px;opacity:.6;margin-top:2px">free</div>':''}`;
+ if(A>6000&&h>48&&w>72)return`<div class="lbl tt" style="font-size:12px;-webkit-line-clamp:${h>66?3:2}">${nm}${g}</div><div class="num" style="font-size:16px;font-weight:600">${fmt(r.v)}</div>`;
+ if(w>110&&h>22)return`<div class="tt" style="font-size:12px;padding-right:0;line-height:${Math.max(12,h-(h>40?28:12))}px"><span class="lbl">${nm}</span>&nbsp;&nbsp;<span class="num" style="font-weight:600">${fmt(r.v)}</span></div>`;
+ if(w>46&&h>30)return`<div class="num" style="font-size:11px;font-weight:600">${fmt(r.v)}</div>`;return''}
+function drawMap(opts={}){
+ const st=$('stage');let tm=$('tm');
+ if(!tm||opts.fresh){st.innerHTML='<div class="tm" id="tm"></div>';tm=$('tm');tm.classList.add('notr');S.kf=-1}
+ const W=tm.clientWidth,H=Math.max(300,st.clientHeight-20);tm.style.height=H+'px';
+ const root=!S.path.length&&S.scr==='disk';let usedW=W,rects=[];
+ const {list,live}=mapItems();
+ if(root){const done=list.reduce((a,x)=>a+x.v,0),freeV=live?TOTAL-done:FREE,fw=Math.round(Math.max(112,W*freeV/TOTAL));usedW=Math.max(0,W-fw);
+  rects=fitLayout(shape(list,usedW,H),usedW,H);rects.push({key:'__free',v:freeV,real:freeV,free:!live,un:live,x:usedW,y:0,w:W-usedW,h:H})}
+ else rects=fitLayout(shape(list,W,H),W,H);
+ const total=rects.reduce((a,b)=>a+(b.real??b.v),0)||1,G=4,seen=new Set();
+ rects.forEach((r,ix)=>{seen.add(r.key);let el=tm.querySelector(`[data-k="${r.key}"]`);const isNew=!el;
+  if(!el){el=document.createElement('div');el.className='tb';el.dataset.k=r.key;tm.appendChild(el)}
+  el._n=r.n;if(!r.free&&!r.un){el.onclick=()=>zoomInto(r.n,el);el.onmouseenter=()=>detail(r.n);el.oncontextmenu=e=>{e.preventDefault();ctxMenu(e,r.n,el)}}else{el.onclick=null;el.oncontextmenu=e=>e.preventDefault();el.onmouseenter=()=>summary()}
+  const w=Math.max(0,r.w-G*2),h=Math.max(0,r.h-G*2),c=r.free||r.un?{bg:'transparent',fg:'var(--ink3)'}:colorOf(r.n,r.i),hatch=r.free||r.un;
+  Object.assign(el.style,{left:r.x+G+'px',top:r.y+G+'px',width:w+'px',height:h+'px',backgroundColor:c.bg,color:c.fg,padding:w*h>18000&&w>100?(w>150?'16px 18px':'14px 14px'):h>40?'10px 12px':'0 12px',cursor:r.free||r.un?'default':'pointer',boxShadow:hatch?'inset 0 0 0 1px var(--line2)':'none',backgroundImage:hatch?'repeating-linear-gradient(135deg,transparent 0 8px,var(--line) 8px 9px)':'none'});
+  el.title=r.free?'Free space':r.un?'Not yet scanned':`${r.n.n} · ${fmt(r.real??r.v)}`;
+  const lab=label(r,w,h,total),big=w*h>18000&&h>84&&w>100;
+  const pr=live&&r.n?(S.p[r.n.id]||0):1,scanning=pr<1;
+  el.innerHTML=lab+(!r.free&&!r.un&&big&&!scanning?'<i class="ti ti-arrow-up-right op" aria-hidden="true"></i>':'')+(scanning?`<div class="sb" style="width:${(pr*100).toFixed(1)}%"></div>`:'');
+  el.classList.toggle('dim',!!r.n&&!r.n.more&&!match(r.n));
+  if(el.dataset.sc&&!scanning&&!S.rm){delete el.dataset.sc;el.classList.add('settle');setTimeout(()=>el.classList.remove('settle'),520)}
+  if(scanning)el.dataset.sc='1';
+  if(isNew&&(opts.reveal||S.scanning)&&!S.rm)el.animate([{opacity:0,transform:'scale(.94)'},{opacity:1,transform:'none'}],{duration:300,delay:opts.reveal?Math.min(ix,12)*24:0,easing:'cubic-bezier(.2,.8,.2,1)',fill:'backwards'});});
+ tm.querySelectorAll('.tb').forEach(el=>{if(!seen.has(el.dataset.k))el.remove()});
+ if(tm.classList.contains('notr'))requestAnimationFrame(()=>requestAnimationFrame(()=>tm.classList.remove('notr')));
+ tm.onmouseleave=()=>cur()?detail(cur()):summary();}
+function wait(ms){return new Promise(r=>setTimeout(r,ms))}
+async function zoomInto(n,el,fast){
+ if(S.zooming)return;S.zooming=true;const tm=$('tm');
+ if(S.rm||!tm||!el){S.path.push(n);S.sel.clear();render(true);S.zooming=false;return}
+ const c=getComputedStyle(el).backgroundColor,ov=document.createElement('div');ov.className='zov';
+ Object.assign(ov.style,{left:el.style.left,top:el.style.top,width:el.style.width,height:el.style.height,background:c==='rgba(0, 0, 0, 0)'?'var(--hover)':c});tm.appendChild(ov);
+ tm.querySelectorAll('.tb').forEach(b=>{if(b!==el)b.animate([{opacity:1},{opacity:0}],{duration:140,fill:'forwards'})});el.style.opacity=0;
+ await ov.animate([{left:el.style.left,top:el.style.top,width:el.style.width,height:el.style.height,borderRadius:'12px'},{left:'0px',top:'0px',width:tm.clientWidth+'px',height:tm.clientHeight+'px',borderRadius:'14px'}],{duration:fast?260:460,easing:'cubic-bezier(.2,.85,.25,1)',fill:'forwards'}).finished;
+ S.path.push(n);S.sel.clear();
+ if(n.c&&S.view==='map'){toolbar();drawMap({fresh:true,reveal:true});detail(n);const t2=$('tm');t2.appendChild(ov);ov.animate([{opacity:1},{opacity:0}],{duration:220,fill:'forwards'}).finished.then(()=>ov.remove())}
+ else render(true);
+ S.zooming=false}
+async function zoomOut(from){
+ toolbar();
+ if(S.view!=='map'||S.rm||!isMapScr()||isLeaf()){render(true);return}
+ drawMap({fresh:true});cur()?detail(cur()):summary();const tm=$('tm');let el=tm.querySelector(`[data-k="${from.id}"]`)||tm.querySelector('[data-k^="more_"]');if(!el)return;
+ const ov=document.createElement('div');ov.className='zov';ov.style.background=getComputedStyle(el).backgroundColor;tm.appendChild(ov);
+ tm.querySelectorAll('.tb').forEach(b=>b.animate([{opacity:0},{opacity:b.classList.contains('dim')?.16:1}],{duration:380,easing:'ease-out',fill:'backwards'}));
+ await ov.animate([{left:'0px',top:'0px',width:tm.clientWidth+'px',height:tm.clientHeight+'px',borderRadius:'14px',opacity:1},{left:el.style.left,top:el.style.top,width:el.style.width,height:el.style.height,borderRadius:'12px',opacity:.4}],{duration:420,easing:'cubic-bezier(.2,.85,.25,1)'}).finished;ov.remove()}
+function goBack(){if(!isMapScr()||!S.path.length)return;const from=S.path.pop();S.sel.clear();zoomOut(from)}
+/* ---------- FLIP ---------- */
+function flip(container,renderFn){const before={};container.querySelectorAll('[data-key]').forEach(e=>before[e.dataset.key]=e.getBoundingClientRect());renderFn();if(S.rm)return;
+ container.querySelectorAll('[data-key]').forEach(e=>{const b=before[e.dataset.key];if(!b){e.animate([{opacity:0},{opacity:1}],{duration:200});return}const a=e.getBoundingClientRect(),dx=b.left-a.left,dy=b.top-a.top;if(dx||dy)e.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'none'}],{duration:380,easing:'cubic-bezier(.2,.9,.25,1)'})})}
+function sorter(){const k=S.sort.k,d=S.sort.d;return(a,b)=>{const x=k==='name'?a.n.localeCompare(b.n):k==='age'?a.m-b.m:k==='cnt'?(a.cnt||1)-(b.cnt||1):a.s-b.s;return x*(k==='name'?-d:d)}}
+function tagStyle(s){const c=safeCol(s);return`background:${c.bg};color:${c.fg}`}
+/* ---------- list ---------- */
+function drawList(){const st=$('stage'),rows=(kids()||[]).filter(match).slice().sort(sorter()),mx=Math.max(...rows.map(r=>r.s),1);
+ const hd=(k,l,cl='')=>`<th class="${cl}" data-s="${k}">${l}${S.sort.k===k?(S.sort.d<0?' ↓':' ↑'):''}</th>`;
+ const html=`<table class="tbl"><thead><tr>${hd('name','Name')}<th style="width:150px"></th>${hd('size','Size','r')}${hd('cnt','Items','r')}${hd('age','Last opened','r')}<th class="r">Safety</th></tr></thead><tbody id="tb">${rows.map((n,i)=>{const c=S.color==='kind'&&n.age===undefined&&!n.unat?{bg:tone(KR[n.k]||'gray',n.k==='Other'||n.k==='Other accounts'?0:1)}:colorOf(n,i),cx=ctxOf(n);return`<tr class="rw" data-key="${n.id}" data-id="${n.id}"><td><span style="display:inline-flex;align-items:center;gap:9px;max-width:320px;overflow:hidden;text-overflow:ellipsis"><span class="sq" style="width:10px;height:10px;border-radius:3px;background:${c.bg}"></span>${n.n}${cx?` <span class="mut">· ${cx}</span>`:''}${n.saf==='protected'?' <i class="ti ti-lock mut"></i>':''}${n.virt?' <span class="mut">✦</span>':''}${n.c?' <i class="ti ti-chevron-right mut" style="font-size:12px"></i>':''}</span></td><td><div style="height:5px;border-radius:3px;background:${c.bg==='transparent'?'var(--line2)':c.bg};width:${Math.max(2,Math.round(n.s/mx*100))}%"></div></td><td class="r num">${fmt(n.s)}</td><td class="r num mut">${fnum(n.cnt||1)}</td><td class="r mut">${fage(n.m)}</td><td class="r">${n.syn?'':`<span class="tag" style="${tagStyle(n.saf)}">${SAFL[n.saf]}</span>`}</td></tr>`}).join('')}</tbody></table>${rows.length?'':'<div style="padding:40px;text-align:center;color:var(--ink3)">Nothing matches these filters.</div>'}`;
+ if($('tb')&&st.querySelector('.tbl'))flip(st,()=>st.innerHTML=html);else st.innerHTML=html;
+ st.style.padding='0 6px';
+ st.querySelectorAll('th[data-s]').forEach(t=>t.onclick=()=>{const k=t.dataset.s;S.sort=S.sort.k===k?{k,d:-S.sort.d}:{k,d:k==='name'?1:-1};toolbar();drawList()});
+ st.querySelectorAll('tr.rw').forEach(r=>{const n=(kids()||[]).find(x=>x.id===r.dataset.id);r.onmouseenter=()=>detail(n);r.oncontextmenu=e=>{e.preventDefault();ctxMenu(e,n,null)};r.onclick=()=>{S.path.push(n);S.sel.clear();render(true)}});}
+/* ---------- files ---------- */
+function drawFiles(){const n=cur(),st=$('stage');st.style.padding='0';let F=files(n).filter(f=>f.s>=S.filt.min&&(S.filt.age?f.m>=S.filt.age:true));F.sort(sorter());
+ const k=n.k,c={bg:tone(KR[k]||'gray',2),fg:inkOf(KR[k]||'gray')},selS=files(n).filter(f=>S.sel.has(f.id)).reduce((a,f)=>a+f.s,0),gv=gview();
+ const head=`<div style="display:flex;align-items:flex-end;justify-content:space-between;padding:10px 30px 14px"><div><div class="num h1n" style="line-height:1.05">${fmt(n.s)}</div><div style="font-size:12px;color:var(--ink3);margin-top:4px">${fnum(n.cnt)} item${n.cnt>1?'s':''} in ${n.n}${F.length<n.cnt?` · showing the ${F.length} largest`:''}</div></div></div>`;
+ const lockMsg=n.pkg?'Manage it in Photos':n.saf==='managed'?'macOS manages this':'protected';
+ const body=gv==='grid'?`<div class="grid" id="fg">${F.map(f=>`<div class="card${S.sel.has(f.id)?' sel':''}" data-key="${f.id}" data-f="${f.id}" ${f.lock?'data-lk="1"':''}><div class="thumb" style="background:${c.bg};color:${c.fg}"><i class="ti ${f.lock?'ti-lock':ICON[k]}" aria-hidden="true" style="font-size:30px;opacity:.7"></i>${S.sel.has(f.id)?'<i class="ti ti-circle-check ck" aria-hidden="true"></i>':''}</div><div class="tt" style="font-size:12px;font-weight:500;margin-top:9px;line-height:1.3;min-height:31px">${f.n}</div><div class="num" style="font-size:11px;color:var(--ink3);margin-top:1px;letter-spacing:0">${fmt(f.s)} · ${f.lock?lockMsg:'opened '+fage(f.m)}</div></div>`).join('')}</div>`
+ :`<div style="padding:0 18px 90px"><table class="tbl"><thead><tr><th style="width:34px"></th><th>Name</th><th class="r">Size</th><th class="r">Last opened</th></tr></thead><tbody id="fg">${F.map(f=>`<tr class="rw" data-key="${f.id}" data-f="${f.id}" ${f.lock?'data-lk="1"':''}><td><i class="ti ${f.lock?'ti-lock':S.sel.has(f.id)?'ti-circle-check':'ti-circle'}" style="font-size:16px;color:${S.sel.has(f.id)?'var(--accent)':'var(--ink3)'}"></i></td><td><span style="display:inline-flex;align-items:center;gap:8px"><i class="ti ${ICON[k]}" style="font-size:15px;color:var(--ink3)"></i>${f.n}</span></td><td class="r num">${fmt(f.s)}</td><td class="r mut">${f.lock?lockMsg:fage(f.m)}</td></tr>`).join('')}</tbody></table></div>`;
+ const tail=`<div id="msg" style="font-size:12px;color:var(--ink2);padding:0 30px"></div><div class="cap"><div style="opacity:${S.sel.size?1:0};transform:translateY(${S.sel.size?0:14}px)"><span class="num" style="letter-spacing:0">${S.sel.size} selected · frees ${fmt(selS)}</span><button class="btn" id="trash">Move to Trash</button></div></div>`;
+ const html=head+body+tail;if(st.querySelector('#fg'))flip(st,()=>st.innerHTML=html);else st.innerHTML=html;
+ st.querySelectorAll('[data-f]').forEach(e=>{e.onmouseenter=()=>S.qlHover=e.dataset.f;e.ondblclick=()=>quickLook(files(n).find(x=>x.id===e.dataset.f),n)});
+ st.querySelectorAll('[data-f]').forEach(e=>e.onclick=()=>{S.qlHover=e.dataset.f;if(e.dataset.lk){$('msg').textContent=n.pkg?'This is a Photos library. Manage it in Photos; Grain never removes items inside it.':n.saf==='managed'?(EXPL[n.n]||EXPL[n.p&&n.p.n]||['macOS manages this and frees it on its own.'])[0]:'Protected by macOS. Grain never touches it.';return}const id=e.dataset.f;S.sel.has(id)?S.sel.delete(id):S.sel.add(id);drawFiles()});
+ const tb=$('trash');if(tb)tb.onclick=()=>{const cnt=S.sel.size,sz=selS;[...st.querySelectorAll('[data-f]')].filter(e=>S.sel.has(e.dataset.f)).forEach(e=>e.animate([{opacity:1,transform:'none'},{opacity:0,transform:'scale(.6) translateY(60px)'}],{duration:320,easing:'cubic-bezier(.4,0,.6,1)',fill:'forwards'}));setTimeout(()=>{S.sel.clear();drawFiles();toast(`Moved ${cnt} item${cnt>1?'s':''} to Trash · ${fmt(sz)}`)},340)};
+ detail(n)}
+/* ---------- inspector ---------- */
+function hist(n){const b=[0,0,0,0,0];if(!n.c)files(n).forEach(f=>b[ageB(f.m)]+=f.s);else leavesOf(n).forEach(l=>b[ageB(l.m)]+=l.s);const m=Math.max(...b,.001);
+ return`<div style="display:flex;align-items:flex-end;gap:5px;height:46px">${b.map((x,i)=>`<div title="${AGEL[i]} · ${fmt(x)}" style="flex:1;height:${Math.max(3,Math.round(x/m*100))}%;border-radius:3px 3px 1px 1px;background:${ageCol(i).bg};box-shadow:inset 0 0 0 .5px var(--line)"></div>`).join('')}</div><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--ink3);margin-top:5px"><span>This month</span><span>2+ years</span></div>`}
+function summary(){if(S.scr==='disk')return S.scanning?scanInsp():diskSummary();if(S.scr==='sysdata')return sysInsp();if(S.scr==='macos')return macInsp()}
+function macInsp(){const m=find('macOS');$('insp').innerHTML=`<div class="fade-in"><div style="display:flex;align-items:center;gap:10px"><div class="ico" style="width:34px;height:34px;border-radius:9px;background:${tone('gray',0)};color:${inkOf('gray')}"><i class="ti ti-brand-apple" style="font-size:18px"></i></div><div><div style="font-size:15px;font-weight:600">macOS Tahoe 26.1</div><div style="font-size:11px;color:var(--ink3)">Build 25B78 · Apple silicon</div></div></div>
+ <div class="num h1n" style="margin-top:14px">${fmt(m.s)}</div><div style="font-size:12px;color:var(--ink2)">The operating system itself</div>
+ <div style="display:flex;gap:8px;margin-top:12px;align-items:center"><span class="tag" style="${tagStyle('protected')}">sealed</span><span style="font-size:12px;color:var(--ink2)">Verified at every start</span></div>
+ <div class="k">What's in it</div>${m.c.map(c=>`<div class="ir" style="align-items:flex-start"><span class="sq" style="background:${tone('gray',m.c.indexOf(c))};margin-top:4px"></span><span>${c.n}<br><span class="mut" style="font-size:11px;line-height:1.4">${(EXPL[c.n]||[''])[0]}</span></span><span class="s num">${fmt(c.s)}</span></div>`).join('')}
+ <div class="k">Can it get smaller?</div><p style="font-size:12px;color:var(--ink2);line-height:1.6">Not directly. macOS replaces this as a whole on every update, and removing anything would break the seal. The space you can get back is in System Data.</p>
+ <button class="btn2" style="margin-top:12px" id="mi2sd">Open System Data</button></div>`;$('mi2sd').onclick=()=>go('sysdata')}
+function diskSummary(){const segs=TREE.filter(k=>!k.unat).map(k=>`<div title="${k.n}" style="flex:${k.s};background:${tone(KR[k.k],k.k==='Other'||k.k==='Other accounts'?2:0)}"></div>`).join('')+`<div style="flex:${FREE};background-image:repeating-linear-gradient(135deg,transparent 0 4px,var(--line2) 4px 5px)"></div>`;
+ const own=LENS.Owner.filter(o=>o.n!=='Everything else').sort((a,b)=>b.s-a.s).slice(0,5),sd=sysTotal(),mac=find('macOS').s;
+ $('insp').innerHTML=`<div class="fade-in"><div style="font-size:12px;color:var(--ink3)">Macintosh HD · whole disk</div><div class="num h1n" style="margin-top:4px">${fmt(USED)}</div><div style="font-size:12px;color:var(--ink2)">used of ${TOTAL} GB · ${fmt(FREE)} free</div>
+ <div style="display:flex;gap:2px;height:8px;border-radius:4px;overflow:hidden;margin-top:16px">${segs}</div>
+ <div style="font-size:11px;color:var(--ink3);margin-top:8px;display:flex;align-items:center;gap:5px"><i class="ti ti-circle-check" style="color:var(--ok)"></i>Every byte accounted for</div>
+ <div style="margin-top:20px;padding:14px 16px;border-radius:12px;background:var(--hover)"><div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink2)"><i class="ti ti-sparkles" aria-hidden="true" style="font-size:15px;color:var(--accent)"></i>You can safely free</div><div class="num" style="font-size:26px;font-weight:600;margin:4px 0 10px">${fmt(fyTotal(true))}</div><button class="btn2" id="goFY">See suggestions</button></div>
+ <div class="k">How System Settings sees it</div>
+ <div class="ir"><span class="sq" style="background:${tone('gray',0)}"></span><span>macOS</span><span class="s num">${fmt(mac)}</span></div>
+ <div class="ir" style="cursor:pointer" id="goSD"><span class="sq" style="background:${tone('stone',0)}"></span><span>System Data <span style="color:var(--accent)">· explained</span></span><span class="s num">${fmt(sd)}</span></div>
+ <div class="ir"><span class="sq" style="background:var(--line2)"></span><span>Your files and apps</span><span class="s num">${fmt(USED-mac-sd)}</span></div></div>`;
+ $('goFY').onclick=()=>go('foryou');$('goSD').onclick=()=>go('sysdata')}
+function detail(n){if(!n||S.scanning&&!S.path.length)return;const c=colorOf(n,0),ch=(n.c||[]).slice().sort((a,b)=>b.s-a.s),lv=n.c?leavesOf(n):[];
+ const big=n.c?lv.slice().sort((a,b)=>b.s-a.s).slice(0,ch.length>1?3:4):files(n).slice(0,4);
+ const free=lv.filter(x=>x.saf==='safe').reduce((a,x)=>a+x.s,0)||(!n.c&&n.saf==='safe'?n.s:0),path=n.syn?(n.more?'Grouped because each is small':n.grp?'Smart group by kind':'Smart group'):anc(n).slice(0,-1).map(a=>a.n).join(' › ')||'Category';
+ const ex=EXPL[n.n];
+ $('insp').innerHTML=`<div><div style="display:flex;align-items:flex-start;gap:10px"><div style="width:34px;height:34px;border-radius:9px;background:${c.bg==='transparent'?'var(--hover)':c.bg};color:${c.fg};display:grid;place-items:center;flex:none"><i class="ti ${n.age!==undefined?'ti-clock':n.more?'ti-dots':n.saf==='protected'&&!n.syn?'ti-lock':ICON[n.k]||'ti-folder'}" aria-hidden="true" style="font-size:18px"></i></div><div style="min-width:0"><div style="font-size:15px;font-weight:600;line-height:1.25;word-break:break-word">${n.n}</div><div style="font-size:11px;color:var(--ink3);line-height:1.35;margin-top:1px">${path}</div></div></div>
+ <div class="num h1n" style="margin-top:14px">${fmt(n.s)}</div>
+ <div style="font-size:12px;color:var(--ink2)">${(n.s/TOTAL*100).toFixed(n.s/TOTAL<.01?1:0)}% of disk · ${fnum(n.cnt||1)} items</div>
+ ${n.syn?'':`<div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap"><span class="tag" style="${tagStyle(n.saf)}">${SAFL[n.saf]}</span><span style="font-size:12px;color:var(--ink2)">${free>0?fmt(free)+' safe to remove':n.saf==='protected'?(n.admin?'Needs an administrator':'Grain never touches this'):n.saf==='managed'?'Frees itself when needed':'Look before removing'}</span></div>`}
+ ${ex?`<p style="font-size:12px;color:var(--ink2);line-height:1.5;margin-top:12px">${ex[0]}</p><div class="mono mut" style="margin-top:4px">${ex[1]}</div>`:''}
+ ${ch.length>1?`<div class="k">What's inside</div><div style="display:flex;gap:2px;height:8px;border-radius:4px;overflow:hidden">${ch.map((k,i)=>`<div style="flex:${k.s};background:${tone(KR[k.k]||'gray',n.grp||n.syn&&!n.more?0:i)}"></div>`).join('')}</div>${ch.slice(0,4).map((k,i)=>`<div class="ir"><span class="sq" style="background:${tone(KR[k.k]||'gray',n.grp||n.syn&&!n.more?0:i)}"></span><span style="flex:1;line-height:1.3;word-break:break-word">${k.n}${k.p&&k.p!==n&&!k.syn?`<div class="mut" style="font-size:11px">${k.p.n}</div>`:''}</span><span class="s num">${fmt(k.s)}</span></div>`).join('')}`:''}
+ ${ch.length===1||!n.c||lv.length>ch.length?`<div class="k">Biggest items</div>${big.map(f=>`<div class="ir"><span style="width:22px;height:22px;border-radius:6px;background:${tone(KR[f.k||n.k]||'gray',2)};color:${inkOf(KR[f.k||n.k]||'gray')};display:grid;place-items:center;flex:none"><i class="ti ${f.lock||f.saf==='protected'?'ti-lock':ICON[f.k||n.k]||'ti-file'}" aria-hidden="true" style="font-size:12px"></i></span><span style="flex:1;line-height:1.3;word-break:break-word">${f.n}${f.p&&f.p!==n?`<div class="mut" style="font-size:11px">${f.p.n}</div>`:''}</span><span class="s num">${fmt(f.s)}</span></div>`).join('')}`:''}
+ ${n.saf==='protected'||n.saf==='managed'?'':`<div class="k">Last used</div>${hist(n)}`}
+ ${n.syn?'':'<div style="display:flex;gap:8px;margin-top:26px"><button class="btn2" id="rvf"><i class="ti ti-external-link"></i>Reveal in Finder</button></div>'}</div>`;const rv=$('rvf');if(rv)rv.onclick=()=>toast(`Revealed ${n.n} in Finder`,null,1)}
+/* ---------- scan ---------- */
+const PATHS=['/System/Volumes/Preboot','/System/Library/AssetsV2','~/Movies/Tokyo trip.fcpbundle/Render Files','/private/var/vm/sleepimage','~/Library/Containers/com.docker.docker/Data/vms','/private/var/folders/zz','~/Library/Developer/Xcode/DerivedData','~/Pictures/Photos Library.photoslibrary','/.Spotlight-V100','~/.ollama/models/blobs','~/Developer/storefront-web/node_modules','~/Library/Caches/Google/Chrome','~/Downloads/Xcode_26.dmg','~/Library/Application Support/MobileSync/Backup','APFS snapshots (tmutil)','~/Library/Developer/CoreSimulator/Devices','~/.cargo/registry/cache','/.fseventsd','~/Music/Music/Media.localized','APFS container disk3'];
+let scanTimer=null,tick=0;
+const catTone=t=>tone(KR[t.k],t.k==='Other'||t.k==='Other accounts'||t.unat?1:0);
+function scanInsp(){if(S.scr!=='disk')return;syncTheme();const order=TREE.slice().sort((a,b)=>b.s-a.s),done=TREE.filter(t=>(S.p[t.id]||0)>=1).length,gb=TREE.reduce((a,t)=>a+t.s*(S.p[t.id]||0),0),fl=TREE.reduce((a,t)=>a+t.cnt*(S.p[t.id]||0),0);
+ const el=$('insp'),R=82,C=2*Math.PI*R;
+ if(!el.querySelector('#scv')){let off=0;const arcs=order.map(t=>{const len=t.s/TOTAL*C,a=`<circle data-a="${t.id}" cx="100" cy="100" r="${R}" fill="none" stroke="${catTone(t)}" stroke-width="10" stroke-dasharray="0 ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 100 100)" style="transition:stroke-dasharray .35s var(--spring)"/>`;t._len=Math.max(0,len-1.5);off+=len;return a}).join('');
+  el.innerHTML=`<div id="scv" class="fade-in"><div style="font-size:12px;color:var(--ink3)">Reading the whole disk</div>
+  <div style="position:relative;width:200px;height:200px;margin:14px auto 6px"><svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--line)" stroke-width="10"/>${arcs}</svg>
+  <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center"><div class="num" id="scgb" style="font-size:30px;font-weight:600"></div><div style="font-size:11px;color:var(--ink3)">of ${TOTAL} GB read</div></div></div>
+  <div class="num" id="scfl" style="font-size:12px;color:var(--ink2);letter-spacing:0;text-align:center"></div><div id="scpath" class="mono" style="color:var(--ink3);margin-top:6px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl"></div>
+  <div class="k">Categories</div><div id="sccats"></div></div>`}
+ order.forEach(t=>{const a=el.querySelector(`[data-a="${t.id}"]`);a&&a.setAttribute('stroke-dasharray',`${(t._len*(S.p[t.id]||0)).toFixed(1)} ${C}`)});
+ $('scgb').textContent=fmt(gb);$('scfl').textContent=Math.round(fl).toLocaleString('en-US')+' files · '+done+' of '+TREE.length+' categories';
+ $('scpath').textContent='‎'+PATHS[Math.floor(tick/2)%PATHS.length];
+ $('sccats').innerHTML=order.map(t=>{const p=S.p[t.id]||0;return`<div class="ir" style="padding:3px 0;opacity:${p>0?1:.45};transition:opacity .3s"><span class="sq" style="background:${catTone(t)}"></span><span>${t.n}</span><span class="s num" style="color:${p>=1?'var(--ink)':'var(--ink3)'}">${p>=1?fmt(t.s):p>0?Math.round(p*100)+'%':'—'}</span></div>`}).join('')}
+function dbar(){syncTheme();const b=$('dbar');if(!b.children.length)b.innerHTML=TREE.slice().sort((a,c)=>c.s-a.s).map(t=>`<div data-s="${t.id}" style="width:0;background:${catTone(t)}"></div>`).join('');
+ b.querySelectorAll('[data-s]').forEach(d=>{const t=TREE.find(x=>x.id===d.dataset.s);d.style.width=(t.s*(S.p[t.id]||0)/TOTAL*100).toFixed(2)+'%'})}
+function startScan(){S.scanning=true;S.p={};tick=0;S.path=[];S.scr='disk';S.lens='Kind';S.color='kind';TREE.forEach(t=>S.p[t.id]=0);$('insp').innerHTML='';
+ $('rescan').title='Scanning…';$('freeTxt').textContent='Scanning…';$('fyv').textContent='…';$('sdv').textContent='…';$('mov').textContent='…';$('dupv').textContent='…';$('rvv').textContent='…';$('junkv').textContent='…';$('fcast').style.display='none';S.paths={};S.sdF=null;dbar();sideSel();render(false);
+ const speed={};TREE.forEach(t=>speed[t.id]=.05+((hsh(t.n)%100)/100)*.12);const start={};TREE.forEach((t,i)=>start[t.id]=(i%6)*2);
+ clearInterval(scanTimer);scanTimer=setInterval(()=>{tick++;TREE.forEach(t=>{if(tick>start[t.id])S.p[t.id]=Math.min(1,(S.p[t.id]||0)+speed[t.id]*(1-.5*(S.p[t.id]||0)));if(S.p[t.id]>.985)S.p[t.id]=1});
+  const prog=TREE.reduce((a,t)=>a+t.s*S.p[t.id],0)/USED;$('prog').style.width=(prog*100)+'%';dbar();$('freeTxt').textContent=`Scanning · ${Math.round(prog*100)}%`;
+  if(S.scr==='disk'&&!S.path.length&&S.view==='map')drawMap();if(S.scr==='disk'&&!S.path.length)scanInsp();
+  if(TREE.every(t=>S.p[t.id]>=1)){clearInterval(scanTimer);finishScan()}},S.rm?60:150)}
+function finishScan(){S.scanning=false;$('prog').style.opacity=0;setTimeout(()=>{$('prog').style.width='0';$('prog').style.opacity=1},500);
+ $('rescan').title=`Rescan · ${fnum(TREE.reduce((a,t)=>a+t.cnt,0))} files, scanned just now`;$('freeTxt').textContent=`${fmt(FREE)} free of ${TOTAL} GB`;$('fyv').textContent=fmt(fyTotal());$('sdv').textContent=fmt(sysTotal());$('mov').textContent=fmt(find('macOS').s);$('dupv').textContent=fmt(dupTotal());$('rvv').textContent=fmt(reviewTotal());$('junkv').textContent=fmt(junkTotal());dbar();
+ const wk=6.1,mo=Math.round(FREE/wk/4.35);$('fcast').innerHTML=`<b>Full in about ${mo} months</b>At +${wk} GB a week, mostly Docker images.`;$('fcast').style.display='block';$('fcast').animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}],{duration:320,easing:'cubic-bezier(.2,.9,.25,1)'});
+ if(S.scr==='disk'){if(!S.path.length&&S.view==='map')drawMap();if(!S.path.length)summary()}}
+/* ---------- For you ---------- */
+const SUGS=[['Xcode DerivedData',['DerivedData'],'Build products Xcode recreates the next time you build.','safe','ti-hammer','Move to Trash'],
+ ['Dependencies and build output in idle projects',['storefront-web','ml-experiments','game-jam-2025'],'node_modules, .venv and target folders in projects untouched for 6+ months. Reinstall when you return.','safe','ti-package','Move to Trash',x=>x.saf==='safe'],
+ ['Docker images and build cache',['Build cache','Images'],'Images not run in 4 months, plus the build cache. Grain runs docker system prune for you.','review','ti-brand-docker','Review'],
+ ['Package manager caches',['Package managers'],'npm, Cargo, Homebrew and others re-download these when needed.','safe','ti-package-export','Move to Trash'],
+ ['Old iOS device support',['iOS 17.5','iOS 18.5'],'Debug symbols for iOS versions you haven\'t connected a device with in months.','safe','ti-device-mobile','Move to Trash',x=>x.p&&x.p.n==='Device support'],
+ ['Browser and app caches',['Browser caches','App caches'],'Re-created automatically as you use them.','safe','ti-world','Move to Trash'],
+ ['Ollama model qwen3 32B',['qwen3 32B'],'Not run in 5 months. Pull it again with ollama pull.','review','ti-brain','Review'],
+ ['macOS installers you no longer need',['macOS installers'],'Installers for macOS versions you already have.','review','ti-brand-apple','Review'],
+ ['iOS software updates',['iOS software updates'],'Downloaded .ipsw files for devices that are already updated.','safe','ti-download','Move to Trash'],
+ ['Unavailable simulators',['Unavailable'],'Simulators for runtimes that are no longer installed. Grain runs xcrun simctl delete unavailable.','safe','ti-devices','Move to Trash'],
+ ['Trash',['Trash'],'Already in the Trash. Grain never empties it for you; open it in Finder when you\'re ready.','review','ti-trash','Open Trash']];
+function sugs(){return SUGS.map(s=>{const nodes=s[1].flatMap(nm=>ALL.filter(x=>x.n===nm&&(!s[6]||s[6](x))&&(nm!=='Images'||x.p.n==='Docker')));const lv=nodes.flatMap(leavesOf).filter(x=>!s[6]||x.saf==='safe'||s[3]==='review');return{t:s[0],nodes,why:s[2],saf:s[3],ic:s[4],act:s[5],size:(s[6]?lv:nodes).reduce((a,x)=>a+x.s,0)}}).filter(s=>s.size>0&&!S.cleaned.has(s.t)).sort((a,b)=>(b.size*(b.saf==='safe'?1.6:1))-(a.size*(a.saf==='safe'?1.6:1)))}
+function fyTotal(safeOnly){return sugs().filter(s=>!safeOnly||s.saf==='safe').reduce((a,s)=>a+s.size,0)}
+function drawForYou(){const st=$('stage'),L=sugs(),safe=L.filter(s=>s.saf==='safe');
+ st.innerHTML=`<div class="page"><div style="display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:6px"><div><div class="num h1n">${fmt(L.reduce((a,s)=>a+s.size,0))}</div><div style="font-size:12px;color:var(--ink2)">you could free · ${fmt(safe.reduce((a,s)=>a+s.size,0))} of it is safe</div></div>${safe.length?`<button class="btn" id="cleanSafe">Clean ${safe.length} safe items</button>`:''}</div>
+ <div style="height:18px"></div>
+ <div id="sgl">${L.map((s,i)=>`<div class="card2" data-t="${s.t}" style="animation-delay:${i*35}ms"><div class="ico" style="background:var(--hover)"><i class="ti ${s.ic}" style="font-size:19px;color:var(--ink2)"></i></div><div style="flex:1;min-width:0"><div style="font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px" data-fly="${s.nodes[0].id}" title="Show in map">${s.t}<i class="ti ti-chevron-right mut" style="font-size:12px"></i></div><div style="font-size:12px;color:var(--ink3);margin-top:2px;line-height:1.4">${s.why}</div></div><div style="width:64px;text-align:right;flex:none"><span class="tag" style="${tagStyle(s.saf)}">${s.saf}</span></div><div class="num" style="font-size:16px;font-weight:600;width:64px;text-align:right;flex:none">${fmt(s.size)}</div><div style="display:flex;width:112px;justify-content:flex-end;flex:none"><button class="btn2" data-do="${s.t}">${s.act}</button></div></div>`).join('')||'<div style="padding:40px;text-align:center;color:var(--ink3)">All caught up. Grain will suggest more as things change.</div>'}</div></div>`;
+ st.querySelectorAll('[data-fly]').forEach(b=>b.onclick=()=>flyTo(ALL.find(x=>x.id===b.dataset.fly)));
+ st.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>{const s=L.find(x=>x.t===b.dataset.do);if(s.saf!=='safe'){flyTo(s.nodes[0]);return}cleanSug([s])});
+ const cs=$('cleanSafe');if(cs)cs.onclick=()=>cleanSug(safe);
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">How suggestions work</div><p style="font-size:12px;color:var(--ink2);line-height:1.6;margin-top:10px">A personal cleanup list, rebuilt after every scan.</p>
+ <div class="k">Where suggestions come from</div>${[['ti-hammer','Rebuildable','Build output, caches and downloads that apps re-create.'],['ti-clock','Unused','Things you haven\'t opened in months.'],['ti-unlink','Leftovers','Data from apps, devices and macOS versions you no longer have.']].map(x=>`<div class="ir" style="align-items:flex-start"><i class="ti ${x[0]}" style="font-size:16px;color:var(--ink2);margin-top:1px"></i><span><b style="font-weight:600">${x[1]}</b><br><span class="mut">${x[2]}</span></span></div>`).join('')}
+ <div class="k">Safety levels</div>${[['safe','Rebuilt or re-downloaded automatically.'],['review','Probably unused. Look first.']].map(x=>`<div class="ir"><span class="tag" style="${tagStyle(x[0])}">${x[0]}</span><span class="mut">${x[1]}</span></div>`).join('')}
+ <p style="font-size:12px;color:var(--ink3);line-height:1.6;margin-top:18px">Each rule is listed in Settings › Cleanup, where you can turn it off.</p></div>`}
+function cleanSug(list){const tot=list.reduce((a,s)=>a+s.size,0);list.forEach(s=>{const el=document.querySelector(`.card2[data-t="${CSS.escape(s.t)}"]`);if(el){el.classList.add('gone')}});
+ setTimeout(()=>{list.forEach(s=>S.cleaned.add(s.t));drawForYou();$('fyv').textContent=fmt(fyTotal());toast(`Moved ${fmt(tot)} to Trash`,()=>{list.forEach(s=>S.cleaned.delete(s.t));drawForYou();$('fyv').textContent=fmt(fyTotal())})},300)}
+let tt=null;function toast(msg,undo,info){const t=$('toast');t.innerHTML=`<div><span>${msg}</span>${info?'':'<button id="undo">Undo</button>'}</div>`;t.classList.add('on');const u=$('undo');if(u)u.onclick=()=>{t.classList.remove('on');undo&&undo();setTimeout(()=>toast('Put back where it was',null,1),260)};clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),info?2600:4200)}
+/* ---------- System Data ---------- */
+function drawSysData(){const st=$('stage'),items=SYSDATA().slice().sort((a,b)=>b.s-a.s),tot=sysTotal();
+ const G=[['managed','Shrinks on its own','macOS frees these automatically when space runs low.','ti-refresh'],['safe','Safe to clear','Rebuilt or re-downloaded when needed.','ti-circle-check'],['review','Worth reviewing','Probably yours to decide.','ti-eye'],['protected','Needs an administrator','Grain shows these but won\'t touch them without permission.','ti-lock']];
+ const by=g=>items.filter(x=>x.saf===g||(g==='review'&&!['managed','safe','protected'].includes(x.saf)));
+ st.innerHTML=`<div class="page"><div style="font-size:12px;color:var(--ink3)">What macOS Storage calls "System Data"</div><div class="num h1n">${fmt(tot)}</div><div style="font-size:12px;color:var(--ink2)">${items.length} things, each measured and explained</div>
+ <div style="display:flex;gap:2px;height:10px;border-radius:5px;overflow:hidden;margin:18px 0 8px">${G.map(g=>`<div style="flex:${by(g[0]).reduce((a,x)=>a+x.s,0)};background:${safeCol(g[0]).bg}" title="${g[1]}"></div>`).join('')}</div>
+ <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:11px;color:var(--ink2)">${G.map(g=>`<span style="display:flex;align-items:center;gap:5px"><span class="sq" style="background:${safeCol(g[0]).bg}"></span>${g[1]} · ${fmt(by(g[0]).reduce((a,x)=>a+x.s,0))}</span>`).join('')}</div>
+ ${G.map(g=>{const L=by(g[0]);if(!L.length)return'';return`<div class="grp"><i class="ti ${g[3]}" style="font-size:15px;color:var(--ink2)"></i>${g[1]}<span class="mut" style="font-weight:400">· ${g[2]}</span></div>${L.map(x=>{const e=EXPL[x.n]||['',''];const act=g[0]==='safe'?`<button class="btn2" data-cl="${x.id}">Move to Trash</button>`:g[0]==='review'?`<button class="btn2" data-fly="${x.id}">Show</button>`:g[0]==='managed'?`<button class="btn2" data-fly="${x.id}">Details</button>`:'<button class="btn2" data-unlock="1" title="Install the administrator helper"><i class="ti ti-lock"></i>Unlock</button>';
+  return`<div class="srow"><div class="ico" style="width:32px;height:32px;border-radius:8px;background:${tone(KR[x.k]||'gray',x.k==='Other accounts'||x.unat?2:0)};color:${inkOf(KR[x.k]||'gray')}"><i class="ti ${ICON[x.k]||'ti-file'}" style="font-size:16px"></i></div><div style="flex:1;min-width:0"><div style="font-weight:500">${x.n}${x.p&&x.p.n!=='System internals'&&x.p.n!=='Caches and temp'?` <span class="mut" style="font-weight:400">· ${x.p.n}</span>`:''}</div><div style="font-size:12px;color:var(--ink3);margin-top:1px;line-height:1.4">${e[0]}</div><div class="mono mut" style="margin-top:2px">${e[1]}</div></div><div class="num" style="font-size:15px;font-weight:600;width:66px;text-align:right">${fmt(x.s)}</div><div style="width:118px;text-align:right">${act}</div></div>`}).join('')}`}).join('')}</div>`;
+ st.querySelectorAll('[data-fly]').forEach(b=>b.onclick=()=>flyTo(ALL.find(x=>x.id===b.dataset.fly)));
+ st.querySelectorAll('[data-unlock]').forEach(b=>b.onclick=()=>{openSettings();SET.tab='Advanced';drawSettings()});
+ st.querySelectorAll('[data-cl]').forEach(b=>b.onclick=()=>{const n=ALL.find(x=>x.id===b.dataset.cl);const row=b.closest('.srow');row.animate([{opacity:1},{opacity:.35}],{duration:250,fill:'forwards'});b.outerHTML='<span class="mut" style="font-size:12px">In Trash</span>';toast(`Moved ${n.n} to Trash · ${fmt(n.s)}`)});
+ sysInsp()}
+function sysInsp(){const vols=[['Macintosh HD','Sealed system, read-only',14.2],['Macintosh HD – Data','Your files, apps and most System Data',USED-14.2-7.1-1.3-22],['Preboot','Boot files and Cryptexes',7.1],['Recovery','macOS Recovery',1.3],['VM','Swap and sleep image',22]];
+ $('insp').innerHTML=`<div class="fade-in"><div style="font-size:12px;color:var(--ink3)">System Data</div><div class="num h1n" style="margin-top:4px">${fmt(sysTotal())}</div><div style="font-size:12px;color:var(--ink2)">${SYSDATA().length} things, each measured</div><div class="k">Why it's so big</div><p style="font-size:12px;color:var(--ink2);line-height:1.6">System Settings puts anything that isn't a document, app or photo into one bucket, with no ⓘ to look inside. Grain opens it and measures every item: hidden developer data, snapshots, caches, memory files and more.</p>
+ <div class="k">Whole disk · APFS container</div>${vols.map(v=>`<div class="ir" style="align-items:flex-start"><i class="ti ti-database" style="font-size:15px;color:var(--ink3);margin-top:1px"></i><span>${v[0]}<br><span class="mut" style="font-size:11px">${v[1]}</span></span><span class="s num">${fmt(v[2])}</span></div>`).join('')}
+ <div class="ir"><i class="ti ti-camera" style="font-size:15px;color:var(--ink3)"></i><span>Local snapshots</span><span class="s num">${fmt(find('Local snapshots').s)}</span></div>
+ <div class="ir"><i class="ti ti-circle-dashed" style="font-size:15px;color:var(--ink3)"></i><span>Purgeable <span class="mut">(macOS can free)</span></span><span class="s num">${fmt(PURGE)}</span></div>
+ <div class="ir"><i class="ti ti-square" style="font-size:15px;color:var(--ink3)"></i><span>Free</span><span class="s num">${fmt(FREE)}</span></div>
+ <div class="k">This month</div><div style="font-size:12px;color:var(--ink2);line-height:1.6">System Data grew <b style="font-weight:600;color:var(--ink)">+12 GB</b>, mostly Temporary files (+5.1 GB) and Docker (+4.2 GB).</div></div>`}
+/* ---------- Organize ---------- */
+function drawOrganize(){const st=$('stage');const T=[
+ ['ti-arrows-minimize','Shrink files',`Re-encode videos, images, audio and PDFs, and compress idle folders. About ${fmt(SHRINK.reduce((a,r)=>a+r[5]*r[6],0))} back, nothing deleted.`,'Open','scr:shrink'],
+ ['ti-clock-shield','Keep caches out of Time Machine',`${fmt(TMX.filter(x=>x[5]).reduce((a,x)=>a+x[1],0))} of rebuildable data is copied on every backup. Exclude it to make backups smaller and faster.`,'Open','scr:tmx'],
+ ['ti-download','Tidy Downloads','214 files, 31 GB. 19 GB are installers for apps you already have; the rest are grouped into folders by type and month.','Preview','Disk images'],
+ ['ti-device-sd-card','Offload to Archive SSD','Move 96 GB of videos and RAW photos you haven\'t opened in a year to Archive SSD. Grain leaves aliases so nothing breaks.','Choose files','Videos'],
+ ['ti-cloud-upload','Make iCloud files cloud-only','9.2 GB in iCloud Drive is downloaded but untouched for 6 months. Free it locally; it stays in iCloud and downloads when opened.','Preview','iCloud Drive'],
+ ['ti-screenshot','Sort screenshots','See which screenshots still matter to you and which were only useful for a moment, at any age.','Open','scr:review-shots'],
+ ['ti-apps','Uninstall unused apps','6 apps not opened in 90 days take 18 GB including their support data. Grain removes each app with its leftovers.','Review','Apps']];
+ st.innerHTML=`<div class="page"><div style="font-size:26px;font-weight:600;line-height:1.2">Keep space without losing anything</div><div style="height:22px"></div>
+ <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">${T.map((t,i)=>`<div class="card2" style="flex-direction:column;align-items:flex-start;margin:0;animation-delay:${i*35}ms"><div class="ico" style="background:var(--hover)"><i class="ti ${t[0]}" style="font-size:19px;color:var(--ink2)"></i></div><div style="font-weight:600;margin-top:4px">${t[1]}</div><div style="font-size:12px;color:var(--ink3);line-height:1.45;flex:1">${t[2]}</div><button class="btn2" data-org="${t[4]}">${t[3]}</button></div>`).join('')}</div></div>`;
+ st.querySelectorAll('[data-org]').forEach(b=>b.onclick=()=>{const o=b.dataset.org;if(o==='scr:review-shots'){S.rvTab='shots';return go('review')}if(o.startsWith('scr:'))return go(o.slice(4));const n=find(o);n&&flyTo(n)});
+ $('insp').innerHTML=`<div class="fade-in"><div style="font-size:15px;font-weight:600">Why organize</div><p style="font-size:12px;color:var(--ink2);line-height:1.6;margin-top:10px">Deleting isn't the only way to get space back. Moving rarely used media to an external drive, letting iCloud keep the only copy, or compressing old projects frees space while keeping everything.</p><div class="k">Archive SSD</div><div class="ir"><i class="ti ti-device-sd-card" style="font-size:15px;color:var(--ink3)"></i><span>1.2 TB free</span><span class="s">Connected</span></div></div>`}
+/* ---------- Archive SSD ---------- */
+const SSD=[['Video archive',412,'Videos'],['Photo archive',214,'Photos'],['Time Machine',120,'Backups'],['Project backups',41,'Projects'],['Other',25,'Other']];S.ssd='idle';
+function drawSSD(){const st=$('stage'),used=SSD.reduce((a,x)=>a+x[1],0);
+ if(S.ssd==='idle')st.innerHTML=`<div class="fade-in" style="height:100%;min-height:440px;display:grid;place-items:center;text-align:center"><div><div style="width:72px;height:72px;border-radius:20px;background:var(--hover);display:grid;place-items:center;margin:0 auto"><i class="ti ti-device-sd-card" style="font-size:34px;color:var(--ink2)"></i></div><div style="font-size:19px;font-weight:600;margin-top:18px">Archive SSD hasn't been scanned</div><div class="ip" style="max-width:340px;margin:8px auto 22px">Grain only scans external drives when you ask, so plugging one in never slows your Mac down.</div><button class="btn" id="ssdGo">Scan Archive SSD</button></div></div>`;
+ else if(S.ssd==='scanning'){st.innerHTML=`<div style="height:100%;min-height:440px;display:grid;place-items:center;text-align:center"><div><svg width="120" height="120" viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" fill="none" stroke="var(--line)" stroke-width="8"/><circle id="ssdArc" cx="60" cy="60" r="50" fill="none" stroke="var(--ink2)" stroke-width="8" stroke-linecap="round" stroke-dasharray="0 315" transform="rotate(-90 60 60)" style="transition:stroke-dasharray .2s linear"/></svg><div class="num" id="ssdPct" style="font-size:22px;font-weight:600;margin-top:12px">0%</div><div class="ip">Reading Archive SSD</div></div></div>`;
+  let pc=0;const t=setInterval(()=>{pc=Math.min(100,pc+4+Math.random()*6);const a=$('ssdArc');if(!a){clearInterval(t);return}a.setAttribute('stroke-dasharray',`${(pc/100*314).toFixed(1)} 315`);$('ssdPct').textContent=Math.round(pc)+'%';if(pc>=100){clearInterval(t);S.ssd='done';setTimeout(()=>render(true),250)}},90)}
+ else st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(used)}</div><div class="psub">used on Archive SSD · 1.2 TB free</div></div><button class="btn2" id="ssdRe"><i class="ti ti-refresh"></i>Rescan</button></div>
+  <div style="display:flex;gap:2px;height:10px;border-radius:5px;overflow:hidden;margin:22px 0 6px">${SSD.map(x=>`<div style="flex:${x[1]};background:${tone(KR[x[2]],0)}"></div>`).join('')}<div style="flex:1200;background-image:repeating-linear-gradient(135deg,transparent 0 5px,var(--line2) 5px 6px)"></div></div>
+  ${SSD.map(x=>`<div class="srow"><span class="sq" style="width:10px;height:10px;border-radius:3px;background:${tone(KR[x[2]],0)}"></span><span style="flex:1;font-weight:500">${x[0]}</span><span class="num" style="font-weight:600">${fmt(x[1])}</span></div>`).join('')}
+  <div class="card2" style="margin-top:26px"><div class="ico" style="background:var(--hover)"><i class="ti ti-copy" style="font-size:19px;color:var(--ink2)"></i></div><div style="flex:1"><div style="font-weight:600">18 GB is also on Macintosh HD</div><div class="mut" style="font-size:12px;margin-top:2px;line-height:1.45">Videos and photos you've already archived. Removing the copies on your Mac frees the space and keeps them here.</div></div><button class="btn2" id="ssdDup">Review</button></div></div>`;
+ const g=$('ssdGo');if(g)g.onclick=()=>{S.ssd='scanning';drawSSD()};const re=$('ssdRe');if(re)re.onclick=()=>{S.ssd='scanning';drawSSD()};const dd=$('ssdDup');if(dd)dd.onclick=()=>go('dupes');
+ $('insp').innerHTML=`<div class="fade-in"><div style="display:flex;align-items:center;gap:10px"><div class="ico" style="width:34px;height:34px;border-radius:9px;background:var(--hover)"><i class="ti ti-device-sd-card" style="font-size:18px;color:var(--ink2)"></i></div><div><div class="ititle">Archive SSD</div><div class="mut" style="font-size:11px">External drive</div></div></div>
+  <div class="k">Drive</div>${[['Capacity','2 TB'],['Free','1.2 TB'],['Format','APFS'],['Connection','USB-C · 10 Gb/s'],['Last scanned',S.ssd==='done'?'Just now':'Never']].map(r=>`<div class="ir"><span class="mut">${r[0]}</span><span class="s">${r[1]}</span></div>`).join('')}
+  <div class="k">Use it to free space</div><p class="ip">Organize can move videos and photos you rarely open from your Mac to this drive.</p><div style="display:flex;gap:8px;margin-top:14px"><button class="btn2" id="ssdOrg">Open Organize</button><button class="btn2" id="ssdEj"><i class="ti ti-player-eject"></i>Eject</button></div></div>`;
+ $('ssdOrg').onclick=()=>go('organize');$('ssdEj').onclick=()=>toast('Archive SSD can be safely unplugged',null,1)}
+/* ---------- Quick Look ---------- */
+function quickLook(f,n){if(!f)return;closeLayer();const list=files(n),i=list.findIndex(x=>x.id===f.id),r=KR[n.k]||'gray',v=document.createElement('div');v.className='veil';v.id='ql';
+ v.innerHTML=`<div class="pal" style="width:600px;margin-top:70px"><div style="aspect-ratio:16/9;background:${tone(r,2)};color:${inkOf(r)};display:grid;place-items:center;position:relative">${n.k==='Videos'&&!f.lock?'<div style="width:60px;height:60px;border-radius:50%;background:rgba(0,0,0,.32);display:grid;place-items:center"><i class="ti ti-player-play" style="font-size:26px;color:#fff;margin-left:3px"></i></div>':`<i class="ti ${f.lock?'ti-lock':ICON[n.k]||'ti-file'}" style="font-size:64px;opacity:.55"></i>`}
+  <span class="mut" style="position:absolute;bottom:10px;right:14px;font-size:11px">${i+1} of ${list.length} · ← → to browse</span></div>
+  <div style="padding:18px 22px 20px"><div style="font-size:16px;font-weight:600;word-break:break-word">${f.n}</div><div class="mono mut" style="margin-top:4px">${anc(n).map(a=>a.n).join(' › ')}</div>
+  <div style="display:flex;gap:22px;margin-top:14px;font-size:12px"><span><span class="mut">Size</span>&nbsp; <b class="num" style="font-weight:600">${fmt(f.s)}</b></span><span><span class="mut">Last opened</span>&nbsp; ${f.lock?'—':fage(f.m)}</span></div>
+  <div style="display:flex;gap:8px;margin-top:18px"><button class="btn2 pri" id="qlOpen">Open</button><button class="btn2" id="qlRev">Reveal in Finder</button>${f.lock?'':'<button class="btn2" id="qlTr" style="margin-left:auto"><i class="ti ti-trash"></i>Move to Trash</button>'}</div></div></div>`;
+ $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};S.ql={list,i,n};
+ $('qlOpen').onclick=()=>{closeLayer();toast(`Opened ${f.n}`,null,1)};$('qlRev').onclick=()=>{closeLayer();toast(`Revealed ${f.n} in Finder`,null,1)};const tr=$('qlTr');if(tr)tr.onclick=()=>{closeLayer();toast(`Moved ${f.n} to Trash · ${fmt(f.s)}`)}}
+/* ---------- Shrink files ---------- */
+const SHRINK=[['Screen recordings and videos','ti-movie','Videos','HEVC','visual',63,.58,214,'Screen Recording 2026-03-14.mov'],['Screenshots and JPEG photos','ti-photo','Photos','HEIC','visual',9.8,.5,1312,'Screenshot 2026-02-11.png'],
+ ['Idle folders and projects','ti-folder','Projects','APFS compression','lossless',21,.35,9,'game-jam-2025'],['PDFs and scans','ti-file-text','Documents','Optimized PDF','lossless',12.6,.18,412,'Scan 2024-03-02.pdf'],
+ ['Disk images','ti-disc','Archives','Compressed disk image','lossless',12.4,.3,6,'Xcode_26.dmg'],['Uncompressed audio','ti-music','Audio','Apple Lossless','lossless',6.8,.48,96,'Bounce final.wav'],['PNG images','ti-photo-scan','Photos','Optimized PNG','lossless',3.4,.22,840,'diagram-export.png']];
+S.shMode='all';S.shOff=new Set();S.shDone=false;
+const shRows=()=>SHRINK.map(r=>({t:r[0],ic:r[1],k:r[2],m:r[3],ty:r[4],s:r[5],f:r[6],n:r[7],ex:r[8],on:!S.shOff.has(r[0])&&(S.shMode==='all'||r[4]==='lossless')}));
+function drawShrink(){const st=$('stage'),R=shRows(),sel=R.filter(r=>r.on),save=sel.reduce((a,r)=>a+r.s*r.f,0);
+ if(S.shDone){st.innerHTML=emptyState('ti-arrows-minimize','Everything is shrunk','Grain checks new videos, images and idle folders after every scan.');shInsp(0);return}
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(save)}</div><div class="psub">back without deleting anything</div></div><button class="btn" id="shGo" ${sel.length?'':'disabled style="opacity:.4"'}>Shrink ${sel.length} group${sel.length===1?'':'s'}</button></div>
+ <div style="display:flex;align-items:center;gap:12px;margin:22px 0 4px"><div class="seg" id="shSeg"><button class="${S.shMode==='lossless'?'on':''}" data-m="lossless">Lossless only</button><button class="${S.shMode==='all'?'on':''}" data-m="all">Include visually lossless</button></div><span class="mut" style="font-size:12px">${S.shMode==='all'?'Originals of re-encoded media go to the Trash, so you can undo.':'Every file stays byte-for-byte identical.'}</span></div>
+ ${R.map((r,i)=>{const dis=S.shMode==='lossless'&&r.ty==='visual';return`<div class="srow" data-sh="${r.t}" style="cursor:${dis?'default':'pointer'};opacity:${dis?.4:1}"><i class="ti ${r.on?'ti-square-check':'ti-square'}" style="font-size:18px;color:${r.on?'var(--accent)':'var(--ink3)'}"></i><div class="ico" style="width:34px;height:34px;border-radius:9px;background:${tone(KR[r.k],2)};color:${inkOf(KR[r.k])}"><i class="ti ${r.ic}" style="font-size:17px"></i></div>
+  <div style="flex:1;min-width:0"><div style="font-weight:500">${r.t}</div><div class="mut" style="font-size:12px;margin-top:3px;display:flex;gap:8px;align-items:center">${r.m}<span class="tag" style="${r.ty==='lossless'?tagStyle('safe'):tagStyle('managed')}">${r.ty==='lossless'?'lossless':'visually lossless'}</span>${r.n.toLocaleString('en-US')} ${r.n===1?'item':'items'}</div><div class="shp" style="display:none;height:3px;border-radius:2px;background:var(--line);margin-top:8px;overflow:hidden"><div style="width:0;height:100%;background:var(--accent);transition:width .25s linear"></div></div></div>
+  <div style="width:120px;text-align:right;flex:none"><div class="num" style="font-weight:600">−${fmt(r.s*r.f)}</div><div class="mut num" style="font-size:11px;margin-top:2px;letter-spacing:0">${fmt(r.s)} → ${fmt(r.s*(1-r.f))}</div></div><div style="width:84px;text-align:right;flex:none"><button class="btn2" data-cmp="${i}">Compare</button></div></div>`}).join('')}</div>`;
+ st.querySelectorAll('#shSeg button').forEach(b=>b.onclick=()=>{S.shMode=b.dataset.m;drawShrink()});
+ st.querySelectorAll('[data-sh]').forEach(r=>r.onclick=e=>{if(e.target.closest('[data-cmp]'))return;const row=SHRINK.find(x=>x[0]===r.dataset.sh);if(S.shMode==='lossless'&&row[4]==='visual')return;const k=r.dataset.sh;S.shOff.has(k)?S.shOff.delete(k):S.shOff.add(k);drawShrink()});
+ st.querySelectorAll('[data-cmp]').forEach(b=>b.onclick=()=>compare(R[+b.dataset.cmp]));
+ $('shGo').onclick=()=>{if(!sel.length)return;$('shGo').disabled=true;$('shGo').textContent='Shrinking…';const rows=[...st.querySelectorAll('[data-sh]')].filter(r=>sel.some(x=>x.t===r.dataset.sh));
+  rows.forEach((r,i)=>{const p=r.querySelector('.shp');p.style.display='block';setTimeout(()=>p.firstChild.style.width='100%',120+i*220)});
+  setTimeout(()=>{S.shDone=sel.length===R.filter(r=>S.shMode==='all'||r.ty==='lossless').length;const names=sel.map(r=>r.t);names.forEach(n=>S.shOff.add(n));drawShrink();toast(`Saved ${fmt(save)}${sel.some(r=>r.ty==='visual')?' · originals are in the Trash':''}`,()=>{S.shDone=false;names.forEach(n=>S.shOff.delete(n));drawShrink()})},420+rows.length*220)};
+ shInsp(save)}
+function shInsp(save){$('insp').innerHTML=`<div class="fade-in"><div class="ititle">How shrinking works</div>
+ <div class="step"><span class="stepn" style="background:${tone('teal',0)};color:${inkOf('teal')}">L</span><div><div style="font-weight:500">Lossless</div><div class="mut" style="font-size:12px;line-height:1.5;margin-top:2px">Files stay byte-for-byte identical when opened. Compression is transparent to every app.</div></div></div>
+ <div class="step"><span class="stepn" style="background:${tone('sky',0)};color:${inkOf('sky')}">V</span><div><div style="font-weight:500">Visually lossless</div><div class="mut" style="font-size:12px;line-height:1.5;margin-top:2px">Re-encoded with Apple's hardware encoders. You can't see a difference; the original goes to the Trash.</div></div></div>
+ <div class="k">Always skipped</div><p class="ip">The Photos library, RAW files, apps, iCloud-only files and anything open right now.</p>
+ <div class="k">When it runs</div><p class="ip">In the background while your Mac is plugged in and idle. Dates, tags and metadata are kept.</p></div>`}
+function compare(r){closeLayer();const v=document.createElement('div');v.className='veil';const after=r.s*(1-r.f)/r.n,before=r.s/r.n,tile=lbl=>`<div style="flex:1"><div style="aspect-ratio:4/3;border-radius:10px;background:${tone(KR[r.k],2)};color:${inkOf(KR[r.k])};display:grid;place-items:center"><i class="ti ${r.ic}" style="font-size:44px;opacity:.55"></i></div><div style="display:flex;justify-content:space-between;margin-top:10px;font-size:12px"><span style="font-weight:500">${lbl[0]}</span><span class="num" style="font-weight:600">${lbl[1]}</span></div></div>`;
+ v.innerHTML=`<div class="pal" style="width:640px;margin-top:80px;padding:22px 24px"><div class="ititle">${r.ex}</div><div class="mut" style="font-size:12px;margin-top:3px">${r.m} · ${r.ty==='lossless'?'lossless':'visually lossless'}</div>
+ <div style="display:flex;gap:16px;margin-top:18px">${tile(['Original',fmt(before)])}${tile([r.m,fmt(after)])}</div>
+ <p class="ip" style="margin-top:16px">${r.ty==='lossless'?'The contents are identical, bit for bit. Only the way they are stored on disk changes.':'Look closely: they should be indistinguishable. Open both in Quick Look to compare at full size.'}</p><div style="display:flex;justify-content:flex-end;margin-top:16px"><button class="btn2" id="cmpX">Done</button></div></div>`;
+ $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};$('cmpX').onclick=closeLayer}
+/* ---------- Time Machine exclusions ---------- */
+const TMX=[['Docker disk image',66,'Developer','ti-brand-docker','Images and volumes can be pulled again.',1],['Build output and dependencies',34.6,'Projects','ti-package','node_modules, target, .venv and build folders in 6 projects.',1],['Xcode DerivedData',27,'Developer','ti-hammer','Rebuilt the next time you build.',1],['Simulators',24.4,'Developer','ti-devices','Runtimes can be downloaded again from Xcode.',1],['Package manager caches',22.8,'Developer','ti-package-export','npm, Cargo, Homebrew and others re-download these.',1],['Local AI models',37.8,'Developer','ti-brain','Large to re-download, so off by default.',0]];
+S.tmxOn=new Set(TMX.filter(x=>x[5]).map(x=>x[0]));S.tmxDone=new Set();
+function drawTmx(){const st=$('stage'),sel=TMX.filter(x=>S.tmxOn.has(x[0])&&!S.tmxDone.has(x[0])),done=TMX.filter(x=>S.tmxDone.has(x[0])),tot=sel.reduce((a,x)=>a+x[1],0),dt=done.reduce((a,x)=>a+x[1],0);
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(dt||tot)}</div><div class="psub">${dt?'less to back up on every Time Machine backup':'of rebuildable data you could stop backing up'}</div></div>${sel.length?`<button class="btn" id="tmxGo">Exclude ${fmt(tot)}</button>`:''}</div>
+ <div style="height:8px"></div>
+ ${TMX.map(x=>{const d=S.tmxDone.has(x[0]),on=S.tmxOn.has(x[0]);return`<div class="srow" data-tm="${x[0]}" style="cursor:pointer"><div class="ico" style="width:34px;height:34px;border-radius:9px;background:${tone(KR[x[2]],2)};color:${inkOf(KR[x[2]])}"><i class="ti ${x[3]}" style="font-size:17px"></i></div><div style="flex:1;min-width:0"><div style="font-weight:500">${x[0]}</div><div class="mut" style="font-size:12px;margin-top:2px">${x[4]}</div></div><div class="num" style="width:70px;text-align:right;font-weight:600">${fmt(x[1])}</div><div style="width:96px;text-align:right;font-size:12px;color:${d?'var(--ok)':'var(--ink3)'}">${d?'Excluded':''}</div><span class="sw${on||d?' on':''}" data-tmsw="${x[0]}"></span></div>`}).join('')}</div>`;
+ st.querySelectorAll('[data-tm]').forEach(r=>r.onclick=()=>{const k=r.dataset.tm;if(S.tmxDone.has(k)){S.tmxDone.delete(k);S.tmxOn.delete(k);drawTmx();toast(`${k} will be backed up again`,null,1);return}S.tmxOn.has(k)?S.tmxOn.delete(k):S.tmxOn.add(k);drawTmx()});
+ const g=$('tmxGo');if(g)g.onclick=()=>{const names=sel.map(x=>x[0]);names.forEach(n=>S.tmxDone.add(n));drawTmx();toast(`Time Machine will skip ${fmt(tot)} from the next backup`,()=>{names.forEach(n=>S.tmxDone.delete(n));drawTmx()})};
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">Time Machine</div>${[['Backup disk','Time Capsule'],['Last backup','Today, 9:12'],['Typical size','18 GB per backup']].map(r=>`<div class="ir"><span class="mut">${r[0]}</span><span class="s">${r[1]}</span></div>`).join('')}
+ <div class="k">Already skipped by macOS</div><p class="ip">Caches, the Trash, the Spotlight index and swap are never backed up, so they aren't listed here.</p>
+ <div class="k">How it works</div><p class="ip">Grain uses the standard Time Machine exclusion, the same one in System Settings › Time Machine › Options. Turn any row back on to include it again.</p></div>`}
+/* ---------- Live activity ---------- */
+const LIVE=[['~/Library/Containers/com.docker.docker','Docker pulling images','Developer',.32],['~/Downloads/Xcode_26.1.xip','Download in progress','Archives',.14],['~/Movies/Screen Recording 2026-10-30.mov','Screen recording','Videos',.09],['~/Library/Developer/CoreSimulator','Simulator data','Developer',.06],['/private/var/folders','Temporary files','Caches and temp',.03],['~/Library/Logs/DiagnosticReports','Crash reports','System internals',.01]];
+S.liveH=LIVE.map(l=>Array.from({length:14},(_,i)=>l[3]*(.6+((i*7+l[0].length)%10)/12)));
+function drawLive(){const st=$('stage');clearInterval(S.liveT);const rate=i=>S.liveH[i].reduce((a,v)=>a+v,0),tot=LIVE.reduce((a,l,i)=>a+rate(i),0);
+ const spark=i=>{const h=S.liveH[i],mx=Math.max(...h,.001);return`<svg width="96" height="26" viewBox="0 0 96 26" aria-hidden="true"><polyline fill="none" stroke="${i===0?'#BA7517':'var(--ink3)'}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" points="${h.map((v,j)=>`${(j*96/13).toFixed(1)},${(24-v/mx*20).toFixed(1)}`).join(' ')}"/></svg>`};
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n" id="lvTot">+${fmt(tot)}</div><div class="psub">written in the last 10 minutes, across ${LIVE.length} folders</div></div><span class="mut" style="font-size:12px;display:inline-flex;align-items:center;gap:6px"><i class="ti ti-eye" style="font-size:15px"></i>Watching changes as they happen</span></div>
+ <div id="lvRows" style="margin-top:20px">${LIVE.map((l,i)=>`<div class="srow" data-lv="${i}" style="cursor:pointer"><span class="sq" style="width:9px;height:9px;border-radius:3px;background:${tone(KR[l[2]],1)}"></span><div style="flex:1;min-width:0"><div style="font-weight:500;display:flex;align-items:center;gap:8px">${l[1]}${i===0?'<span class="tag" style="background:#F6DDB0;color:#412402">growing fast</span>':''}</div><div class="mono mut" style="margin-top:3px">${l[0]}</div></div><span class="lvS">${spark(i)}</span><div class="num lvR" style="width:96px;text-align:right;font-weight:600">+${fmt(rate(i))}</div></div>`).join('')}</div></div>`;
+ st.querySelectorAll('[data-lv]').forEach(r=>r.onclick=()=>{const n={0:find('Docker'),1:find('Disk images'),2:find('Screen recordings'),3:find('Simulators'),4:find('Temporary files'),5:find('Logs and diagnostics')}[+r.dataset.lv];flyTo(n)});
+ S.liveT=setInterval(()=>{if(S.scr!=='live'){clearInterval(S.liveT);return}S.liveH.forEach((h,i)=>{h.shift();h.push(LIVE[i][3]*(.6+Math.random()*.8))});const rows=document.querySelectorAll('#lvRows [data-lv]');rows.forEach((r,i)=>{r.querySelector('.lvS').innerHTML=spark(i);r.querySelector('.lvR').textContent='+'+fmt(rate(i))});const t=$('lvTot');if(t)t.textContent='+'+fmt(LIVE.reduce((a,l,i)=>a+rate(i),0))},1500);
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">Alerts</div><div class="ir" style="margin-top:8px"><span style="flex:1">Tell me when a folder grows over 5 GB in 10 minutes</span><span class="sw${SET.v.liveAlert!==false?' on':''}" id="lvA"></span></div>
+ <div class="k">Recent alerts</div>${[['Docker grew 12 GB','This morning, 8:40'],['Crash reports grew 2.3 GB','Yesterday, 22:10']].map(a=>`<div class="ir" style="align-items:flex-start"><i class="ti ti-alert-triangle" style="font-size:15px;color:#BA7517;margin-top:1px"></i><span>${a[0]}<div class="mut" style="font-size:11px">${a[1]}</div></span></div>`).join('')}
+ <div class="k">How it works</div><p class="ip">Grain reads the same file-change stream macOS uses for Spotlight and Time Machine, so watching adds no noticeable load.</p></div>`;
+ $('lvA').onclick=e=>{SET.v.liveAlert=SET.v.liveAlert===false;e.target.classList.toggle('on',SET.v.liveAlert!==false)}}
+/* ---------- Files to review ---------- */
+const RV={files:[
+ {g:'keep',t:'Probably important to you',why:'Renamed, organized into folders, opened again, or looks like a document. Age doesn\'t matter.',items:[['Passport scan.png','Photos',2.1,'2019','renamed · document'],['Lease agreement.pdf','Documents',.004,'2021','opened 6 times'],['Tax return 2025.pdf','Documents',.002,'2025','in a folder you made'],['Grandma 80th.mov','Videos',1.8,'2017','shared with 3 people']]},
+ {g:'never',t:'Downloaded, never opened',why:'You saved these and never looked at them.',items:[['lecture-07.mp4','Videos',1.4,'2025','downloaded from Safari'],['dataset-old.csv','Documents',.8,'2024','downloaded from GitHub'],['brochure_final.pdf','Documents',.02,'2026','downloaded from Mail'],['wallpaper-pack.zip','Archives',.6,'2023','never opened']]},
+ {g:'versions',t:'Older versions',why:'A newer version sits right next to each of these.',items:[['Pitch deck v3.key','Documents',.21,'2026','v5 is newer'],['Pitch deck final.key','Documents',.22,'2026','“final v2” is newer'],['logo (1).png','Photos',.004,'2025','a copy of logo.png'],['report copy.docx','Documents',.003,'2024','a copy of report.docx']]},
+ {g:'elsewhere',t:'Already saved somewhere else',why:'Identical copies exist on Archive SSD, in iCloud, or in a project.',items:[['Tokyo raw footage.mov','Videos',6.2,'2024','also on Archive SSD'],['presentation-export.pdf','Documents',.04,'2025','also in iCloud Drive'],['icons.zip','Archives',.12,'2023','extracted next to it']]},
+ {g:'big',t:'Large, and you never came back to them',why:'Opened once when created, untouched since.',items:[['Windows 11.vmdk','Other',38,'2023','opened once'],['render-test-4k.mov','Videos',4.4,'2025','opened once']]}],
+shots:[
+ {g:'keep',t:'Probably important to you',why:'Receipts, tickets, IDs, notes or diagrams, or screenshots you renamed, shared or opened again. Even old ones.',items:[['Boarding pass LH761.png','Photos',.003,'2024','looks like a ticket'],['Wi-Fi password.png','Photos',.002,'2021','opened 9 times'],['Whiteboard plan.png','Photos',.004,'2022','renamed'],['Invoice #4821.png','Photos',.003,'2026','looks like a receipt']]},
+ {g:'short',t:'Only useful for a moment',why:'One-time codes, error messages, loading screens, directions and delivery tracking.',items:[['Screenshot 2026-10-29 at 09.14.png','Photos',.002,'Yesterday','one-time code 482 913'],['Screenshot 2026-10-27 at 16.02.png','Photos',.003,'3 days ago','error dialog'],['Screenshot 2026-10-21 at 11.40.png','Photos',.002,'Last week','map directions'],['Screenshot 2026-09-30 at 18.22.png','Photos',.003,'Last month','delivery: delivered']]},
+ {g:'burst',t:'Near-duplicates',why:'Several shots of the same screen taken seconds apart. Grain keeps the last one of each.',items:[['Screenshot 2026-10-28 at 14.01.10.png','Photos',.004,'2 days ago','14.01.23 is kept'],['Screenshot 2026-10-28 at 14.01.14.png','Photos',.004,'2 days ago','14.01.23 is kept'],['Screenshot 2026-10-28 at 14.01.19.png','Photos',.004,'2 days ago','14.01.23 is kept'],['Screenshot 2026-08-02 at 10.11.02.png','Photos',.003,'Aug','10.11.09 is kept']]},
+ {g:'sent',t:'Already sent',why:'The same image is in a Messages or Mail conversation, so this copy is a leftover.',items:[['Screenshot 2026-10-12 at 20.05.png','Photos',.003,'Oct','sent in Messages'],['Screenshot 2026-07-19 at 09.33.png','Photos',.002,'Jul','attached in Mail']]},
+ {g:'seen',t:'Never looked at again',why:'Taken, then never opened, renamed or shared. Grain only counts this once a screenshot is a few weeks old.',items:[['Screenshot 2026-09-02 at 13.57.png','Photos',.003,'Sep','never opened'],['Screenshot 2026-06-14 at 22.48.png','Photos',.002,'Jun','never opened'],['Screenshot 2025-12-01 at 08.15.png','Photos',.003,'Dec 2025','never opened']]}]};
+S.rvTab='files';S.rvOff=new Set();S.rvGone=new Set();S.rvKept=new Set();
+const rvKey=(g,i)=>g.g+':'+i.join('|').slice(0,60);
+const reviewTotal=()=>[...RV.files,...RV.shots].filter(g=>g.g!=='keep').flatMap(g=>g.items.map(i=>[g,i])).filter(([g,i])=>!S.rvGone.has(rvKey(g,i))&&!S.rvKept.has(rvKey(g,i))).reduce((a,[g,i])=>a+i[2],0);
+function drawReview(){const st=$('stage'),G=RV[S.rvTab];
+ const keepG=G.find(g=>g.g==='keep'),moved=G.filter(g=>g.g!=='keep').flatMap(g=>g.items.filter(i=>S.rvKept.has(rvKey(g,i))));
+ const sugg=G.filter(g=>g.g!=='keep').map(g=>({...g,items:g.items.filter(i=>!S.rvGone.has(rvKey(g,i))&&!S.rvKept.has(rvKey(g,i)))})).filter(g=>g.items.length);
+ const selI=sugg.flatMap(g=>g.items.filter(i=>!S.rvOff.has(rvKey(g,i))).map(i=>[g,i])),selS=selI.reduce((a,[,i])=>a+i[2],0);
+ const tile=(g,i,keep)=>{const k=rvKey(g,i),on=!keep&&!S.rvOff.has(k),r=KR[i[1]]||'gray';return`<div class="rvt${on?' sel':''}" data-rk="${k}" ${keep?'data-keep="1"':''}><div class="thumb" style="aspect-ratio:16/10;background:${tone(r,2)};color:${inkOf(r)}"><i class="ti ${S.rvTab==='shots'?'ti-screenshot':ICON[i[1]]||'ti-file'}" style="font-size:22px;opacity:.6"></i>${keep?'<i class="ti ti-shield-check" style="position:absolute;top:7px;right:7px;font-size:16px;color:var(--ok)"></i>':on?'<i class="ti ti-circle-check ck" style="font-size:18px;top:7px;right:7px"></i>':''}</div><div style="font-size:12px;font-weight:500;margin-top:7px;line-height:1.3;word-break:break-word">${i[0]}</div><div class="mut" style="font-size:11px;margin-top:2px">${i[4]}</div><div class="mut num" style="font-size:11px;letter-spacing:0">${fmt(i[2])} · ${i[3]}</div></div>`};
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(selS)}</div><div class="psub">in ${selI.length} file${selI.length===1?'':'s'} that may not matter to you</div></div>${selI.length?`<button class="btn" id="rvGo">Move ${selI.length} to Trash</button>`:''}</div>
+ <div style="display:flex;align-items:center;gap:12px;margin:22px 0 4px"><div class="seg" id="rvSeg"><button class="${S.rvTab==='files'?'on':''}" data-t="files">All files</button><button class="${S.rvTab==='shots'?'on':''}" data-t="shots">Screenshots</button></div><span class="mut" style="font-size:12px">Sorted by how you use each file, not by how old it is.</span></div>
+ ${sugg.map((g,gi)=>`<div class="dgroup" style="animation-delay:${gi*40}ms"><div style="display:flex;align-items:flex-start;gap:16px"><div style="flex:1;min-width:0"><div style="font-weight:600">${g.t}</div><div class="mut" style="font-size:12px;margin-top:3px;line-height:1.45">${g.why}</div></div><button class="btn2" data-keepg="${g.g}">Keep these</button></div><div class="rvgrid">${g.items.map(i=>tile(g,i)).join('')}</div></div>`).join('')}
+ <div class="dgroup" style="box-shadow:inset 0 0 0 .5px var(--line2);background:var(--hover)"><div style="display:flex;align-items:center;gap:10px"><i class="ti ti-shield-check" style="font-size:18px;color:var(--ok)"></i><div style="flex:1"><div style="font-weight:600">${keepG.t}</div><div class="mut" style="font-size:12px;margin-top:3px;line-height:1.45">${keepG.why} Grain won't suggest these.</div></div></div><div class="rvgrid">${[...keepG.items.map(i=>tile(keepG,i,1)),...moved.map(i=>tile(keepG,i,1))].join('')}</div></div></div>`;
+ st.querySelectorAll('#rvSeg button').forEach(b=>b.onclick=()=>{S.rvTab=b.dataset.t;drawReview()});
+ st.querySelectorAll('.rvt:not([data-keep])').forEach(t=>t.onclick=()=>{const k=t.dataset.rk;S.rvOff.has(k)?S.rvOff.delete(k):S.rvOff.add(k);drawReview()});
+ st.querySelectorAll('[data-keepg]').forEach(b=>b.onclick=()=>{const g=sugg.find(x=>x.g===b.dataset.keepg),ks=g.items.map(i=>rvKey(g,i));ks.forEach(k=>S.rvKept.add(k));drawReview();$('rvv').textContent=fmt(reviewTotal());toast(`Kept ${ks.length} files. Grain will suggest fewer like these.`,()=>{ks.forEach(k=>S.rvKept.delete(k));drawReview();$('rvv').textContent=fmt(reviewTotal())})});
+ const go2=$('rvGo');if(go2)go2.onclick=()=>{const ks=selI.map(([g,i])=>rvKey(g,i));st.querySelectorAll('.rvt.sel').forEach(t=>t.animate([{opacity:1,transform:'none'},{opacity:0,transform:'scale(.85)'}],{duration:240,fill:'forwards'}));setTimeout(()=>{ks.forEach(k=>S.rvGone.add(k));drawReview();$('rvv').textContent=fmt(reviewTotal());toast(`Moved ${ks.length} files to Trash · ${fmt(selS)}`,()=>{ks.forEach(k=>S.rvGone.delete(k));drawReview();$('rvv').textContent=fmt(reviewTotal())})},250)};
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">How Grain decides</div><p class="ip" style="margin-top:10px">Grain looks at how you treat each file, not its date. An old screenshot you renamed or keep coming back to stays. Yesterday's screenshot of a loading screen doesn't.</p>
+ <div class="k">Signs it matters</div><p class="ip">Renamed, tagged or filed away · opened again · shared · looks like a receipt, ticket, ID or note · the only copy</p>
+ <div class="k">Signs it doesn't</div><p class="ip">Never opened again · near-duplicate · short-lived content · already sent or saved elsewhere · a newer version exists</p>
+ <div class="k">Learns from you</div><div class="ir"><span style="flex:1">Use what I keep and delete to improve suggestions</span><span class="sw${SET.v.learn!==false?' on':''}" id="rvL"></span></div>
+ <div class="k">Private</div><p class="ip">Text and images are read on your Mac with Apple's Vision framework. Nothing is uploaded.</p></div>`;
+ $('rvL').onclick=e=>{SET.v.learn=SET.v.learn===false;e.target.classList.toggle('on',SET.v.learn!==false)}}
+/* ---------- Duplicates ---------- */
+const emptyState=(ic,t,d)=>`<div class="fade-in" style="height:100%;min-height:420px;display:grid;place-items:center;text-align:center"><div><div style="width:64px;height:64px;border-radius:18px;background:var(--hover);display:grid;place-items:center;margin:0 auto"><i class="ti ${ic}" style="font-size:30px;color:var(--ink2)"></i></div><div style="font-size:17px;font-weight:600;margin-top:16px">${t}</div><div class="ip" style="max-width:320px;margin:6px auto 0">${d}</div></div></div>`;
+const DUPS=[{n:'Tokyo trip export.mov',k:'Videos',s:2.1,c:[['~/Movies/Exports',1],['~/Desktop',3],['iCloud Drive/Shared',5]]},{n:'Xcode_26.dmg',k:'Archives',s:3.1,c:[['~/Downloads',2],['~/Desktop/Installers',14]]},
+ {n:'dataset-2025.zip',k:'Archives',s:1.3,c:[['~/Downloads',9],['~/Developer/ml-experiments/data',4]]},{n:'Wedding photos',k:'Photos',s:.9,folder:1,c:[['~/Pictures/Wedding photos',11],['~/Desktop/Wedding photos copy',11]]},
+ {n:'Thesis final.pdf',k:'Documents',s:.02,c:[['~/Documents',7],['~/Downloads',7],['~/Desktop',8]]}];
+S.keep='newest';S.keepOv={};
+const keepIdx=(g,gi)=>S.keepOv[gi]??(S.keep==='newest'?g.c.reduce((b,x,i)=>x[1]<g.c[b][1]?i:b,0):S.keep==='oldest'?g.c.reduce((b,x,i)=>x[1]>g.c[b][1]?i:b,0):g.c.reduce((b,x,i)=>x[0].length<g.c[b][0].length?i:b,0));
+const dupTotal=()=>DUPS.reduce((a,g)=>a+g.s*(g.c.length-1),0);
+function drawDupes(){const st=$('stage'),n=DUPS.reduce((a,g)=>a+g.c.length-1,0);if(S.dupDone){st.innerHTML=emptyState('ti-copy-check','No duplicates left','Grain checks again after every scan.');dupInsp();return}
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(dupTotal())}</div><div class="psub">can be freed from ${DUPS.length} groups of identical files</div></div><button class="btn" id="dupGo">Move ${n} copies to Trash</button></div>
+ <div style="display:flex;align-items:center;gap:12px;margin:22px 0 6px"><span class="mut" style="font-size:12px">Keep the</span><div class="seg" id="keepSeg">${[['newest','Newest'],['oldest','Oldest'],['shortest','Shortest path']].map(o=>`<button class="${S.keep===o[0]?'on':''}" data-k="${o[0]}">${o[1]}</button>`).join('')}</div><span class="mut" style="font-size:12px">copy in each group</span></div>
+ ${DUPS.map((g,gi)=>{const ki=keepIdx(g,gi),r=KR[g.k];return`<div class="dgroup" style="animation-delay:${gi*40}ms"><div style="display:flex;align-items:center;gap:14px"><div class="ico" style="background:${tone(r,2)};color:${inkOf(r)}"><i class="ti ${g.folder?'ti-folders':ICON[g.k]}" style="font-size:18px"></i></div><div style="flex:1;min-width:0"><div style="font-weight:600">${g.n}</div><div class="mut" style="font-size:12px;margin-top:2px">${g.c.length} identical ${g.folder?'folders':'copies'} · ${fmt(g.s)} each</div></div><div style="text-align:right"><div class="num" style="font-size:15px;font-weight:600">${fmt(g.s*(g.c.length-1))}</div><div class="mut" style="font-size:11px">to free</div></div></div>
+  <div style="margin-top:12px">${g.c.map((c,ci)=>`<div class="drow${ci===ki?' keep':''}" data-g="${gi}" data-c="${ci}"><i class="ti ${ci===ki?'ti-circle-check':'ti-trash'}" style="font-size:15px;color:${ci===ki?'var(--ok)':'var(--ink3)'}"></i><span class="mono" style="flex:1;font-size:12px;color:var(--ink2)">${c[0]}</span><span class="mut" style="font-size:12px;width:110px;text-align:right">opened ${fage(c[1])}</span><span style="width:64px;text-align:right;font-size:12px;font-weight:500;color:${ci===ki?'var(--ok)':'var(--ink3)'}">${ci===ki?'Keep':'Remove'}</span></div>`).join('')}</div></div>`}).join('')}</div>`;
+ $('dupGo').onclick=()=>{const tot=dupTotal(),gs=[...st.querySelectorAll('.dgroup')];gs.forEach((g,i)=>g.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateX(30px)'}],{duration:260,delay:i*40,fill:'forwards'}));setTimeout(()=>{S.dupDone=true;drawDupes();$('dupv').textContent='—';toast(`Moved ${n} copies to Trash · ${fmt(tot)}`,()=>{S.dupDone=false;drawDupes();$('dupv').textContent=fmt(dupTotal())})},260+gs.length*40)};
+ st.querySelectorAll('#keepSeg button').forEach(b=>b.onclick=()=>{S.keep=b.dataset.k;S.keepOv={};drawDupes()});
+ st.querySelectorAll('.drow').forEach(r=>r.onclick=()=>{S.keepOv[+r.dataset.g]=+r.dataset.c;drawDupes()});
+ dupInsp()}
+function dupInsp(){$('insp').innerHTML=`<div class="fade-in"><div class="ititle">How duplicates are found</div>${[['1','Same size','Files are grouped by exact size, which is instant.'],['2','Same start and end','The first and last 16 KB are compared.'],['3','Same content','A full fingerprint (BLAKE3) confirms they are identical.']].map(x=>`<div class="step"><span class="stepn">${x[0]}</span><div><div style="font-weight:500">${x[1]}</div><div class="mut" style="font-size:12px;line-height:1.5;margin-top:2px">${x[2]}</div></div></div>`).join('')}
+ <div class="k">Always safe</div><p class="ip">Grain always keeps one copy. Click any row to keep that copy instead. APFS clones, which share space, are never counted as duplicates.</p></div>`}
+/* ---------- Junk ---------- */
+const JUNK=[['safe','App caches','Data apps keep for speed. Re-created as needed.',12.1,'ti-bolt'],['safe','Browser caches','Pages and media browsers keep for speed.',9.9,'ti-world'],['safe','iOS software updates','Restore files for devices that are already updated.',7.8,'ti-download'],['safe','Logs and crash reports','Old system and app logs.',2.4,'ti-file-text'],['review','Old installers in Downloads','Disk images and packages for apps you already have.',4.1,'ti-package'],['review','Leftovers from deleted apps','Settings and support files from 9 apps you removed.',2.7,'ti-unlink']];
+S.junkOff=new Set(['Old installers in Downloads','Leftovers from deleted apps']);
+const junkTotal=()=>JUNK.reduce((a,j)=>a+j[3],0);
+S.junkDone=new Set();
+function drawJunk(){const st=$('stage'),live=JUNK.filter(j=>!S.junkDone.has(j[1])),sel=live.filter(j=>!S.junkOff.has(j[1])),tot=sel.reduce((a,j)=>a+j[3],0);if(!live.length){st.innerHTML=emptyState('ti-sparkles','No junk left','Caches build up again over time. Grain will tell you when it\'s worth another look.');junkInsp(0,0);return}
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(junkTotal())}</div><div class="psub">of junk found by ${JUNK.length} rules</div></div><button class="btn" id="junkGo" ${sel.length?'':'disabled style="opacity:.4"'}>Move ${fmt(tot)} to Trash</button></div>
+ ${[['safe','Safe to remove','Rebuilt or re-downloaded automatically.'],['review','Worth a look','Probably unused, so check before removing.']].map(g=>`<div class="grp"><span class="sq" style="width:9px;height:9px;border-radius:3px;background:${safeCol(g[0]).bg}"></span>${g[1]}<span class="mut" style="font-weight:400">${g[2]}</span></div>${live.filter(j=>j[0]===g[0]).map(j=>`<div class="srow" data-j="${j[1]}" style="cursor:pointer"><i class="ti ${S.junkOff.has(j[1])?'ti-square':'ti-square-check'}" style="font-size:18px;color:${S.junkOff.has(j[1])?'var(--ink3)':'var(--accent)'}"></i><div class="ico" style="width:32px;height:32px;border-radius:8px;background:var(--hover)"><i class="ti ${j[4]}" style="font-size:16px;color:var(--ink2)"></i></div><div style="flex:1;min-width:0"><div style="font-weight:500">${j[1]}</div><div class="mut" style="font-size:12px;margin-top:2px">${j[2]}</div></div><div class="num" style="font-size:15px;font-weight:600;width:70px;text-align:right">${fmt(j[3])}</div></div>`).join('')}`).join('')}</div>`;
+ st.querySelectorAll('[data-j]').forEach(r=>r.onclick=()=>{const k=r.dataset.j;S.junkOff.has(k)?S.junkOff.delete(k):S.junkOff.add(k);drawJunk()});
+ const jg=$('junkGo');if(jg)jg.onclick=()=>{if(!sel.length)return;const names=sel.map(j=>j[1]);st.querySelectorAll('[data-j]').forEach(r=>{if(names.includes(r.dataset.j))r.animate([{opacity:1},{opacity:0,transform:'translateX(30px)'}],{duration:260,fill:'forwards'})});setTimeout(()=>{names.forEach(x=>S.junkDone.add(x));drawJunk();$('junkv').textContent=fmt(JUNK.filter(j=>!S.junkDone.has(j[1])).reduce((a,j)=>a+j[3],0));toast(`Moved ${fmt(tot)} of junk to Trash`,()=>{names.forEach(x=>S.junkDone.delete(x));drawJunk();$('junkv').textContent=fmt(junkTotal())})},280)};
+ junkInsp(tot,sel.length)}
+function junkInsp(tot,nsel){
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">What counts as junk</div><p class="ip" style="margin-top:10px">Files that exist only to make things faster, or that are left over from something you no longer have. Each comes from a rule you can read and turn off in Settings › Cleanup.</p>
+ <div class="k">Selected</div><div class="num" style="font-size:26px;font-weight:600">${fmt(tot)}</div><div class="mut" style="font-size:12px;margin-top:2px">${nsel} of ${JUNK.length} rules</div>
+ <div class="k">Where it goes</div><p class="ip">Everything moves to the Trash, and Cleanup history can put it back.</p></div>`}
+/* ---------- Growth ---------- */
+const MONTHS=['Nov','Dec','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct'],USEDM=[712,731,744,760,771,783,799,812,826,840,862,890];S.range=12;
+const GREW=[['Docker',18.2,'Developer'],['Screen recordings',9.1,'Videos'],['Xcode DerivedData',6.4,'Developer'],['AI models',5.2,'Developer'],['Photos Library',4,'Photos'],['Downloads',-7.2,'Archives'],['Trash',-3.1,'Caches and temp']];
+function drawGrowth(){const st=$('stage'),N=S.range,data=USEDM.slice(-N),lab=MONTHS.slice(-N),W=640,H=210,pad=30,mn=Math.floor((Math.min(...data)-20)/50)*50,mx=TOTAL+(TOTAL-mn)*.12,X=i=>pad+i*(W-pad-10)/(N-1),Y=v=>10+(H-30)*(1-(v-mn)/(mx-mn));
+ const line=data.map((v,i)=>`${i?'L':'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`).join(' '),area=line+` L${X(N-1)} ${H-20} L${X(0)} ${H-20} Z`,grid=[mn,Math.round((mn+TOTAL)/2/50)*50];
+ const mxG=Math.max(...GREW.map(g=>Math.abs(g[1])));
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">+${fmt(data[N-1]-data[0])}</div><div class="psub">used space grew over the last ${N===12?'year':N+' months'}</div></div><div class="seg" id="rng">${[[3,'3 months'],[6,'6 months'],[12,'Year']].map(o=>`<button class="${S.range===o[0]?'on':''}" data-r="${o[0]}">${o[1]}</button>`).join('')}</div></div>
+ <div class="chart"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Used space over time">${grid.map(g=>`<line x1="${pad}" x2="${W-10}" y1="${Y(g)}" y2="${Y(g)}" stroke="var(--line)"/><text x="${pad-6}" y="${Y(g)+3}" text-anchor="end" font-size="10" fill="var(--ink3)">${g}</text>`).join('')}
+  <line x1="${pad}" x2="${W-10}" y1="${Y(TOTAL)}" y2="${Y(TOTAL)}" stroke="var(--ink3)" stroke-dasharray="3 4"/><text x="${W-12}" y="${Y(TOTAL)-6}" text-anchor="end" font-size="10" fill="var(--ink3)">Disk full · ${TOTAL} GB</text>
+  <path d="${area}" fill="var(--accent)" opacity=".08"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  ${data.map((v,i)=>`<circle cx="${X(i)}" cy="${Y(v)}" r="${i===N-1?4:2.5}" fill="${i===N-1?'var(--accent)':'var(--sheet)'}" stroke="var(--accent)" stroke-width="1.5"><title>${lab[i]} · ${v} GB</title></circle><text x="${X(i)}" y="${H-4}" text-anchor="middle" font-size="10" fill="var(--ink3)">${lab[i]}</text>`).join('')}</svg></div>
+ <div class="grp" style="margin-top:30px">What changed</div>${GREW.map(g=>{const pos=g[1]>0,w=Math.abs(g[1])/mxG*44;return`<div class="srow"><span class="sq" style="width:9px;height:9px;border-radius:3px;background:${tone(KR[g[2]],1)}"></span><span style="flex:1">${g[0]}</span><div style="width:220px;height:6px;position:relative"><div style="position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:var(--line2)"></div><div style="position:absolute;top:0;height:6px;border-radius:3px;${pos?`left:50%;width:${w}%`:`right:50%;width:${w}%`};background:${pos?'var(--ink2)':'var(--ok)'};opacity:${pos?.55:.8}"></div></div><span class="num" style="width:70px;text-align:right;font-weight:500;color:${pos?'var(--ink)':'var(--ok)'}">${pos?'+':'−'}${fmt(Math.abs(g[1]))}</span></div>`}).join('')}</div>`;
+ st.querySelectorAll('#rng button').forEach(b=>b.onclick=()=>{S.range=+b.dataset.r;drawGrowth()});
+ const mo=Math.round(FREE/6.1/4.35);
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">Forecast</div><div class="num h1n" style="margin-top:10px">${mo} months</div><div class="mut" style="font-size:12px;margin-top:2px">until the disk is full at this pace</div>
+ <div class="k">Pace</div><div class="ir"><span>Average growth</span><span class="s num">+15 GB a month</span></div><div class="ir"><span>Fastest grower</span><span class="s">Docker</span></div><div class="ir"><span>Freed with Grain</span><span class="s num" style="color:var(--ok)">58 GB</span></div>
+ <div class="k">Slow it down</div><p class="ip">Docker grows the most. Pruning images you haven't run in months usually frees 20 GB or more.</p><button class="btn2" style="margin-top:12px" id="g2d">Review Docker</button></div>`;$('g2d').onclick=()=>flyTo(find('Docker'))}
+/* ---------- Cleanup history ---------- */
+const HIST=[['Today',[['Xcode DerivedData',27,'Suggestions','9:41','ti-hammer'],['Unavailable simulators',3.8,'Suggestions','9:40','ti-devices']]],['Yesterday',[['Old iOS device support',8.8,'Suggestions','18:02','ti-device-mobile']]],['21 October',[['Screen recordings from 2024',12,'Videos','11:15','ti-movie']]],['2 October',[['npm cache',6.1,'Junk files','16:30','ti-package']]]];
+S.putBack=new Set();
+function drawHistory(){const st=$('stage'),tot=HIST.flatMap(d=>d[1]).filter(x=>!S.putBack.has(x[0])).reduce((a,x)=>a+x[1],0);
+ st.innerHTML=`<div class="page"><div class="phead"><div><div class="num h1n">${fmt(tot)}</div><div class="psub">freed since you started using Grain</div></div></div>
+ ${HIST.map(d=>`<div class="grp">${d[0]}</div>${d[1].map(x=>{const back=S.putBack.has(x[0]);return`<div class="srow" style="opacity:${back?.5:1}"><div class="ico" style="width:32px;height:32px;border-radius:8px;background:var(--hover)"><i class="ti ${x[4]}" style="font-size:16px;color:var(--ink2)"></i></div><div style="flex:1;min-width:0"><div style="font-weight:500">${x[0]}</div><div class="mut" style="font-size:12px;margin-top:2px">${back?'Put back':`Moved to Trash at ${x[3]} · from ${x[2]}`}</div></div><div class="num" style="font-size:15px;font-weight:600;width:70px;text-align:right">${fmt(x[1])}</div><div style="width:96px;text-align:right">${back?'':`<button class="btn2" data-pb="${x[0]}">Put back</button>`}</div></div>`}).join('')}`).join('')}</div>`;
+ st.querySelectorAll('[data-pb]').forEach(b=>b.onclick=()=>{S.putBack.add(b.dataset.pb);drawHistory();toast(`Put back ${b.dataset.pb}`)});
+ $('insp').innerHTML=`<div class="fade-in"><div class="ititle">About Put back</div><p class="ip" style="margin-top:10px">Grain only ever moves things to the Trash. As long as they're still there, Put back returns each item to exactly where it was.</p>
+ <div class="k">By month</div>${[['Oct',57.7],['Sep',0],['Aug',0]].map(m=>`<div class="ir"><span style="width:32px">${m[0]}</span><div style="flex:1;height:6px;border-radius:3px;background:var(--line)"><div style="width:${m[1]/58*100}%;height:6px;border-radius:3px;background:var(--ok)"></div></div><span class="s num">${fmt(m[1]||0)}</span></div>`).join('')}</div>`}
+/* ---------- render ---------- */
+function syncTheme(){DK=getComputedStyle(document.documentElement).getPropertyValue('--sheet').trim().toLowerCase()==='#232220'}
+function render(fade,reveal){syncTheme();toolbar();const st=$('stage');st.style.padding='0';
+ if(S.scr==='review')drawReview();else if(S.scr==='shrink')drawShrink();else if(S.scr==='tmx')drawTmx();else if(S.scr==='live')drawLive();else if(S.scr==='ssd')drawSSD();else if(S.scr==='foryou')drawForYou();else if(S.scr==='organize')drawOrganize();else if(S.scr==='dupes')drawDupes();else if(S.scr==='junk')drawJunk();else if(S.scr==='timeline')drawGrowth();else if(S.scr==='history')drawHistory();
+ else if(isLeaf())drawFiles();
+ else if(S.view==='list'){S.scr==='sysdata'&&!S.path.length?drawSysData():drawList();cur()?detail(cur()):summary()}
+ else{drawMap({fresh:true,reveal:reveal||!fade});cur()?detail(cur()):summary()}
+ const emp=!$('insp').innerHTML.trim();$('insp').classList.toggle('hide',!S.insp||emp);$('insT').style.display=emp?'none':'';
+ if(fade&&!S.rm)st.animate([{opacity:0,transform:'scale(.99)'},{opacity:1,transform:'none'}],{duration:240,easing:'cubic-bezier(.2,.8,.2,1)'})}
+function refresh(){toolbar();if(!isMapScr())return;if(isLeaf())drawFiles();else if(S.view==='list')S.scr==='sysdata'&&!S.path.length?drawSysData():drawList();else drawMap()}
+function finishNow(){if(S.scanning){clearInterval(scanTimer);TREE.forEach(t=>S.p[t.id]=1);finishScan()}}
+function go(scr){closeLayer();if(scr!=='disk')finishNow();S.paths=S.paths||{};S.paths[S.scr]=S.path;S.path=S.paths[scr]||[];
+ if(scr!==S.scr)S.color=scr==='sysdata'?'safety':'kind';S.scr=scr;S.sel.clear();sideSel();render(true)}
+function sideSel(){const sc={shrink:'organize',tmx:'organize'}[S.scr]||S.scr;document.querySelectorAll('[data-scr]').forEach(r=>r.classList.toggle('on',r.dataset.scr===sc))}
+document.querySelectorAll('.side [data-scr]').forEach(r=>r.onclick=()=>{if(r.dataset.scr===S.scr&&isMapScr()){if(S.path.length){const from=S.path[0];S.path=[];zoomOut(from)}return}go(r.dataset.scr)});
+function ctxMenu(e,n,el){closeLayer();const wr=$('win').getBoundingClientRect(),sc=wr.width/1280,p=document.createElement('div');p.className='popv';p.style.minWidth='210px';
+ const canTrash=n.saf==='safe'||n.saf==='review',items=[['ti-zoom-in','Open','open'],['ti-list','Show as list','list'],null,['ti-external-link','Reveal in Finder','reveal'],['ti-copy','Copy path','copy'],['ti-eye-off','Exclude from scans','excl'],null,canTrash&&!n.syn?['ti-trash','Move to Trash','trash']:['ti-lock',n.saf==='managed'?'Managed by macOS':'Protected','none']];
+ p.innerHTML=`<div class="mh" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${n.n} · ${fmt(n.s)}</div>`+items.map(i=>i?`<button class="mi" data-a="${i[2]}" ${i[2]==='none'?'style="opacity:.5;pointer-events:none"':''}><i class="ti ${i[0]}" style="font-size:15px;width:16px"></i>${i[1]}</button>`:'<div style="height:.5px;background:var(--line2);margin:4px 8px"></div>').join('');
+ $('layer').appendChild(p);p.style.transformOrigin='top left';p.style.left=Math.min((e.clientX-wr.left)/sc,1280-230)+'px';p.style.top=Math.min((e.clientY-wr.top)/sc,800-260)+'px';
+ p.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{closeLayer();const a=b.dataset.a;if(a==='open')zoomInto(n,el);else if(a==='list'){S.path.push(n);S.view='list';render(true)}else if(a==='reveal')toast(`Revealed ${n.n} in Finder`,null,1);else if(a==='copy')toast('Path copied',null,1);else if(a==='excl')toast(`${n.n} won't be scanned again`,()=>{});else if(a==='trash')toast(`Moved ${n.n} to Trash · ${fmt(n.s)}`)});
+ setTimeout(()=>document.addEventListener('mousedown',function h(ev){if(!p.contains(ev.target)){p.remove();document.removeEventListener('mousedown',h)}}),0)}
+/* ---------- popovers ---------- */
+function closeLayer(){$('layer').innerHTML=''}
+function popover(btn,html,bind){closeLayer();const wr=$('win').getBoundingClientRect(),br=btn.getBoundingClientRect(),sc=wr.width/1280;
+ const p=document.createElement('div');p.className='popv';p.innerHTML=html;$('layer').appendChild(p);
+ p.style.top=((br.bottom-wr.top)/sc+6)+'px';p.style.right=((wr.right-br.right)/sc)+'px';bind(p);
+ setTimeout(()=>document.addEventListener('mousedown',function h(e){if(!p.contains(e.target)&&!btn.contains(e.target)){p.remove();document.removeEventListener('mousedown',h)}}),0)}
+$('arr').onclick=()=>{const isMap=!isLeaf()&&S.view==='map';
+ if(isMap)popover($('arr'),`<div class="mh">Colour blocks by</div>${[['kind','Type','What the files are'],['age','Age','Darker means untouched longer'],['safety','Safety','Safe, review, managed or protected']].map(o=>`<button class="mi" data-c="${o[0]}"><span class="ck2">${S.color===o[0]?'✓':''}</span><span>${o[1]}<div style="font-size:11px;opacity:.65">${o[2]}</div></span></button>`).join('')}<div class="mh" style="font-weight:400;max-width:230px;line-height:1.4">Block size always shows space used. Switch to list (⌘2) to sort.</div>`,p=>p.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{S.color=b.dataset.c;closeLayer();toolbar();drawMap()}));
+ else popover($('arr'),`<div class="mh">Sort by</div>${[['size','Size'],['name','Name'],['age','Last opened'],['cnt','Items']].map(o=>`<button class="mi" data-s="${o[0]}"><span class="ck2">${S.sort.k===o[0]?'✓':''}</span>${o[1]}</button>`).join('')}<div style="height:.5px;background:var(--line2);margin:4px 8px"></div>${[[-1,'Largest or newest first'],[1,'Smallest or oldest first']].map(o=>`<button class="mi" data-d="${o[0]}"><span class="ck2">${S.sort.d===o[0]?'✓':''}</span>${o[1]}</button>`).join('')}`,p=>{p.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{S.sort={k:b.dataset.s,d:b.dataset.s==='name'?1:-1};closeLayer();refresh()});p.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{S.sort.d=+b.dataset.d;closeLayer();refresh()})})};
+$('flt').onclick=()=>{const f=S.filt;popover($('flt'),`<div style="width:280px"><div class="mh">Size at least</div><div class="cz">${[[0,'Any'],[.1,'100 MB'],[1,'1 GB'],[10,'10 GB']].map(o=>`<button class="${f.min===o[0]?'on':''}" data-min="${o[0]}">${o[1]}</button>`).join('')}</div><div class="mh">Not opened in</div><div class="cz">${[[0,'Any'],[3,'3 months'],[12,'1 year'],[24,'2 years']].map(o=>`<button class="${f.age===o[0]?'on':''}" data-age="${o[0]}">${o[1]}</button>`).join('')}</div><div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px 6px"><span style="font-size:12px">Hide items macOS protects or manages</span><span class="sw${f.hideProt?' on':''}" id="hp"></span></div><div style="display:flex;justify-content:space-between;padding:6px 8px 4px;border-top:.5px solid var(--line);margin-top:4px"><button class="btn2" id="clr">Clear all</button><span class="mut" style="font-size:11px;align-self:center">⌥⌘F clears</span></div></div>`,p=>{
+ p.querySelectorAll('[data-min]').forEach(b=>b.onclick=()=>{f.min=+b.dataset.min;p.querySelectorAll('[data-min]').forEach(x=>x.classList.toggle('on',x===b));refresh()});
+ p.querySelectorAll('[data-age]').forEach(b=>b.onclick=()=>{f.age=+b.dataset.age;p.querySelectorAll('[data-age]').forEach(x=>x.classList.toggle('on',x===b));refresh()});
+ p.querySelector('#hp').onclick=e=>{f.hideProt=!f.hideProt;e.target.classList.toggle('on',f.hideProt);refresh()};
+ p.querySelector('#clr').onclick=()=>{S.filt={min:0,age:0,hideProt:false};closeLayer();refresh()}})};
+/* ---------- search ---------- */
+function openSearch(){closeLayer();const v=document.createElement('div');v.className='veil';v.innerHTML=`<div class="pal"><div style="position:relative"><i class="ti ti-search" style="position:absolute;left:20px;top:21px;font-size:20px;color:var(--ink3)"></i><input id="q" placeholder="Search files, folders and categories" autocomplete="off" spellcheck="false"></div><div style="display:flex;gap:6px;padding:0 16px 10px;flex-wrap:wrap">${['>1gb','older:1y','kind:developer','ext:dmg'].map(t=>`<button class="btn2" style="padding:3px 9px;font-size:11px" data-t="${t}">${t}</button>`).join('')}</div><div id="qr" style="overflow:auto;padding:0 8px 8px;border-top:.5px solid var(--line)"></div><div style="display:flex;gap:16px;padding:8px 16px;border-top:.5px solid var(--line);font-size:11px;color:var(--ink3)"><span>↑↓ move</span><span>↩ fly to</span><span>esc close</span><span id="qt" style="margin-left:auto"></span></div></div>`;
+ $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};const q=$('q');q.focus();let sel=0,res=[];
+ const idx=[...ALL.map(n=>({t:n.p?'Folders':'Categories',n,name:n.n,size:n.s,path:anc(n).slice(0,-1).map(a=>a.n).join(' › ')||'Category',m:n.m,k:n.k})),...ALL.filter(n=>!n.c).flatMap(n=>files(n).map(f=>({t:'Files',f,n,name:f.n,size:f.s,path:anc(n).map(a=>a.n).join(' › '),m:f.m,k:n.k})))];
+ const RK={Categories:0,Folders:1,Files:2};
+ function run(){const t0=performance.now();let s=q.value.trim().toLowerCase(),min=0,age=0,kind=null,ext=null;
+  s=s.replace(/>(\d+(?:\.\d+)?)(gb|mb)/,(a,n,u)=>{min=u==='gb'?+n:n/1000;return''}).replace(/older:(\d+)(y|m)/,(a,n,u)=>{age=u==='y'?n*12:+n;return''}).replace(/kind:(\w+)/,(a,k)=>{kind=k;return''}).replace(/ext:(\w+)/,(a,e)=>{ext=e;return''}).trim();
+  let groups={};
+  if(!q.value.trim())groups={'Large and not opened in a year':idx.filter(x=>x.t==='Files'&&x.m>=12).sort((a,b)=>b.size-a.size).slice(0,4)};
+  else idx.filter(x=>(!s||x.name.toLowerCase().includes(s)||x.path.toLowerCase().includes(s))&&x.size>=min&&x.m>=age&&(!kind||x.k.toLowerCase().startsWith(kind))&&(!ext||x.name.toLowerCase().endsWith('.'+ext))).sort((a,b)=>RK[a.t]-RK[b.t]||b.size-a.size).slice(0,40).forEach(r=>(groups[r.t]=groups[r.t]||[]).push(r));
+  res=Object.values(groups).flat();sel=0;
+  $('qr').innerHTML=res.length?Object.entries(groups).map(([g,L])=>`<div class="mh" style="padding-top:10px">${g}</div>`+L.map(r=>`<div class="pr" data-i="${res.indexOf(r)}"><span style="width:26px;height:26px;border-radius:7px;background:${tone(KR[r.k]||'gray',0)};color:${inkOf(KR[r.k]||'gray')};display:grid;place-items:center;flex:none"><i class="ti ${r.t==='Folders'?'ti-folder':ICON[r.k]||'ti-file'}" style="font-size:14px"></i></span><span style="min-width:0;flex:1"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${r.name}</div><div class="mut" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${r.path}</div></span><span class="num" style="font-size:12px">${fmt(r.size)}</span></div>`).join('')).join(''):'<div style="padding:30px;text-align:center;color:var(--ink3)">No matches. Try a size like >1gb or a kind like kind:videos.</div>';
+  $('qt').textContent=`${res.length} results in ${(performance.now()-t0).toFixed(1)} ms`;hl();
+  $('qr').querySelectorAll('.pr').forEach(e=>{e.onmouseenter=()=>{sel=+e.dataset.i;hl()};e.onclick=()=>pick()})}
+ function hl(){$('qr').querySelectorAll('.pr').forEach(e=>e.classList.toggle('on',+e.dataset.i===sel));const on=$('qr').querySelector('.pr.on');on&&on.scrollIntoView({block:'nearest'})}
+ function pick(){const r=res[sel];if(!r)return;closeLayer();flyTo(r.n,r.f)}
+ q.oninput=run;q.onkeydown=e=>{if(e.key==='ArrowDown'){sel=Math.min(res.length-1,sel+1);hl();e.preventDefault()}else if(e.key==='ArrowUp'){sel=Math.max(0,sel-1);hl();e.preventDefault()}else if(e.key==='Enter')pick();else if(e.key==='Escape')closeLayer()};
+ v.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{q.value=(q.value+' '+b.dataset.t).trim();run();q.focus()});run()}
+async function flyTo(n,file){if(!n)return;if(S.scanning){clearInterval(scanTimer);TREE.forEach(t=>S.p[t.id]=1);finishScan()}
+ S.paths=S.paths||{};S.paths[S.scr]=S.path;S.scr='disk';S.color='kind';sideSel();S.lens='Kind';S.view='map';S.path=[];render(true);await wait(260);const chain=anc(n);
+ for(let i=0;i<chain.length;i++){const node=chain[i],last=i===chain.length-1,tm=$('tm');let el=tm&&tm.querySelector(`[data-k="${node.id}"]`);
+  if(!el&&tm){const more=tm.querySelector('[data-k^="more_"]');if(more&&!last){S.path.push(node);render(false,true);await wait(120);continue}el=more}
+  if(last&&node.c&&!file){if(el){el.classList.add('pulse');detail(node);setTimeout(()=>el.classList.remove('pulse'),2300)}break}
+  await zoomInto(node,el,true);await wait(80)}
+ if(file){await wait(120);const c=$('stage').querySelector(`[data-key="${file.id}"]`);if(c){c.scrollIntoView({block:'center',behavior:'smooth'});c.animate([{boxShadow:'0 0 0 0 var(--accent)'},{boxShadow:'0 0 0 4px var(--accent)'},{boxShadow:'0 0 0 0 transparent'}],{duration:900,iterations:2})}}}
+$('srch').onclick=openSearch;
+/* ---------- settings ---------- */
+const SET={tab:'General',v:{login:true,menubar:true,bg:true,net:false,notify:true,weekly:false,showFree:true,sysAll:true,purge:true}};
+function openSettings(){closeLayer();const v=document.createElement('div');v.className='veil';v.innerHTML=`<div class="setw"><div style="position:relative"><div class="lights" style="left:16px;top:14px"><span id="sx" style="cursor:pointer" title="Close"></span><span></span><span></span></div><div style="position:absolute;top:12px;left:0;right:0;text-align:center;font-size:13px;font-weight:600" id="stt"></div><div class="stabs" id="stabs"></div></div><div class="spane" id="spane"></div></div>`;
+ $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};$('sx').onclick=closeLayer;drawSettings()}
+const sw=k=>`<span class="sw${SET.v[k]?' on':''}" data-sw="${k}"></span>`;
+const sel_=(k,opts)=>`<select data-sel="${k}">${opts.map(o=>`<option${SET.v[k]===o?' selected':''}>${o}</option>`).join('')}</select>`;
+const R=(t,d,ctl)=>`<div class="sr"><div style="flex:1"><div>${t}</div>${d?`<div class="d">${d}</div>`:''}</div>${ctl}</div>`;
+function drawSettings(){const T=[['General','ti-settings'],['Scanning','ti-radar-2'],['Cleanup','ti-trash'],['Categories','ti-category'],['Appearance','ti-palette'],['Notifications','ti-bell'],['Privacy','ti-lock'],['Advanced','ti-adjustments']];
+ $('stt').textContent=SET.tab;$('stabs').innerHTML=T.map(t=>`<button class="stab${SET.tab===t[0]?' on':''}" data-t="${t[0]}"><i class="ti ${t[1]}"></i>${t[0]}</button>`).join('');
+ $('stabs').querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{SET.tab=b.dataset.t;drawSettings()});
+ const P={
+ General:`<div class="sg">${R('Launch at login','',sw('login'))}${R('Show in menu bar','Free space and quick cleanup',sw('menubar'))}${R('Size units','',sel_('units',['Decimal (GB, like Finder)','Binary (GiB)']))}${R('Open at','',sel_('openAt',['Disk map','Last place']))}</div>`,
+ Scanning:`<div class="sg">${R('Scan the whole disk','Every APFS volume, snapshots, swap and System Data',sw('sysAll'))}${R('Include purgeable space','Shows space macOS can free on its own',sw('purge'))}${R('Keep up to date in the background','Uses FSEvents; no rescans needed',sw('bg'))}${R('External drives','',sel_('ext',['Ask','Always','Never']))}${R('Network drives','Usually slow; off by default',sw('net'))}${R('Check duplicates for files over','',sel_('dmin',['1 MB','10 MB','100 MB']))}</div><div class="mh" style="padding-left:2px">Excluded folders</div><div class="sg">${(SET.excl||['/Volumes/Time Machine','~/VMs']).map((p,i)=>R(`<span class="mono">${p}</span>`,'',`<i class="ti ti-minus mut" data-rm="${i}" style="cursor:pointer" title="Remove"></i>`)).join('')}<div class="sr"><button class="btn2"><i class="ti ti-plus"></i>Add folder</button></div></div>`,
+ Cleanup:`<div class="sg">${R('Move to Trash','Grain never deletes permanently. Empty the Trash yourself when ready.','<i class="ti ti-lock mut"></i>')}${R('Confirm when cleaning more than','',sel_('conf',['10 GB','1 GB','Always']))}</div><div class="mh" style="padding-left:2px">Rule packs</div><div class="sg">${[['Developer caches','safe'],['Xcode','safe'],['Docker','review'],['Old installers','review'],['App leftovers','review'],['Device backups','review']].map((r,i)=>R(r[0],'',`<span class="tag" style="${tagStyle(r[1])};margin-right:10px">${r[1]}</span><span class="sw${i<4?' on':''}" onclick="this.classList.toggle('on')"></span>`)).join('')}</div>`,
+ Categories:`<div class="mh" style="padding-left:2px">Built-in</div><div class="sg" style="display:grid;grid-template-columns:1fr 1fr 1fr">${TREE.map(t=>`<div class="sr" style="border-bottom:.5px solid var(--line);font-size:12px"><span class="sq" style="width:12px;height:12px;border-radius:3px;background:${tone(KR[t.k],t.k==='Other'||t.k==='Other accounts'||t.unat?2:0)}"></span>${t.n}</div>`).join('')}</div><div class="mh" style="padding-left:2px">Custom categories</div><div class="sg">${R('<span style="display:inline-flex;align-items:center;gap:8px"><span class="sq" style="width:12px;height:12px;border-radius:3px;background:#B5D4F4"></span>Client work</span>','Folder is ~/Clients · Finder tag is "Client" · matches 23 GB','<i class="ti ti-pencil mut"></i>')}<div class="sr"><button class="btn2"><i class="ti ti-plus"></i>New category</button></div></div>`,
+ Appearance:`<div class="sg">${R('Theme','',sel_('theme',['System','Light','Dark']))}${R('Map style','',sel_('style',['Treemap','Sunburst']))}${R('Label density','',sel_('density',['Comfortable','Compact']))}${R('Show free space in map','',sw('showFree'))}${R('Animations','Follow system uses your Reduce Motion setting',sel_('motion',['Follow system','Full','Reduced']))}</div>`,
+ Notifications:`<div class="sg">${R('Alert when free space drops below','',sel_('low',['10%','5%','20 GB']))}${R('Weekly summary','What grew and what you can free',sw('weekly'))}${R('New reclaimable space','Notify when a scan finds over 20 GB',sw('notify'))}${R('System Data growth','Notify when it grows over 10 GB in a week',sw('notify'))}</div>`,
+ Privacy:`<div class="sg"><div class="sr" style="align-items:flex-start"><i class="ti ti-shield-check" style="font-size:22px;color:var(--ok)"></i><div><div style="font-weight:600">Grain works fully offline</div><div class="d" style="font-size:12px;line-height:1.5;margin-top:4px">No network access, no analytics, no accounts. Your file list never leaves this Mac.</div></div></div>${R('Clear Grain\'s caches and snapshots','Frees 412 MB; the next scan takes longer','<button class="btn2">Clear</button>')}</div>`,
+ Advanced:`<div class="sg">${R('Administrator helper','Lets Grain measure other accounts and clean /Library caches and snapshots','<button class="btn2">Install</button>')}${R('Command-line tool','Installs grain to /usr/local/bin','<button class="btn2">Install</button>')}${R('Rebuild index','','<button class="btn2">Rebuild</button>')}${R('Reset all settings','','<button class="btn2" style="color:#FF453A">Reset</button>')}</div>`};
+ $('spane').innerHTML=`<div class="fade-in">${P[SET.tab]}</div>`;
+ $('spane').querySelectorAll('[data-sw]').forEach(s=>s.onclick=()=>{SET.v[s.dataset.sw]=!SET.v[s.dataset.sw];s.classList.toggle('on')});
+ SET.excl=SET.excl||['/Volumes/Time Machine','~/VMs'];
+ $('spane').querySelectorAll('button.btn2').forEach(b=>{if(b.onclick)return;const t=b.innerText.trim(),row=b.closest('.sr'),title=row?row.innerText.split('\n')[0]:'';
+  b.onclick=()=>{if(t==='Add folder'){SET.excl.push('~/Movies/Archive');drawSettings();toast('Excluded ~/Movies/Archive from scans',()=>{SET.excl.pop();drawSettings()})}
+   else if(t==='New category'){toast('Added “Untitled category”. Set its rules to start matching files.',null,1)}
+   else if(t==='Clear'){b.outerHTML='<span class="mut" style="font-size:12px">Cleared</span>';toast('Cleared 412 MB of Grain caches',null,1)}
+   else if(t==='Install'){b.outerHTML='<span class="mut" style="font-size:12px">Installed</span>';toast(title.startsWith('Administrator')?'Administrator helper installed. Locked items can now be measured and cleaned.':'Installed grain to /usr/local/bin',null,1)}
+   else if(t==='Rebuild'){b.outerHTML='<span class="mut" style="font-size:12px">Rebuilding…</span>';toast('Rebuilding the index in the background',null,1)}
+   else if(t==='Reset'){toast('All settings were reset to their defaults',null,1)}}});
+ $('spane').querySelectorAll('[data-rm]').forEach(i=>i.onclick=()=>{const v=SET.excl.splice(+i.dataset.rm,1)[0];drawSettings();toast(`${v} will be scanned again`,()=>{SET.excl.splice(+i.dataset.rm,0,v);drawSettings()})});
+ $('spane').querySelectorAll('[data-sel]').forEach(s=>s.onchange=()=>{SET.v[s.dataset.sel]=s.value;if(s.dataset.sel==='theme'){setTheme(s.value);}if(s.dataset.sel==='motion')S.rm=s.value==='Reduced'||(s.value==='Follow system'&&matchMedia('(prefers-reduced-motion: reduce)').matches)})}
+$('gear').onclick=openSettings;
+/* ---------- wiring ---------- */
+$('back').onclick=goBack;$('rescan').onclick=()=>startScan();
+$('insT').onclick=e=>{S.insp=!S.insp;$('insp').classList.toggle('hide',!S.insp);e.currentTarget.classList.toggle('on',S.insp);setTimeout(()=>{if(S.scr==='disk'&&!isLeaf()&&S.view==='map')drawMap()},320)};
+function mapKey(dir){const bl=[...document.querySelectorAll('#tm .tb')].filter(b=>b._n).sort((a,b)=>(parseFloat(a.style.top)-parseFloat(b.style.top))||(parseFloat(a.style.left)-parseFloat(b.style.left)));if(!bl.length)return;
+ S.kf=Math.max(0,Math.min(bl.length-1,(S.kf??-1)+(S.kf<0?1:dir)));bl.forEach((b,i)=>b.classList.toggle('kf',i===S.kf));detail(bl[S.kf]._n);return bl[S.kf]}
+addEventListener('keydown',e=>{const m=e.metaKey||e.ctrlKey;if(e.target.tagName==='INPUT'&&e.key!=='Escape')return;
+ const ql=$('ql');if(ql){if(e.key==='Escape'||e.key===' '){e.preventDefault();closeLayer();return}if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();const q=S.ql,j=(q.i+(e.key==='ArrowRight'?1:-1)+q.list.length)%q.list.length;quickLook(q.list[j],q.n);return}}
+ if(!$('layer').innerHTML&&isMapScr()){if(e.key===' '&&isLeaf()){e.preventDefault();const F=files(cur());quickLook(F.find(x=>x.id===S.qlHover)||F.find(x=>S.sel.has(x.id))||F[0],cur());return}
+  if(!isLeaf()&&S.view==='map'&&['ArrowRight','ArrowDown','ArrowLeft','ArrowUp'].includes(e.key)){e.preventDefault();mapKey(e.key==='ArrowRight'||e.key==='ArrowDown'?1:-1);return}
+  if(e.key==='Enter'&&S.kf>=0){const b=document.querySelector('#tm .tb.kf');if(b){e.preventDefault();b.click();return}}}
+ if(m&&e.key.toLowerCase()==='k'){e.preventDefault();openSearch()}else if(m&&e.key===','){e.preventDefault();openSettings()}
+ else if(m&&e.key==='1'){e.preventDefault();setView(isLeaf()?'grid':'map')}else if(m&&e.key==='2'){e.preventDefault();setView('list')}
+ else if(e.key==='Escape'){if($('layer').innerHTML)closeLayer();else goBack()}});
+function fit(){const s=Math.min(1,(innerWidth-40)/1280,(innerHeight-40)/800);const f=$('fit');f.style.transform=`scale(${s})`;f.style.margin=`${-800*(1-s)/2}px ${-1280*(1-s)/2}px`}
+function setTheme(v){const r=document.documentElement;v=(v||'System').toLowerCase();if(v==='system')delete r.dataset.theme;else r.dataset.theme=v;SET.v.theme=v[0].toUpperCase()+v.slice(1);const wn=$('win');wn.style.display='none';wn.offsetHeight;wn.style.display='';$('dbar').innerHTML='';dbar();render(false)}
+fit();addEventListener('resize',fit);
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>render(false));
+{const t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.dataset.theme=t}
+/* ===== Right panel system: data first, hover details, "How it works" collapsed ===== */
+const P={
+ head:(e,h,sub)=>`<div class="pe">${e}</div><div class="ph">${h}</div>${sub?`<div class="ps">${sub}</div>`:''}`,
+ bar:segs=>`<div class="pbar">${segs.filter(x=>x.v>0).map(x=>`<div title="${x.l}" style="flex:${x.v};background:${x.c}"></div>`).join('')}</div><div class="pleg">${segs.filter(x=>x.v>0).map(x=>`<span><span class="sq" style="background:${x.c}"></span>${x.l} · ${fmt(x.v)}</span>`).join('')}</div>`,
+ sec:(t,body)=>`<div class="k">${t}</div>${body}`,
+ row:(l,v,o={})=>`<div class="ir"${o.id?` id="${o.id}"`:''}${o.click?' style="cursor:pointer"':''}>${o.c?`<span class="sq" style="background:${o.c}"></span>`:o.icon?`<i class="ti ${o.icon}" style="font-size:15px;color:var(--ink3)"></i>`:''}<span style="flex:1">${l}${o.sub?`<div class="mut" style="font-size:11px">${o.sub}</div>`:''}</span><span class="s num"${o.vc?` style="color:${o.vc}"`:''}>${v}</span></div>`,
+ item:(icon,bg,fg,title,sub)=>`<div class="pitem"><div class="ico" style="background:${bg};color:${fg}"><i class="ti ${icon}" style="font-size:17px"></i></div><div style="min-width:0"><div style="font-size:15px;font-weight:600;line-height:1.25;word-break:break-word">${title}</div>${sub?`<div class="mut" style="font-size:11px;margin-top:2px;line-height:1.35">${sub}</div>`:''}</div></div>`,
+ chips:a=>`<div class="pchips">${a.map(x=>typeof x==='string'?`<span class="pchip">${x}</span>`:`<span class="tag" style="${tagStyle(x.saf)}">${SAFL[x.saf]}</span>`).join('')}</div>`,
+ what:h=>`<div class="pwhat">${h}</div>`,
+ about:t=>`<details class="about"><summary><i class="ti ti-chevron-right"></i>How it works</summary><p>${t}</p></details>`,
+ paths:a=>a.map(x=>`<div class="ppath">${x}</div>`).join('')};
+const setInsp=h=>{$('insp').innerHTML=`<div class="fade-in">${h}</div>`};
+const JPATH={'App caches':['~/Library/Caches/com.spotify.client','~/Library/Caches/com.tinyspeck.slackmacgap'],'Browser caches':['~/Library/Caches/Google/Chrome','~/Library/Caches/Company/Arc'],'iOS software updates':['~/Library/iTunes/iPhone Software Updates'],'Logs and crash reports':['~/Library/Logs','/private/var/log'],'Old installers in Downloads':['~/Downloads/Xcode_26.dmg','~/Downloads/Zoom.pkg'],'Leftovers from deleted apps':['~/Library/Application Support/Sketch','~/Library/Containers/com.adobe.Lightroom']};
+const HPATH={'Xcode DerivedData':'~/Library/Developer/Xcode/DerivedData','Unavailable simulators':'~/Library/Developer/CoreSimulator/Devices','Old iOS device support':'~/Library/Developer/Xcode/iOS DeviceSupport/17.5','Screen recordings from 2024':'~/Movies/Screen recordings/2024','npm cache':'~/.npm/_cacache'};
+const TMPATH={'Docker disk image':'~/Library/Containers/com.docker.docker/Data/vms','Build output and dependencies':'~/Developer/*/node_modules, target, .venv','Xcode DerivedData':'~/Library/Developer/Xcode/DerivedData','Simulators':'~/Library/Developer/CoreSimulator','Package manager caches':'~/.npm, ~/.cargo/registry, ~/Library/Caches/Homebrew','Local AI models':'~/.ollama, ~/.cache/huggingface'};
+const disp=n=>anc(n).map(a=>a.n).join(' › ');
+/* chart primitives */
+P.donut=(segs,top,sub)=>{const R=54,C=2*Math.PI*R,tot=segs.reduce((a,x)=>a+x.v,0)||1;let off=0;const arcs=segs.filter(x=>x.v>0).map(x=>{const L=x.v/tot*C,g=segs.filter(y=>y.v>0).length>1?2:0,a=`<circle cx="70" cy="70" r="${R}" fill="none" stroke="${x.c}" stroke-width="14" stroke-dasharray="${Math.max(0,L-g)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 70 70)"><title>${x.l} · ${fmt(x.v)}</title></circle>`;off+=L;return a}).join('');
+ return`<div style="display:flex;align-items:center;gap:18px;margin-top:6px"><div style="position:relative;width:140px;height:140px;flex:none"><svg width="140" height="140" viewBox="0 0 140 140" aria-hidden="true"><circle cx="70" cy="70" r="${R}" fill="none" stroke="var(--line)" stroke-width="14"/>${arcs}</svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center"><div class="num" style="font-size:22px;font-weight:600">${top}</div><div class="mut" style="font-size:11px">${sub}</div></div></div>
+ <div style="flex:1;min-width:0">${segs.filter(x=>x.v>0).map(x=>`<div style="margin:6px 0"><div style="display:flex;align-items:center;gap:6px;font-size:12px"><span class="sq" style="background:${x.c}"></span><span style="flex:1">${x.l}</span></div><div class="num" style="font-size:14px;font-weight:600;margin-left:14px">${x.fv||fmt(x.v)}</div></div>`).join('')}</div></div>`};
+P.hbars=(items,o={})=>{const mx=Math.max(...items.map(x=>x.v),.001);return items.map(x=>`<div class="hb"${x.click?' style="cursor:pointer"':''}><div style="display:flex;align-items:baseline;gap:8px;font-size:12px"><span style="flex:1;line-height:1.3">${x.l}</span><span class="num" style="font-weight:600">${x.fv||fmt(x.v)}</span></div>${x.sub?`<div class="mut" style="font-size:11px;margin-top:1px">${x.sub}</div>`:''}<div class="hbt"><div style="width:${Math.max(2,x.v/mx*100)}%;background:${x.c||'var(--ink3)'}"></div></div></div>`).join('')};
+P.cols=(items,o={})=>{const mx=Math.max(...items.map(x=>x.v),.001),h=o.h||90;return`<div style="display:flex;align-items:flex-end;gap:${o.gap??8}px;height:${h}px;margin-top:8px">${items.map(x=>`<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%" title="${x.l} · ${x.fv||fmt(x.v)}">${o.labels!==false?`<div class="num" style="font-size:10px;color:var(--ink2);margin-bottom:4px">${x.v?x.fv||fmt(x.v):''}</div>`:''}<div style="width:100%;height:${Math.max(x.v?3:1,x.v/mx*(h-(o.labels!==false?18:0)))}px;border-radius:4px 4px 2px 2px;background:${x.c||'var(--accent)'};opacity:${x.dim?.35:1}"></div></div>`).join('')}</div><div style="display:flex;gap:${o.gap??8}px;margin-top:6px">${items.map(x=>`<div class="mut" style="flex:1;text-align:center;font-size:10px">${x.l}</div>`).join('')}</div>`};
+P.cmp=(a,b,la,lb,c1,c2)=>{const mx=Math.max(a,b,.001);return[[la,a,c1],[lb,b,c2]].map(x=>`<div class="hb"><div style="display:flex;font-size:12px"><span style="flex:1">${x[0]}</span><span class="num" style="font-weight:600">${fmt(x[1])}</span></div><div class="hbt" style="height:12px"><div style="width:${Math.max(2,x[1]/mx*100)}%;background:${x[2]}"></div></div></div>`).join('')};
+P.spark=(vals,c,h=70)=>{const mx=Math.max(...vals,.001),W=248;return`<svg viewBox="0 0 ${W} ${h}" width="100%" height="${h}" aria-hidden="true" style="margin-top:8px"><path d="${vals.map((v,i)=>`${i?'L':'M'}${(i*W/(vals.length-1)).toFixed(1)} ${(h-4-v/mx*(h-10)).toFixed(1)}`).join(' ')} L${W} ${h} L0 ${h} Z" fill="${c}" opacity=".12"/><path d="${vals.map((v,i)=>`${i?'L':'M'}${(i*W/(vals.length-1)).toFixed(1)} ${(h-4-v/mx*(h-10)).toFixed(1)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`};
+const catC=k=>tone(KR[k]||'gray',DK?0:1);
+const cs=v=>({safe:DK?'#1D9E75':'#5DCAA5',review:DK?'#BA7517':'#EF9F27',managed:DK?'#378ADD':'#85B7EB',protected:DK?'#5F5E5A':'#B4B2A9'})[v]||'var(--ink3)';
+function refinedInsp(){const sc=S.scr;syncTheme();
+ if(sc==='foryou'){const L=sugs();$('fyv').textContent=fmt(L.reduce((a,x)=>a+x.size,0));const safe=L.filter(x=>x.saf==='safe').reduce((a,x)=>a+x.size,0),rev=L.filter(x=>x.saf!=='safe').reduce((a,x)=>a+x.size,0);
+  setInsp(`<div class="pe">Suggestions</div>`+P.donut([{v:safe,c:cs('safe'),l:'Safe to clean'},{v:rev,c:cs('review'),l:'Review first'}],fmt(safe+rev),`${L.length} items`)+P.sec('Biggest wins',P.hbars(L.slice(0,5).map(x=>({l:x.t,v:x.size,c:cs(x.saf)}))))+P.about('Suggestions come from rules for rebuildable data, things you haven’t used in months, and leftovers from apps and devices you no longer have. Each rule can be turned off in Settings › Cleanup. Everything goes to the Trash.'));return}
+ if(sc==='dupes'){if(S.dupDone){setInsp(P.head('Duplicates','0 GB','Nothing left to remove')+P.about('Grain compares sizes, then the first and last 16 KB, then a full fingerprint. One copy is always kept.'));return}
+  const by={};DUPS.forEach(g=>by[g.k]=(by[g.k]||0)+g.s*(g.c.length-1));const n=DUPS.reduce((a,g)=>a+g.c.length-1,0);
+  setInsp(`<div class="pe">Duplicates</div>`+P.donut(Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([k,v])=>({v,c:catC(k),l:k})),fmt(dupTotal()),`${n} extra copies`)+P.sec('Largest groups',P.hbars(DUPS.slice().sort((a,b)=>b.s*(b.c.length-1)-a.s*(a.c.length-1)).map(g=>({l:g.n,v:g.s*(g.c.length-1),c:catC(g.k),sub:`${g.c.length} copies · keeps ${{newest:'newest',oldest:'oldest',shortest:'shortest path'}[S.keep]}`}))))+P.about('Files are matched by exact size, then the first and last 16 KB, then a full BLAKE3 fingerprint. Grain always keeps one copy. APFS clones share space, so they are never counted.'));return}
+ if(sc==='junk'){const live=JUNK.filter(j=>!S.junkDone.has(j[1])),sel=live.filter(j=>!S.junkOff.has(j[1])),sf=sel.filter(j=>j[0]==='safe').reduce((a,j)=>a+j[3],0),rv=sel.filter(j=>j[0]!=='safe').reduce((a,j)=>a+j[3],0),off=live.filter(j=>S.junkOff.has(j[1])).reduce((a,j)=>a+j[3],0);
+  setInsp(`<div class="pe">Junk files</div>`+P.donut([{v:sf,c:cs('safe'),l:'Selected, safe'},{v:rv,c:cs('review'),l:'Selected, review'},{v:off,c:'var(--line2)',l:'Not selected'}],fmt(sf+rv),'selected')+P.sec('By rule',P.hbars(live.map(j=>({l:j[1],v:j[3],c:S.junkOff.has(j[1])?'var(--line2)':cs(j[0])}))))+P.about('Junk is data that exists only to make things faster, or is left over from something you no longer have. Every finding comes from a rule you can read and turn off in Settings › Cleanup.'));return}
+ if(sc==='review'){const G=RV[S.rvTab].filter(g=>g.g!=='keep').map(g=>({g,items:g.items.filter(i=>!S.rvGone.has(rvKey(g,i))&&!S.rvKept.has(rvKey(g,i)))})).filter(x=>x.items.length),cnt=G.reduce((a,x)=>a+x.items.length,0),kept=RV[S.rvTab].find(g=>g.g==='keep').items.length+[...S.rvKept].filter(k=>RV[S.rvTab].some(g=>k.startsWith(g.g+':'))).length,tot=G.reduce((a,x)=>a+x.items.reduce((b,i)=>b+i[2],0),0);
+  const pal=['#7F77DD','#D85A30','#1D9E75','#BA7517','#D4537E'];
+  setInsp(`<div class="pe">${S.rvTab==='shots'?'Screenshots to review':'Files to review'}</div>`+P.donut([{v:cnt,c:'var(--accent)',l:'Suggested',fv:cnt+' files'},{v:kept,c:'var(--ok)',l:'Protected',fv:kept+' files'}],fmt(tot),'suggested')+P.sec('Why they’re suggested',P.hbars(G.map((x,i)=>({l:x.g.t,v:x.items.reduce((a,i)=>a+i[2],0),c:pal[i%pal.length],sub:`${x.items.length} files`}))))+P.sec('Learning',`<div class="ir"><span style="flex:1">Improve suggestions from what I keep and delete</span><span class="sw${SET.v.learn!==false?' on':''}" id="rvL2"></span></div>`)+P.about('Grain judges relevance by how you treat a file, not by its age: renaming, filing, reopening and sharing mean it matters; never opening it again, near-duplicates and short-lived content mean it may not. Text and images are read on your Mac with Apple’s Vision framework and nothing is uploaded.'));
+  const t=$('rvL2');if(t)t.onclick=e=>{SET.v.learn=SET.v.learn===false;e.target.classList.toggle('on',SET.v.learn!==false)};return}
+ if(sc==='organize'){const sh=SHRINK.reduce((a,r)=>a+r[5]*r[6],0),T=[['Shrink files',sh,'#378ADD'],['Tidy Downloads',19,'#1D9E75'],['Uninstall unused apps',18,'#7F77DD'],['Make iCloud files cloud-only',9.2,'#BA7517']];
+  setInsp(`<div class="pe">Organize</div>`+P.donut(T.map(x=>({v:x[1],c:x[2],l:x[0]})),fmt(T.reduce((a,x)=>a+x[1],0)),'without deleting')+P.sec('Also possible',P.hbars([{l:'Offload to Archive SSD',v:96,c:'var(--ink3)',sub:'moves files off this Mac'},{l:'Leave out of Time Machine',v:TMX.filter(x=>x[5]).reduce((a,x)=>a+x[1],0),c:'var(--ink3)',sub:'smaller backups, same Mac'}]))+P.about('These tools move, compress or tidy files instead of deleting them. Each shows a preview first, and every change can be undone.'));return}
+ if(sc==='shrink'){const R=shRows(),sel=R.filter(r=>r.on),now=sel.reduce((a,r)=>a+r.s,0),sv=sel.reduce((a,r)=>a+r.s*r.f,0);
+  setInsp(`<div class="pe">Shrink files</div><div class="ph">−${fmt(sv)}</div><div class="ps">from the ${sel.length} selected groups</div>`+P.sec('Before and after',P.cmp(now,now-sv,'Now','After shrinking','var(--ink3)','var(--accent)'))+P.sec('Savings by group',P.hbars(sel.map(r=>({l:r.t,v:r.s*r.f,c:r.ty==='lossless'?cs('safe'):cs('managed'),sub:r.m}))))+P.about('Lossless methods keep files byte-for-byte identical. Visually lossless methods re-encode with Apple’s hardware encoders and move the original to the Trash. The Photos library, RAW files, apps, iCloud-only files and open files are always skipped. Runs only while plugged in and idle.'));return}
+ if(sc==='tmx'){const all=TMX.reduce((a,x)=>a+x[1],0),done=TMX.filter(x=>S.tmxDone.has(x[0])).reduce((a,x)=>a+x[1],0),sel=TMX.filter(x=>S.tmxOn.has(x[0])&&!S.tmxDone.has(x[0])).reduce((a,x)=>a+x[1],0),cur=410-done;
+  setInsp(`<div class="pe">Time Machine</div><div class="ph">${done?'−'+fmt(done):fmt(sel)}</div><div class="ps">${done?'less in every backup':'selected to leave out'}</div>`+P.sec('Backup size',P.cmp(cur,cur-sel,done?'Now':'Backed up today','With selection','var(--ink3)','var(--accent)'))+P.sec('Rebuildable data',P.hbars(TMX.map(x=>({l:x[0],v:x[1],c:S.tmxDone.has(x[0])?'var(--ok)':S.tmxOn.has(x[0])?catC(x[2]):'var(--line2)',sub:S.tmxDone.has(x[0])?'excluded':''}))))+P.sec('Last backup',P.row('Today, 9:12','Time Capsule',{icon:'ti-clock'}))+P.about('Grain uses the standard Time Machine exclusion, the same one as System Settings › Time Machine › Options. Files stay on your Mac; they’re only left out of backups. Caches, the Trash, the Spotlight index and swap are already skipped by macOS.'));return}
+ if(sc==='live'){const r=i=>S.liveH[i].reduce((a,v)=>a+v,0),tot=LIVE.reduce((a,l,i)=>a+r(i),0),per=S.liveH[0].map((_,k)=>S.liveH.reduce((a,h)=>a+h[k],0));
+  setInsp(`<div class="pe">Last 10 minutes</div><div class="ph">+${fmt(tot)}</div><div class="ps">written across ${LIVE.length} folders</div>`+P.spark(per,'#BA7517')+P.sec('Who is writing',P.hbars(LIVE.map((l,i)=>({l:l[1],v:r(i),c:i===0?'#BA7517':catC(l[2])}))))+P.sec('Alerts',`<div class="ir"><span style="flex:1">Alert when a folder grows over 5 GB in 10 minutes</span><span class="sw${SET.v.liveAlert!==false?' on':''}" id="lvA2"></span></div>`)+P.about('Grain reads the same file-change stream macOS uses for Spotlight and Time Machine, so watching adds no noticeable load.'));
+  const t=$('lvA2');if(t)t.onclick=e=>{SET.v.liveAlert=SET.v.liveAlert===false;e.target.classList.toggle('on',SET.v.liveAlert!==false)};return}
+ if(sc==='history'){const items=HIST.flatMap(d=>d[1]).filter(x=>!S.putBack.has(x[0])),tot=items.reduce((a,x)=>a+x[1],0),src={};items.forEach(x=>src[x[2]]=(src[x[2]]||0)+x[1]);
+  setInsp(`<div class="pe">Freed with Grain</div><div class="ph">${fmt(tot)}</div><div class="ps">${items.length} cleanups</div>`+P.sec('By month',P.cols([['May',4.2],['Jun',11.6],['Jul',2.1],['Aug',8.9],['Sep',0],['Oct',tot]].map((m,i)=>({l:m[0],v:m[1],c:'var(--ok)',dim:i<5}))))+P.sec('By source',P.hbars(Object.entries(src).sort((a,b)=>b[1]-a[1]).map(([k,v])=>({l:k,v,c:'var(--ok)'}))))+P.about('Grain only ever moves things to the Trash. While an item is still there, Put back returns it to exactly where it was.'));return}
+}
+function itemInsp(kind,key){syncTheme();
+ if(kind==='sug'){const x=sugs().find(s=>s.t===key);if(!x)return;const lv=x.nodes;setInsp(P.item(x.ic,'var(--hover)','var(--ink2)',x.t,'Suggestion')+`<div class="ph" style="margin-top:16px">${fmt(x.size)}</div>`+P.chips([{saf:x.saf}])+`<p class="ip" style="margin-top:12px">${x.why}</p>`+P.sec('What’s included',P.hbars(lv.slice(0,5).map(n=>({l:n.n,v:n.s,c:catC(n.k),sub:n.p?disp(n.p):''}))))+P.what(x.saf==='safe'?`<b>Moves ${lv.length} item${lv.length>1?'s':''} to the Trash.</b> Apps recreate them when needed. Undo anytime.`:`<b>Opens it in the map</b> so you can decide what to remove.`));return}
+ if(kind==='dup'){const g=DUPS[+key];if(!g)return;const ki=keepIdx(g,+key);setInsp(P.item(g.folder?'ti-folders':ICON[g.k],tone(KR[g.k],2),inkOf(KR[g.k]),g.n,`${g.c.length} identical ${g.folder?'folders':'copies'}`)+`<div class="ph" style="margin-top:16px">${fmt(g.s*(g.c.length-1))}</div><div class="ps">to free · ${fmt(g.s)} each</div>`+P.sec('Space now and after',P.cmp(g.s*g.c.length,g.s,'All copies','Keeping one','var(--ink3)','var(--ok)'))+P.sec('Copies',g.c.map((c,i)=>P.row(`<span class="ppath">${c[0]}</span>`,i===ki?'Keep':'Remove',{vc:i===ki?'var(--ok)':'var(--ink3)',sub:`opened ${fage(c[1])}`})).join('')));return}
+ if(kind==='junk'){const j=JUNK.find(x=>x[1]===key);if(!j)return;const parts=(JPATH[j[1]]||[]).map((p,i,a)=>({l:p.split('/').pop(),v:j[3]*(i?0.38:0.62)/(a.length>1?1:0.62),c:cs(j[0]),sub:p}));setInsp(P.item(j[4],'var(--hover)','var(--ink2)',j[1],'Junk rule')+`<div class="ph" style="margin-top:16px">${fmt(j[3])}</div>`+P.chips([{saf:j[0]}])+`<p class="ip" style="margin-top:12px">${j[2]}</p>`+P.sec('Where it is',P.hbars(parts))+P.what(S.junkOff.has(j[1])?'<b>Not selected.</b> Click the row to include it.':'<b>Selected.</b> Moves to the Trash when you clean.'));return}
+ if(kind==='rv'){const [gk]=key.split(':');const G=[...RV.files,...RV.shots].find(g=>g.g===gk&&g.items.some(i=>rvKey(g,i)===key));if(!G)return;const i=G.items.find(i=>rvKey(G,i)===key),r=KR[i[1]]||'gray',keep=G.g==='keep';
+  const sig=keep?[['Renamed or filed',.9],['Opened again',.7],['Looks like a document',.8],['Only copy',1]]:[['Opened again',.05],['Renamed or filed',0],['Near-duplicate or copy',.7],['Short-lived content',.6]];
+  setInsp(P.item(S.rvTab==='shots'?'ti-screenshot':ICON[i[1]]||'ti-file',tone(r,2),inkOf(r),i[0],i[3])+`<div class="ph" style="margin-top:16px">${fmt(i[2])}</div>`+P.chips([i[4]])+P.sec(keep?'Why it’s protected':'Why it’s suggested',`<p class="ip">${G.why}</p>`)+P.sec('Signals',P.hbars(sig.map(x=>({l:x[0],v:x[1],fv:x[1]>=.66?'strong':x[1]>=.33?'some':'none',c:keep?'var(--ok)':'var(--accent)'}))))+P.what(keep?'<b>Grain won’t suggest this.</b> Its signals say it matters to you.':S.rvOff.has(key)?'<b>Not selected.</b> Click to include it.':'<b>Selected.</b> Moves to the Trash when you confirm.'));return}
+ if(kind==='sh'){const r=shRows().find(x=>x.t===key);if(!r)return;setInsp(P.item(r.ic,tone(KR[r.k],2),inkOf(KR[r.k]),r.t,`${r.n.toLocaleString('en-US')} items`)+`<div class="ph" style="margin-top:16px">−${fmt(r.s*r.f)}</div>`+P.chips([r.m,r.ty==='lossless'?'lossless':'visually lossless'])+P.sec('Before and after',P.cmp(r.s,r.s*(1-r.f),'Now','After','var(--ink3)',r.ty==='lossless'?cs('safe'):'var(--accent)'))+P.sec('For example',P.row(r.ex,'',{icon:'ti-file'}))+P.what(r.ty==='lossless'?'<b>Identical files, smaller on disk.</b> Every app opens them as before.':'<b>Re-encoded; the original goes to the Trash.</b> Use Compare to check them side by side.'));return}
+ if(kind==='tm'){const x=TMX.find(t=>t[0]===key);if(!x)return;setInsp(P.item(x[3],tone(KR[x[2]],2),inkOf(KR[x[2]]),x[0],'Rebuildable')+`<div class="ph" style="margin-top:16px">${fmt(x[1])}</div><div class="ps">copied on every backup</div><p class="ip" style="margin-top:12px">${x[4]}</p>`+P.sec('Share of today’s backup',P.cmp(410,x[1],'Whole backup',x[0],'var(--line2)',catC(x[2])))+P.sec('Location',P.paths([TMPATH[x[0]]]))+P.what(S.tmxDone.has(x[0])?'<b>Excluded.</b> Click the row to back it up again.':'<b>Still backed up.</b> Exclude it to make backups smaller.'));return}
+ if(kind==='lv'){const i=+key,l=LIVE[i],rate=S.liveH[i].reduce((a,v)=>a+v,0);setInsp(P.item('ti-activity','var(--hover)','var(--ink2)',l[1],'Writing right now')+`<div class="ph" style="margin-top:16px">+${fmt(rate)}</div><div class="ps">in the last 10 minutes</div>`+P.sec('Per minute',P.cols(S.liveH[i].slice(-10).map((v,k)=>({l:k===9?'now':`${9-k}m`,v,c:i===0?'#BA7517':catC(l[2])})),{labels:false,h:70,gap:4}))+P.sec('Folder',P.paths([l[0]]))+P.what(i===0?'<b>Growing unusually fast.</b> Docker is pulling images. Open it in the map to see which.':'<b>Normal activity.</b> Click to open it in the map.'));return}
+ if(kind==='hi'){const x=HIST.flatMap(d=>d[1].map(e=>[d[0],e])).find(([,e])=>e[0]===key);if(!x)return;const [day,e]=x;setInsp(P.item(e[4],'var(--hover)','var(--ink2)',e[0],`${day}, ${e[3]}`)+`<div class="ph" style="margin-top:16px">${fmt(e[1])}</div><div class="ps">from ${e[2]}</div>`+P.sec('Share of everything freed',P.cmp(57.7,e[1],'All cleanups','This one','var(--line2)','var(--ok)'))+P.sec('Original location',P.paths([HPATH[e[0]]||'~']))+P.what(S.putBack.has(e[0])?'<b>Put back.</b> It’s in its original location again.':'<b>In the Trash.</b> Put back returns it exactly where it was.'));return}
+}
+function bindHover(){const st=$('stage');const on=(sel,kind,attr)=>st.querySelectorAll(sel).forEach(e=>e.addEventListener('mouseenter',()=>itemInsp(kind,attr(e))));
+ const sc=S.scr;if(sc==='foryou')on('.card2[data-t]','sug',e=>e.dataset.t);if(sc==='dupes')st.querySelectorAll('.dgroup').forEach((e,i)=>e.addEventListener('mouseenter',()=>itemInsp('dup',i)));
+ if(sc==='junk')on('[data-j]','junk',e=>e.dataset.j);if(sc==='review')on('.rvt','rv',e=>e.dataset.rk);if(sc==='shrink')on('[data-sh]','sh',e=>e.dataset.sh);if(sc==='tmx')on('[data-tm]','tm',e=>e.dataset.tm);
+ if(sc==='live')on('[data-lv]','lv',e=>e.dataset.lv);if(sc==='history')st.querySelectorAll('.srow').forEach(r=>{const t=r.querySelector('div[style*="font-weight:500"]');t&&r.addEventListener('mouseenter',()=>itemInsp('hi',t.innerText.trim()))});
+ const pg=st.querySelector('.page');if(pg)pg.onmouseleave=()=>refinedInsp()}
+['drawForYou','drawDupes','drawJunk','drawReview','drawOrganize','drawShrink','drawTmx','drawLive','drawHistory'].forEach(fn=>{const o=window[fn];window[fn]=function(...a){const r=o.apply(this,a);refinedInsp();bindHover();return r}});
+/* System Data root panel: data, explanation collapsed */
+const _sysInsp=sysInsp;window.sysInsp=function(){const items=SYSDATA(),G=[['managed','Shrinks on its own'],['safe','Safe to clear'],['review','Worth reviewing'],['protected','Needs an administrator']];
+ setInsp(`<div class="pe">System Data</div>`+P.donut(G.map(g=>({v:items.filter(x=>x.saf===g[0]).reduce((a,x)=>a+x.s,0),c:safeCol(g[0]).bg,l:g[1]})),fmt(sysTotal()),`${items.length} items`)+P.sec('Biggest items',P.hbars(items.slice().sort((a,b)=>b.s-a.s).slice(0,5).map(x=>({l:x.n,v:x.s,c:safeCol(x.saf).bg}))))+P.sec('Whole disk',P.bar([{v:14.2,c:'#888780',l:'System'},{v:USED-14.2-7.1-1.3-22,c:'#378ADD',l:'Data'},{v:7.1+1.3,c:'#B4B2A9',l:'Boot and Recovery'},{v:22,c:'#5DCAA5',l:'VM'},{v:FREE,c:'var(--line2)',l:'Free'}])+P.row('Purgeable','21 GB',{icon:'ti-circle-dashed',sub:'macOS can free this on its own'}))+P.sec('Last 6 months',P.cols([['May',241],['Jun',252],['Jul',259],['Aug',266],['Sep',281],['Oct',293]].map((m,i)=>({l:m[0],v:m[1],c:'#888780',dim:i<5}))))+P.about('System Settings puts everything that isn’t a document, app or photo into one bucket. Grain opens it and measures each item, including hidden developer data, snapshots, caches and memory files.'))};
+/* ===== Toast: refined notification card ===== */
+window.toast=function(msg,undo,info){const t=$('toast');const i=msg.indexOf(' · '),title=i>0?msg.slice(0,i):msg,sub=i>0?msg.slice(i+3):'';
+ const icon=info?(/Revealed|Opened/.test(msg)?'ti-external-link':/copied/i.test(msg)?'ti-copy':'ti-check'):/Saved/.test(msg)?'ti-arrows-minimize':/Time Machine/.test(msg)?'ti-clock-shield':/Kept|protect/.test(msg)?'ti-shield-check':/Excluded|won't be scanned/.test(msg)?'ti-eye-off':'ti-trash';
+ const dur=info?2600:5000;
+ t.innerHTML=`<div class="tcard"><span class="ti-c"><i class="ti ${icon}"></i></span><div style="flex:1;min-width:0"><div class="tt1">${title}</div>${sub?`<div class="tt2">${sub}</div>`:''}</div>${info?'':'<button class="tu" id="undo">Undo</button>'}<button class="tx" id="tclose" aria-label="Dismiss"><i class="ti ti-x"></i></button><div class="tbar" style="animation-duration:${dur}ms"></div></div>`;
+ t.classList.add('on');clearTimeout(tt);const card=t.firstChild;let left=dur,start=Date.now();const arm=()=>{start=Date.now();tt=setTimeout(()=>t.classList.remove('on'),left)};
+ card.onmouseenter=()=>{clearTimeout(tt);left-=Date.now()-start};card.onmouseleave=arm;arm();
+ $('tclose').onclick=()=>{clearTimeout(tt);t.classList.remove('on')};const u=$('undo');if(u)u.onclick=()=>{clearTimeout(tt);t.classList.remove('on');undo&&undo();setTimeout(()=>toast('Put back where it was',null,1),240)}};
+/* ===== Confirmation for big deletions (Settings › Cleanup: confirm over 10 GB) ===== */
+const gbIn=txt=>{const m=String(txt).match(/([\d.]+)\s*(GB|MB)/);return m?(+m[1])*(m[2]==='MB'?.001:1):0};
+function confirmBig(gb,title,detail,go){if(gb<10||S.confirmPass){S.confirmPass=false;go();return}
+ const v=document.createElement('div');v.className='veil';v.innerHTML=`<div class="csheet"><div style="width:52px;height:52px;border-radius:50%;background:var(--hover);display:grid;place-items:center;margin:0 auto"><i class="ti ti-trash" style="font-size:24px;color:var(--ink2)"></i></div>
+ <div style="font-size:16px;font-weight:600;margin-top:14px">Move ${fmt(gb)} to the Trash?</div><div class="ip" style="margin-top:6px">${title}${detail?`<br><span class="mut">${detail}</span>`:''}</div>
+ <div class="ip" style="margin-top:12px;font-size:11px;color:var(--ink3)">You can put everything back from Cleanup history.</div>
+ <div style="display:flex;gap:10px;margin-top:20px"><button class="btn2" id="cfNo" style="flex:1;justify-content:center;padding:8px">Cancel</button><button class="btn" id="cfYes" style="flex:1;padding:8px">Move to Trash</button></div></div>`;
+ $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};$('cfNo').onclick=closeLayer;$('cfYes').onclick=()=>{closeLayer();S.confirmPass=true;go()};setTimeout(()=>$('cfYes')&&$('cfYes').focus(),50)}
+document.addEventListener('click',e=>{if(S.confirmPass)return;const b=e.target.closest('#junkGo,#rvGo,#trash,#cleanSafe,[data-do],[data-cl],#qlTr,.popv [data-a="trash"],#dupGo');if(!b)return;
+ let gb=0,title='',detail='';
+ if(b.id==='junkGo'){gb=gbIn(b.innerText);title='Junk from the selected rules.'}
+ else if(b.id==='rvGo'){gb=gbIn($('stage').querySelector('.h1n').innerText);title=b.innerText.replace('Move ','').replace(' to Trash','')+' files you may not need.'}
+ else if(b.id==='dupGo'){gb=dupTotal();title='Extra copies of duplicate files. One copy of each is kept.'}
+ else if(b.id==='trash'){gb=gbIn(b.closest('div').innerText.split('frees')[1]||'');title='The selected files.'}
+ else if(b.id==='cleanSafe'){const L=sugs().filter(x=>x.saf==='safe');gb=L.reduce((a,x)=>a+x.size,0);title='All safe suggestions.';detail=L.slice(0,3).map(x=>x.t).join(', ')+(L.length>3?'…':'')}
+ else if(b.dataset.do){const x=sugs().find(s=>s.t===b.dataset.do);if(!x||x.saf!=='safe')return;gb=x.size;title=x.t+'.'}
+ else if(b.dataset.cl){const n=ALL.find(x=>x.id===b.dataset.cl);gb=n.s;title=n.n+'.'}
+ else if(b.id==='qlTr'){gb=gbIn(document.querySelector('#ql .num').innerText);title=document.querySelector('#ql [style*="font-size:16px"]').innerText+'.'}
+ else{gb=gbIn(b.closest('.popv').querySelector('.mh').innerText);title=b.closest('.popv').querySelector('.mh').innerText.split(' · ')[0]+'.'}
+ if(gb<10)return;e.stopPropagation();e.preventDefault();const target=b;confirmBig(gb,title,detail,()=>{S.confirmPass=true;target.click();S.confirmPass=false})},true);
+startScan();
+</script>
+</body>
+</html>
