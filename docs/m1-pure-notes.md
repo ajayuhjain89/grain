@@ -13,7 +13,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 |---|---|---|---|
 | 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
 | 8 safety | complete | f6401fd, b898465 | review 1 + fix round 1, clean |
-| 10 layout | pending | | |
+| 10 layout | in review | d57d64f | |
 | 11 search | pending | | |
 
 ## Environment
@@ -131,6 +131,10 @@ Per-task self-consistency rows:
 - R10.2 Ruling: `W×H` in steps 3–4 is the item area left after the free strip; `Σ` is the sum of item values; `free`/`total` only size the strip. Free strip width is clamped to `w` and is skipped when `total == 0`. Empty items, zero values, or non-positive/non-finite `w`/`h` return the Free block (if any) or nothing, never NaN rects or a panic. Ties in the value sort break by key ascending, so output is deterministic — cost if wrong: none.
 - R10.3 Ruling: the `More` block's `real_value` is the sum of its keys' values, `Free`'s is `free`; scoring and fitting (steps 6–7) run on pre-gutter rects, so "≥ 92 × 50 after the gutter" is "≥ 100 × 58 before" — cost if wrong: none.
 - R10.4 Ruling: `layout_2000_blocks_under_4ms` uses 2,000 items with deterministic pseudo-random values in [1, 2]×1e9 on a 5000 × 4000 canvas, so no item merges and all 2,000 are laid out with fitting passes (a small canvas would merge almost everything and time nothing) — cost if wrong: none.
+
+- R10.5 Ruling (implementer concern 1): R10.4 amended — the [1,2]e9 / 5000×4000 case merges ~3% (1,934 blocks); keep it (asserting ≥ 1,900 blocks) plus a 5000×4400 case where all 2,000 stay separate; both must be < 4 ms — the target is "2,000 blocks" — cost if wrong: none.
+- R10.6 Ruling (implementer concern 2): the Free rect is inset by the gutter like every rect (step 8 says "every rect"); the exact `x == w − 112` check runs with gutter 0 — cost if wrong: the free strip sits 4 pt further in.
+- R10.7 Ruling (implementer concern 3): zero-valued items get no block (an empty folder takes no area; the floor in step 4 applies to non-zero items) — cost if wrong: a caller looking up a zero-size key finds no rect.
 
 ### Task 11
 - R11.1 Ruling: `parse_query` splits on whitespace; `>Ngb`/`>Nmb` (case-insensitive, N may be fractional, decimal units) set `min_bytes`; `older:Ny` → 12·N months, `older:Nm` → N months; `kind:<p>` → the first `Category::ALL` entry whose label starts with `p` case-insensitively (no match → token ignored, category None); `ext:<e>` → lowercased, a leading `.` stripped; a malformed token (e.g. `>xgb`, `older:abc`) and anything else stays in `text`, joined by single spaces. `min_bytes` filters `allocated >= min_bytes` (0 = no filter); `older_than_months` filters `mtime < now − N × 2_629_746 s` (average month; 0 = no filter); `search` delegates to an internal `search_at(…, now)` for tests — cost if wrong: boundary cases of `>` vs `>=`.
