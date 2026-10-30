@@ -66,14 +66,16 @@ pub struct Query {
 ///   units) sets `min_bytes`;
 /// * `older:Ny` / `older:Nm` (`N` a whole number) sets `older_than_months`;
 /// * `kind:<p>` picks the first [`Category::ALL`] entry whose label starts
-///   with `p`, ignoring case; with no match the token is dropped;
+///   with `p`, ignoring case; an empty `kind:` (still being typed) is
+///   dropped, and one that matches no label stays in `text`;
 /// * `ext:<e>` sets `ext`, lowercased and without leading dots. Only the
 ///   part after a name's last dot is compared, so `ext:tar.gz` matches
 ///   nothing; use `ext:gz`.
 ///
-/// Anything else, including a malformed token such as `>xgb` or an empty
-/// `ext:` / `ext:.`, stays in `text`. Repeated size or age tokens combine to
-/// the stricter one; for `kind:` and `ext:` the last one wins.
+/// Anything else, including a malformed token such as `>xgb`, an unknown
+/// `kind:zzz` or an empty `ext:` / `ext:.`, stays in `text`. Repeated size
+/// or age tokens combine to the stricter one; for `kind:` and `ext:` the
+/// last one wins.
 pub fn parse_query(s: &str) -> Query {
     let mut q = Query::default();
     let mut words = Vec::new();
@@ -109,10 +111,16 @@ fn apply_token(q: &mut Query, tok: &str) -> bool {
             None => false,
         },
         "kind" => {
-            if let Some(c) = category_by_prefix(val) {
-                q.category = Some(c);
+            if val.is_empty() {
+                return true;
             }
-            true
+            match category_by_prefix(val) {
+                Some(c) => {
+                    q.category = Some(c);
+                    true
+                }
+                None => false,
+            }
         }
         "ext" => {
             let e = val.trim_start_matches('.').to_lowercase();
@@ -215,8 +223,9 @@ fn grams_into(bytes: &[u8], out: &mut Vec<u32>) {
 const PREFIX_KEYS: u32 = 1 << 24;
 
 /// The prefix key of a lowercased name: its first two bytes, a one byte
-/// name padded with zero. Names never contain a zero byte, so the key of a
-/// one byte name `[a]` holds exactly the names equal to it.
+/// name padded with zero. Names on disk never contain a zero byte, so the
+/// key of a one byte name `[a]` holds exactly the names equal to it; a query
+/// with a zero byte is verified against the names, not trusted to its list.
 fn prefix_key(lower: &[u8]) -> Option<u32> {
     let first = *lower.first()?;
     let second = lower.get(1).copied().unwrap_or(0);
@@ -840,7 +849,8 @@ const PIECE: usize = 1 << 14;
 /// while, which is fast when they are common.
 const WALK_LIMIT: u64 = 1 << 12;
 
-/// Ranks per work item of [`SearchIndex::build`].
+/// Ranks per work item of [`SearchIndex::build`]; tests build with smaller
+/// chunks through [`SearchIndex::build_with`].
 const BUILD_CHUNK: usize = 1 << 16;
 
 /// Posting groups, about equal in size, built in parallel.
@@ -905,7 +915,7 @@ pub struct SearchIndex {
     groups: Vec<Group>,
 }
 
-/// What one [`BUILD_CHUNK`] of ranks contributes to the index.
+/// What one build chunk of ranks contributes to the index.
 #[derive(Default)]
 struct ChunkOut {
     cats: Vec<u8>,
@@ -976,8 +986,8 @@ fn build_chunk(
 }
 
 /// Join the chunks' lists for `keys` (with their total counts) into one
-/// group; chunk `c` starts at rank `c * BUILD_CHUNK`.
-fn encode_group(keys: &[(u32, u64)], chunks: &[ChunkOut]) -> Group {
+/// group; chunk `c` starts at rank `c * chunk_len`.
+fn encode_group(keys: &[(u32, u64)], chunks: &[ChunkOut], chunk_len: usize) -> Group {
     let mut g = Group::default();
     let Some(&(first, _)) = keys.first() else {
         return g;
@@ -1005,7 +1015,7 @@ fn encode_group(keys: &[(u32, u64)], chunks: &[ChunkOut]) -> Group {
             let count = chunk.counts.get(*at).copied().unwrap_or(0);
             let mut byte = chunk.starts.get(*at).copied().unwrap_or(usize::MAX);
             *at += 1;
-            let mut rank = (c * BUILD_CHUNK) as u32;
+            let mut rank = (c * chunk_len) as u32;
             for _ in 0..count {
                 rank = rank.wrapping_add(get_varint(&chunk.bytes, &mut byte));
                 g.push(rank, &mut prev);
@@ -1022,6 +1032,13 @@ impl SearchIndex {
     /// categories (for `kind:`) are read now: classify before building, and
     /// rebuild after a rescan.
     pub fn build(index: &Index) -> SearchIndex {
+        SearchIndex::build_with(index, BUILD_CHUNK)
+    }
+
+    /// [`SearchIndex::build`] with `chunk_len` ranks per work item (at
+    /// least one).
+    fn build_with(index: &Index, chunk_len: usize) -> SearchIndex {
+        let chunk_len = chunk_len.max(1);
         let n = index.len();
         // Rank: dirs first, larger first, lower id first, packed into a
         // `u128` so a plain integer sort gives the order.
@@ -1075,7 +1092,10 @@ impl SearchIndex {
         let root_first = if n > 0 { first_run(0) } else { u32::MAX };
         drop(fanout);
         drop(last);
-        let mut dir_rank = vec![u32::MAX; n];
+        // A folder outside the ranks (a hard-link duplicate, never for a
+        // scan) keeps `NO_RANK`, so its children do not read as the root's.
+        const NO_RANK: u32 = u32::MAX - 1;
+        let mut dir_rank = vec![NO_RANK; n];
         for (r, &id) in dirs.iter().enumerate() {
             dir_rank[id as usize] = r as u32;
         }
@@ -1083,18 +1103,17 @@ impl SearchIndex {
             .par_iter()
             .map(|&id| match index.node(NodeId(id)).parent {
                 0 => u32::MAX,
-                // A folder outside the ranks (never for a scan) is no rank.
-                p => dir_rank.get(p as usize).copied().unwrap_or(u32::MAX - 1),
+                p => dir_rank.get(p as usize).copied().unwrap_or(NO_RANK),
             })
             .collect();
         drop(dir_rank);
 
         let total = by_rank.len();
-        let mut chunks: Vec<ChunkOut> = (0..total.div_ceil(BUILD_CHUNK))
+        let mut chunks: Vec<ChunkOut> = (0..total.div_ceil(chunk_len))
             .into_par_iter()
             .map(|c| {
-                let lo = c * BUILD_CHUNK;
-                let hi = (lo + BUILD_CHUNK).min(total);
+                let lo = c * chunk_len;
+                let hi = (lo + chunk_len).min(total);
                 build_chunk(index, &by_rank, lo..hi, dir_count, age_ref)
             })
             .collect();
@@ -1158,7 +1177,7 @@ impl SearchIndex {
         cuts.push(key_counts.len());
         let groups: Vec<Group> = cuts
             .par_windows(2)
-            .map(|w| encode_group(&key_counts[w[0]..w[1]], &chunks))
+            .map(|w| encode_group(&key_counts[w[0]..w[1]], &chunks, chunk_len))
             .collect();
         drop(chunks);
         let group_lo = groups
@@ -1217,6 +1236,9 @@ impl SearchIndex {
     ///
     /// Text without `/` is a case-insensitive match on the node name:
     /// a prefix match for one or two bytes, a substring match otherwise.
+    /// The rule counts UTF-8 bytes of the lowercased text, not characters:
+    /// `é` (two bytes) is a prefix match, `日` (three bytes) a substring
+    /// match. A zero byte is compared like any other byte.
     /// Text with `/` is a substring match on the display path, so a folder
     /// and everything below it match `caches/home`. Empty text applies only
     /// the filters; a query with neither text nor a filter matches nothing.
@@ -1288,8 +1310,9 @@ impl SearchIndex {
         if by_filter.is_some_and(|c| c < by_text) {
             return self.collect(index, f, limit, || self.scan(f), matches);
         }
-        // Up to three bytes the lists are exact.
-        let exact = needle.len() <= 3;
+        // Up to three bytes the lists are exact, except that a prefix key
+        // pads a one byte name with zero (see [`prefix_key`]).
+        let exact = needle.len() <= 3 && !needle.contains(&0);
         self.collect(
             index,
             f,
@@ -1932,7 +1955,7 @@ impl SearchIndex {
         }
         let parent_in = |id: u32| bit(&bits, index.node(NodeId(id)).parent);
         if let (true, Some(q)) = (by_names, tail) {
-            let exact = q.tail.len() <= 2;
+            let exact = q.tail.len() <= 2 && !q.tail.contains(&0);
             let make = || self.start_src(q.tail);
             let verify = |id, s: &mut Scratch| parent_in(id) && (exact || q.starts(id, &mut s.buf));
             return self
@@ -2126,11 +2149,17 @@ mod tests {
     }
 
     #[test]
-    fn kind_with_no_match_is_ignored() {
+    fn kind_with_no_match_stays_in_text() {
+        // R11.11: a typo gives zero results, not a broad unfiltered list.
         let q = parse_query("kind:zzz foo");
         assert_eq!(q.category, None);
+        assert_eq!(q.text, "kind:zzz foo");
+        assert_eq!(parse_query("foo KIND:Zzz").text, "foo KIND:Zzz");
+        // An empty `kind:` is still being typed: dropped.
+        let q = parse_query("kind: foo");
+        assert_eq!(q.category, None);
         assert_eq!(q.text, "foo");
-        assert_eq!(parse_query("kind:").category, None);
+        assert_eq!(parse_query("kind:"), Query::default());
     }
 
     #[test]
@@ -2299,9 +2328,11 @@ mod tests {
         }
         assert_eq!(run(&idx, "kind:vid"), ["image.raw", "dog.raw"]);
         assert_eq!(run(&idx, "kind:vid dog"), ["dog.raw"]);
-        // Unknown kind: the filter is dropped, not applied.
+        // Unknown kind: the token stays text, so nothing matches it.
         assert!(run(&idx, "kind:zzz").is_empty());
-        assert_eq!(run(&idx, "kind:zzz dog"), ["dog.raw"]);
+        assert!(run(&idx, "kind:zzz dog").is_empty());
+        // An empty `kind:` is dropped.
+        assert_eq!(run(&idx, "kind: dog"), ["dog.raw"]);
     }
 
     #[test]
@@ -2361,7 +2392,7 @@ mod tests {
         let idx = sample();
         assert!(run(&idx, "").is_empty());
         assert!(run(&idx, "   ").is_empty());
-        assert!(run(&idx, "kind:zzz").is_empty());
+        assert!(run(&idx, "kind:").is_empty());
     }
 
     #[test]
@@ -2382,6 +2413,69 @@ mod tests {
             ..Query::default()
         };
         assert_eq!(s.search(&idx, &q, 10).len(), 1);
+    }
+
+    #[test]
+    fn a_folder_below_an_unranked_folder_is_not_a_root_child() {
+        // A hard-link duplicate folder has no rank. Its child folder must not
+        // read as a child of the root, whose own path ends with `rootname`.
+        let mut b = IndexBuilder::new(Path::new("/data/rootname"));
+        let root = b.root();
+        let dup = dir(&mut b, root, "dup");
+        b.add_flags(dup, flags::HARDLINK_DUP);
+        dir(&mut b, dup, "kid");
+        dir(&mut b, root, "kidreal");
+        let idx = b.finish();
+        assert_eq!(run(&idx, "rootname/kid"), ["kidreal"]);
+        // Its own path still contains `/kid`.
+        assert_eq!(sorted(run(&idx, "/kid")), ["kid", "kidreal"]);
+    }
+
+    #[test]
+    fn a_zero_byte_in_a_short_query_is_an_ordinary_byte() {
+        // The prefix key of the one byte name `a` is `a` padded with zero, so
+        // `a\0` must not read as the exact list of `a`.
+        let mut b = IndexBuilder::new(Path::new("/data"));
+        let root = b.root();
+        let x = dir(&mut b, root, "x");
+        file(&mut b, x, "a", 10);
+        // Enough siblings that `x/a…` takes the tail's name lists.
+        for i in 0..32 {
+            file(&mut b, x, &format!("z{i}"), 1);
+        }
+        file(&mut b, root, "a", 20);
+        file(&mut b, root, "ab", 5);
+        let idx = b.finish();
+        for q in ["a\0", "\0", "\0a", "a\0b", "x/a\0", "x/\0", "/a\0"] {
+            assert!(run(&idx, q).is_empty(), "{q:?}");
+        }
+        // Names that do hold a zero byte (only in memory) still match.
+        let mut b = IndexBuilder::new(Path::new("/data"));
+        let root = b.root();
+        let x = dir(&mut b, root, "x");
+        file(&mut b, x, "a\0z", 10);
+        file(&mut b, root, "a", 20);
+        let idx = b.finish();
+        assert_eq!(run(&idx, "a\0"), ["a\0z"]);
+        assert_eq!(run(&idx, "x/a\0"), ["a\0z"]);
+    }
+
+    #[test]
+    fn short_queries_count_bytes_not_characters() {
+        let mut b = IndexBuilder::new(Path::new("/data"));
+        let root = b.root();
+        file(&mut b, root, "\u{e9}t\u{e9}", 30);
+        file(&mut b, root, "caf\u{e9}", 20);
+        file(&mut b, root, "\u{65e5}\u{672c}", 10);
+        file(&mut b, root, "\u{672c}\u{65e5}", 5);
+        let idx = b.finish();
+        // `é` is two bytes: a prefix match.
+        assert_eq!(run(&idx, "\u{e9}"), ["\u{e9}t\u{e9}"]);
+        // `日` is three bytes: a substring match.
+        assert_eq!(
+            run(&idx, "\u{65e5}"),
+            ["\u{65e5}\u{672c}", "\u{672c}\u{65e5}"]
+        );
     }
 
     #[test]
@@ -2874,11 +2968,22 @@ mod tests {
             (scan.walk_limit, scan.scan_share) = (0, 0);
             let mut walk = built.clone();
             (walk.walk_limit, walk.name_lists, walk.walk_piece) = (u64::MAX, false, 3);
+            // Many build chunks, each list joined across them, and many
+            // posting groups; once on the default pool, once on one thread.
+            let chunked = SearchIndex::build_with(&idx, 64);
+            assert!(idx.len() > 16 * 64, "several build chunks");
+            assert!(chunked.groups.len() > 16, "several posting groups");
+            let one = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("one-thread pool");
+            let single = one.install(|| SearchIndex::build_with(&idx, 64));
             let settings = [
                 ("default", &built),
                 ("tiny", &tiny),
                 ("scan", &scan),
                 ("walk", &walk),
+                ("chunked", &chunked),
             ];
             let mut nonempty = 0;
             for text in BRUTE_QUERIES {
@@ -2892,6 +2997,13 @@ mod tests {
                             "root {root} by_folder {by_folder} query {text:?} limit {limit} {name}"
                         );
                     }
+                    // The one-thread pool against the default pool.
+                    let got = one.install(|| single.search_at(&idx, &q, limit, NOW));
+                    assert_eq!(
+                        got,
+                        chunked.search_at(&idx, &q, limit, NOW),
+                        "root {root} by_folder {by_folder} query {text:?} limit {limit} 1 thread"
+                    );
                     nonempty += usize::from(!want.is_empty());
                 }
             }
