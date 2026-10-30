@@ -9,6 +9,10 @@ use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 
+use serde::Serialize;
+
+use crate::classify::{self, Category};
+use crate::index::Index;
 use crate::{GrainError, Result};
 
 pub use purgeable::purgeable_bytes;
@@ -17,7 +21,7 @@ pub use snapshots::local_snapshots;
 const DISKUTIL: &str = "/usr/sbin/diskutil";
 
 /// One APFS volume, as reported by `diskutil apfs list`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Volume {
     /// Volume name; empty for volumes `diskutil` does not name.
     pub name: String,
@@ -30,7 +34,7 @@ pub struct Volume {
 }
 
 /// The APFS container holding the system volume group.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Container {
     /// `CapacityCeiling`: total bytes of the container.
     pub capacity: u64,
@@ -190,9 +194,128 @@ pub fn read_container() -> Result<Container> {
     parse_container_ref(&out.stdout, running_container_ref().as_deref())
 }
 
+/// APFS roles whose volumes System Settings shows as "macOS".
+pub const MACOS_ROLES: [&str; 5] = ["System", "Preboot", "Recovery", "VM", "Update"];
+
+/// Developer groups that System Settings counts as System Data.
+///
+/// This is the plan's pinned arithmetic for `settings.system_data` (plan,
+/// Task 9, "Pinned arithmetic"); other Developer groups, such as Xcode, count
+/// as everything else.
+pub const SYSTEM_DATA_DEVELOPER_GROUPS: [&str; 6] = [
+    "Docker",
+    "AI models",
+    "Package managers",
+    "Toolchains",
+    "Simulators",
+    "Editors and tools",
+];
+
+/// The whole-disk picture as System Settings labels it, in allocated bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettingsView {
+    /// `in_use` of the volumes with a role in [`MACOS_ROLES`], each counted
+    /// once.
+    pub macos: u64,
+    /// System internals, caches and temp (without the Trash), the
+    /// [`SYSTEM_DATA_DEVELOPER_GROUPS`], other accounts, and everything on the
+    /// Data volume the scan did not see.
+    pub system_data: u64,
+    /// The rest of the used space: `capacity - free - macos - system_data`,
+    /// never below 0.
+    pub everything_else: u64,
+}
+
+/// Grain's scan reconciled against the APFS container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Accounting {
+    pub container: Container,
+    /// Allocated bytes the scan saw: the index root's `allocated`.
+    pub scanned: u64,
+    /// Data volume bytes the scan did not see (`Data.in_use - scanned`, never
+    /// below 0; 0 without a Data volume). Local snapshots are part of it.
+    pub unattributed: u64,
+    /// Purgeable bytes, when known.
+    pub purgeable: Option<u64>,
+    /// Local snapshot names.
+    pub snapshots: Vec<String>,
+    pub settings: SettingsView,
+}
+
+/// Reconciles a scanned, classified `index` against the container `c`.
+///
+/// The numbers mean what System Settings means only when `index` is a scan of
+/// the whole Data volume.
+pub fn account(
+    index: &Index,
+    c: Container,
+    purgeable: Option<u64>,
+    snapshots: Vec<String>,
+) -> Accounting {
+    let scanned = index.node(index.root()).allocated;
+    let unattributed = c
+        .data_volume()
+        .map_or(0, |d| d.in_use.saturating_sub(scanned));
+
+    let macos = c
+        .volumes
+        .iter()
+        .filter(|v| MACOS_ROLES.iter().any(|r| v.has_role(r)))
+        .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
+
+    let categories = classify::category_totals(index);
+    let category = |cat: Category| -> u64 {
+        categories
+            .iter()
+            .find(|&&(c, _)| c == cat)
+            .map_or(0, |&(_, bytes)| bytes)
+    };
+    let groups = classify::group_totals(index);
+    let group = |cat: Category, name: &str| -> u64 {
+        groups
+            .iter()
+            .filter(|&&(c, g, _)| c == cat && g == name)
+            .fold(0u64, |sum, &(_, _, bytes)| sum.saturating_add(bytes))
+    };
+    let developer = SYSTEM_DATA_DEVELOPER_GROUPS.iter().fold(0u64, |sum, g| {
+        sum.saturating_add(group(Category::Developer, g))
+    });
+    let system_data = category(Category::SystemInternals)
+        .saturating_add(
+            category(Category::CachesTemp).saturating_sub(group(Category::CachesTemp, "Trash")),
+        )
+        .saturating_add(developer)
+        .saturating_add(category(Category::OtherAccounts))
+        .saturating_add(unattributed);
+
+    let everything_else = c
+        .capacity
+        .saturating_sub(c.free)
+        .saturating_sub(macos)
+        .saturating_sub(system_data);
+
+    Accounting {
+        container: c,
+        scanned,
+        unattributed,
+        purgeable,
+        snapshots,
+        settings: SettingsView {
+            macos,
+            system_data,
+            everything_else,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::{IndexBuilder, NodeId};
+    use crate::scan::attrs::{ObjType, RawEntry};
+    use crate::scan::{scan, CancelToken, NoProgress, ScanOptions};
+    use std::collections::HashMap;
+    use std::path::Path;
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/data/apfs-list.plist");
 
@@ -287,6 +410,238 @@ mod tests {
         assert!(is_invalid_data(
             parse_container_ref(FIXTURE, Some("disk1")).unwrap_err()
         ));
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    fn vol(name: &str, roles: &[&str], in_use: u64) -> Volume {
+        Volume {
+            name: name.into(),
+            uuid: format!("uuid-{name}"),
+            roles: roles.iter().map(|&r| r.to_owned()).collect(),
+            in_use,
+        }
+    }
+
+    fn empty_index() -> Index {
+        IndexBuilder::new(Path::new("/System/Volumes/Data")).finish()
+    }
+
+    /// An in-memory index rooted at the Data volume, so display paths are
+    /// absolute macOS paths, classified as the user `/Users/me` (the same
+    /// approach as the classify tests).
+    struct Tree {
+        builder: IndexBuilder,
+        ids: HashMap<String, NodeId>,
+    }
+
+    impl Tree {
+        const ME: &'static str = "/Users/me";
+
+        fn new() -> Tree {
+            let builder = IndexBuilder::new(Path::new("/System/Volumes/Data"));
+            let ids = HashMap::from([(String::new(), builder.root())]);
+            Tree { builder, ids }
+        }
+
+        /// Add `path` (relative to `/`), creating missing parent folders.
+        fn add(&mut self, path: &str, kind: ObjType, allocated: u64) -> NodeId {
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let parent_id = match self.ids.get(parent) {
+                Some(&id) => id,
+                None => self.add(parent, ObjType::Dir, 0),
+            };
+            let e = RawEntry {
+                name: name.as_bytes().to_vec(),
+                kind,
+                dev: 1,
+                inode: 1,
+                link_count: 1,
+                logical: allocated,
+                allocated,
+                private_size: None,
+                clone_id: None,
+                mtime: 0,
+                flags: 0,
+                mount_point: false,
+            };
+            let id = self.builder.add(parent_id, &e, 0);
+            self.ids.insert(path.to_owned(), id);
+            id
+        }
+
+        fn file(mut self, path: &str, allocated: u64) -> Self {
+            self.add(path, ObjType::File, allocated);
+            self
+        }
+
+        fn classified(self) -> Index {
+            let mut index = self.builder.finish();
+            classify::apply_with_home(&mut index, Some(Self::ME));
+            index
+        }
+    }
+
+    #[test]
+    fn settings_macos_is_system_preboot_recovery_vm_update() {
+        let c = Container {
+            capacity: 245 * GB,
+            free: 100 * GB,
+            volumes: vec![
+                vol("Macintosh HD", &["System"], 13_700_000_000),
+                vol("Preboot", &["Preboot"], 10_800_000_000),
+                vol("Recovery", &["Recovery"], 1_500_000_000),
+                vol("VM", &["VM"], 6_400_000_000),
+                vol("Update", &["Update"], 0),
+                vol("Data", &["Data"], 80 * GB),
+                vol("xART", &["xART"], 7 * GB),
+            ],
+        };
+        let a = account(&empty_index(), c, None, Vec::new());
+        assert_eq!(a.settings.macos, 32_400_000_000);
+
+        // A volume holding several of the roles counts once.
+        let c = Container {
+            capacity: 100 * GB,
+            free: 10 * GB,
+            volumes: vec![
+                vol("Macintosh HD", &["System", "Update"], 13 * GB),
+                vol("Data", &["Data"], 50 * GB),
+            ],
+        };
+        let a = account(&empty_index(), c, None, Vec::new());
+        assert_eq!(a.settings.macos, 13 * GB);
+    }
+
+    #[test]
+    fn unattributed_never_negative() {
+        let index = Tree::new()
+            .file("Users/me/Documents/big.mov", 10 * GB)
+            .classified();
+        let c = Container {
+            capacity: 100 * GB,
+            free: 90 * GB,
+            volumes: vec![vol("Data", &["Data"], 5 * GB)],
+        };
+        let a = account(&index, c.clone(), Some(3), vec!["snap".into()]);
+        assert_eq!(a.scanned, 10 * GB);
+        assert_eq!(a.unattributed, 0);
+        assert_eq!(a.settings.system_data, 0);
+        // capacity - free = 10 GB, all of it "everything else" here.
+        assert_eq!(a.settings.everything_else, 10 * GB);
+        assert_eq!(a.purgeable, Some(3));
+        assert_eq!(a.snapshots, vec!["snap".to_owned()]);
+        assert_eq!(a.container, c);
+
+        // No Data volume: nothing is unattributed, and nothing underflows.
+        let c = Container {
+            capacity: 10,
+            free: 9,
+            volumes: vec![vol("Macintosh HD", &["System"], 5)],
+        };
+        let a = account(&index, c, None, Vec::new());
+        assert_eq!(a.unattributed, 0);
+        assert_eq!(a.settings.everything_else, 0);
+    }
+
+    #[test]
+    fn system_data_composition() {
+        // Distinct digits per piece, so the sum shows exactly which count.
+        let caches = 1;
+        let trash = 20;
+        let docker = 300;
+        let swap = 4_000;
+        let documents = 50_000;
+        let other_account = 600_000;
+        let xcode = 7_000_000;
+        let unattributed = 80_000_000;
+        let index = Tree::new()
+            .file("Users/me/Library/Caches/com.example.app/blob", caches)
+            .file("Users/me/.Trash/old.zip", trash)
+            .file(
+                "Users/me/Library/Containers/com.docker.docker/Data/vms/0/Docker.raw",
+                docker,
+            )
+            .file("private/var/vm/swapfile0", swap)
+            .file("Users/me/Documents/report.pdf", documents)
+            .file("Users/other/Documents/notes.txt", other_account)
+            // Developer, but Xcode is not one of the System Data groups.
+            .file(
+                "Users/me/Library/Developer/Xcode/DerivedData/App/x.o",
+                xcode,
+            )
+            .classified();
+        let scanned = caches + trash + docker + swap + documents + other_account + xcode;
+        let c = Container {
+            capacity: 1_000_000_000,
+            free: 100_000_000,
+            volumes: vec![
+                vol("Macintosh HD", &["System"], 5_000_000),
+                vol("Data", &["Data"], scanned + unattributed),
+            ],
+        };
+        let a = account(&index, c, None, Vec::new());
+        assert_eq!(a.scanned, scanned);
+        assert_eq!(a.unattributed, unattributed);
+        let system_data = caches + docker + swap + other_account + unattributed;
+        assert_eq!(a.settings.system_data, system_data);
+        assert_eq!(a.settings.macos, 5_000_000);
+        assert_eq!(
+            a.settings.everything_else,
+            1_000_000_000 - 100_000_000 - 5_000_000 - system_data
+        );
+    }
+
+    #[test]
+    #[ignore = "scans $HOME/Library and reads the live APFS layout"]
+    fn live_accounting_of_home_library() {
+        let home = std::env::var("HOME").expect("HOME is set");
+        let root = Path::new(&home).join("Library");
+        let mut index = scan(&ScanOptions::new(&root), &NoProgress, &CancelToken::new())
+            .expect("scan $HOME/Library")
+            .index;
+        classify::apply(&mut index);
+        let c = read_container().expect("read the APFS container");
+        let role_sum: u64 = c
+            .volumes
+            .iter()
+            .filter(|v| {
+                ["System", "Preboot", "Recovery", "VM", "Update"]
+                    .iter()
+                    .any(|r| v.has_role(r))
+            })
+            .map(|v| v.in_use)
+            .sum();
+        let a = account(
+            &index,
+            c,
+            purgeable_bytes(Path::new("/")),
+            local_snapshots(),
+        );
+        assert_eq!(a.settings.macos, role_sum);
+
+        let gb = |b: u64| format!("{:.2} GB", b as f64 / 1e9);
+        println!("scanned root: {}", root.display());
+        println!("capacity        {}", gb(a.container.capacity));
+        println!("free            {}", gb(a.container.free));
+        for v in &a.container.volumes {
+            println!(
+                "  volume {:?} roles={:?} in_use={}",
+                v.name,
+                v.roles,
+                gb(v.in_use)
+            );
+        }
+        println!("scanned         {}", gb(a.scanned));
+        println!("unattributed    {}", gb(a.unattributed));
+        println!("purgeable       {:?}", a.purgeable.map(gb));
+        println!("snapshots       {} {:?}", a.snapshots.len(), a.snapshots);
+        println!("settings.macos           {}", gb(a.settings.macos));
+        println!("settings.system_data     {}", gb(a.settings.system_data));
+        println!(
+            "settings.everything_else {}",
+            gb(a.settings.everything_else)
+        );
     }
 
     #[test]
