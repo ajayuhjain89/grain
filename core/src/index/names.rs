@@ -59,6 +59,23 @@ impl NameArena {
         }
     }
 
+    /// Check the invariants [`NameArena::get`] relies on, for an arena that
+    /// came from untrusted bytes: offsets start at 0, never decrease and stay
+    /// within the data buffer.
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.offsets.first() != Some(&0) {
+            return Err("name offsets must start at 0");
+        }
+        if self.offsets.windows(2).any(|w| w[0] > w[1]) {
+            return Err("name offsets are not monotonic");
+        }
+        let end = self.offsets.last().copied().unwrap_or(0);
+        if end as usize > self.data.len() {
+            return Err("name offsets run past the name data");
+        }
+        Ok(())
+    }
+
     /// Number of names stored.
     pub fn len(&self) -> usize {
         self.offsets.len() - 1

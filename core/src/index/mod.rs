@@ -9,7 +9,9 @@
 //!
 //! "Size" everywhere means allocated bytes.
 
+pub mod fsevents;
 pub mod names;
+pub mod snapshot;
 
 use crate::scan::attrs::{ObjType, RawEntry};
 use names::NameArena;
@@ -308,6 +310,65 @@ pub struct Index {
 impl Index {
     pub fn root(&self) -> NodeId {
         NodeId(0)
+    }
+
+    /// Check the structural invariants every index built by
+    /// [`IndexBuilder`] has, for an index that came from untrusted bytes
+    /// (a snapshot). On success, walking parents, children and siblings
+    /// terminates and name lookups stay in range.
+    ///
+    /// The builder numbers nodes in add order, so a parent has a lower id
+    /// than its children and a child or sibling link always points forward.
+    /// Requiring that rules out cycles. The error text names the first
+    /// offending node.
+    pub(crate) fn validate(&self) -> std::result::Result<(), String> {
+        let n = self.nodes.len();
+        if n == 0 {
+            return Err("index has no root node".into());
+        }
+        if n >= NONE as usize {
+            return Err(format!("index has too many nodes ({n})"));
+        }
+        self.names.validate().map_err(str::to_owned)?;
+        if self.names.is_empty() {
+            return Err("name table is empty".into());
+        }
+        let names = self.names.len();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let id = i as u32;
+            if i == 0 {
+                if node.parent != NONE {
+                    return Err("root node has a parent".into());
+                }
+            } else if node.parent >= id {
+                return Err(format!(
+                    "node {i}: parent {} is not before the node",
+                    node.parent
+                ));
+            }
+            if node.first_child != NONE {
+                let c = node.first_child;
+                if c <= id || c as usize >= n {
+                    return Err(format!("node {i}: first_child {c} is out of range"));
+                }
+                if self.nodes[c as usize].parent != id {
+                    return Err(format!("node {i}: first_child {c} has another parent"));
+                }
+            }
+            if node.next_sibling != NONE {
+                let s = node.next_sibling;
+                if s <= id || s as usize >= n {
+                    return Err(format!("node {i}: next_sibling {s} is out of range"));
+                }
+                if self.nodes[s as usize].parent != node.parent {
+                    return Err(format!("node {i}: next_sibling {s} has another parent"));
+                }
+            }
+            if node.name as usize >= names {
+                return Err(format!("node {i}: name handle {} is invalid", node.name));
+            }
+        }
+        Ok(())
     }
 
     /// Number of nodes, including the root.
