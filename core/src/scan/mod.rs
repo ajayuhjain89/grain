@@ -54,12 +54,17 @@ pub fn default_root() -> PathBuf {
 pub struct ScanOptions {
     /// The directory to walk. Canonicalized before the scan.
     pub root: PathBuf,
-    /// Stay on the root's device: a directory on another device gets a node
-    /// (flagged [`crate::index::flags::SKIPPED`], size 0) but is not read.
+    /// Stay on the root's file system: a directory that is a mount point
+    /// (`/Volumes/*` drives, disk images, network shares, the
+    /// `/System/Volumes/*` volumes) or reports another device gets a node
+    /// (flagged [`crate::index::flags::SKIPPED`], size 0, no children) but
+    /// is not read. It is not listed in [`ScanResult::skipped`].
     pub one_device: bool,
     /// Paths to leave out. Each is canonicalized and matched against entry
     /// paths; an excluded entry gets no node at all, so it contributes
-    /// nothing to any total.
+    /// nothing to any total. Because `realpath` does not resolve firmlinks,
+    /// when the root is on the Data volume an excluded path such as
+    /// `/Users/me/Library` also matches `/System/Volumes/Data/Users/me/Library`.
     pub excluded: Vec<PathBuf>,
 }
 
@@ -164,6 +169,11 @@ pub struct ScanHooks {
     pub fake_dataless: Vec<PathBuf>,
     /// Delete this directory just before it is read.
     pub remove_before_descend: Option<PathBuf>,
+    /// Fire the scan's cancel token just before this directory is read.
+    pub cancel_before_descend: Option<PathBuf>,
+    /// Report these entries as per-entry errors with this errno, as
+    /// `getattrlistbulk` does for an entry it cannot read.
+    pub fake_errored: Vec<(PathBuf, i32)>,
     /// Number of directory reads at or below any `fake_dataless` path. Stays
     /// 0 when the dataless guard works.
     pub read_dir_calls: std::sync::atomic::AtomicU64,

@@ -4,8 +4,10 @@
 //!
 //! One rayon task per directory reads it with [`read_dir_detailed`], decides
 //! per entry what to do (skip rules, package flags), sends the whole listing
-//! to a single collector thread over `std::sync::mpsc`, and spawns a task per
-//! child directory to descend.
+//! to a single collector thread over a bounded `std::sync::mpsc` channel, and
+//! spawns a task per child directory to descend. The collector never waits
+//! on a walker, so the bound only applies back-pressure; it cannot deadlock.
+//! When the collector stops (cancel), sends fail and walkers stop descending.
 //!
 //! The collector owns the [`IndexBuilder`], so no locks guard the index. The
 //! problem is that a child's node needs its parent's [`NodeId`], which only
@@ -22,19 +24,24 @@
 //! replays it when the token appears, so correctness does not depend on the
 //! channel's ordering.
 //!
-//! The collector also owns the hard-link set (`(dev, inode)` of files with
-//! `link_count > 1`), so the first sighting it processes is the counted one.
-//! Which sighting that is varies between runs; totals do not.
+//! Hard links: the collector records every sighting of a file with
+//! `link_count > 1` (its `(dev, inode)`, path and node). Once the walk is
+//! over, and before the totals roll up, the sighting with the smallest path
+//! (raw bytes) in each `(dev, inode)` group is the counted one; the others
+//! are flagged `HARDLINK_DUP`. So which folder carries the bytes is the same
+//! on every run.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,6 +60,9 @@ pub(super) use super::ScanHooks;
 pub(super) enum ScanHooks {}
 
 pub(super) const NO_HOOKS: Option<&ScanHooks> = None;
+
+/// Listings that may wait in the channel before walkers block on `send`.
+const CHANNEL_DEPTH: usize = 4096;
 
 /// Minimum time between two progress calls.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
@@ -124,6 +134,8 @@ struct Hooks<'a> {
     fake_dev: Option<(PathBuf, i32)>,
     fake_dataless: Vec<PathBuf>,
     remove_before_descend: Option<PathBuf>,
+    cancel_before_descend: Option<PathBuf>,
+    fake_errored: Vec<(PathBuf, i32)>,
     read_dir_calls: &'a std::sync::atomic::AtomicU64,
 }
 
@@ -134,6 +146,12 @@ impl<'a> Hooks<'a> {
             fake_dev: h.fake_dev.as_ref().map(|(p, dev)| (canonical(p), *dev)),
             fake_dataless: h.fake_dataless.iter().map(|p| canonical(p)).collect(),
             remove_before_descend: h.remove_before_descend.as_deref().map(canonical),
+            cancel_before_descend: h.cancel_before_descend.as_deref().map(canonical),
+            fake_errored: h
+                .fake_errored
+                .iter()
+                .map(|(p, errno)| (canonical(p), *errno))
+                .collect(),
             read_dir_calls: &h.read_dir_calls,
         }
     }
@@ -143,12 +161,12 @@ impl<'a> Hooks<'a> {
 struct Walker<'a> {
     root_dev: i32,
     one_device: bool,
-    /// Canonical excluded paths.
+    /// Canonical excluded paths, plus their Data-volume aliases.
     excluded: Vec<PathBuf>,
     cancel: &'a CancelToken,
     counts: &'a TopLevelCounts,
     next_token: AtomicU32,
-    tx: Sender<Msg>,
+    tx: SyncSender<Msg>,
     #[cfg(feature = "testkit")]
     hooks: Option<Hooks<'a>>,
 }
@@ -170,13 +188,16 @@ impl<'a> Walker<'a> {
         }
         self.before_read(&dir);
         match read_dir_detailed(&dir) {
-            Ok(listing) => self.process(s, dir, token, in_package, top, listing),
+            Ok(mut listing) => {
+                self.adjust_listing(&dir, &mut listing);
+                self.process(s, dir, token, in_package, top, listing)
+            }
             // Vanished since its parent was listed.
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             // Permission denied, a malformed record, anything else: record
             // it and keep going.
             Err(_) => {
-                // The collector only hangs up if it died; nothing to do then.
+                // A failed send means the collector stopped: nothing to do.
                 let _ = self.tx.send(Msg::Unreadable { token, path: dir });
             }
         }
@@ -231,7 +252,10 @@ impl<'a> Walker<'a> {
                 // opened, whatever else is true of it.
                 if is_dataless(entry.flags) {
                     node_flags |= flags::DATALESS;
-                } else if self.one_device && entry.dev != self.root_dev {
+                } else if self.one_device && (entry.mount_point || entry.dev != self.root_dev) {
+                    // Another file system. A mount point reports the dev of
+                    // the directory it covers, so `mount_point` is the real
+                    // test; the dev comparison is a backup.
                     node_flags |= flags::SKIPPED;
                 } else {
                     child_token = self.next_token.fetch_add(1, Ordering::Relaxed);
@@ -255,12 +279,16 @@ impl<'a> Walker<'a> {
             self.counts.done.fetch_add(not_descended, Ordering::Relaxed);
         }
 
-        let _ = self.tx.send(Msg::Dir {
+        let sent = self.tx.send(Msg::Dir {
             token,
             path: dir,
             children,
             errored,
         });
+        if sent.is_err() {
+            // The collector stopped (cancelled): descend no further.
+            return;
+        }
 
         for (path, child_token, child_in_package) in descend {
             let child_top = match &top {
@@ -278,6 +306,9 @@ impl<'a> Walker<'a> {
         let Some(h) = &self.hooks else { return };
         if h.remove_before_descend.as_deref() == Some(dir) {
             let _ = fs::remove_dir_all(dir);
+        }
+        if h.cancel_before_descend.as_deref() == Some(dir) {
+            self.cancel.cancel();
         }
         if h.fake_dataless.iter().any(|p| dir.starts_with(p)) {
             h.read_dir_calls.fetch_add(1, Ordering::SeqCst);
@@ -303,6 +334,26 @@ impl<'a> Walker<'a> {
 
     #[cfg(not(feature = "testkit"))]
     fn adjust_entry(&self, _dir: &Path, _entry: &mut RawEntry) {}
+
+    /// Move `fake_errored` entries to the listing's per-entry errors, as if
+    /// the file system had reported them.
+    #[cfg(feature = "testkit")]
+    fn adjust_listing(&self, dir: &Path, listing: &mut DirListing) {
+        let Some(h) = &self.hooks else { return };
+        listing.entries.retain(|e| {
+            let path = dir.join(OsStr::from_bytes(&e.name));
+            match h.fake_errored.iter().find(|(p, _)| *p == path) {
+                Some(&(_, errno)) => {
+                    listing.errored.push((e.name.clone(), errno));
+                    false
+                }
+                None => true,
+            }
+        });
+    }
+
+    #[cfg(not(feature = "testkit"))]
+    fn adjust_listing(&self, _dir: &Path, _listing: &mut DirListing) {}
 }
 
 /// The single thread that builds the index.
@@ -312,10 +363,12 @@ struct Collector<'a> {
     token_node: Vec<u32>,
     /// Messages whose token was not mapped yet, by token.
     pending: HashMap<u32, Vec<Msg>>,
-    /// `(dev, inode)` of multiply-linked files already counted.
-    links: HashSet<(i32, u64)>,
+    /// Every sighting of a multiply-linked file: `(dev, inode)`, raw path
+    /// bytes, node. Resolved in [`Collector::finish`].
+    links: Vec<((i32, u64), Vec<u8>, NodeId)>,
+    /// `(dev, inode)` already counted in the progress bytes.
+    progress_links: HashSet<(i32, u64)>,
     skipped: Vec<PathBuf>,
-    skipped_nodes: Vec<NodeId>,
     dataless_dirs: u64,
     progress: ScanProgress,
     last_progress: Instant,
@@ -331,9 +384,9 @@ impl<'a> Collector<'a> {
             builder,
             token_node: vec![root_id],
             pending: HashMap::new(),
-            links: HashSet::new(),
+            links: Vec::new(),
+            progress_links: HashSet::new(),
             skipped: Vec::new(),
-            skipped_nodes: Vec::new(),
             dataless_dirs: 0,
             progress: ScanProgress::default(),
             last_progress: Instant::now(),
@@ -342,8 +395,13 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn run(mut self, rx: Receiver<Msg>) -> Self {
+    /// Build from messages until every walker is gone, or until `cancel`
+    /// fires. Returning drops `rx`, so walkers' sends then fail and they stop.
+    fn run(mut self, rx: Receiver<Msg>, cancel: &CancelToken) -> Self {
         for msg in rx {
+            if cancel.is_cancelled() {
+                return self;
+            }
             self.handle(msg);
         }
         debug_assert!(self.pending.is_empty(), "messages for unknown tokens");
@@ -379,7 +437,7 @@ impl<'a> Collector<'a> {
             };
             match msg {
                 Msg::Unreadable { path, .. } => {
-                    self.skipped_nodes.push(parent);
+                    self.builder.add_flags(parent, flags::SKIPPED);
                     self.skipped.push(path);
                 }
                 Msg::Dir {
@@ -390,7 +448,7 @@ impl<'a> Collector<'a> {
                 } => {
                     self.skipped.extend(errored);
                     for child in children {
-                        self.add(parent, child, &mut work);
+                        self.add(parent, &path, child, &mut work);
                     }
                     self.report(&path);
                 }
@@ -398,20 +456,24 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn add(&mut self, parent: NodeId, child: Child, work: &mut Vec<Msg>) {
+    /// Add one entry of the directory at `dir` (node `parent`).
+    fn add(&mut self, parent: NodeId, dir: &Path, child: Child, work: &mut Vec<Msg>) {
         let e = &child.entry;
-        let mut node_flags = child.flags;
-        if e.kind == ObjType::File && e.link_count > 1 && !self.links.insert((e.dev, e.inode)) {
-            node_flags |= flags::HARDLINK_DUP;
-        }
-        let id = self.builder.add(parent, e, node_flags);
+        let id = self.builder.add(parent, e, child.flags);
         if e.kind == ObjType::Dir {
-            if node_flags & flags::DATALESS != 0 {
+            if child.flags & flags::DATALESS != 0 {
                 self.dataless_dirs += 1;
             }
         } else {
             self.progress.files += 1;
-            if node_flags & flags::HARDLINK_DUP == 0 {
+            let mut counted = true;
+            if e.kind == ObjType::File && e.link_count > 1 {
+                let key = (e.dev, e.inode);
+                let path = dir.join(OsStr::from_bytes(&e.name)).into_os_string();
+                self.links.push((key, path.into_vec(), id));
+                counted = self.progress_links.insert(key);
+            }
+            if counted {
                 self.progress.bytes += e.allocated;
             }
         }
@@ -432,11 +494,15 @@ impl<'a> Collector<'a> {
         self.last_progress = Instant::now();
     }
 
-    fn finish(self) -> (Index, Vec<PathBuf>, u64) {
-        let mut index = self.builder.finish();
-        for id in self.skipped_nodes {
-            index.node_mut(id).flags |= flags::SKIPPED;
+    fn finish(mut self) -> (Index, Vec<PathBuf>, u64) {
+        // Hard links: the smallest path of each (dev, inode) is counted.
+        self.links.sort_unstable();
+        for pair in self.links.windows(2) {
+            if pair[0].0 == pair[1].0 {
+                self.builder.add_flags(pair[1].2, flags::HARDLINK_DUP);
+            }
         }
+        let index = self.builder.finish();
         let mut skipped = self.skipped;
         skipped.sort();
         (index, skipped, self.dataless_dirs)
@@ -455,7 +521,9 @@ pub(super) fn run(
         return Err(GrainError::Cancelled);
     }
     let root = fs::canonicalize(&opts.root).map_err(|e| root_error(&opts.root, e))?;
-    let meta = fs::metadata(&root).map_err(|e| root_error(&root, e))?;
+    // lstat: the canonical root is not a symlink, and its dev is the one the
+    // walk must stay on.
+    let meta = fs::symlink_metadata(&root).map_err(|e| root_error(&root, e))?;
     if !meta.is_dir() {
         return Err(GrainError::Io {
             path: root,
@@ -463,7 +531,8 @@ pub(super) fn run(
         });
     }
     let root_in_package = is_package(root.as_os_str().as_bytes());
-    let excluded: Vec<PathBuf> = opts.excluded.iter().map(|p| canonical(p)).collect();
+    let excluded =
+        with_data_volume_aliases(&root, opts.excluded.iter().map(|p| canonical(p)).collect());
 
     #[cfg(feature = "testkit")]
     let hooks = hooks.map(Hooks::resolve);
@@ -473,7 +542,7 @@ pub(super) fn run(
     }
 
     let counts = TopLevelCounts::default();
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(CHANNEL_DEPTH);
     let walker = Walker {
         root_dev: meta.dev() as i32,
         one_device: opts.one_device,
@@ -519,29 +588,35 @@ pub(super) fn run(
     }
 
     walker.before_read(&root);
-    let listing = read_dir_detailed(&root).map_err(|e| root_error(&root, e))?;
+    let mut listing = read_dir_detailed(&root).map_err(|e| root_error(&root, e))?;
+    walker.adjust_listing(&root, &mut listing);
 
-    let collector = std::thread::scope(|threads| {
+    let (walked, collected) = std::thread::scope(|threads| {
         let collector = Collector::new(&root, sink, &counts);
-        let handle = threads.spawn(move || collector.run(rx));
-        rayon::scope(|s| {
-            walker.process(
-                s,
-                root.clone(),
-                ROOT_TOKEN,
-                root_in_package,
-                Top::Root,
-                listing,
-            );
-        });
+        let handle = threads.spawn(move || collector.run(rx, cancel));
+        // A panicking worker must not escape the public API.
+        let walked = catch_unwind(AssertUnwindSafe(|| {
+            rayon::scope(|s| {
+                walker.process(
+                    s,
+                    root.clone(),
+                    ROOT_TOKEN,
+                    root_in_package,
+                    Top::Root,
+                    listing,
+                );
+            })
+        }));
         // Dropping the walker drops the last sender, which ends the collector.
         drop(walker);
-        handle.join()
-    })
-    .map_err(|_| GrainError::Io {
+        (walked, handle.join())
+    });
+    let internal = |what: &str| GrainError::Io {
         path: root.clone(),
-        source: io::Error::other("index builder thread panicked"),
-    })?;
+        source: io::Error::other(format!("{what} panicked")),
+    };
+    walked.map_err(|_| internal("scan worker"))?;
+    let collector = collected.map_err(|_| internal("index builder thread"))?;
 
     if cancel.is_cancelled() {
         return Err(GrainError::Cancelled);
@@ -558,6 +633,30 @@ fn root_error(root: &Path, e: io::Error) -> GrainError {
         io::ErrorKind::PermissionDenied => GrainError::PermissionDenied(path),
         _ => GrainError::Io { path, source: e },
     }
+}
+
+/// The paths to exclude, given canonical `excluded` and `root`.
+///
+/// `realpath` does not resolve firmlinks: `/Users/me/Library` stays as is,
+/// while a walk of the Data volume sees it as
+/// `/System/Volumes/Data/Users/me/Library`. So when the root is on the Data
+/// volume, an absolute excluded path outside it is also matched with
+/// `/System/Volumes/Data` in front.
+fn with_data_volume_aliases(root: &Path, excluded: Vec<PathBuf>) -> Vec<PathBuf> {
+    let data = default_root();
+    if !root.starts_with(&data) {
+        return excluded;
+    }
+    let mut out = Vec::with_capacity(excluded.len() * 2);
+    for x in excluded {
+        if !x.starts_with(&data) {
+            if let Ok(rel) = x.strip_prefix("/") {
+                out.push(data.join(rel));
+            }
+        }
+        out.push(x);
+    }
+    out
 }
 
 /// `p` canonicalized, or as given when that fails (a path that does not
@@ -608,6 +707,43 @@ mod tests {
         assert!(!is_package(b".app"));
         assert!(!is_package(b"Foo.apps"));
         assert!(!is_package(b"Foo.app.zip"));
+    }
+
+    #[test]
+    fn excluded_paths_get_data_volume_aliases_on_the_data_volume() {
+        let p = |s: &str| PathBuf::from(s);
+        let data_root = p("/System/Volumes/Data");
+        assert_eq!(
+            with_data_volume_aliases(
+                &data_root,
+                vec![p("/Users/me/Library"), p("/System/Volumes/Data/tmp")]
+            ),
+            vec![
+                p("/System/Volumes/Data/Users/me/Library"),
+                p("/Users/me/Library"),
+                p("/System/Volumes/Data/tmp"),
+            ]
+        );
+        // Also below the Data root.
+        assert_eq!(
+            with_data_volume_aliases(&p("/System/Volumes/Data/Users"), vec![p("/Users/me")]),
+            vec![p("/System/Volumes/Data/Users/me"), p("/Users/me")]
+        );
+        // A root elsewhere: unchanged.
+        assert_eq!(
+            with_data_volume_aliases(&p("/private/tmp/x"), vec![p("/Users/me")]),
+            vec![p("/Users/me")]
+        );
+        // A relative path (canonicalize failed) gets no alias.
+        assert_eq!(
+            with_data_volume_aliases(&data_root, vec![p("rel/dir")]),
+            vec![p("rel/dir")]
+        );
+        // A prefix that only shares characters is not "on the Data volume".
+        assert_eq!(
+            with_data_volume_aliases(&p("/System/Volumes/DataX"), vec![p("/a")]),
+            vec![p("/a")]
+        );
     }
 
     #[test]

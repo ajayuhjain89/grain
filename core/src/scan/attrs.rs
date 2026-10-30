@@ -56,6 +56,11 @@ pub struct RawEntry {
     pub mtime: i64,
     /// BSD flags (`st_flags`). 0 on the non-macOS fallback.
     pub flags: u32,
+    /// The directory is a mount point (another file system is mounted on
+    /// it). Its `dev` is the covered directory's, i.e. the parent's, so a
+    /// `dev` comparison alone does not detect it. Always `false` for
+    /// non-directories and on the non-macOS fallback.
+    pub mount_point: bool,
 }
 
 /// Result of listing one directory: the readable entries plus the entries
@@ -100,6 +105,9 @@ mod bulk {
     pub(super) const ATTR_CMN_FLAGS: u32 = 0x00040000;
     pub(super) const ATTR_CMN_FILEID: u32 = 0x02000000;
     pub(super) const ATTR_CMN_ERROR: u32 = 0x20000000;
+    pub(super) const ATTR_DIR_MOUNTSTATUS: u32 = 0x00000004;
+    /// `ATTR_DIR_MOUNTSTATUS` value bit: the directory is a mount point.
+    pub(super) const DIR_MNTSTATUS_MNTPOINT: u32 = 0x00000001;
     pub(super) const ATTR_FILE_LINKCOUNT: u32 = 0x00000001;
     pub(super) const ATTR_FILE_ALLOCSIZE: u32 = 0x00000004;
     pub(super) const ATTR_FILE_DATALENGTH: u32 = 0x00000200;
@@ -115,6 +123,7 @@ mod bulk {
         | ATTR_CMN_FLAGS
         | ATTR_CMN_FILEID
         | ATTR_CMN_ERROR;
+    pub(super) const REQ_DIR: u32 = ATTR_DIR_MOUNTSTATUS;
     pub(super) const REQ_FILE: u32 =
         ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
     pub(super) const REQ_CMNEXT: u32 = ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID;
@@ -134,12 +143,14 @@ mod bulk {
     //     common:   ERROR u32, NAME attrreference_t (i32 offset, u32 length),
     //               DEVID i32, OBJTYPE u32, MODTIME timespec (i64 sec, i64
     //               nsec), FLAGS u32, FILEID u64
+    //     dir:      MOUNTSTATUS u32 (directories only)
     //     file:     LINKCOUNT u32, ALLOCSIZE off_t, DATALENGTH off_t
     //     extended: PRIVATESIZE off_t, CLONEID u64
     //   then the variable-length data (the NUL-terminated name).
     //
-    // The kernel does NOT return the file group for directories, so
-    // directory records are shorter than file records. The parser therefore
+    // The kernel returns the dir group only for directories and the file
+    // group only for non-directories, so the two record kinds differ in
+    // length. The parser therefore
     // never assumes fixed offsets: it walks the returned bitmap and reads only
     // what was returned.
     //
@@ -273,12 +284,17 @@ mod bulk {
         for slot in &mut set {
             *slot = c.u32("returned attributes")?;
         }
-        let (common, file, cmnext) = (set[SET_COMMON], set[SET_FILE], set[SET_CMNEXT]);
+        let (common, dir, file, cmnext) = (
+            set[SET_COMMON],
+            set[SET_DIR],
+            set[SET_FILE],
+            set[SET_CMNEXT],
+        );
         // A bit we did not ask for has an unknown size: the rest of the record
         // cannot be walked.
         if common & !REQ_COMMON != 0
             || set[SET_VOL] != 0
-            || set[SET_DIR] != 0
+            || dir & !REQ_DIR != 0
             || file & !REQ_FILE != 0
             || cmnext & !REQ_CMNEXT != 0
         {
@@ -336,6 +352,13 @@ mod bulk {
             0
         };
 
+        // Dir group (directories only).
+        let mount_status = if valid(dir, ATTR_DIR_MOUNTSTATUS) {
+            c.u32("mount status")?
+        } else {
+            0
+        };
+
         // File group (absent for directories).
         let link_count = if valid(file, ATTR_FILE_LINKCOUNT) {
             c.u32("linkcount")?
@@ -387,6 +410,7 @@ mod bulk {
             clone_id,
             mtime,
             flags,
+            mount_point: kind == ObjType::Dir && mount_status & DIR_MNTSTATUS_MNTPOINT != 0,
         }))
     }
 }
@@ -456,7 +480,7 @@ pub fn read_dir_detailed(dir: &Path) -> io::Result<DirListing> {
         reserved: 0,
         commonattr: bulk::REQ_COMMON,
         volattr: 0,
-        dirattr: 0,
+        dirattr: bulk::REQ_DIR,
         fileattr: bulk::REQ_FILE,
         forkattr: bulk::REQ_CMNEXT,
     };
@@ -548,6 +572,7 @@ pub fn read_dir_detailed(dir: &Path) -> io::Result<DirListing> {
             clone_id: None,
             mtime: md.mtime(),
             flags: 0,
+            mount_point: false,
         });
     }
     Ok(out)
@@ -640,6 +665,27 @@ mod tests {
         assert_eq!(read_dir(&f.root().join("big")).unwrap().len(), 50_000);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reports_real_mount_points() {
+        let entries = read_dir_detailed(Path::new("/System/Volumes"))
+            .unwrap()
+            .entries;
+        let data = find(&entries, "Data");
+        assert_eq!(data.kind, ObjType::Dir);
+        assert!(data.mount_point, "{data:?}");
+        for name in ["Preboot", "VM"] {
+            if let Some(e) = entries.iter().find(|e| e.name == name.as_bytes()) {
+                assert!(e.mount_point, "{e:?}");
+            }
+        }
+        // An ordinary directory is not a mount point.
+        let mut f = Fixture::new();
+        f.dir("d/sub");
+        let sub = read_dir(&f.root().join("d")).unwrap();
+        assert!(!find(&sub, "sub").mount_point);
+    }
+
     #[test]
     fn empty_directory_returns_empty() {
         let mut f = Fixture::new();
@@ -681,6 +727,7 @@ mod tests {
         #[derive(Clone)]
         struct Rec {
             common: u32,
+            dir: u32,
             file: u32,
             cmnext: u32,
             error: u32,
@@ -689,6 +736,7 @@ mod tests {
             mtime: i64,
             flags: u32,
             fileid: u64,
+            mountstatus: u32,
             linkcount: u32,
             alloc: i64,
             datalen: i64,
@@ -700,6 +748,7 @@ mod tests {
         fn file_rec(name: &'static [u8]) -> Rec {
             Rec {
                 common: REQ_COMMON,
+                dir: 0,
                 file: REQ_FILE,
                 cmnext: REQ_CMNEXT,
                 error: 0,
@@ -708,6 +757,8 @@ mod tests {
                 mtime: 1_700_000_123,
                 flags: 0x20,
                 fileid: 0x0123_4567_89ab_cdef,
+                // Not returned for a file: must never be read.
+                mountstatus: DIR_MNTSTATUS_MNTPOINT,
                 linkcount: 3,
                 alloc: 12_288,
                 datalen: 10_000,
@@ -717,10 +768,13 @@ mod tests {
             }
         }
 
-        /// What the kernel returns for a directory: no file attributes.
+        /// What the kernel returns for a directory: the dir group, no file
+        /// attributes.
         fn dir_rec(name: &'static [u8]) -> Rec {
             Rec {
                 objtype: 2,
+                dir: REQ_DIR,
+                mountstatus: 0,
                 file: 0,
                 // Garbage in the unreturned fields must never be read.
                 linkcount: 77,
@@ -738,7 +792,7 @@ mod tests {
         /// kernel uses, then the name, padded to 8 bytes.
         fn encode(r: &Rec) -> Vec<u8> {
             let mut b = vec![0u8; 4];
-            for set in [r.common, 0, 0, r.file, r.cmnext] {
+            for set in [r.common, 0, r.dir, r.file, r.cmnext] {
                 b.extend_from_slice(&set.to_ne_bytes());
             }
             let has = |set: u32, bit: u32| set & bit != 0;
@@ -765,6 +819,9 @@ mod tests {
             }
             if has(r.common, ATTR_CMN_FILEID) {
                 b.extend_from_slice(&r.fileid.to_ne_bytes());
+            }
+            if has(r.dir, ATTR_DIR_MOUNTSTATUS) {
+                b.extend_from_slice(&r.mountstatus.to_ne_bytes());
             }
             if has(r.file, ATTR_FILE_LINKCOUNT) {
                 b.extend_from_slice(&r.linkcount.to_ne_bytes());
@@ -805,6 +862,7 @@ mod tests {
         fn error_rec(name: &'static [u8], errno: u32) -> Vec<u8> {
             encode(&Rec {
                 common: ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME,
+                dir: 0,
                 file: 0,
                 cmnext: 0,
                 error: errno,
@@ -829,94 +887,155 @@ mod tests {
         }
 
         /// Records captured from a real `getattrlistbulk` call on APFS
-        /// (macOS 27, arm64): the encoder must produce the same bytes.
+        /// (macOS 27, arm64): the encoder must produce the same sizes.
         #[test]
         fn encoder_matches_real_kernel_record_sizes() {
             // "file.bin": 108 fixed bytes + 9 name bytes, padded to 120.
             assert_eq!(encode(&file_rec(b"file.bin")).len(), 120);
-            // "sub" directory: no file attributes, 12 bytes shorter.
+            // "sub" directory: mount status instead of the file group.
             assert_eq!(encode(&dir_rec(b"sub")).len(), 96);
         }
 
+        /// Captured verbatim (macOS 27, arm64, APFS) with the attributes this
+        /// module requests: a file and a directory from a temp dir, and the
+        /// `Data` mount point from `/System/Volumes`. See the layout comment
+        /// in `bulk`.
         #[test]
         fn parses_real_kernel_records() {
-            // Captured verbatim; see the layout comment in `bulk`.
             let word = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|x| x.to_ne_bytes()).collect() };
-            let mut file = word(&[
-                120,
-                0xa204_040b,
+            let file = word(&[
+                0x78,
+                0x8204_040b,
                 0,
                 0,
                 0x205,
                 0x108,
-                0,
-                0x50,
+                0x54,
                 9,
                 0x0100_0012,
                 1,
-                0x6ae4_c14b,
+                0x6ae4_caca,
                 0,
-                0x3161_a75f,
+                0x2a32_e9b5,
                 0,
                 0,
-                0x0678_2286,
+                0x067f_1172,
                 0,
                 1,
                 0x3000,
                 0,
-                10_000,
+                0x2710,
                 0,
                 0x3000,
                 0,
-                0x0678_2286,
+                0x067f_1172,
+                0,
+                0,
+                0x656c_6966,
+                0x6e69_622e,
                 0,
             ]);
-            file.extend_from_slice(b"file.bin\0\0\0\0");
-            let mut dir = word(&[
-                96,
-                0xa204_040b,
+            let dir = word(&[
+                0x60,
+                0x8204_040b,
                 0,
-                0,
+                4,
                 0,
                 0x108,
-                0,
-                0x3c,
+                0x44,
                 4,
                 0x0100_0012,
                 2,
-                0x6ae4_c14b,
+                0x6ae4_caca,
                 0,
-                0x318e_2ecc,
-                0,
-                0,
-                0x0678_2287,
+                0x2a34_6edd,
                 0,
                 0,
+                0x067f_1173,
                 0,
-                0x0678_2287,
+                0,
+                0,
+                0,
+                0x067f_1173,
+                0,
+                0,
+                0x0062_7573,
+            ]);
+            let mount = word(&[
+                0x68,
+                0x8204_040b,
+                0,
+                4,
+                0,
+                0x108,
+                0x44,
+                5,
+                0x0100_0012,
+                2,
+                0x6ab4_cced,
+                0,
+                0,
+                0,
+                0x8_0000,
+                0x000a_afb0,
+                0x0fff_ffff,
+                1,
+                0,
+                0,
+                0x000a_afb0,
+                0x0fff_ffff,
+                0,
+                0x6174_6144,
+                0,
                 0,
             ]);
-            dir.extend_from_slice(b"sub\0");
-            dir.extend_from_slice(&[0; 4]);
-            assert_eq!((file.len(), dir.len()), (120, 96));
+            assert_eq!((file.len(), dir.len(), mount.len()), (120, 96, 104));
 
-            let got = parse(&[file, dir], 2).unwrap();
-            let (f, d) = (&got[0], &got[1]);
+            let got = parse(&[file, dir, mount], 3).unwrap();
+            let (f, d, m) = (&got[0], &got[1], &got[2]);
             assert_eq!(f.name, b"file.bin");
             assert_eq!(f.kind, ObjType::File);
             assert_eq!(f.dev, 0x0100_0012);
-            assert_eq!(f.inode, 0x0678_2286);
+            assert_eq!(f.inode, 0x067f_1172);
             assert_eq!((f.link_count, f.logical, f.allocated), (1, 10_000, 0x3000));
             assert_eq!(f.private_size, Some(0x3000));
-            assert_eq!(f.clone_id, Some(0x0678_2286));
-            assert_eq!(f.mtime, 0x6ae4_c14b);
+            assert_eq!(f.clone_id, Some(0x067f_1172));
+            assert_eq!(f.mtime, 0x6ae4_caca);
+            assert!(!f.mount_point);
 
             assert_eq!(d.name, b"sub");
             assert_eq!(d.kind, ObjType::Dir);
             assert_eq!((d.logical, d.allocated, d.link_count), (0, 0, 1));
-            assert_eq!(d.inode, 0x0678_2287);
+            assert_eq!(d.inode, 0x067f_1173);
             assert_eq!(d.private_size, Some(0));
-            assert_eq!(d.clone_id, Some(0x0678_2287));
+            assert_eq!(d.clone_id, Some(0x067f_1173));
+            assert!(!d.mount_point);
+
+            assert_eq!(m.name, b"Data");
+            assert_eq!(m.kind, ObjType::Dir);
+            // A mount point reports the covered directory's device.
+            assert_eq!(m.dev, 0x0100_0012);
+            assert_eq!(m.flags, 0x8_0000);
+            assert!(m.mount_point);
+        }
+
+        #[test]
+        fn mount_status_is_parsed_for_directories_only() {
+            let mp = Rec {
+                mountstatus: DIR_MNTSTATUS_MNTPOINT | 0x2,
+                ..dir_rec(b"Volume")
+            };
+            let plain = dir_rec(b"plain");
+            let got = parse(&[encode(&mp), encode(&plain), encode(&file_rec(b"f"))], 3).unwrap();
+            assert!(got[0].mount_point);
+            assert!(!got[1].mount_point);
+            // A file never carries the dir group, so it is never a mount point.
+            assert!(!got[2].mount_point);
+
+            // Mount status packed before the extended group: a following
+            // clone id must still be read from the right place.
+            assert_eq!(got[0].clone_id, Some(0xfeed_beef_0000_0001));
+            assert_eq!(got[0].private_size, Some(8_192));
         }
 
         #[test]
@@ -966,6 +1085,7 @@ mod tests {
             assert_eq!(d.private_size, Some(8_192));
             assert_eq!(d.clone_id, Some(0xfeed_beef_0000_0001));
             assert_eq!((d.mtime, d.flags), (1_700_000_123, 0x20));
+            assert!(!d.mount_point);
 
             let l = &got[2];
             assert_eq!(l.kind, ObjType::Symlink);

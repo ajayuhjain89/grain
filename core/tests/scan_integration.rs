@@ -257,3 +257,100 @@ fn unreadable_root_is_permission_denied() {
     let err = scan(&opts, &NoProgress, &CancelToken::new()).unwrap_err();
     assert!(matches!(err, GrainError::PermissionDenied(_)), "{err:?}");
 }
+
+#[test]
+fn hardlink_bytes_land_on_the_smallest_path_every_run() {
+    let mut f = Fixture::new();
+    f.file("b/x.bin", 1_000_000)
+        .hardlink("b/x.bin", "a/y.bin")
+        .hardlink("b/x.bin", "c/z.bin");
+    // Plenty of sibling work so the walk order varies between runs.
+    for i in 0..50 {
+        f.file(&format!("pad{i:02}/f.bin"), 10);
+    }
+    let base = canon(&f);
+    for _ in 0..10 {
+        let r = run(&f);
+        let idx = &r.index;
+        let size = |rel: &str| idx.node(node(idx, &base.join(rel))).logical;
+        assert_eq!(size("a"), 1_000_000);
+        assert_eq!(size("b"), 0);
+        assert_eq!(size("c"), 0);
+        assert!(!idx
+            .node(node(idx, &base.join("a/y.bin")))
+            .has(flags::HARDLINK_DUP));
+        assert!(idx
+            .node(node(idx, &base.join("b/x.bin")))
+            .has(flags::HARDLINK_DUP));
+        assert!(idx
+            .node(node(idx, &base.join("c/z.bin")))
+            .has(flags::HARDLINK_DUP));
+        assert_eq!(idx.node(idx.root()).logical, 1_000_000 + 50 * 10);
+    }
+}
+
+/// Real mount points report their parent's dev, so only the mount status
+/// stops the walk. `/System/Volumes/Data` is one; this must not walk it.
+#[cfg(target_os = "macos")]
+#[test]
+fn mount_points_are_not_descended() {
+    let r = scan(
+        &ScanOptions::new("/System/Volumes"),
+        &NoProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let idx = &r.index;
+    let data = node(idx, Path::new("/System/Volumes/Data"));
+    assert_eq!(idx.children(data).count(), 0);
+    assert!(idx.node(data).has(flags::SKIPPED));
+    assert_eq!(idx.node(data).allocated, 0);
+    // Another volume is not an unreadable folder.
+    assert!(!r.skipped.contains(&PathBuf::from("/System/Volumes/Data")));
+    assert!(r.elapsed.as_secs() < 5, "{:?}", r.elapsed);
+}
+
+#[test]
+fn cancel_mid_scan_stops_with_cancelled() {
+    let mut f = Fixture::new();
+    for i in 0..100 {
+        f.file(&format!("d{i:03}/sub/f.bin"), 10);
+    }
+    let hooks = ScanHooks {
+        cancel_before_descend: Some(f.root().join("d050")),
+        ..ScanHooks::default()
+    };
+    let cancel = CancelToken::new();
+    let err =
+        scan_with_hooks(&ScanOptions::new(f.root()), &NoProgress, &cancel, &hooks).unwrap_err();
+    assert!(matches!(err, GrainError::Cancelled), "{err:?}");
+    assert!(cancel.is_cancelled());
+}
+
+#[test]
+fn per_entry_errors_reach_skipped() {
+    let mut f = Fixture::new();
+    f.file("d/locked.bin", 1_000)
+        .file("d/vanished.bin", 1_000)
+        .file("d/ok.bin", 10)
+        .file("top.bin", 10);
+    let hooks = ScanHooks {
+        fake_errored: vec![
+            (f.root().join("d/locked.bin"), libc::EACCES),
+            (f.root().join("d/vanished.bin"), libc::ENOENT),
+            (f.root().join("top.bin"), libc::EACCES),
+        ],
+        ..ScanHooks::default()
+    };
+    let r = run_hooked(&f, &hooks);
+    let base = canon(&f);
+    assert_eq!(
+        r.skipped,
+        vec![base.join("d/locked.bin"), base.join("top.bin")]
+    );
+    // Errored entries have no attributes, hence no node.
+    for rel in ["d/locked.bin", "d/vanished.bin", "top.bin"] {
+        assert_eq!(r.index.find(&base.join(rel)), None, "{rel}");
+    }
+    assert_eq!(r.index.node(r.index.root()).logical, 10);
+}

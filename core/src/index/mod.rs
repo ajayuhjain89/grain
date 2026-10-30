@@ -247,6 +247,14 @@ impl IndexBuilder {
         NodeId(id)
     }
 
+    /// OR `bits` ([`flags`]) into the flags of a node already added. `id`
+    /// must come from this builder, like `parent` in [`IndexBuilder::add`].
+    /// Bits set before [`IndexBuilder::finish`] take part in the rollup (a
+    /// [`flags::HARDLINK_DUP`] node then contributes nothing).
+    pub fn add_flags(&mut self, id: NodeId, bits: u16) {
+        self.nodes[id.index()].flags |= bits;
+    }
+
     /// Roll folder totals up and return the finished index.
     ///
     /// A folder's `allocated`, `logical` and `private` become the sums over
@@ -473,6 +481,7 @@ mod tests {
             clone_id: None,
             mtime: 0,
             flags: 0,
+            mount_point: false,
         }
     }
 
