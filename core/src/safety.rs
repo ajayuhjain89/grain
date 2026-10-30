@@ -22,7 +22,8 @@
 //!
 //! The stored level is never trusted for a decision: [`plan_cleanup`] works
 //! out protection again, and it refuses everything inside a package, so Final
-//! Cut media is Safe to look at but is not planned.
+//! Cut media is Safe to look at but is not planned. It also refuses a target
+//! that contains protected items, so a whole folder cannot carry them away.
 
 use crate::classify::{
     ends_with_ci, group_name, home_from_env, home_rest, matches_prefix, normalize_home, strip_dir,
@@ -34,6 +35,7 @@ use crate::scan::attrs::ObjType;
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// How safe it is to remove a node. The discriminant is stored in
 /// `Node.safety`; 0 there means "not computed", so a node that was never
@@ -103,23 +105,82 @@ fn in_photos_library(path: &[u8]) -> bool {
         .any(|comp| ends_with_ci(comp, b".photoslibrary"))
 }
 
+/// What path checks depend on besides the path: the home directory and the
+/// running app. Public functions read both from the process; tests inject them.
+#[derive(Debug, Clone, Copy)]
+struct Env<'a> {
+    /// `$HOME`, normalised (see [`normalize_home`]).
+    home: Option<&'a str>,
+    /// Display path of the running app, see [`running_app`].
+    app: Option<&'a [u8]>,
+}
+
+/// Run `f` with the environment of this process.
+fn with_env<R>(f: impl FnOnce(&Env) -> R) -> R {
+    let home = home_from_env();
+    f(&Env {
+        home: normalize_home(home.as_deref()),
+        app: running_app(),
+    })
+}
+
+/// The part of `exe` (a canonical path) that Grain protects as "the running
+/// app": the outermost `*.app` bundle containing it, or the executable itself.
+/// A leading `/System/Volumes/Data` is dropped, as in display paths.
+fn app_unit(exe: &[u8]) -> Vec<u8> {
+    let shown = match strip_dir(exe, b"/System/Volumes/Data") {
+        Some(rest) if !rest.is_empty() => &exe[exe.len() - rest.len() - 1..],
+        _ => exe,
+    };
+    let mut end = 0;
+    for comp in shown.split(|&b| b == b'/') {
+        end += comp.len();
+        if ends_with_ci(comp, b".app") {
+            return shown[..end].to_vec();
+        }
+        end += 1;
+    }
+    shown.to_vec()
+}
+
+/// Display path of the running app (see [`app_unit`]), read once. `None` when
+/// the executable cannot be found or canonicalised: nothing extra is
+/// protected then.
+fn running_app() -> Option<&'static [u8]> {
+    static APP: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    APP.get_or_init(|| {
+        use std::os::unix::ffi::OsStrExt;
+        let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
+        Some(app_unit(exe.as_os_str().as_bytes()))
+    })
+    .as_deref()
+}
+
 /// Whether `display_path` must never be touched. Protected are `/`, `/System`,
 /// `/bin`, `/sbin`, `/usr` (but not `/usr/local`), `/private/etc`,
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
 /// exact paths `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`;
-/// Grain's own data directory; and every `*.photoslibrary`, inside and out.
+/// Grain's own data directory; every `*.photoslibrary`, inside and out; and
+/// the running app (the outermost `*.app` bundle around the current
+/// executable, or the executable itself outside a bundle).
 ///
 /// Prefixes match whole path components (`/usrx` is not `/usr`). `IN_PACKAGE`
 /// is a node flag rather than a path property and is checked by
 /// [`safety_for`] and [`plan_cleanup`]. With `$HOME` unset the three
 /// home-relative entries and the data directory are not recognised.
+///
+/// Matching is on bytes and case-sensitive: `display_path` must be canonical
+/// and case-exact, as [`Index::display_path`] produces it. A path typed by a
+/// user (`~/library`, a symlinked folder) must be canonicalised first.
 pub fn is_protected(display_path: &str) -> bool {
-    let home = home_from_env();
-    is_protected_in(display_path.as_bytes(), normalize_home(home.as_deref()))
+    with_env(|env| is_protected_in(display_path.as_bytes(), env))
 }
 
-fn is_protected_in(path: &[u8], home: Option<&str>) -> bool {
+fn is_protected_in(path: &[u8], env: &Env) -> bool {
     let path = trim_slashes(path);
+    if env.app.is_some_and(|app| matches_prefix(path, app)) {
+        return true;
+    }
     if path == b"/" || in_photos_library(path) {
         return true;
     }
@@ -129,7 +190,7 @@ fn is_protected_in(path: &[u8], home: Option<&str>) -> bool {
     if matches_prefix(path, b"/usr") && !matches_prefix(path, b"/usr/local") {
         return true;
     }
-    let Some(rest) = home.and_then(|h| strip_dir(path, h.as_bytes())) else {
+    let Some(rest) = env.home.and_then(|h| strip_dir(path, h.as_bytes())) else {
         return false;
     };
     rest.is_empty()
@@ -162,18 +223,11 @@ fn is_derived_data(path: &[u8], home: Option<&str>) -> bool {
 /// `display_path` and `Node.flags` `flags`. See the module docs for the
 /// decision order.
 pub fn safety_for(c: &Classification, display_path: &str, flags: u16) -> Safety {
-    let home = home_from_env();
-    safety_for_in(
-        c,
-        display_path.as_bytes(),
-        flags,
-        normalize_home(home.as_deref()),
-    )
+    with_env(|env| safety_for_in(c, display_path.as_bytes(), flags, env))
 }
 
-fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, home: Option<&str>) -> Safety {
-    if is_protected_in(path, home)
-        || matches!(c.category, Category::OtherAccounts | Category::MacOS)
+fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, env: &Env) -> Safety {
+    if is_protected_in(path, env) || matches!(c.category, Category::OtherAccounts | Category::MacOS)
     {
         return Safety::Protected;
     }
@@ -193,7 +247,7 @@ fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, home: Option<
         Some(
             "Package managers" | "App caches" | "Logs and diagnostics" | "iOS software updates",
         ) => return Safety::Safe,
-        Some("Xcode") if is_derived_data(path, home) => return Safety::Safe,
+        Some("Xcode") if is_derived_data(path, env.home) => return Safety::Safe,
         _ => {}
     }
     match c.project_part {
@@ -208,11 +262,10 @@ fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, home: Option<
 /// One pre-order pass builds each display path from its parent's, like
 /// [`crate::classify::apply`]; `$HOME` is read once.
 pub fn apply(index: &mut Index) {
-    let home = home_from_env();
-    apply_in(index, normalize_home(home.as_deref()));
+    with_env(|env| apply_in(index, env));
 }
 
-fn apply_in(index: &mut Index, home: Option<&str>) {
+fn apply_in(index: &mut Index, env: &Env) {
     let root_display = index.display_path(index.root()).into_bytes();
     // Display path of the node being visited, built from its parent's.
     let mut path: Vec<u8> = Vec::new();
@@ -243,7 +296,7 @@ fn apply_in(index: &mut Index, home: Option<&str>) {
             owner: None,
             project_part: ProjectPart::from_u8(node.part),
         };
-        let safety = safety_for_in(&class, &path, node.flags, home);
+        let safety = safety_for_in(&class, &path, node.flags, env);
         stack.extend(index.children(id).map(|c| (c, depth + 1)));
         index.node_mut(id).safety = safety as u8;
     }
@@ -265,17 +318,87 @@ pub struct Plan {
     pub refused: Vec<(NodeId, GrainError)>,
 }
 
+/// Paths that are protected as a whole and so must not be carried away inside
+/// a bigger folder: the fixed prefixes, `$HOME` and its two protected folders,
+/// Grain's data directory and the running app.
+fn protected_roots(env: &Env) -> Vec<Vec<u8>> {
+    let mut roots: Vec<Vec<u8>> = PROTECTED_PREFIXES.iter().map(|p| p.to_vec()).collect();
+    roots.push(b"/usr".to_vec());
+    if let Some(home) = env.home {
+        for rel in [&b""[..], b"Library", b"Library/Mobile Documents", DATA_DIR] {
+            let mut root = home.as_bytes().to_vec();
+            if !rel.is_empty() {
+                root.push(b'/');
+                root.extend_from_slice(rel);
+            }
+            roots.push(root);
+        }
+    }
+    roots.extend(env.app.map(<[u8]>::to_vec));
+    roots
+}
+
+/// `path` is a proper ancestor of one of `roots`.
+fn is_ancestor_of_any(path: &[u8], roots: &[Vec<u8>]) -> bool {
+    let path = trim_slashes(path);
+    roots.iter().any(|root| {
+        root != path
+            && match path {
+                b"/" => true,
+                _ => strip_dir(root, path).is_some(),
+            }
+    })
+}
+
+/// Some node below `id` (whose display path is `base`) is protected by path
+/// or belongs to another account or to macOS. Nodes inside a package are not
+/// looked at: a folder holding a `Foo.app` may go as a whole. One pre-order
+/// pass with incremental display paths, like [`apply`].
+fn contains_protected(index: &Index, id: NodeId, base: &[u8], env: &Env) -> bool {
+    let mut path = base.to_vec();
+    // `lens[d]` is the length of `path` for the ancestor at depth `d`.
+    let mut lens = vec![path.len()];
+    let mut stack: Vec<(NodeId, usize)> = index.children(id).map(|c| (c, 1)).collect();
+    while let Some((id, depth)) = stack.pop() {
+        path.truncate(lens.get(depth - 1).copied().unwrap_or(0));
+        if path.last() != Some(&b'/') {
+            path.push(b'/');
+        }
+        path.extend_from_slice(index.name(id));
+        lens.truncate(depth);
+        lens.push(path.len());
+
+        let node = index.node(id);
+        if node.flags & flags::IN_PACKAGE != 0 {
+            continue;
+        }
+        if is_other_account_or_macos(node.category) || is_protected_in(&path, env) {
+            return true;
+        }
+        stack.extend(index.children(id).map(|c| (c, depth + 1)));
+    }
+    false
+}
+
+fn is_other_account_or_macos(category: u8) -> bool {
+    matches!(
+        Category::from_u8(category),
+        Some(Category::OtherAccounts | Category::MacOS)
+    )
+}
+
 /// The reason `id` must not be planned, if any. Protection is worked out
-/// here again from the path and the flags, not read from `Node.safety` alone.
-fn refusal(index: &Index, id: NodeId, home: Option<&str>) -> Option<GrainError> {
+/// here again from the path and the flags, not read from `Node.safety` alone,
+/// and covers what the target contains.
+fn refusal(index: &Index, id: NodeId, env: &Env, roots: &[Vec<u8>]) -> Option<GrainError> {
     let node = index.node(id);
+    let display = index.display_path(id);
     let protected = node.flags & (flags::IN_PACKAGE | flags::PROTECTED) != 0
         || Safety::from_u8(node.safety) == Some(Safety::Protected)
-        || matches!(
-            Category::from_u8(node.category),
-            Some(Category::OtherAccounts | Category::MacOS)
-        )
-        || is_protected_in(index.display_path(id).as_bytes(), home);
+        || is_other_account_or_macos(node.category)
+        || is_protected_in(display.as_bytes(), env)
+        || is_ancestor_of_any(display.as_bytes(), roots)
+        || contains_protected(index, id, display.as_bytes(), env);
     protected.then(|| GrainError::Protected(index.path(id)))
 }
 
@@ -296,47 +419,62 @@ fn has_ancestor_in(index: &Index, id: NodeId, set: &HashSet<NodeId>) -> bool {
     false
 }
 
-/// Plan removing `targets`. Protected targets (see [`is_protected`], plus
-/// anything inside a package, other accounts and macOS) are refused with
-/// [`GrainError::Protected`], and ids outside the index with
-/// [`GrainError::NotFound`]. A symlink is planned as the link itself, never
-/// its target. A hard-link duplicate adds no bytes, as in the folder rollups.
+/// Plan removing `targets`. A target is refused with
+/// [`GrainError::Protected`] when it is protected (see [`is_protected`]), is
+/// inside a package, belongs to another account or macOS, is an ancestor of a
+/// protected path (`/Users`, `~/Library/Application Support`) or contains a
+/// node that is protected by path or belongs to another account or macOS (a
+/// `.photoslibrary` inside `~/Pictures`). Packages inside a target do not
+/// block it. Ids outside the index are refused with [`GrainError::NotFound`].
+///
+/// A symlink is planned as the link itself, never its target. A hard-link
+/// duplicate adds no bytes, as in the folder rollups. Duplicate targets and
+/// targets inside another accepted target are dropped, from `refused` too:
+/// the accepted ancestor already carries them.
 ///
 /// The plan only describes; run [`recheck`] on each target right before
 /// acting on it.
 pub fn plan_cleanup(index: &Index, targets: &[NodeId]) -> Plan {
-    let home = home_from_env();
-    plan_cleanup_in(index, targets, normalize_home(home.as_deref()))
+    with_env(|env| plan_cleanup_in(index, targets, env))
 }
 
-fn plan_cleanup_in(index: &Index, targets: &[NodeId], home: Option<&str>) -> Plan {
-    let mut plan = Plan::default();
+fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
+    let roots = protected_roots(env);
     let mut seen = HashSet::new();
-    let mut accepted = Vec::new();
+    // The verdict for every distinct target, in the caller's order.
+    let mut verdicts: Vec<(NodeId, Option<GrainError>)> = Vec::new();
     for &id in targets {
         if !seen.insert(id) {
             continue;
         }
-        if id.index() >= index.len() {
-            plan.refused
-                .push((id, GrainError::NotFound(PathBuf::new())));
-        } else if let Some(err) = refusal(index, id, home) {
-            plan.refused.push((id, err));
+        let verdict = if id.index() >= index.len() {
+            Some(GrainError::NotFound(PathBuf::new()))
         } else {
-            accepted.push(id);
-        }
+            refusal(index, id, env, &roots)
+        };
+        verdicts.push((id, verdict));
     }
-    let accepted_set: HashSet<NodeId> = accepted.iter().copied().collect();
-    for id in accepted {
-        if has_ancestor_in(index, id, &accepted_set) {
+    let accepted: HashSet<NodeId> = verdicts
+        .iter()
+        .filter(|(id, verdict)| verdict.is_none() && id.index() < index.len())
+        .map(|&(id, _)| id)
+        .collect();
+    let mut plan = Plan::default();
+    for (id, verdict) in verdicts {
+        if id.index() < index.len() && has_ancestor_in(index, id, &accepted) {
             continue;
         }
-        let node = index.node(id);
-        if node.flags & flags::HARDLINK_DUP == 0 {
-            plan.bytes = plan.bytes.saturating_add(node.allocated);
-            plan.reclaimable = plan.reclaimable.saturating_add(node.private);
+        match verdict {
+            Some(err) => plan.refused.push((id, err)),
+            None => {
+                let node = index.node(id);
+                if node.flags & flags::HARDLINK_DUP == 0 {
+                    plan.bytes = plan.bytes.saturating_add(node.allocated);
+                    plan.reclaimable = plan.reclaimable.saturating_add(node.private);
+                }
+                plan.targets.push(id);
+            }
         }
-        plan.targets.push(id);
     }
     plan
 }
@@ -401,10 +539,25 @@ mod tests {
     use crate::testkit::Fixture;
     use std::collections::HashMap;
     use std::fs::{self, File};
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use std::time::Duration;
 
     const ME: &str = "/Users/me";
+
+    fn env() -> Env<'static> {
+        Env {
+            home: Some(ME),
+            app: None,
+        }
+    }
+
+    fn no_env() -> Env<'static> {
+        Env {
+            home: None,
+            app: None,
+        }
+    }
 
     fn home() -> String {
         std::env::var("HOME").expect("HOME is set")
@@ -479,7 +632,7 @@ mod tests {
         fn finish(self) -> Index {
             let mut index = self.builder.finish();
             classify::apply_with_home(&mut index, Some(ME));
-            apply_in(&mut index, Some(ME));
+            apply_in(&mut index, &env());
             index
         }
     }
@@ -509,7 +662,7 @@ mod tests {
             &class(Category::Other, None, None),
             path.as_bytes(),
             node_flags,
-            Some(ME),
+            &env(),
         )
     }
 
@@ -518,7 +671,7 @@ mod tests {
             &class(Category::Developer, Some(group), None),
             path.as_bytes(),
             node_flags,
-            Some(ME),
+            &env(),
         )
     }
 
@@ -596,7 +749,19 @@ mod tests {
         let id = at(&index, "a/data.bin");
         recheck(&index, id).expect("unchanged file passes");
 
-        fs::write(f.root().join("a/data.bin"), vec![1u8; 2500]).expect("rewrite");
+        // Rewrite in place (same inode) and pin the mtime back: only the size
+        // differs.
+        let path = f.root().join("a/data.bin");
+        let old = fs::metadata(&path).expect("stat");
+        fs::write(&path, vec![1u8; 2500]).expect("rewrite");
+        File::options()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(old.modified().expect("mtime"))
+            .expect("set mtime");
+        let new = fs::metadata(&path).expect("stat");
+        assert_eq!((new.ino(), new.mtime()), (old.ino(), old.mtime()));
 
         assert!(matches!(recheck(&index, id), Err(GrainError::Changed(_))));
     }
@@ -679,7 +844,7 @@ mod tests {
             "/Library/Apple/System",
             "/Library/Apple",
         ] {
-            assert!(is_protected_in(p.as_bytes(), Some(ME)), "{p}");
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
         }
         for p in [
             "/usrx",
@@ -699,7 +864,7 @@ mod tests {
             "/Users",
             "/Applications/Foo.app",
         ] {
-            assert!(!is_protected_in(p.as_bytes(), Some(ME)), "{p}");
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
         }
     }
 
@@ -711,7 +876,7 @@ mod tests {
             "/Users/me/Library",
             "/Users/me/Library/Mobile Documents",
         ] {
-            assert!(is_protected_in(p.as_bytes(), Some(ME)), "{p}");
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
         }
         for p in [
             "/Users/me2",
@@ -721,13 +886,13 @@ mod tests {
             "/Users/me/Library/Application Support",
             "/Users/you",
         ] {
-            assert!(!is_protected_in(p.as_bytes(), Some(ME)), "{p}");
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
         }
         // Without a home only the home-relative entries are off.
-        assert!(!is_protected_in(b"/Users/me", None));
-        assert!(!is_protected_in(b"/Users/me/Library", None));
-        assert!(is_protected_in(b"/System/x", None));
-        assert!(is_protected_in(b"/", None));
+        assert!(!is_protected_in(b"/Users/me", &no_env()));
+        assert!(!is_protected_in(b"/Users/me/Library", &no_env()));
+        assert!(is_protected_in(b"/System/x", &no_env()));
+        assert!(is_protected_in(b"/", &no_env()));
         // The public wrapper reads $HOME.
         let lib = format!("{}/Library", home());
         assert!(is_protected(&lib));
@@ -736,18 +901,18 @@ mod tests {
     #[test]
     fn grain_data_dir_is_protected_with_everything_below() {
         let dir = "/Users/me/Library/Application Support/Grain";
-        assert!(is_protected_in(dir.as_bytes(), Some(ME)));
+        assert!(is_protected_in(dir.as_bytes(), &env()));
         assert!(is_protected_in(
             format!("{dir}/snapshots/vol.bin").as_bytes(),
-            Some(ME)
+            &env()
         ));
         assert!(!is_protected_in(
             b"/Users/me/Library/Application Support/GrainX/a",
-            Some(ME)
+            &env()
         ));
         assert!(!is_protected_in(
             b"/Users/me/Library/Application Support/Other",
-            Some(ME)
+            &env()
         ));
     }
 
@@ -758,7 +923,7 @@ mod tests {
             "/Users/me/Pictures/Photos Library.photoslibrary/originals/A/a.heic",
             "/Volumes/X/Old.PhotosLibrary/database/Photos.sqlite",
         ] {
-            assert!(is_protected_in(p.as_bytes(), Some(ME)), "{p}");
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
         }
         for p in [
             "/Users/me/Pictures/x.photoslibraryx/a",
@@ -766,7 +931,7 @@ mod tests {
             "/Users/me/Pictures/.photoslibrary",
             "/Users/me/Pictures",
         ] {
-            assert!(!is_protected_in(p.as_bytes(), Some(ME)), "{p}");
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
         }
     }
 
@@ -775,7 +940,7 @@ mod tests {
         let nonsense = class(Category::Developer, Some("Package managers"), None);
         // 1. Protected path beats everything, even a Safe group.
         assert_eq!(
-            safety_for_in(&nonsense, b"/usr/lib/x", 0, Some(ME)),
+            safety_for_in(&nonsense, b"/usr/lib/x", 0, &env()),
             Safety::Protected
         );
         assert_eq!(
@@ -783,7 +948,7 @@ mod tests {
                 &nonsense,
                 b"/System/Foo.fcpbundle/Render Files/r.mov",
                 0,
-                Some(ME)
+                &env()
             ),
             Safety::Protected
         );
@@ -794,7 +959,7 @@ mod tests {
                     &class(category, Some("App caches"), None),
                     b"/Users/ana/Library/Caches/x",
                     0,
-                    Some(ME)
+                    &env()
                 ),
                 Safety::Protected
             );
@@ -830,6 +995,27 @@ mod tests {
             grouped(
                 "App caches",
                 "/Applications/Foo.app/Contents/x",
+                flags::IN_PACKAGE
+            ),
+            Safety::Protected
+        );
+        // Steps 2 and 3 in order: another account's Final Cut media stays
+        // protected.
+        assert_eq!(
+            safety_for_in(
+                &class(Category::OtherAccounts, None, None),
+                b"/Users/ana/Movies/Lib.fcpbundle/Ev/Render Files/r.mov",
+                flags::IN_PACKAGE,
+                &env()
+            ),
+            Safety::Protected
+        );
+        // Steps 4 and 5 in order: a package node in a Managed group stays
+        // protected.
+        assert_eq!(
+            grouped(
+                "Spotlight index",
+                "/Library/Foo.app/Contents/db",
                 flags::IN_PACKAGE
             ),
             Safety::Protected
@@ -907,7 +1093,7 @@ mod tests {
                 &class(Category::Projects, None, Some(p)),
                 b"/Users/me/proj/x",
                 0,
-                Some(ME),
+                &env(),
             )
         };
         assert_eq!(part(ProjectPart::Dependencies), Safety::Safe);
@@ -967,7 +1153,7 @@ mod tests {
         classify::apply_with_home(&mut index, Some(ME));
         assert!(index.ids().all(|id| index.node(id).safety == 0));
 
-        apply_in(&mut index, Some(ME));
+        apply_in(&mut index, &env());
 
         use Safety::*;
         for (path, want) in [
@@ -1038,7 +1224,7 @@ mod tests {
         let want_bytes = index.node(proj).allocated + index.node(c).allocated;
 
         for targets in [vec![proj, a, sub, b, c, proj], vec![b, sub, a, c, proj]] {
-            let plan = plan_cleanup_in(&index, &targets, Some(ME));
+            let plan = plan_cleanup_in(&index, &targets, &env());
             let mut got = plan.targets.clone();
             got.sort();
             let mut want = vec![proj, c];
@@ -1049,7 +1235,7 @@ mod tests {
             assert!(plan.refused.is_empty());
         }
         // Targets keep the caller's order.
-        let plan = plan_cleanup_in(&index, &[c, proj], Some(ME));
+        let plan = plan_cleanup_in(&index, &[c, proj], &env());
         assert_eq!(plan.targets, vec![c, proj]);
     }
 
@@ -1061,7 +1247,7 @@ mod tests {
         let orig = t.id("Users/me/a/orig.bin");
         let index = t.builder.finish();
 
-        let plan = plan_cleanup_in(&index, &[orig, dup], Some(ME));
+        let plan = plan_cleanup_in(&index, &[orig, dup], &env());
 
         assert_eq!(plan.targets, vec![orig, dup]);
         assert_eq!(plan.bytes, 5000);
@@ -1086,7 +1272,7 @@ mod tests {
         index.node_mut(stored).safety = Safety::Protected as u8;
 
         let all = [sys, lib, lib_root, grain, home_dir, ana, stored, fine];
-        let plan = plan_cleanup_in(&index, &all, Some(ME));
+        let plan = plan_cleanup_in(&index, &all, &env());
 
         assert_eq!(plan.targets, vec![fine]);
         let refused: Vec<NodeId> = plan.refused.iter().map(|(id, _)| *id).collect();
@@ -1109,7 +1295,7 @@ mod tests {
         let index = t.builder.finish();
         let bad = NodeId(index.len() as u32 + 100);
 
-        let plan = plan_cleanup_in(&index, &[bad, ok, bad, NodeId(u32::MAX)], Some(ME));
+        let plan = plan_cleanup_in(&index, &[bad, ok, bad, NodeId(u32::MAX)], &env());
 
         assert_eq!(plan.targets, vec![ok]);
         assert_eq!(plan.refused.len(), 2);
@@ -1133,7 +1319,7 @@ mod tests {
             Some(Safety::Safe)
         );
 
-        let plan = plan_cleanup_in(&index, &[render], Some(ME));
+        let plan = plan_cleanup_in(&index, &[render], &env());
 
         assert!(plan.targets.is_empty());
         assert!(matches!(plan.refused[0].1, GrainError::Protected(_)));
@@ -1197,6 +1383,277 @@ mod tests {
         fs::create_dir(f.root().join("a/other.bin")).expect("mkdir");
         assert!(matches!(
             recheck(&index, other),
+            Err(GrainError::Changed(_))
+        ));
+    }
+
+    // Fix round 1: targets that contain protected items, nesting, running app.
+
+    #[test]
+    fn ancestors_of_fixed_protected_paths() {
+        let mut e = env();
+        let app = b"/Applications/Grain.app";
+        e.app = Some(app);
+        let roots = protected_roots(&e);
+        for p in [
+            "/",
+            "/Users",
+            "/Users/me/Library/Application Support",
+            "/Users/me/Library",
+            "/private",
+            "/private/var",
+            "/Library",
+            "/Applications",
+        ] {
+            assert!(is_ancestor_of_any(p.as_bytes(), &roots), "{p}");
+        }
+        for p in [
+            "/Users/me/Documents",
+            "/Users/me2",
+            "/Users/me/Library/Application Support/Grain",
+            "/Users/me/Library/Caches",
+            "/usr",
+            "/usr/local",
+            "/usr/local/bin",
+            "/Applications/Grain.app",
+            "/Applications/Other.app",
+            "/System",
+            "/tmp",
+        ] {
+            assert!(!is_ancestor_of_any(p.as_bytes(), &roots), "{p}");
+        }
+    }
+
+    fn refused_ids(plan: &Plan) -> Vec<NodeId> {
+        plan.refused.iter().map(|(id, _)| *id).collect()
+    }
+
+    #[test]
+    fn plan_refuses_ancestors_of_protected_paths() {
+        let mut t = Tree::new();
+        t.file("Users/me/Library/Application Support/Grain/snap.bin", 10);
+        t.file("Users/me/Library/Application Support/Other/x", 10);
+        t.file("Users/me/Documents/d.txt", 10);
+        t.file("usr/local/bin/tool", 10);
+        let root = t.builder.root();
+        let (users, home_dir, lib, asup, other, docs, local) = (
+            t.id("Users"),
+            t.id("Users/me"),
+            t.id("Users/me/Library"),
+            t.id("Users/me/Library/Application Support"),
+            t.id("Users/me/Library/Application Support/Other"),
+            t.id("Users/me/Documents"),
+            t.id("usr/local"),
+        );
+        let index = t.builder.finish();
+
+        let plan = plan_cleanup_in(
+            &index,
+            &[root, users, home_dir, lib, asup, other, docs, local],
+            &env(),
+        );
+
+        assert_eq!(refused_ids(&plan), vec![root, users, home_dir, lib, asup]);
+        assert!(plan
+            .refused
+            .iter()
+            .all(|(_, e)| matches!(e, GrainError::Protected(_))));
+        assert_eq!(plan.targets, vec![other, docs, local]);
+    }
+
+    #[test]
+    fn plan_refuses_a_folder_holding_a_photos_library() {
+        for library_children_in_package in [true, false] {
+            let mut t = Tree::new();
+            t.dir(
+                "Users/me/Pictures/Photos Library.photoslibrary",
+                flags::PACKAGE,
+            );
+            t.file_flags(
+                "Users/me/Pictures/Photos Library.photoslibrary/originals/a.heic",
+                10,
+                if library_children_in_package {
+                    flags::IN_PACKAGE
+                } else {
+                    0
+                },
+            );
+            t.file("Users/me/Pictures/Snapshots/s.png", 10);
+            let (pictures, snaps) = (
+                t.id("Users/me/Pictures"),
+                t.id("Users/me/Pictures/Snapshots"),
+            );
+            let index = t.builder.finish();
+
+            let plan = plan_cleanup_in(&index, &[pictures, snaps], &env());
+
+            assert_eq!(refused_ids(&plan), vec![pictures]);
+            assert!(
+                matches!(&plan.refused[0].1, GrainError::Protected(p) if p == &index.path(pictures))
+            );
+            assert_eq!(plan.targets, vec![snaps]);
+        }
+    }
+
+    #[test]
+    fn plan_refuses_a_folder_holding_another_accounts_home() {
+        // Real classification: /Users holds /Users/ana.
+        let mut t = Tree::new();
+        t.file("Users/ana/Documents/secret.pdf", 10);
+        let users = t.id("Users");
+        let mut index = t.builder.finish();
+        classify::apply_with_home(&mut index, Some(ME));
+        assert!(!plan_cleanup_in(&index, &[users], &env()).refused.is_empty());
+
+        // The category check alone (no path rule fires): an archive folder
+        // holding a node that classify put in Other accounts.
+        let mut t = Tree::new();
+        let doc = t.file("Users/me/Archive/old-home/doc.pdf", 10);
+        let (archive, old) = (t.id("Users/me/Archive"), t.id("Users/me/Archive/old-home"));
+        let mut index = t.builder.finish();
+        assert!(plan_cleanup_in(&index, &[archive], &env())
+            .refused
+            .is_empty());
+        index.node_mut(doc).category = Category::OtherAccounts as u8;
+        let plan = plan_cleanup_in(&index, &[archive, old], &env());
+        assert_eq!(refused_ids(&plan), vec![archive, old]);
+        index.node_mut(doc).category = Category::MacOS as u8;
+        assert_eq!(plan_cleanup_in(&index, &[archive], &env()).refused.len(), 1);
+    }
+
+    #[test]
+    fn plan_accepts_a_folder_holding_an_app() {
+        let mut t = Tree::new();
+        t.file("Users/me/Downloads/a.zip", 100);
+        t.dir("Users/me/Downloads/Foo.app", flags::PACKAGE);
+        t.file_flags(
+            "Users/me/Downloads/Foo.app/Contents/MacOS/foo",
+            200,
+            flags::IN_PACKAGE,
+        );
+        let downloads = t.id("Users/me/Downloads");
+        let index = t.builder.finish();
+
+        let plan = plan_cleanup_in(&index, &[downloads], &env());
+
+        assert_eq!(plan.targets, vec![downloads]);
+        assert!(plan.refused.is_empty());
+        assert_eq!(plan.bytes, 300);
+    }
+
+    #[test]
+    fn plan_drops_a_refused_target_inside_an_accepted_one() {
+        let mut t = Tree::new();
+        t.file("Users/me/Movies/a.mov", 10);
+        t.dir("Users/me/Movies/Lib.fcpbundle", flags::PACKAGE);
+        let render = t.file_flags(
+            "Users/me/Movies/Lib.fcpbundle/Ev/Render Files/r.mov",
+            10,
+            flags::IN_PACKAGE,
+        );
+        let movies = t.id("Users/me/Movies");
+        let index = t.builder.finish();
+
+        for targets in [vec![movies, render], vec![render, movies]] {
+            let plan = plan_cleanup_in(&index, &targets, &env());
+            assert_eq!(plan.targets, vec![movies]);
+            assert!(plan.refused.is_empty(), "{:?}", plan.refused);
+        }
+        // On its own the in-package file is still refused.
+        let plan = plan_cleanup_in(&index, &[render], &env());
+        assert_eq!(refused_ids(&plan), vec![render]);
+    }
+
+    #[test]
+    fn running_app_is_the_outermost_bundle_or_the_executable() {
+        assert_eq!(
+            app_unit(b"/Applications/Grain.app/Contents/MacOS/grain"),
+            b"/Applications/Grain.app"
+        );
+        assert_eq!(
+            app_unit(b"/Applications/Outer.app/Contents/Helpers/Inner.app/Contents/MacOS/x"),
+            b"/Applications/Outer.app"
+        );
+        assert_eq!(
+            app_unit(b"/System/Volumes/Data/Users/me/Apps/G.app/Contents/MacOS/g"),
+            b"/Users/me/Apps/G.app"
+        );
+        assert_eq!(app_unit(b"/usr/local/bin/grain"), b"/usr/local/bin/grain");
+        assert_eq!(
+            app_unit(b"/System/Volumes/Data/opt/bin/grain"),
+            b"/opt/bin/grain"
+        );
+        // Not a component boundary: stays as it is.
+        assert_eq!(
+            app_unit(b"/System/Volumes/Database/x"),
+            b"/System/Volumes/Database/x"
+        );
+    }
+
+    #[test]
+    fn running_app_is_protected_and_so_are_its_ancestors() {
+        let e = Env {
+            home: Some(ME),
+            app: Some(b"/Applications/Grain.app"),
+        };
+        assert!(is_protected_in(b"/Applications/Grain.app", &e));
+        assert!(is_protected_in(
+            b"/Applications/Grain.app/Contents/MacOS/grain",
+            &e
+        ));
+        assert!(!is_protected_in(b"/Applications/Grain.app2", &e));
+        assert!(!is_protected_in(b"/Applications/Other.app", &e));
+        assert!(!is_protected_in(b"/Applications/Grain.app", &env()));
+
+        let mut t = Tree::new();
+        t.file("Applications/Grain.app/Contents/MacOS/grain", 10);
+        t.file("Applications/Other.app/Contents/MacOS/other", 10);
+        let (apps, grain, other) = (
+            t.id("Applications"),
+            t.id("Applications/Grain.app"),
+            t.id("Applications/Other.app"),
+        );
+        let index = t.builder.finish();
+        let plan = plan_cleanup_in(&index, &[apps, grain, other], &e);
+        assert_eq!(refused_ids(&plan), vec![apps, grain]);
+        assert_eq!(plan.targets, vec![other]);
+    }
+
+    #[test]
+    fn the_test_executable_is_protected_by_the_public_api() {
+        use std::os::unix::ffi::OsStrExt;
+        let exe = fs::canonicalize(std::env::current_exe().expect("exe")).expect("canonical");
+        let shown = app_unit(exe.as_os_str().as_bytes());
+        assert!(is_protected(&String::from_utf8_lossy(&shown)));
+        assert_eq!(running_app(), Some(&shown[..]));
+    }
+
+    #[test]
+    fn recheck_detects_a_type_change_with_equal_inode_size_and_mtime() {
+        let mut f = Fixture::new();
+        f.dir("d").file("f", 100);
+        let dir_meta = fs::metadata(f.root().join("d")).expect("stat dir");
+        let file_meta = fs::metadata(f.root().join("f")).expect("stat file");
+        let raw = |name: &[u8], kind, meta: &fs::Metadata, logical| RawEntry {
+            inode: meta.ino(),
+            mtime: meta.mtime(),
+            logical,
+            ..entry(name, kind, 0)
+        };
+        // The index says "file" where a directory with the same inode and
+        // mtime is now, and "directory" where a file of the same size is.
+        let mut b = IndexBuilder::new(f.root());
+        let root = b.root();
+        let as_file = b.add(root, &raw(b"d", ObjType::File, &dir_meta, 0), 0);
+        let as_dir = b.add(root, &raw(b"f", ObjType::Dir, &file_meta, 100), 0);
+        let index = b.finish();
+
+        assert!(matches!(
+            recheck(&index, as_file),
+            Err(GrainError::Changed(_))
+        ));
+        assert!(matches!(
+            recheck(&index, as_dir),
             Err(GrainError::Changed(_))
         ));
     }
