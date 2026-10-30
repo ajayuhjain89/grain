@@ -1,0 +1,12 @@
+[package]
+name = "grain-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "grain"
+path = "src/main.rs"
+
+[dependencies]
+grain-core = { path = "../core", features = ["testkit"] }
+clap = { workspace = true }

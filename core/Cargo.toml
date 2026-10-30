@@ -1,0 +1,13 @@
+[package]
+name = "grain-core"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "grain_core"
+
+[features]
+testkit = []
+
+[dependencies]
+thiserror = { workspace = true }
