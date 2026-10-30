@@ -12,7 +12,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 | Task | Status | Commits | Review |
 |---|---|---|---|
 | 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
-| 8 safety | pending | | |
+| 8 safety | in review | f6401fd | |
 | 10 layout | pending | | |
 | 11 search | pending | | |
 
@@ -119,6 +119,9 @@ Per-task self-consistency rows:
 - R8.5 Ruling: `recheck` stats the real path (`Index::path`, not the display path) with `std::fs::symlink_metadata`; `NotFound` → `Err(NotFound(path))`, `PermissionDenied` → `Err(PermissionDenied(path))`, other I/O → `Err(Io)`; it returns `Err(Changed(path))` if the inode differs, the entry type differs, the mtime (whole seconds) differs, or — for non-directories only — `len()` differs from `Node.logical` (a folder's `logical` is a rollup, not its `st_size`); out-of-range id → `Err(NotFound(PathBuf::new()))` — cost if wrong: a folder whose size changed but mtime did not passes recheck (its children are rechecked individually by any real action).
 - R8.6 Ruling: `symlink_target_is_never_planned` scans a fixture with a symlink to a 1 MB file and asserts the plan contains the link's own id, `bytes == node(link).allocated` and `bytes < 1_000_000` (0 on Linux) — on APFS a symlink may own an allocation block, so a literal "0" could fail on the Mac — cost if wrong: none.
 - R8.7 Ruling: `recheck_detects_replacement` writes the new file beside the old one, sets its mtime to the old one's with `File::set_modified`, and renames it over the original, so name, size and mtime are identical and only the inode differs (a plain delete-then-create can reuse the same inode number on ext4/APFS and make the test flaky) — cost if wrong: none.
+
+- R8.8 Ruling (implementer concern 1): `plan_cleanup` also refuses, with `Protected`, a target that contains protected things: (a) it is an ancestor of a fixed protected path (`/System`, `/bin`, `/sbin`, `/usr` except `/usr/local`, `/private/etc`, `/private/var/db`, `/Library/Apple`, `$HOME`, `$HOME/Library`, `$HOME/Library/Mobile Documents`, Grain's data dir), or (b) any descendant in the index is `is_protected` by path (e.g. a `.photoslibrary`) or has category Other accounts or macOS. Descendants that are only `IN_PACKAGE` do not block (trashing a whole `Foo.app` or a folder holding one is fine; the package itself is not `IN_PACKAGE`) — trashing `/Users`, `~/Pictures` (with the Photos library) or `~/Library/Application Support` (with Grain's data) would otherwise move protected items — cost if wrong: one descendant walk per directory target in planning.
+- R8.9 Ruling (implementer concern 2): accept `plan_cleanup` refusing `flags::PROTECTED` nodes — defence in depth, nothing sets it yet — cost if wrong: none.
 
 ### Task 10
 - R10.1 Ruling: the readable-minimum test uses the mockup's 17 category totals in GB (×1e9) exactly as computed from its TREE: Videos 151, Developer 217.4, Photos 106.7, System internals 82.9, Projects 54.2, Apps 50.9, Backups 40.8, Caches and temp 40.1, Archives 39.2, macOS 22.6, Documents 20.6, Audio 19.9, Messages 14, Cloud 13.3, Other 9, Other accounts 6.3, Unattributed 1.2 (sum 890.1), with `total` = 994 GB (mockup TOTAL) and `free` = 103 GB — the user's "about 994 GB, 103 GB free" is the disk, not the category sum — cost if wrong: a slightly different free-strip width (it is 112 either way).
