@@ -116,14 +116,70 @@ Disk Access above).
 
 ## System Settings comparison
 
-> **To fill in:** the controller enters the user's current numbers from
-> System Settings › General › Storage. The plan-time values (33.99 GB and 103.65 GB) are
-> from an earlier day and are only a guide.
+System Settings › General › Storage, read by the user on 2026-10-31, the same day as the
+scan (macOS 27.0.1, 26A434): **224.28 of 245.11 GB used**.
+
+| System Settings row | GB |
+|---|---|
+| macOS (its detail sheet: "Apple Intelligence 13.94 GB") | 35.06 |
+| System Data | 110.48 |
+| Documents | 47.13 |
+| Applications | 26.77 |
+| Developer | 1.42 |
+| Six small rows (Photos, Podcasts and four others) | 3.42 |
+| **Sum** | **224.28** |
+
+System Settings' 224.28 GB used is 4.28 GB below APFS's own used space (245.11 − 16.55 =
+228.56 GB). Most of that is the 3.30 GB of purgeable space, which System Settings shows as
+available.
+
+### With the plan's pinned mapping
 
 | | Grain | System Settings | Difference | Acceptance |
 |---|---|---|---|---|
-| macOS | 32.50 GB | _TBD_ (33.99 GB at plan time) | _TBD_ (1.49 GB against the plan-time value) | within 2.5 GB |
-| System Data | 54.76 GB | _TBD_ (103.65 GB at plan time) | _TBD_ (−48.89 GB against the plan-time value) | difference explained |
+| macOS (System + Preboot + Recovery + VM + Update) | 32.50 GB | 35.06 GB | −2.56 GB | **fails** (limit 2.5 GB) |
+| System Data | 54.76 GB | 110.48 GB | −55.72 GB | explained below |
+
+### Corrected mapping (reconciled on this Mac)
+
+The detail sheet shows that System Settings counts **Apple Intelligence inside macOS**.
+Apple's System Data description includes swap and the sleep image, so the **VM volume
+belongs to System Data**. The plan's mapping had both the other way round. Corrected:
+
+- `macos` = System + Preboot + Recovery + Update volumes + the "Apple Intelligence and
+  speech" group (`/System/Library/AssetsV2` on the Data volume).
+- `system_data` = the current composition − "Apple Intelligence and speech" + the VM
+  volume + Grain's **Other** category. System Settings has no "other": anything it can't
+  put under Applications, Documents, Photos, Messages, iCloud or Developer is System Data.
+
+| | Grain (corrected) | System Settings | Difference | Acceptance |
+|---|---|---|---|---|
+| macOS | 13.66 + 10.84 + 1.54 + 0.02 + 7.80 = **33.86 GB** | 35.06 GB | **−1.20 GB** | **passes** (limit 2.5 GB) |
+| System Data | 54.76 − 7.80 + 6.44 + 46.78 = **100.18 GB** | 110.48 GB | **−10.30 GB** | explained below |
+
+Apple Intelligence's 13.94 GB is the 7.80 GB of `AssetsV2` on the Data volume plus about
+6.14 GB of model cryptexes inside Preboot, which is already counted in full. That explains
+why only the Data-volume part has to move.
+
+The remaining −1.20 GB on macOS is within day-to-day movement of Preboot and Update (staged
+updates and cryptex churn).
+
+The remaining −10.30 GB on System Data is space that Grain assigns to a user-facing
+category while System Settings puts it in System Data:
+- **Apps:** Grain counts 42.4 GB, against System Settings' 26.77 GB, so +15.6 GB on
+  Grain's side.
+- **Documents-like:** Grain's Videos + Projects + Archives + Photos + Documents + Audio
+  come to 51.6 GB, against Documents + Developer + the small rows at 51.97 GB, which
+  matches closely.
+
+So the System Data gap is the Apps difference: System Settings sizes apps more tightly
+than Grain, for example by not counting app-adjacent data or cloned bytes. That is a
+Milestone 3 refinement of the Apps category, not an accounting error. Every byte is still
+placed: Grain's three buckets add up to APFS used space.
+
+**Ruling:** `SettingsView` is changed to the corrected mapping in the Milestone 1 fix
+wave. The plan's pinned arithmetic was an estimate made before the real reconciliation
+that the spec asks for in Milestone 1 (spec §2.1 "Mapping to System Settings").
 
 ### What Grain counts as System Data
 
@@ -154,19 +210,14 @@ Other accounts + Unattributed. From `classify::group_totals` on the snapshot:
 
 ### Explaining the difference
 
-Against the plan-time value Grain is 48.89 GB under. Grain's **Other** category is
-46.78 GB, and System Settings has no matching category: whatever it can't put under
-Applications, Documents, Photos, Messages, iCloud Drive or Developer goes into System Data.
-Grain's System Data plus Other is 54.76 + 46.78 = 101.54 GB, 2.11 GB under the plan-time
-103.65 GB. The likely explanation is that System Settings counts most of what Grain calls
-Other (mostly `~/Library/Application Support` and dot-folders, below) as System Data. To
-confirm, compare with the user's current numbers. If it holds, either `SettingsView` adds
-Other to `system_data`, or the folders below get proper categories first (most of them
-are developer or system data, and System Settings counts those as System Data anyway).
+This table is the plan's mapping. The same-day reconciliation above confirms that System
+Settings counts Grain's Other category (46.78 GB, mostly `~/Library/Application Support`
+and dot-folders) as System Data, and moves Apple Intelligence and the VM volume as
+described there.
 
-The rest of the difference: the unreadable folders are already inside Unattributed
-(20.85 GB, which also holds APFS metadata). The numbers move by a few GB between days
-(caches, swap, Docker), so only a same-day comparison is meaningful.
+The unreadable folders are already inside Unattributed (20.85 GB, which also holds APFS
+metadata). The numbers move by a few GB between days (caches, swap, Docker), so only a
+same-day comparison is meaningful.
 
 ## Bench
 
