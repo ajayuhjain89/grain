@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod error;
+pub mod index;
 pub mod scan;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
