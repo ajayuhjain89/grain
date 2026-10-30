@@ -14,7 +14,7 @@ Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
 | 7 classify | complete | 0793634, 1e32562 | review 1 + fix round 1, clean |
 | 8 safety | complete | f6401fd, b898465 | review 1 + fix round 1, clean |
 | 10 layout | complete | d57d64f, a846906 | review 1 + fix round 1, clean |
-| 11 search | in review | 53a78d6 | |
+| 11 search | complete | 53a78d6, a9c8026 | review 1 + fix round 1 (Opus); separate re-review skipped by user decision, covered by the final review |
 
 ## Model choice
 
@@ -181,4 +181,8 @@ Per-task self-consistency rows:
 - Task 10: complete (commits eb75b64..a846906, review clean). Tests: layout 30 + 1 ignored. Perf (release, best of 20, controller re-run): 5000×4000 → 1,934 blocks 1.04 ms; 5000×4400 → 2,000 blocks 0.95 ms (limit 4 ms). Mockup 17 categories: 13 blocks, min 97.7 × 100.5 after gutter, 2 fitting passes.
 - Task 10: minor (deferred): `best_layout_keeps_squarified_on_a_tie` uses one item, where both layouts are identical (weak test).
 - Task 11 review 1 (a73d085..53a78d6): spec ❌ (short-segment path queries ≈ 400 ms at 5M; memory; empty `ext:` dropped). Important 1–4 → R11.8–R11.10; Minors 5 (root `/` path bug), 6 (path + filter oracle cases), 7 (empty `ext:` stays text; document `tar.gz`), 8 (→ R11.9), 9 (`heap_bytes` `#[doc(hidden)]`), 10 (offset overflow) sent as fix round 1.
+- Task 11: fix round 1/5 by a fresh Opus implementer (commit b15704d..a9c8026, a near-rewrite of search.rs: block-compressed postings, merged 2-byte prefix lists, directory-only scans for short path segments, cheap filter-only paths, realistic 5M gate, root `/` fix, path+filter oracle cases, empty `ext:` stays text, parallel build).
+- Ruling: the scoped Opus re-review of Task 11 fix round 1 was skipped at the user's request — the final whole-branch Opus review reads search.rs and is told to give the rewrite extra attention; the controller re-ran every check itself — cost if wrong: a fix-round defect is found one step later, in the final review.
+- Task 11: complete (commits a73d085..a9c8026). Controller verification: search 32 + 1 ignored; lib 159 + integration 15 pass as uid 1000; root run fails only the 3 known permission tests; clippy/fmt clean. 5M gate (release, 4 cores): SearchIndex 146.1 MB (29.2 B/node), build 2.45 s; per-class max: prefix-1 0.07 ms, prefix-2 0.02 ms, substring 0.15 ms, zero-hit common trigrams 1.0 ms, filter-only 1.4 ms, text+filter 7.5 ms, path short segments 9.6 ms, path long 6.7 ms, path flat folder 7.3 ms, path+filter 10.5 ms, root path 7.9 ms, adversarial 11.1 ms; all 342 runs p50 0.87 ms, p95 6.7 ms, max 11.1 ms (< 16 ms).
+- Task 11 implementer concerns (deferred, for the final review): path speed depends on node-id layout (the scanner adds a folder's children in one run; results do not); memory depends on the name mix (long hashed names could exceed 32 B/node); `kind:` uses the categories present at build, so build after classify; every path query passes over all folders (1–3 ms at 360k folders); a 1-byte extension code can collide with a common one (slower, still correct); cost constants tuned on this generator and box.
 - Task 7: spec gap (not in brief): spec §2.1 "magic bytes" rule step and owner attribution by container/bundle id are not implemented in M1 classify.
