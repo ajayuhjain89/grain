@@ -38,6 +38,7 @@
   - cold scan of 1M files < 10 s
   - snapshot load < 3 s
   - 5M nodes < 400 MB
+    - Revised to ≈ 500 MB (spec §5, 2026-10-31).
   - search keystroke < 16 ms at 5M names
   - layout of 2,000 blocks < 4 ms
   - `size_of::<Node>() <= 80`

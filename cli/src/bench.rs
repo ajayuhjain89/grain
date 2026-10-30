@@ -34,8 +34,10 @@ const FANOUT: usize = 32;
 const TARGET_FILES: u64 = 1_000_000;
 const SCAN_TARGET_MS: f64 = 10_000.0;
 const SNAPSHOT_LOAD_TARGET_MS: f64 = 3_000.0;
-/// 400 MB at 5M nodes.
-const RSS_BYTES_PER_NODE: u64 = 80;
+/// Peak RSS target for the loaded index: about 500 MB at 5M nodes (spec §5,
+/// "Memory for a 5M-node index", revised 2026-10-31), checked against the
+/// fresh-load peak. The search index (about 40 B/node) comes on top.
+const RSS_BYTES_PER_NODE: u64 = 100;
 const SEARCH_TARGET_MS: f64 = 16.0;
 const LAYOUT_TARGET_MS: f64 = 4.0;
 const LAYOUT_BLOCKS: usize = 2_000;
