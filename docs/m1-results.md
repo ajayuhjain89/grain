@@ -7,6 +7,11 @@ files: the snapshot in `~/Library/Application Support/Grain/snapshots/` and the 
 in `~/Library/Caches/Grain/bench-tree`. The bench tree was deleted before the real-disk
 scan, so its 1M files are not in the numbers below.
 
+**Fix wave (2026-10-31, commits c3c220c..d4522ba):** the accounting, categories, System
+Data composition and bench sections below were re-measured with the fixed release binary
+(`cargo build --release -p grain-cli`), with Full Disk Access. The first real-disk scan and
+the "With the plan's pinned mapping" table are kept as history.
+
 ## Real-disk scan
 
 `grain scan` (the whole Data volume, `/System/Volumes/Data`):
@@ -50,89 +55,101 @@ The default is already the best of these, so the thread count was not changed.
 
 The same release binary, re-run after Full Disk Access was granted. `/bin/ls ~/Library/Messages` succeeds:
 
-| | Without Full Disk Access | With Full Disk Access |
-|---|---|---|
-| Files | 2,193,425 | **2,320,968** |
-| Scanned | 175.07 GB | **188.68 GB** |
-| Unreadable folders | 933 | **236** (0 under `~/Library`; the rest are root-only system folders) |
-| Unattributed | 20.85 GB | **8.34 GB** |
-| Elapsed | 22.4 s | 25.5 s |
-| Peak RSS (`/usr/bin/time -l`) | 257 MB | 284 MB |
-| `settings.macos` (plan mapping) | 32.50 GB | 32.50 GB |
-| `settings.system_data` (plan mapping) | 54.76 GB | 42.47 GB |
-| Other | 46.78 GB | 57.11 GB |
-| Messages | 0 | 0.98 GB |
+| | Without Full Disk Access | With Full Disk Access | Fix wave, with Full Disk Access |
+|---|---|---|---|
+| Files | 2,193,425 | **2,320,968** | **2,275,343** (hard links now counted once, like `allocated`) |
+| Index nodes | 2,501,945 | | 2,659,393 |
+| Scanned | 175.07 GB | **188.68 GB** | 189.88 GB |
+| Unreadable folders | 933 | **236** (0 under `~/Library`; the rest are root-only system folders) | 236 |
+| Unattributed | 20.85 GB | **8.34 GB** | 8.37 GB |
+| Elapsed | 22.4 s | 25.5 s | 24.3 s (28.2 s wall with `/usr/bin/time`) |
+| Peak RSS (`/usr/bin/time -l`) | 257 MB | 284 MB | 281 MB |
+| `settings.macos` | 32.50 GB (plan mapping) | 32.50 GB (plan mapping) | **33.88 GB** (reconciled mapping) |
+| `settings.system_data` | 54.76 GB (plan mapping) | 42.47 GB (plan mapping) | **98.25 GB** (reconciled mapping) |
+| Other | 46.78 GB | 57.11 GB | 57.12 GB |
+| Messages | 0 | 0.98 GB | 0.98 GB |
 
 Full Disk Access moves about 12.5 GB from Unattributed into categories: mostly Other
 (+10.3 GB), plus Messages, Documents, Photos and Videos.
 
 ## Accounting
 
-`grain accounting` (from the snapshot above):
+`grain accounting` after the fix wave (from the fix-wave snapshot, with Full Disk Access;
+2.19 s and 260 MB peak RSS, including the re-classification of the loaded snapshot):
 
 ```
-Container      245 GB, 17 GB free
+Container      245 GB, 14 GB free
 Volumes
   Macintosh HD  System       14 GB
   Preboot       Preboot      11 GB
   Recovery      Recovery    1.5 GB
   Update        Update       22 MB
-  Data          Data        196 GB
+  Data          Data        198 GB
   VM            VM          6.4 GB
-Scanned        175 GB
-Unattributed   21 GB
+Scanned        190 GB
+Unattributed   8.4 GB
 Purgeable      3.3 GB
 
 System Settings view
-  macOS               33 GB
-  System Data         55 GB
-  Everything else    141 GB
+  macOS               34 GB
+  System Data         98 GB
+  Everything else     99 GB
 ```
 
-Exact bytes (`grain accounting --json`):
+Exact bytes (`grain accounting --json`). The JSON now also names the booted volumes:
+`booted_data_uuid` 46C61F5D-221C-435C-9EE9-FFB6FD84EEF1 (Data) and `booted_system_uuid`
+20ED1671-4214-4105-A80A-D284A2C2C4D0 (Macintosh HD).
 
 | Field | Bytes | GB |
 |---|---|---|
 | Container capacity | 245,107,195,904 | 245.11 |
-| Container free | 16,546,492,416 | 16.55 |
+| Container free | 14,216,507,392 | 14.22 |
 | System (Macintosh HD) | 13,658,357,760 | 13.66 |
 | Preboot | 10,842,562,560 | 10.84 |
 | Recovery | 1,537,318,912 | 1.54 |
-| Update | 21,954,560 | 0.02 |
-| VM | 6,442,741,760 | 6.44 |
-| Data | 195,920,486,400 | 195.92 |
-| Scanned | 175,074,131,968 | 175.07 |
-| Unattributed | 20,846,354,432 | 20.85 |
-| Purgeable | 3,304,112,777 | 3.30 |
+| Update | 22,020,096 | 0.02 |
+| VM | 6,442,745,856 | 6.44 |
+| Data | 198,250,401,792 | 198.25 |
+| Scanned | 189,875,425,280 | 189.88 |
+| Unattributed | 8,374,976,512 | 8.37 |
+| Purgeable | 3,266,306,697 | 3.27 |
 | Local snapshots | none (`tmutil listlocalsnapshots /` lists none) | |
-| `settings.macos` | 32,502,935,552 | 32.50 |
-| `settings.system_data` | 54,762,725,376 | 54.76 |
-| `settings.everything_else` | 141,295,042,560 | 141.30 |
+| `settings.macos` | 33,883,459,584 | 33.88 |
+| `settings.system_data` | 98,245,939,200 | 98.25 |
+| `settings.everything_else` | 98,761,289,728 | 98.76 |
+
+Before the fix wave (plan mapping, no Full Disk Access, 17 GB free), the same command gave
+macOS 32,502,935,552, System Data 54,762,725,376 and everything else 141,295,042,560 bytes.
 
 ## Categories
 
-`grain categories`:
+`grain categories` after the fix wave (with Full Disk Access; 2.08 s and 256 MB peak RSS,
+including the re-classification of the loaded snapshot):
 
 ```
 Category              Size   Share
-Other                47 GB   26.7%
-Apps                 42 GB   24.1%
-Projects             22 GB   12.7%
-Videos               16 GB    9.4%
-Developer            12 GB    6.8%
-Caches and temp      12 GB    6.8%
-System internals     10 GB    5.8%
-Archives            5.3 GB    3.0%
-Photos              4.3 GB    2.4%
-Documents           3.3 GB    1.9%
+Other                57 GB   30.1%
+Apps                 42 GB   22.2%
+Projects             24 GB   12.5%
+Videos               17 GB    8.8%
+Caches and temp      12 GB    6.4%
+Developer            12 GB    6.3%
+System internals     10 GB    5.4%
+Archives            5.3 GB    2.8%
+Photos              4.9 GB    2.6%
+Documents           4.2 GB    2.2%
+Messages            981 MB    0.5%
 Audio               677 MB    0.4%
-Messages              0 MB    0.0%
 Cloud                 0 MB    0.0%
-Total               175 GB  100.0%
+Total               190 GB  100.0%
 ```
 
-Messages is 45 KB because the Messages data is TCC-protected and was not read (see Full
-Disk Access above).
+Without Full Disk Access, Messages was 45 KB, because the Messages data is TCC-protected.
+
+**Re-classifying a loaded snapshot** (the CLI now runs `classify::apply` and
+`safety::apply` after every snapshot load) costs 0.84 s at 2,659,393 nodes (2.28M files):
+classify 0.34 s and safety 0.50 s, best of three in a release build. The snapshot load
+itself takes 0.66 s.
 
 ## System Settings comparison
 
@@ -153,7 +170,7 @@ System Settings' 224.28 GB used is 4.28 GB below APFS's own used space (245.11 �
 228.56 GB). Most of that is the 3.30 GB of purgeable space, which System Settings shows as
 available.
 
-### With the plan's pinned mapping
+### With the plan's pinned mapping (historical, pre-fix)
 
 | | Grain | System Settings | Difference | Acceptance |
 |---|---|---|---|---|
@@ -176,6 +193,12 @@ belongs to System Data**. The plan's mapping had both the other way round. Corre
 |---|---|---|---|---|
 | macOS | 13.66 + 10.84 + 1.54 + 0.02 + 7.80 = **33.86 GB** | 35.06 GB | **−1.20 GB** | **passes** (limit 2.5 GB) |
 | System Data | 54.76 − 7.80 + 6.44 + 46.78 = **100.18 GB** | 110.48 GB | **−10.30 GB** | explained below |
+
+**The code now implements this mapping** (commit c3c220c). Live `grain accounting` with
+Full Disk Access after the fix wave: **macOS 33.88 GB** (System Settings 35.06 GB:
+−1.18 GB, passes) and **System Data 98.25 GB** (System Settings 110.48 GB: −12.23 GB,
+explained below). These match the hand-computed "with Full Disk Access" table below to
+within 0.03 GB.
 
 Apple Intelligence's 13.94 GB is the 7.80 GB of `AssetsV2` on the Data volume plus about
 6.14 GB of model cryptexes inside Preboot, which is already counted in full. That explains
@@ -219,19 +242,20 @@ that the spec asks for in Milestone 1 (spec §2.1 "Mapping to System Settings").
 
 ### What Grain counts as System Data
 
-`system_data` = System internals + Caches and temp (without the Trash) + the Developer
-groups Docker, AI models, Package managers, Toolchains, Simulators, Editors and tools +
-Other accounts + Unattributed. From `classify::group_totals` on the snapshot:
+After the fix wave, `system_data` = System internals without "Apple Intelligence and
+speech" + Caches and temp (without the Trash) + the Developer groups Docker, AI models,
+Package managers, Toolchains, Simulators, Editors and tools + **Other** + Other accounts +
+the **VM volume** + Unattributed. From `classify::group_totals` and `category_totals` on
+the fix-wave snapshot (with Full Disk Access):
 
 | Component | GB |
 |---|---|
-| **System internals** | **10.13** |
-|   Apple Intelligence and speech | 7.80 |
+| **System internals without Apple Intelligence** (10.16 − 7.82) | **2.34** |
 |   Swap and sleep image | 2.15 |
 |   Logs and diagnostics | 0.19 |
-| **Caches and temp** (Trash: 0) | **11.88** |
-|   App caches | 8.17 |
-|   Temporary files | 3.69 |
+| **Caches and temp** (Trash: 0) | **12.07** |
+|   App caches | 8.31 |
+|   Temporary files | 3.73 |
 |   System caches | 0.02 |
 | **Developer groups** | **11.90** |
 |   Docker | 4.50 |
@@ -240,76 +264,87 @@ Other accounts + Unattributed. From `classify::group_totals` on the snapshot:
 |   Editors and tools | 1.68 |
 |   AI models | 0.00 (49 KB) |
 |   Simulators | 0 |
+| **Other** | **57.12** |
 | **Other accounts** | **0** |
-| **Unattributed** (Data in use 195.92 − scanned 175.07) | **20.85** |
-| **Total** | **54.76** |
+| **VM volume** | **6.44** |
+| **Unattributed** (Data in use 198.25 − scanned 189.88) | **8.37** |
+| **Total** (= `settings.system_data`, 98,245,939,200 bytes) | **98.25** |
+
+And `macos` = System 13.66 + Preboot 10.84 + Recovery 1.54 + Update 0.02 + Apple
+Intelligence and speech 7.82 = **33.88 GB**.
 
 ### Explaining the difference
 
-This table is the plan's mapping. The same-day reconciliation above confirms that System
-Settings counts Grain's Other category (46.78 GB, mostly `~/Library/Application Support`
-and dot-folders) as System Data, and moves Apple Intelligence and the VM volume as
-described there.
+The remaining −12.23 GB on System Data is the Apps difference (Grain 42.18 GB against
+System Settings' 26.77 GB), plus the Documents-like rows, less the used space System
+Settings leaves out (purgeable space); see "With Full Disk Access" above. Every byte is
+still placed: Grain's three buckets add up to APFS used space.
 
-The unreadable folders are already inside Unattributed (20.85 GB, which also holds APFS
-metadata). The numbers move by a few GB between days (caches, swap, Docker), so only a
-same-day comparison is meaningful.
+The unreadable folders are inside Unattributed (8.37 GB, which also holds APFS metadata).
+The numbers move by a few GB between days (caches, swap, Docker), so only a same-day
+comparison is meaningful.
 
 ## Bench
 
-`cargo run --release -p grain-cli -- bench --files 1000000 --keep` (tree reused from an
-earlier run, so the scan is warm):
+After the fix wave, the bench measures the memory target in a **fresh child process**
+(`grain __bench-load <snapshot>`) that only loads the snapshot, because peak RSS is a
+lifetime high-water mark and the in-process figure included the scan's transient builder.
+The scan's own peak is a separate line, and `--json` adds `scan_peak_rss_bytes`.
+
+`target/release/grain bench --files 1000000 --keep`, second run (tree reused, scan warm):
 
 ```
 Reusing the bench tree in /Users/ayushjain/Library/Caches/Grain/bench-tree
 Bench tree  /Users/ayushjain/Library/Caches/Grain/bench-tree (1,000,000 files, 1,032,259 nodes, reused)
 
 Measure                   Value      Target  Result
-Scan (warm)              5.52 s   < 10.00 s  PASS
-Snapshot load            305 ms    < 3.00 s  PASS
-Peak RSS               141.0 MB   < 82.6 MB  FAIL
-Search p95              0.37 ms     < 16 ms  PASS
-Layout, 2,000 blocks    0.24 ms   < 4.00 ms  PASS
+Scan (warm)              5.03 s   < 10.00 s  PASS
+Snapshot load            193 ms    < 3.00 s  PASS
+Peak RSS, fresh load    95.1 MB   < 82.6 MB  FAIL
+Search p95              0.41 ms     < 16 ms  PASS
+Layout, 2,000 blocks    0.23 ms   < 4.00 ms  PASS
 
 Index in memory: 82.3 MB, 80 B per node, about 398.6 MB at 5M nodes.
-Peak RSS after the scan: 76.5 MB, 74 B per node, about 370.4 MB at 5M nodes.
-Peak RSS after scan and snapshot load: 141.0 MB, 137 B per node, about 682.7 MB at 5M nodes.
-With the search index (21.0 MB, built in 269 ms): 222.3 MB, 215 B per node, about 1076.8 MB at 5M nodes.
-Snapshot 17.3 MB saved in 304 ms. Search: 49 queries x 3 runs. Layout: the 2,000 largest files by logical size, median of 21 runs.
+Scan peak RSS: 107.3 MB, 104 B per node, about 520.0 MB at 5M nodes (scan only: 96.6 MB).
+Load peak RSS (fresh process, snapshot load only): 95.1 MB, 92 B per node, about 460.8 MB at 5M nodes.
+Fresh load with the search index (21.0 MB, built in 94 ms): 208.2 MB, 202 B per node, about 1008.5 MB at 5M nodes.
+Snapshot 17.3 MB saved in 257 ms. Search: 49 queries x 3 runs. Layout: the 2,000 largest files by logical size, median of 21 runs.
 The scan is warm: `purge` needs root to drop the file cache.
 grain: 1 of 5 measurements missed their target
 ```
 
-Exit status 1 (one FAIL). Generating the tree took 79.8 s on the first run. Over five runs
-the scan took 4.8–6.0 s (warm) and the in-process peak RSS was 139–177 MB.
+Exit status 1 (one FAIL). The first run generated the tree in 68.1 s and gave scan 6.50 s,
+load 196 ms, fresh-load peak 95.1 MB, scan peak 103.1 MB. A third run (`--json`): scan
+5.66 s, fresh-load peak 95,158,272 bytes, scan peak 97,091,584 bytes. The tree was deleted
+afterwards. The fresh-load peak is the same 95.1 MB on every run.
 
 The peak RSS target is 80 B per node (400 MB at 5M), scaled to the tree's 1,032,259
-nodes: 82.6 MB.
+nodes: 82.6 MB. **The fresh-load peak misses it: 92 B/node, about 461 MB at 5M nodes.**
 
 ### Memory at 1M nodes, and at 5M
 
 | What | 1M-node bench | B/node | At 5M nodes |
 |---|---|---|---|
 | Index itself (nodes 64 B + names + offsets) | 82.3 MB | 80 | 399 MB |
-| Peak RSS, scan only | 76–92 MB | 74–89 | 370–445 MB |
-| Peak RSS, scan + classify + safety + save (separate process) | 103.6 MB | 100 | 502 MB |
-| Peak RSS, snapshot load only (fresh process) | 94.5 MB | 92 | 458 MB |
-| Peak RSS, scan then load in one process (the bench's figure) | 139–177 MB | 135–171 | 680–860 MB |
+| Peak RSS, scan only | 92–97 MB | 89–94 | 445–470 MB |
+| Peak RSS, scan + classify + safety + save (the bench's scan peak) | 97–107 MB | 94–104 | 470–520 MB |
+| **Peak RSS, snapshot load only (fresh process: the bench's memory figure)** | **95.1 MB** | **92** | **461 MB** |
+| Peak RSS, fresh load + search index build | 208 MB | 202 | 1,009 MB |
 | Search index heap | 21.0 MB | 20 | 102 MB |
-| **Real disk** (2.5M nodes): scan peak | 257 MB | 103 | 513 MB |
-| **Real disk**: snapshot load peak (`categories`) | 242 MB | 97 | 484 MB |
-| **Real disk**: search index heap | 100.6 MB | 40 | 201 MB |
+| Before the fix wave: scan then load in one process | 139–177 MB | 135–171 | 680–860 MB |
+| **Real disk** (2.66M nodes, fix wave): `scan` peak | 281 MB | 106 | 528 MB |
+| **Real disk**: `accounting` peak (load + re-classify + totals) | 260 MB | 98 | 489 MB |
+| **Real disk**: search index heap (2.5M nodes, before the fix wave) | 100.6 MB | 40 | 201 MB |
 
 The index alone is right at the target, 80 B/node on the bench's short names
-(`f0123456.bin`). Every real process peak goes over it: classification adds about 10 MB
-per 1M nodes, and real names are longer. The bench's in-process figure is the worst case.
-After the scanned index is dropped, its freed pages are apparently not all returned to
-the OS before the snapshot loads (a fresh process loads the same snapshot at 94.5 MB),
-so this models a rescan that keeps the old index alive, not a cold launch. No bounded fix
-gets under 80 B/node, because the node array alone is 64 B/node. Meeting 400 MB at 5M
-means a smaller `Node` or an index that is not fully resident. That needs a decision for
-milestone 2 (see R11.12 in `docs/m1-pure-notes.md`, which also asks whether the search
-index counts).
+(`f0123456.bin`). Every real process peak goes over it: loading adds allocator and
+decompression overhead (a fresh load peaks at 92 B/node), classification adds about 10 MB
+per 1M nodes, and real names are longer. Building the search index briefly needs about
+5 times its final heap (208 MB peak for a 21 MB index), which matters if the target counts
+the search index. No bounded fix gets under 80 B/node, because the node array alone is
+64 B/node. Meeting 400 MB at 5M means a smaller `Node` or an index that is not fully
+resident. That needs a decision for milestone 2 (see R11.12 in `docs/m1-pure-notes.md`,
+which also asks whether the search index counts).
 
 ### Other timings re-run on the Mac
 
@@ -319,10 +354,10 @@ index counts).
 
 ## Open findings
 
-1. **Local snapshot sizes.** There is no public API for the size of one local APFS snapshot. Their space is part of Unattributed, and `grain accounting` says "includes N local snapshots" when N > 0. This Mac has none right now, so the 20.85 GB Unattributed is the unreadable folders plus APFS overhead. Still open.
-2. **Peak RSS over the 80 B/node target** (see Bench). Needs a decision.
-3. **Real-disk scan time** is about 9–10 s per million files, against 5.5 s on the bench tree. The spec target (1M files < 10 s) is met on the bench, and only just on this real disk.
-4. **System Data mapping:** the 46.78 GB of Other is the likely reason for most of the difference from System Settings (see above). To be confirmed against the user's numbers.
+1. **Local snapshot sizes.** There is no public API for the size of one local APFS snapshot. Their space is part of Unattributed, and `grain accounting` says "includes N local snapshots" when N > 0. This Mac has none right now, so the 8.37 GB Unattributed (with Full Disk Access) is the unreadable root-only folders plus APFS overhead. Still open.
+2. **Peak RSS over the 80 B/node target** (see Bench). Measured honestly in a fresh process after the fix wave: 92 B/node (95.1 MB at 1M nodes, about 461 MB at 5M). **Still open, pending the user's decision on the 400 MB target** (and whether it includes the search index).
+3. **Real-disk scan time** is about 9–10 s per million files, against 5.0–6.5 s on the bench tree. The spec target (1M files < 10 s) is met on the bench, and only just on this real disk. **Still open, with finding 2, pending the same decision.**
+4. ~~**System Data mapping:** the 46.78 GB of Other is the likely reason for most of the difference from System Settings.~~ **Closed** in the fix wave: confirmed against the user's System Settings numbers, and `SettingsView` now counts Other (and the VM volume) as System Data and Apple Intelligence as macOS. Live result: macOS 33.88 GB against 35.06 GB, System Data 98.25 GB against 110.48 GB (see "System Settings comparison").
 5. **Clearly misclassified on the real disk.** The top 10 "Other" folders by size, as a hint (allocated bytes of Other-category files, grouped by their 5-component display path):
 
    | Other bytes | Folder | Should probably be |
