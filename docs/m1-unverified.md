@@ -20,23 +20,16 @@ Steps from the plan that could not run in the Linux development environment
 
 ## Task 3
 
-- Step 2/4 real `getattrlistbulk` path: `cargo test -p grain-core scan::attrs`
-  On Linux `read_dir` is the portable `std::fs` fallback (`read_dir` + no-follow
-  `lstat`), so the five brief tests (`reads_files_dirs_and_symlinks`,
-  `reports_hardlink_count`, `reads_all_entries_of_a_50k_directory`,
-  `empty_directory_returns_empty`, `dataless_flag_detection`) exercised the
-  fallback, not `getattrlistbulk(2)`. They must be run on the Mac, especially
-  `reads_all_entries_of_a_50k_directory` (multiple 256 KiB buffer refills) and
-  `reads_files_dirs_and_symlinks` (it includes a subdirectory, which checks the
-  assumption that with `FSOPT_PACK_INVAL_ATTRS` the file attributes are
-  zero-filled for directories, keeping the record layout fixed; if that
-  assumption is wrong the parser returns `InvalidData` "name offset" instead of
-  bad data).
-- The record parser (`bulk::parse_records`) is compiled and unit tested on
-  Linux against hand-built record buffers (`scan::attrs::tests::parser::*`).
-  Those buffers use the same offsets as the parser, so they do not prove the
-  offsets match the kernel; only the Mac run does.
-- Compile-check only: the macOS `read_dir` passed `cargo check` and
-  `cargo clippy --all-targets -- -D warnings` for `grain-core --all-features` on
-  `aarch64-apple-darwin` and `x86_64-apple-darwin`, but was never linked or run.
-- macOS-only tests compiled out on Linux: none (all tests compile on both).
+- Verified on the Mac (APFS, macOS 27, arm64): `cargo test -p grain-core --all-features scan::attrs`
+  runs the real `getattrlistbulk(2)` path, including `reads_all_entries_of_a_50k_directory`
+  (multiple 256 KiB refills) and `reads_files_dirs_and_symlinks`.
+- The earlier fixed-layout assumption (file attributes zero-filled for directories) was
+  disproved: the kernel omits the file group for directories. The parser now walks each
+  record's returned-attributes bitmap, and `FSOPT_PACK_INVAL_ATTRS` is no longer passed
+  (it makes non-APFS volumes report default zeros as valid). Parser unit tests include
+  verbatim records captured from the kernel.
+- Still unverified: per-entry `ATTR_CMN_ERROR` records and dataless (`SF_DATALESS`)
+  entries could not be produced on the Mac and are covered by hand-built records only;
+  non-APFS volumes were checked by the reviewer with a C probe, not through `read_dir`.
+  Without `FSOPT_PACK_INVAL_ATTRS` it is not confirmed that the kernel still emits
+  per-entry error records.

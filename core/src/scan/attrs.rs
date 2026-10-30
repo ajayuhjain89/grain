@@ -58,6 +58,22 @@ pub struct RawEntry {
     pub flags: u32,
 }
 
+/// Result of listing one directory: the readable entries plus the entries
+/// the file system reported a per-entry error for.
+#[derive(Debug, Clone, Default)]
+pub struct DirListing {
+    pub entries: Vec<RawEntry>,
+    /// Entries whose attributes could not be read: raw name bytes and errno.
+    pub errored: Vec<(Vec<u8>, i32)>,
+}
+
+/// List `dir` and return the attributes of every readable entry, in
+/// unspecified order. `.` and `..` are not returned. Entries with a per-entry
+/// error are omitted; use [`read_dir_detailed`] to learn about them.
+pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
+    read_dir_detailed(dir).map(|listing| listing.entries)
+}
+
 /// True when `flags` (`st_flags`) mark an iCloud dataless placeholder.
 pub fn is_dataless(flags: u32) -> bool {
     flags & SF_DATALESS != 0
@@ -72,7 +88,7 @@ pub fn is_dataless(flags: u32) -> bool {
 
 #[cfg(any(target_os = "macos", test))]
 mod bulk {
-    use super::{ObjType, RawEntry};
+    use super::{DirListing, ObjType, RawEntry};
     use std::io;
 
     // Attribute bits, from `sys/attr.h`.
@@ -122,10 +138,19 @@ mod bulk {
     //     extended: PRIVATESIZE off_t, CLONEID u64
     //   then the variable-length data (the NUL-terminated name).
     //
-    // The kernel does NOT return the file group for directories, even with
-    // `FSOPT_PACK_INVAL_ATTRS`, so directory records are shorter than file
-    // records. The parser therefore never assumes fixed offsets: it walks the
-    // returned bitmap and reads only what was returned.
+    // The kernel does NOT return the file group for directories, so
+    // directory records are shorter than file records. The parser therefore
+    // never assumes fixed offsets: it walks the returned bitmap and reads only
+    // what was returned.
+    //
+    // `FSOPT_PACK_INVAL_ATTRS` is deliberately NOT passed. With it, non-APFS
+    // volumes (HFS+, FAT, ExFAT) report every requested bit as returned
+    // (`file=0x205 fork=0x108`) and pack default zeros for what they do not
+    // support, so a returned bit would not mean the value is real. Without
+    // it, the kernel reports only what the file system supports (FAT:
+    // `file=0x201 fork=0`) and leaves the rest out of the record layout. A
+    // returned bit therefore means "present and packed", and the walk stays
+    // correct. APFS returns the same bits either way.
     pub(super) const OFF_RETURNED: usize = 4;
     /// `attribute_set_t` is five `u32`s.
     const RETURNED_LEN: usize = 20;
@@ -186,10 +211,11 @@ mod bulk {
 
     /// Parse the first `count` records of a `getattrlistbulk` result buffer.
     ///
-    /// Records with a nonzero `ATTR_CMN_ERROR` are skipped. Any record that
-    /// does not fit the buffer or the expected layout yields `InvalidData`.
-    pub(crate) fn parse_records(buf: &[u8], count: usize) -> io::Result<Vec<RawEntry>> {
-        let mut out = Vec::with_capacity(count);
+    /// Parsed entries are appended to `out.entries`. A record with a nonzero
+    /// `ATTR_CMN_ERROR` goes to `out.errored` with its name and errno. Any
+    /// record that does not fit the buffer or the expected layout yields
+    /// `InvalidData`.
+    pub(crate) fn parse_records(buf: &[u8], count: usize, out: &mut DirListing) -> io::Result<()> {
         let mut rest = buf;
         for _ in 0..count {
             let len = Cursor { rec: rest, pos: 0 }.u32("record length")? as usize;
@@ -198,14 +224,47 @@ mod bulk {
             }
             let (rec, tail) = rest.split_at(len);
             rest = tail;
-            out.extend(parse_record(rec)?);
+            match parse_record(rec)? {
+                Parsed::Entry(entry) => out.entries.push(entry),
+                Parsed::Errored(name, errno) => out.errored.push((name, errno)),
+            }
         }
-        Ok(out)
+        Ok(())
     }
 
-    /// Parse one record by walking its returned-attributes bitmap. `None` for
-    /// an entry the kernel reported with a per-entry error.
-    fn parse_record(rec: &[u8]) -> io::Result<Option<RawEntry>> {
+    enum Parsed {
+        Entry(RawEntry),
+        Errored(Vec<u8>, i32),
+    }
+
+    /// Resolve the name `attrreference_t` read at `at` against `rec`. The
+    /// name must start at or after `min_start` (the end of the fixed part).
+    fn name_from_ref(
+        rec: &[u8],
+        name_ref: Option<(usize, i32, usize)>,
+        min_start: usize,
+    ) -> io::Result<&[u8]> {
+        let (at, off, len) = name_ref.ok_or_else(|| malformed("name not returned"))?;
+        let start = isize::try_from(off)
+            .ok()
+            .and_then(|off| at.checked_add_signed(off))
+            .filter(|&s| s >= min_start)
+            .ok_or_else(|| malformed("name offset"))?;
+        let mut name = start
+            .checked_add(len)
+            .and_then(|end| rec.get(start..end))
+            .ok_or_else(|| malformed("name out of bounds"))?;
+        if let [head @ .., 0] = name {
+            name = head;
+        }
+        if name.is_empty() {
+            return Err(malformed("empty name"));
+        }
+        Ok(name)
+    }
+
+    /// Parse one record by walking its returned-attributes bitmap.
+    fn parse_record(rec: &[u8]) -> io::Result<Parsed> {
         let mut c = Cursor {
             rec,
             pos: OFF_RETURNED,
@@ -228,15 +287,22 @@ mod bulk {
         let valid = |set: u32, bit: u32| set & bit != 0;
 
         // Common group, in documented order.
-        if valid(common, ATTR_CMN_ERROR) && c.u32("error")? != 0 {
-            return Ok(None);
-        }
+        let error = if valid(common, ATTR_CMN_ERROR) {
+            c.u32("error")?
+        } else {
+            0
+        };
         let name_ref = if valid(common, ATTR_CMN_NAME) {
             let at = c.pos;
             Some((at, c.i32("name offset")?, c.u32("name length")? as usize))
         } else {
             None
         };
+        if error != 0 {
+            // A failed entry carries only its error and name.
+            let name = name_from_ref(rec, name_ref, c.pos)?;
+            return Ok(Parsed::Errored(name.to_vec(), error as i32));
+        }
         let dev = if valid(common, ATTR_CMN_DEVID) {
             c.i32("devid")?
         } else {
@@ -293,29 +359,15 @@ mod bulk {
         } else {
             None
         };
+        // A clone id of 0 means "none" (some file systems pack a default).
         let clone_id = if valid(cmnext, ATTR_CMNEXT_CLONEID) {
-            Some(c.u64("cloneid")?)
+            Some(c.u64("cloneid")?).filter(|&id| id != 0)
         } else {
             None
         };
 
         // The name lives in the variable part, after every fixed attribute.
-        let (at, off, len) = name_ref.ok_or_else(|| malformed("name not returned"))?;
-        let start = isize::try_from(off)
-            .ok()
-            .and_then(|off| at.checked_add_signed(off))
-            .filter(|&s| s >= c.pos)
-            .ok_or_else(|| malformed("name offset"))?;
-        let mut name = start
-            .checked_add(len)
-            .and_then(|end| rec.get(start..end))
-            .ok_or_else(|| malformed("name out of bounds"))?;
-        if let [head @ .., 0] = name {
-            name = head;
-        }
-        if name.is_empty() {
-            return Err(malformed("empty name"));
-        }
+        let name = name_from_ref(rec, name_ref, c.pos)?;
 
         // Directories have no data fork: size and allocation are 0.
         let (logical, allocated) = if kind == ObjType::Dir {
@@ -323,7 +375,7 @@ mod bulk {
         } else {
             (logical, allocated)
         };
-        Ok(Some(RawEntry {
+        Ok(Parsed::Entry(RawEntry {
             name: name.to_vec(),
             kind,
             dev,
@@ -348,6 +400,7 @@ const ATTR_BIT_MAP_COUNT: u16 = 5;
 #[cfg(target_os = "macos")]
 const FSOPT_NOFOLLOW: u64 = 0x00000001;
 #[cfg(target_os = "macos")]
+#[allow(dead_code)] // deliberately not used: see the `bulk` layout notes
 const FSOPT_PACK_INVAL_ATTRS: u64 = 0x00000008;
 #[cfg(target_os = "macos")]
 const FSOPT_ATTR_CMN_EXTENDED: u64 = 0x00000020;
@@ -369,10 +422,10 @@ struct AttrList {
 }
 
 /// List `dir` (not following a symlink at `dir` itself) and return the
-/// attributes of every entry, in unspecified order. `.` and `..` are not
-/// returned. Entries the kernel reports with a per-entry error are skipped.
+/// attributes of every entry, in unspecified order, plus the entries the
+/// kernel reported with a per-entry error. `.` and `..` are not returned.
 #[cfg(target_os = "macos")]
-pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
+pub fn read_dir_detailed(dir: &Path) -> io::Result<DirListing> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     let path = CString::new(dir.as_os_str().as_bytes())
@@ -407,9 +460,10 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
         fileattr: bulk::REQ_FILE,
         forkattr: bulk::REQ_CMNEXT,
     };
-    let options = FSOPT_NOFOLLOW | FSOPT_PACK_INVAL_ATTRS | FSOPT_ATTR_CMN_EXTENDED;
+    // FSOPT_PACK_INVAL_ATTRS is intentionally absent; see the `bulk` layout notes.
+    let options = FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED;
     let mut buf = vec![0u8; BULK_BUF_SIZE];
-    let mut out = Vec::new();
+    let mut out = DirListing::default();
     loop {
         // SAFETY: `fd` is an open directory descriptor; `list` is a valid
         // `struct attrlist` and `buf` is a writable allocation of exactly
@@ -426,7 +480,7 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
         };
         match n {
             0 => break,
-            n if n > 0 => out.extend(bulk::parse_records(&buf, n as usize)?),
+            n if n > 0 => bulk::parse_records(&buf, n as usize, &mut out)?,
             _ => {
                 let err = io::Error::last_os_error();
                 if err.kind() != io::ErrorKind::Interrupted {
@@ -444,23 +498,28 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
 
 /// List `dir` and return the attributes of every entry, in unspecified order.
 /// `.` and `..` are not returned. Entries that vanish between listing and
-/// `lstat` are skipped.
+/// `lstat` are skipped; other per-entry `lstat` failures go to `errored`.
 ///
 /// Portable fallback: `flags` is always 0 and `private_size` / `clone_id` are
 /// always `None`.
 #[cfg(not(target_os = "macos"))]
-pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
+pub fn read_dir_detailed(dir: &Path) -> io::Result<DirListing> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
 
-    let mut out = Vec::new();
+    let mut out = DirListing::default();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         // `DirEntry::metadata` does not traverse symlinks (lstat semantics).
         let md = match entry.metadata() {
             Ok(md) => md,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                let errno = e.raw_os_error().unwrap_or(libc::EIO);
+                out.errored
+                    .push((entry.file_name().as_bytes().to_vec(), errno));
+                continue;
+            }
         };
         let ft = md.file_type();
         let kind = if ft.is_symlink() {
@@ -477,7 +536,7 @@ pub fn read_dir(dir: &Path) -> io::Result<Vec<RawEntry>> {
         } else {
             (md.len(), md.blocks().saturating_mul(512))
         };
-        out.push(RawEntry {
+        out.entries.push(RawEntry {
             name: entry.file_name().as_bytes().to_vec(),
             kind,
             dev: md.dev() as i32,
@@ -589,6 +648,16 @@ mod tests {
     }
 
     #[test]
+    fn detailed_listing_matches_read_dir_and_has_no_errors_for_a_clean_directory() {
+        let mut f = Fixture::new();
+        f.file("d/a.bin", 100).dir("d/sub");
+        let listing = read_dir_detailed(&f.root().join("d")).unwrap();
+        assert_eq!(listing.entries.len(), 2);
+        assert!(listing.errored.is_empty());
+        assert_eq!(read_dir(&f.root().join("d")).unwrap().len(), 2);
+    }
+
+    #[test]
     fn dataless_flag_detection() {
         assert!(is_dataless(0x40000000));
         assert!(!is_dataless(0x20));
@@ -599,13 +668,15 @@ mod tests {
     /// attributes named in the returned bitmap are packed, in documented order.
     mod parser {
         use super::super::bulk::*;
-        use super::super::{ObjType, RawEntry};
+        use super::super::{DirListing, ObjType, RawEntry};
         use std::io;
 
-        /// Offset of the name `attrreference_t` in a record that returns
-        /// `ATTR_CMN_ERROR` and `ATTR_CMN_NAME` (4 length + 20 returned + 4
-        /// error). Holds for every record the kernel produced in practice.
-        const NAME_AT: usize = 28;
+        /// Offset of the name `attrreference_t`: after the length and the
+        /// returned set, and after the error word when that is returned.
+        fn name_at(r: &Rec) -> usize {
+            let error = if r.common & ATTR_CMN_ERROR != 0 { 4 } else { 0 };
+            OFF_RETURNED + 20 + error
+        }
 
         #[derive(Clone)]
         struct Rec {
@@ -675,6 +746,7 @@ mod tests {
                 b.extend_from_slice(&r.error.to_ne_bytes());
             }
             let name_at = b.len();
+            assert_eq!(name_at, self::name_at(r));
             if has(r.common, ATTR_CMN_NAME) {
                 b.extend_from_slice(&[0; 8]);
             }
@@ -741,8 +813,14 @@ mod tests {
             })
         }
 
+        fn parse_listing(records: &[Vec<u8>], count: usize) -> io::Result<DirListing> {
+            let mut out = DirListing::default();
+            parse_records(&records.concat(), count, &mut out)?;
+            Ok(out)
+        }
+
         fn parse(records: &[Vec<u8>], count: usize) -> io::Result<Vec<RawEntry>> {
-            parse_records(&records.concat(), count)
+            parse_listing(records, count).map(|l| l.entries)
         }
 
         fn invalid(records: &[Vec<u8>], count: usize) {
@@ -934,6 +1012,36 @@ mod tests {
             assert_eq!(got[0].clone_id, Some(0xfeed_beef_0000_0001));
         }
 
+        /// Observed on FAT without `FSOPT_PACK_INVAL_ATTRS`: `file=0x201`
+        /// (link count and data length, no alloc size) and no fork attributes.
+        /// DATALENGTH sits where ALLOCSIZE would be on APFS.
+        #[test]
+        fn fat_layout_without_alloc_or_extended_attributes() {
+            let fat = Rec {
+                file: ATTR_FILE_LINKCOUNT | ATTR_FILE_DATALENGTH,
+                cmnext: 0,
+                ..file_rec(b"photo.jpg")
+            };
+            let got = parse(&[encode(&fat)], 1).unwrap();
+            assert_eq!(got[0].name, b"photo.jpg");
+            assert_eq!(got[0].logical, 10_000);
+            assert_eq!(got[0].allocated, 0);
+            assert_eq!(got[0].link_count, 3);
+            assert_eq!((got[0].private_size, got[0].clone_id), (None, None));
+        }
+
+        #[test]
+        fn zero_clone_id_means_none() {
+            // HFS+ packs defaults: priv=0 clone=0.
+            let hfs = Rec {
+                private: 0,
+                clone: 0,
+                ..file_rec(b"x")
+            };
+            let got = parse(&[encode(&hfs)], 1).unwrap();
+            assert_eq!(got[0].clone_id, None);
+        }
+
         #[test]
         fn unknown_object_type_is_other_and_dataless_flag_survives() {
             let fifo = Rec {
@@ -947,11 +1055,14 @@ mod tests {
         }
 
         #[test]
-        fn skips_records_with_a_per_entry_error() {
+        fn reports_records_with_a_per_entry_error_separately() {
             let ok = encode(&file_rec(b"fine.txt"));
-            let got = parse(&[error_rec(b"locked", 13), ok], 2).unwrap();
+            let listing = parse_listing(&[error_rec(b"locked", 13), ok], 2).unwrap();
+            let got = &listing.entries;
             assert_eq!(got.len(), 1);
             assert_eq!(got[0].name, b"fine.txt");
+            // The failed entry is reported, with its name and errno.
+            assert_eq!(listing.errored, vec![(b"locked".to_vec(), 13)]);
 
             // ATTR_CMN_ERROR returned with value 0 is a normal entry.
             let zero_err = Rec {
@@ -970,7 +1081,9 @@ mod tests {
 
         #[test]
         fn malformed_records_are_invalid_data() {
-            let good = encode(&file_rec(b"a"));
+            let good_rec = file_rec(b"a");
+            let good = encode(&good_rec);
+            let name_at = name_at(&good_rec);
             // More records claimed than present.
             invalid(std::slice::from_ref(&good), 2);
             // Empty buffer.
@@ -995,14 +1108,14 @@ mod tests {
             };
             // Name pointing before the record, into the fixed part, or past
             // its end.
-            invalid(&[patch(NAME_AT, &(-100i32).to_ne_bytes())], 1);
-            invalid(&[patch(NAME_AT, &i32::MIN.to_ne_bytes())], 1);
-            invalid(&[patch(NAME_AT, &8i32.to_ne_bytes())], 1);
-            invalid(&[patch(NAME_AT, &i32::MAX.to_ne_bytes())], 1);
-            invalid(&[patch(NAME_AT + 4, &1000u32.to_ne_bytes())], 1);
-            invalid(&[patch(NAME_AT + 4, &u32::MAX.to_ne_bytes())], 1);
+            invalid(&[patch(name_at, &(-100i32).to_ne_bytes())], 1);
+            invalid(&[patch(name_at, &i32::MIN.to_ne_bytes())], 1);
+            invalid(&[patch(name_at, &8i32.to_ne_bytes())], 1);
+            invalid(&[patch(name_at, &i32::MAX.to_ne_bytes())], 1);
+            invalid(&[patch(name_at + 4, &1000u32.to_ne_bytes())], 1);
+            invalid(&[patch(name_at + 4, &u32::MAX.to_ne_bytes())], 1);
             // Empty name.
-            invalid(&[patch(NAME_AT + 4, &0u32.to_ne_bytes())], 1);
+            invalid(&[patch(name_at + 4, &0u32.to_ne_bytes())], 1);
             // Name not returned.
             let no_name = Rec {
                 common: REQ_COMMON & !ATTR_CMN_NAME,
