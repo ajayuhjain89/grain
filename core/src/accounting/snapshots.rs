@@ -1,8 +1,14 @@
 //! Local Time Machine / APFS snapshots, via `tmutil listlocalsnapshots /`.
 
 use std::process::Command;
+use std::time::Duration;
+
+use super::run_with_timeout;
 
 const TMUTIL: &str = "/usr/bin/tmutil";
+
+/// How long `tmutil listlocalsnapshots` may take before it is killed.
+const TMUTIL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Parses `tmutil listlocalsnapshots` output: a `Snapshots for disk /:` header
 /// followed by one snapshot name per line.
@@ -16,14 +22,14 @@ pub fn parse(output: &str) -> Vec<String> {
 }
 
 /// Names of the local snapshots on `/`. Empty if there are none or `tmutil`
-/// fails.
+/// fails or doesn't finish within [`TMUTIL_TIMEOUT`].
 pub fn local_snapshots() -> Vec<String> {
-    match Command::new(TMUTIL)
-        .args(["listlocalsnapshots", "/"])
-        .output()
-    {
-        Ok(out) if out.status.success() => parse(&String::from_utf8_lossy(&out.stdout)),
-        _ => Vec::new(),
+    match run_with_timeout(
+        Command::new(TMUTIL).args(["listlocalsnapshots", "/"]),
+        TMUTIL_TIMEOUT,
+    ) {
+        Ok(out) => parse(&String::from_utf8_lossy(&out.stdout)),
+        Err(_) => Vec::new(),
     }
 }
 

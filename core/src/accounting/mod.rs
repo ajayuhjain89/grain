@@ -5,9 +5,12 @@
 pub mod purgeable;
 pub mod snapshots;
 
-use std::io;
+use std::io::{self, Read};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -19,6 +22,94 @@ pub use purgeable::purgeable_bytes;
 pub use snapshots::local_snapshots;
 
 const DISKUTIL: &str = "/usr/sbin/diskutil";
+
+/// How long one `diskutil` call (`apfs list`, `info`, `apfs listVolumeGroups`)
+/// may take before it is killed.
+const DISKUTIL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often [`run_with_timeout`] checks whether the child has exited.
+const POLL: Duration = Duration::from_millis(20);
+
+/// Runs `cmd` to completion, killing it if it takes longer than `timeout`.
+///
+/// stdin is closed; stdout and stderr are piped and drained on two threads, so
+/// a child that fills a pipe can't deadlock against us. On a timeout the child
+/// is killed and reaped and the error is `Io` with kind `TimedOut`; a
+/// non-zero exit is `Io` whose message has the exit status and the trimmed
+/// stderr. The drain threads are waited for only until the deadline: a
+/// grandchild that keeps a pipe open can't hold the caller past it.
+pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output> {
+    let program = PathBuf::from(cmd.get_program());
+    let io_err = |source: io::Error| GrainError::Io {
+        path: program.clone(),
+        source,
+    };
+    let timed_out = || {
+        io_err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "{} did not finish in {} s",
+                program.display(),
+                timeout.as_secs_f64()
+            ),
+        ))
+    };
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(io_err)?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(io_err)? {
+            break status;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            // The child may have exited between `try_wait` and `kill`; either
+            // way it is reaped here.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        thread::sleep(POLL.min(deadline - now));
+    };
+    let collect = |rx: mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())
+    };
+    let stdout = collect(stdout)?;
+    let stderr = collect(stderr)?;
+    if !status.success() {
+        return Err(io_err(io::Error::other(format!(
+            "{} exited with {status}: {}",
+            program.display(),
+            String::from_utf8_lossy(&stderr).trim()
+        ))));
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Reads `pipe` to its end on a new thread; the bytes arrive on the returned
+/// channel (empty if there is no pipe or reading fails).
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
 
 /// One APFS volume, as reported by `diskutil apfs list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -195,12 +286,10 @@ struct Running {
     system_uuid: Option<String>,
 }
 
-/// Runs `diskutil <args>` and parses its plist output; `None` on any failure.
+/// Runs `diskutil <args>` and parses its plist output; `None` on any failure,
+/// a timeout included.
 fn diskutil_plist(args: &[&str]) -> Option<plist::Value> {
-    let out = Command::new(DISKUTIL).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
+    let out = run_with_timeout(Command::new(DISKUTIL).args(args), DISKUTIL_TIMEOUT).ok()?;
     plist::Value::from_reader(io::Cursor::new(out.stdout)).ok()
 }
 
@@ -240,11 +329,11 @@ fn running_system() -> Running {
         return Running::default();
     };
     let system_uuid = get_str(info, "APFSVolumeGroupID").and_then(|group| {
-        let out = Command::new(DISKUTIL)
-            .args(["apfs", "listVolumeGroups", "-plist"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
+        let out = run_with_timeout(
+            Command::new(DISKUTIL).args(["apfs", "listVolumeGroups", "-plist"]),
+            DISKUTIL_TIMEOUT,
+        )
+        .ok()?;
         parse_group_system(&out.stdout, &group)
     });
     Running {
@@ -265,19 +354,10 @@ fn running_system() -> Running {
 /// ([`Container::booted_data_uuid`], [`Container::booted_system_uuid`]) when
 /// `diskutil` names them and they are in the chosen container.
 pub fn read_container() -> Result<Container> {
-    let out = Command::new(DISKUTIL)
-        .args(["apfs", "list", "-plist"])
-        .output()
-        .map_err(|source| GrainError::Io {
-            path: PathBuf::from(DISKUTIL),
-            source,
-        })?;
-    if !out.status.success() {
-        return Err(GrainError::Io {
-            path: PathBuf::from(DISKUTIL),
-            source: io::Error::other(format!("diskutil exited with {}", out.status)),
-        });
-    }
+    let out = run_with_timeout(
+        Command::new(DISKUTIL).args(["apfs", "list", "-plist"]),
+        DISKUTIL_TIMEOUT,
+    )?;
     let running = running_system();
     let mut c = parse_container_ref(&out.stdout, running.container_ref.as_deref())?;
     c.booted_data_uuid = running.data_uuid;
@@ -466,6 +546,7 @@ mod tests {
     use crate::scan::{scan, CancelToken, NoProgress, ScanOptions};
     use std::collections::HashMap;
     use std::path::Path;
+    use std::time::Instant;
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/data/apfs-list.plist");
 
@@ -889,6 +970,64 @@ mod tests {
         {
             assert!(known.contains(name), "{name} is not a classify group");
         }
+    }
+
+    #[test]
+    fn hung_command_is_killed() {
+        let start = Instant::now();
+        let e = run_with_timeout(
+            Command::new("/bin/sleep").arg("10"),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&e, GrainError::Io { source, .. } if source.kind() == io::ErrorKind::TimedOut),
+            "{e}"
+        );
+        assert!(
+            e.to_string().contains("/bin/sleep did not finish in 0.3 s"),
+            "{e}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn failure_keeps_stderr() {
+        let e = run_with_timeout(
+            Command::new("/bin/sh").args(["-c", "echo boom >&2; exit 3"]),
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("boom"), "{text}");
+        assert!(text.contains('3'), "{text}");
+    }
+
+    #[test]
+    fn success_returns_stdout() {
+        let out =
+            run_with_timeout(Command::new("/bin/echo").arg("hi"), Duration::from_secs(10)).unwrap();
+        assert_eq!(out.stdout, b"hi\n");
+    }
+
+    #[test]
+    fn large_output_does_not_deadlock() {
+        let start = Instant::now();
+        let out = run_with_timeout(
+            Command::new("/bin/sh").args(["-c", "yes | head -c 2000000"]),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(out.stdout.len(), 2_000_000);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

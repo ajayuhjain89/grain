@@ -165,3 +165,11 @@ Controller rulings during execution:
 - Deferred: `refusal` still builds each target's display path from the root (O(depth) per target, so about 4M bytes copied for the 2,000-level chain); it isn't a walk visit and costs little, but isn't linear in the strict sense.
 - Deferred: the brief's step-4 command `cargo test -p grain-core --features testkit safety index` fails as written (cargo test takes one filter before `--`); `-- safety index` works.
 - Measured: `plan_visits_each_node_at_most_once`: 2,001 visits for 2,004 nodes (bound 4,008); before: 2,001,000.
+
+### Task 9: Timeouts on `diskutil` and `tmutil`
+- Status: done. Tests: 4 new (`hung_command_is_killed`, `failure_keeps_stderr`, `success_returns_stdout`, `large_output_does_not_deadlock`); suite 265 passed / 5 ignored (gate).
+- RED: 10 compile errors (`run_with_timeout`, `Duration` missing). GREEN: all 4 pass (`hung…` 0.3 s, `large…` well under 2 s); accounting 21 passed / 3 ignored.
+- Ruling: the drain threads hand their bytes over a channel and are waited for only until the same deadline (`recv_timeout`), so a grandchild holding a pipe open after the child exits also ends in `TimedOut` instead of hanging the caller; stdin is `Stdio::null()` — "a hung tool can't hang the engine" is the point of the task — cost if wrong: none.
+- Ruling: the error's `path` is the program (`/usr/sbin/diskutil`, `/usr/bin/tmutil`); the timeout message prints N with `as_secs_f64` (`10 s`, `0.3 s`); a spawn failure stays `Io` with the OS error, as M1 did — cost if wrong: message wording.
+- Ruling: `DISKUTIL_TIMEOUT` sits in `accounting/mod.rs` and `TMUTIL_TIMEOUT` in `snapshots.rs`, next to the program each covers; both private — cost if wrong: none.
+- Deferred: the real `diskutil`/`tmutil` paths are Mac-only: `docs/m2-unverified.md` § Task 9.
