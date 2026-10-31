@@ -1,0 +1,79 @@
+# Milestone 2 (Rust half): ledger
+
+Tasks 2–20 of `docs/superpowers/plans/2026-10-31-m2-app-map.md`, run in a Linux
+cloud session on branch `m2-app-map` (from `main` = 2728f28). Task 1 (Mac
+toolchain, `make doctor`) and Task 21 (`make ffi`, lipo, Swift bindings into
+SwiftPM) are the Mac's. Tasks 22–42 are the app.
+
+Format of ruling lines: `Ruling: <what> — <why> — <cost if wrong>`.
+Steps that need macOS are listed with their exact command in `docs/m2-unverified.md`.
+
+## Method
+
+- Subagent-driven, every subagent on opus. Per the user: **no per-task reviews**;
+  Tasks 2–20 one after another, each test-first with its own commit, then one
+  final whole-range review (`origin/main..HEAD`), one fix pass, one scoped re-review.
+- Implementers are dispatched in small batches of adjacent tasks (2–4, 5–6, 7–8,
+  9–11, 12–13, 14, 15–16, 17, 18, 19, 20); every task still gets its own commit.
+- **Gate before every commit** (Linux container): `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings` and
+  `cargo test --workspace --all-features`, run as a non-root user on a copy of the
+  working tree with HOME under `/home` (see the ruling below), plus
+  `cargo check` and `cargo clippy -D warnings` for `aarch64-apple-darwin` and
+  `x86_64-apple-darwin` (the macOS `cfg` paths; C dependencies get empty objects,
+  since check never links).
+
+## Environment baseline (Linux container, before Task 2)
+
+- As **root**, 7 M1 tests fail: `cli_reports_unreadable_folders`,
+  `unreadable_root_exits_3`, `save_is_atomic`,
+  `unreadable_dir_is_unreadable_and_cleaned_up`, `unreadable_root_is_permission_denied`,
+  `permission_denied_is_skipped_not_fatal` (root ignores permission bits) and
+  `project_parts` (needs the repo under `$HOME`; here HOME=/root, repo in /home/user).
+- As a non-root user `tester` with HOME=/home/tester: all 222 pass (7 + 10 + 190 + 15, 5 ignored).
+- Ruling: run the gate as the non-root user `tester` on a mirrored copy of the working tree — these tests verify permission handling that root bypasses; running as root would hide regressions — cost if wrong: none to code; the Mac re-verifies as a normal user anyway.
+
+## Preflight rulings
+
+- Ruling: branch `m2-app-map`, as the user's task says, not the session's default `claude/laughing-bohr-1kv8cp` — the user named the branch explicitly — cost if wrong: push the same commits to the other branch.
+- Ruling: every function and method the FFI exports returns `Result<_, FfiError>` and runs inside `guard_ffi`, including the ones the plan writes as infallible (`root_view -> u64`, `more_contains -> bool`, `freed_since -> u64`, `memory_report`, `ScanTask::cancel`) — Global Constraints say "Every exported function returns `Result<_, FfiError>`", Swift's `EngineAPI` mirrors every method as `async throws` anyway, and UniFFI turns a panic in a non-throwing function into a Swift crash — cost if wrong: Swift call sites write `try` where they needn't.
+- Ruling: Task 11's counting allocator: prefer the dev-only crate `peak_alloc` (no `unsafe` in our code); only if it can't do reset-and-peak, hand-write the `GlobalAlloc` in the test file `core/tests/search_peak.rs` with SAFETY comments — the user's rule is "unsafe only in attrs.rs, fsevents.rs, purgeable.rs", and a `GlobalAlloc` impl can't be written without `unsafe impl` — cost if wrong: one dev-dependency.
+- Ruling: Task 10's minimum (90 × 56 pt after the gutter) stands over spec §2.1's "100 × 58" — the plan's decision table records that design plan §26 wins on visuals, and the spec defers visuals to the design plan — cost if wrong: two constants.
+- Ruling: `Engine` paths with `data_dir` set: snapshots in `<data_dir>/snapshots/<data-volume uuid>.bin`, `fixture.bin` in fixture mode; history in `<data_dir>/history.jsonl`; without `data_dir`, `store::snapshot_file` / `store::history_file` — the plan names `data_dir` but not the layout below it — cost if wrong: file names.
+- Ruling: a version-1 snapshot makes `load_snapshot` return `Ok(None)` but isn't deleted (the next save overwrites it); only a corrupt one is deleted — spec §4 deletes corrupt snapshots, and a v1 file is valid, just old — cost if wrong: a stale file until the first save.
+- Ruling: UniFFI Swift bindgen (`uniffi-bindgen generate --library … --language swift`) is run once by hand on Linux after Tasks 18 and 20, as a smoke check that the exported surface generates; its output isn't committed (Task 21 owns it) — the plan doesn't ask for a test of it — cost if wrong: none.
+- Ruling: M1's parked items "`grain categories /` and `large /` don't map / to the Data volume" and "`make test` skips scan_integration" aren't in Tasks 2–20, so they stay parked (not fixed here) — scope — cost if wrong: they surface again in M2's Mac half.
+
+## Preflight conflict scan
+
+| Tasks | Produces → consumes | Finding |
+|---|---|---|
+| 2 → 7, 18 | `Index::root_dev` (`IndexBuilder::set_root_dev`) → `recheck` compares `st_dev`; FFI `VerifiedTarget.dev: i64` | Task 7's test calls `index.set_root_dev` on an `Index`: needs a `#[cfg(test)]` setter on `Index` too. OK |
+| 2 → 12, 18 | `load_with_meta` + `RULES_VERSION` → `store::load_classified` → `Engine::load_snapshot` | consistent |
+| 2 → 14, 17, 19 | `Category::index()` 0..17 → `Scope.groups[17]`, `category_bytes[17]`, `Vec<u64>` of 17 | consistent |
+| 3 ↔ 12 | unique tmp + parent fsync → `store::save_snapshot` | consistent |
+| 4 → 5 | `is_live` (in range) → gains `REMOVED` | the plan says so. OK |
+| 4 → 18–20 | `try_*` accessors → `ffi/src/checked.rs`; `scripts/ffi-lint.sh` greps `\.(node\|name\|path\|display_path)\(` | the grep also hits `DirEntry::path()` etc.; those go in checked.rs or use another form. OK |
+| 5 → 20 | `detach`, `replace_children`, `apply_subtree` → `record_trashed`, `refresh_folder` | consistent |
+| 6 → 14–16, 18 | `Derived` (`newest`, `files`) → `LensCtx.derived`, filters, `Detail.items` | consistent |
+| 7 → 20 | `Verified { path, dev, inode }` → `verify_target` | consistent |
+| 8 → 16, 20 | `finish` rolls `private` up without `HARDLINKED` → `Detail.reclaimable`, `TrashItem.reclaimable` | Task 8 changes M1 rollup; CLI/accounting outputs that read `private` may move. Task 8 must check |
+| 9 → 18 | `run_with_timeout` → accounting in `load_snapshot` | consistent |
+| 11 → 19 | bounded build → background search build | consistent |
+| 12 → 13, 20 | `history_file()` → `actions::History` → `record_trashed` | consistent |
+| 13 → 20 | `HistoryEntry` (core, with dev/inode) → FFI `HistoryEntry` (without) | the FFI type is a projection. OK |
+| 14 → 15, 16 | `View`, `Scope`, `Entry`, `LensCtx`, `children` → owners, filters, inspect, pages | `View` derives `Hash, Eq`, so `Scope` and `Owner` must too. OK |
+| 16 → 19 | `SortBy`, `sorted`, `page`, `Detail` → FFI `children`, `inspect` | FFI mirrors as its own uniffi types. OK |
+| 17 → 19 | `ScanProgress.category_bytes` → `ScanProgressInfo.category_bytes` | consistent (`top_level_done/total` already exist in M1) |
+| 18 → 19 → 20 | `Loaded`, `ViewRegistry`, generation → scan swap, `content_version` → trash bumps it | Task 19's children LRU keys on `content_version`, which first changes in Task 20: Task 19 adds the field at 0. OK |
+| GC ↔ 19, 20 | "Every exported function returns Result" vs `root_view -> u64` etc. | ruled above |
+| GC ↔ 11 | "unsafe only in three files" vs a counting `#[global_allocator]` | ruled above |
+
+Per-task self-consistency (tests vs code vs files): Tasks 2–20 each agree with
+themselves, with one note: Task 12's `load_classified_reapplies_only_on_rules_change`
+needs "save with rules_version 0 via a test hook" — a `#[cfg(test)]` save variant in
+`snapshot.rs`. Task 18's `stale_generation_ref_is_refused` calls `checked::resolve`
+from an integration test, so the engine exposes it under the `test-hooks` feature.
+
+## Per-task status
+
