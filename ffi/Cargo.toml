@@ -1,0 +1,29 @@
+[package]
+name = "grain-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "grain_ffi"
+# staticlib for the app (universal `libgrain_ffi.a`), cdylib for library-mode
+# bindgen, lib for the Rust tests.
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[features]
+# Debug-only exports for the Rust tests (`debug_panic`, `debug_resolve`, ...).
+test-hooks = []
+
+[dependencies]
+grain-core = { path = "../core" }
+uniffi = { version = "=0.28.3", features = ["cli"] }
+thiserror = { workspace = true }
+# `statvfs` for the disk's size when `diskutil` fails.
+nix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+grain-core = { path = "../core", features = ["testkit"] }
+tempfile = { workspace = true }

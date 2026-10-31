@@ -1,4 +1,4 @@
-.PHONY: build test universal bench
+.PHONY: build test universal bench lint
 
 build:
 	cargo build --release
@@ -14,3 +14,8 @@ universal:
 
 bench:
 	cargo run --release -p grain-cli -- bench
+
+lint:
+	cargo fmt --all --check
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
+	scripts/ffi-lint.sh

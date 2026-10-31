@@ -48,6 +48,23 @@ fn app_support_dir_in(home: Option<&str>) -> Result<PathBuf> {
 }
 
 fn snapshot_file_in(c: &Container, home: Option<&str>) -> Result<PathBuf> {
+    // The Data volume is checked before the home.
+    let name = snapshot_name(c)?;
+    let mut path = app_support_dir_in(home)?;
+    path.push("snapshots");
+    path.push(name);
+    Ok(path)
+}
+
+/// [`snapshot_file`] under another Grain folder `dir` (the app's own data
+/// folder in tests): `dir/snapshots/<data volume uuid>.bin`, with the same
+/// errors and the same uuid rule.
+pub fn snapshot_file_under(c: &Container, dir: &Path) -> Result<PathBuf> {
+    Ok(dir.join("snapshots").join(snapshot_name(c)?))
+}
+
+/// `<data volume uuid>.bin`, the uuid made safe for a file name.
+fn snapshot_name(c: &Container) -> Result<String> {
     let data = c
         .data_volume()
         .ok_or_else(|| GrainError::NotFound(PathBuf::from("Data volume")))?;
@@ -62,10 +79,7 @@ fn snapshot_file_in(c: &Container, home: Option<&str>) -> Result<PathBuf> {
             }
         })
         .collect();
-    let mut path = app_support_dir_in(home)?;
-    path.push("snapshots");
-    path.push(format!("{name}.bin"));
-    Ok(path)
+    Ok(format!("{name}.bin"))
 }
 
 fn history_file_in(home: Option<&str>) -> Result<PathBuf> {
@@ -251,6 +265,12 @@ mod tests {
             "Data volume"
         ));
         assert!(not_found(snapshot_file_in(&c, None), "Data volume"));
+        assert!(snapshot_file_under(&c, Path::new("/tmp/g")).is_err());
+        c.volumes = vec![volume("../x", "Data")];
+        assert_eq!(
+            snapshot_file_under(&c, Path::new("/tmp/g")).unwrap(),
+            Path::new("/tmp/g/snapshots/___x.bin")
+        );
     }
 
     #[test]

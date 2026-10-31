@@ -1,0 +1,556 @@
+//! The [`Engine`] object: the loaded index and everything derived from it,
+//! one generation at a time.
+//!
+//! State is `RwLock<Option<Arc<Loaded>>>`. A scan or a snapshot load builds a
+//! whole new [`Loaded`] and swaps it in with the next generation number, so a
+//! call that is running keeps the `Arc` of the generation it started with.
+//! Inside a generation, the index changes only through trash and folder
+//! refreshes (Task 20), under [`Loaded::content`]'s write lock; each such
+//! change bumps [`Content::version`].
+//!
+//! Lock order: the state lock is held only to clone the `Arc`; then a
+//! generation's `content` lock; then its small mutexes (views, caches).
+//! Nothing takes `content` twice on one thread.
+
+#![deny(unsafe_code)]
+
+use crate::{checked, guard_ffi, DiskInfo, EngineConfig, FfiError, LoadInfo};
+use grain_core::accounting::{self, Accounting, Container};
+use grain_core::classify::Category;
+use grain_core::index::derived::Derived;
+use grain_core::index::{Index, IndexBuilder};
+use grain_core::lens::{DiskTotals, Lens, ProjectionCache, View};
+use grain_core::scan::{self, CancelToken, NoProgress, ScanOptions};
+use grain_core::{classify, store, GrainError};
+use std::collections::HashMap;
+use std::io::{ErrorKind, Read};
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The name shown for the disk when the container doesn't name it, and in
+/// fixture mode.
+const DEFAULT_DISK_NAME: &str = "Macintosh HD";
+
+/// The snapshot format version this build reads (`index::snapshot`).
+const SNAPSHOT_VERSION: u16 = 2;
+
+/// The engine. One per app; every method may be called from any thread.
+#[derive(uniffi::Object)]
+pub struct Engine {
+    pub(crate) shared: Arc<Shared>,
+}
+
+/// What the engine and its background threads share.
+pub(crate) struct Shared {
+    pub(crate) config: Config,
+    pub(crate) state: RwLock<Option<Arc<Loaded>>>,
+    /// The last generation handed out; 0 before the first load.
+    pub(crate) generation: AtomicU64,
+    /// The next view id. Never reset, so a view id from an earlier
+    /// generation is never reused (see [`ViewRegistry`]).
+    pub(crate) next_view: AtomicU64,
+}
+
+/// [`EngineConfig`] with paths.
+#[derive(Debug, Clone)]
+pub(crate) struct Config {
+    pub(crate) data_dir: Option<PathBuf>,
+    pub(crate) fixture_root: Option<PathBuf>,
+}
+
+impl Config {
+    pub(crate) fn fixture(&self) -> bool {
+        self.fixture_root.is_some()
+    }
+}
+
+/// One generation: an index and everything derived from it.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) struct Loaded {
+    pub(crate) generation: u64,
+    pub(crate) content: RwLock<Content>,
+    pub(crate) views: Mutex<ViewRegistry>,
+    /// The lens projections of `content`; cleared whenever it changes.
+    pub(crate) projections: ProjectionCache,
+}
+
+/// What the scan saw, for saving and refreshing.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) struct Source {
+    /// Whether this is a scan of the whole Data volume (so it is saved as
+    /// the snapshot), not a fixture or another folder.
+    pub(crate) whole_volume: bool,
+    /// The FSEvents id from just before the walk.
+    pub(crate) fsevents_id: u64,
+    /// The folders the scan left out.
+    pub(crate) excluded: Vec<PathBuf>,
+}
+
+/// The index of a generation and the facts derived from it, which always
+/// change together.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) struct Content {
+    pub(crate) index: Index,
+    pub(crate) derived: Derived,
+    pub(crate) disk: DiskTotals,
+    pub(crate) accounting: Accounting,
+    pub(crate) source: Source,
+    /// Bumped by every change to `index` within the generation.
+    pub(crate) version: u64,
+    /// The clock for ages, fixed when the content was built, so cached
+    /// projections and lists stay consistent.
+    pub(crate) now: i64,
+    pub(crate) info: DiskInfo,
+}
+
+impl Content {
+    pub(crate) fn new(index: Index, accounting: Accounting, source: Source, name: String) -> Self {
+        let derived = Derived::build(&index);
+        let disk = DiskTotals::from_accounting(&accounting, &index);
+        let info = disk_info(&index, &derived, &disk, &accounting, name);
+        Content {
+            index,
+            derived,
+            disk,
+            accounting,
+            source,
+            version: 0,
+            now: now_secs(),
+            info,
+        }
+    }
+}
+
+/// The disk as [`DiskInfo`] shows it, for `index` (possibly empty).
+pub(crate) fn disk_info(
+    index: &Index,
+    derived: &Derived,
+    disk: &DiskTotals,
+    acc: &Accounting,
+    name: String,
+) -> DiskInfo {
+    let mut category_bytes = vec![0u64; 17];
+    for (c, bytes) in classify::category_totals(index) {
+        category_bytes[c.index()] = bytes;
+    }
+    let mut add = |c: Category, bytes: u64| {
+        let slot = &mut category_bytes[c.index()];
+        *slot = slot.saturating_add(bytes);
+    };
+    add(Category::SystemInternals, disk.vm);
+    add(Category::MacOS, disk.macos_bytes());
+    add(Category::Unattributed, disk.unattributed());
+    DiskInfo {
+        name,
+        capacity: disk.capacity,
+        free: disk.free,
+        purgeable: disk.purgeable,
+        used: disk.capacity.saturating_sub(disk.free),
+        unattributed: disk.unattributed(),
+        macos: acc.settings.macos,
+        system_data: acc.settings.system_data,
+        everything_else: acc.settings.everything_else,
+        category_bytes,
+        files: derived.files(index.root()),
+    }
+}
+
+/// Seconds since the Unix epoch.
+pub(crate) fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The view id of the Free block.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) const FREE_VIEW: u64 = 1;
+/// The view id of the Unscanned strip.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) const UNSCANNED_VIEW: u64 = 2;
+/// The first id [`ViewRegistry`] hands out; below it are the fixed ids.
+pub(crate) const FIRST_VIEW: u64 = 100;
+
+/// The fixed id of a lens root.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) fn root_view_id(lens: Lens) -> u64 {
+    match lens {
+        Lens::Type => 10,
+        Lens::App => 11,
+        Lens::Age => 12,
+    }
+}
+
+/// Map levels by id, for one generation. Ids 1 and 2 are Free and Unscanned
+/// (no level), 10, 11 and 12 the lens roots; the rest are handed out from
+/// [`Shared::next_view`], which never goes back, so an id from an earlier
+/// generation is recognised as stale (`Changed`) instead of naming another
+/// level.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) struct ViewRegistry {
+    /// The first id this generation handed out.
+    first: u64,
+    by_id: HashMap<u64, View>,
+    by_view: HashMap<View, u64>,
+}
+
+#[allow(dead_code)] // Used by the map exports (Task 19).
+impl ViewRegistry {
+    pub(crate) fn new(first: u64) -> Self {
+        ViewRegistry {
+            first,
+            by_id: HashMap::new(),
+            by_view: HashMap::new(),
+        }
+    }
+
+    /// The id of `view`, registering it with the next id from `next`.
+    pub(crate) fn id_of(&mut self, view: &View, next: &AtomicU64) -> u64 {
+        if let View::Root(lens) = view {
+            return root_view_id(*lens);
+        }
+        if let Some(&id) = self.by_view.get(view) {
+            return id;
+        }
+        let id = next.fetch_add(1, Ordering::Relaxed);
+        self.by_view.insert(view.clone(), id);
+        self.by_id.insert(id, view.clone());
+        id
+    }
+
+    /// The level `id` names: `Changed` for an id from an earlier
+    /// generation, `NotFound` for one no generation handed out (or Free and
+    /// Unscanned, which are no level).
+    pub(crate) fn view(&self, id: u64) -> Result<View, FfiError> {
+        match id {
+            10 => return Ok(View::Root(Lens::Type)),
+            11 => return Ok(View::Root(Lens::App)),
+            12 => return Ok(View::Root(Lens::Age)),
+            _ => {}
+        }
+        if let Some(v) = self.by_id.get(&id) {
+            return Ok(v.clone());
+        }
+        if (FIRST_VIEW..self.first).contains(&id) {
+            Err(FfiError::stale())
+        } else {
+            Err(FfiError::gone())
+        }
+    }
+}
+
+/// A read guard that survives a poisoned lock: the engine's state stays
+/// valid if a caught panic happened while it was held.
+pub(crate) fn read<T>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    l.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`read`] for writing.
+pub(crate) fn write<T>(l: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    l.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// [`read`] for a mutex.
+#[allow(dead_code)] // Read by the map and scan exports (Task 19).
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    /// The current generation, if anything is loaded.
+    pub(crate) fn loaded(&self) -> Option<Arc<Loaded>> {
+        read(&self.state).clone()
+    }
+
+    /// [`Shared::loaded`], or `NotFound` when nothing is loaded yet.
+    #[allow(dead_code)] // Used by the map exports (Task 19).
+    pub(crate) fn current(&self) -> Result<Arc<Loaded>, FfiError> {
+        self.loaded().ok_or_else(FfiError::gone)
+    }
+
+    /// Swap `content` in as the next generation.
+    pub(crate) fn install(&self, content: Content) -> Arc<Loaded> {
+        let first = self.next_view.load(Ordering::Relaxed);
+        let mut state = write(&self.state);
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let loaded = Arc::new(Loaded {
+            generation,
+            content: RwLock::new(content),
+            views: Mutex::new(ViewRegistry::new(first)),
+            projections: ProjectionCache::default(),
+        });
+        *state = Some(Arc::clone(&loaded));
+        loaded
+    }
+
+    /// The snapshot file, given the container (for the Data volume's uuid).
+    /// `None` when there is none to use: fixture mode without a data dir, or
+    /// no Data volume or home.
+    fn snapshot_path(&self, container: Option<&Container>) -> Option<PathBuf> {
+        let c = &self.config;
+        if c.fixture() {
+            return c
+                .data_dir
+                .as_ref()
+                .map(|d| d.join("snapshots").join("fixture.bin"));
+        }
+        let container = container?;
+        match &c.data_dir {
+            Some(d) => store::snapshot_file_under(container, d).ok(),
+            None => store::snapshot_file(container).ok(),
+        }
+    }
+
+    /// The container in real mode: `diskutil` (with its timeout), else the
+    /// file system's own numbers for the Data volume without any volumes.
+    pub(crate) fn read_container(&self) -> Container {
+        accounting::read_container().unwrap_or_else(|_| statfs_container())
+    }
+
+    /// The accounting for `index` against `container`, read now when
+    /// `None` (in fixture mode: a synthetic container twice the scan with
+    /// half of it free). Purgeable space and local snapshots only outside
+    /// fixture mode.
+    pub(crate) fn accounting(&self, index: &Index, container: Option<Container>) -> Accounting {
+        let fixture = self.config.fixture();
+        let c = match container {
+            Some(c) => c,
+            None if fixture => fixture_container(checked::root_bytes(index)),
+            None => self.read_container(),
+        };
+        if fixture {
+            return accounting::account(index, c, None, Vec::new());
+        }
+        let purgeable = accounting::purgeable_bytes(&scan::default_root());
+        accounting::account(index, c, purgeable, accounting::local_snapshots())
+    }
+
+    /// The disk's name as Finder shows it.
+    pub(crate) fn disk_name(&self, c: &Container) -> String {
+        if self.config.fixture() {
+            return DEFAULT_DISK_NAME.into();
+        }
+        let named = |v: &accounting::Volume| (!v.name.is_empty()).then(|| v.name.clone());
+        c.booted_system_volume()
+            .and_then(named)
+            .or_else(|| {
+                c.data_volume()
+                    .and_then(named)
+                    .map(|n| n.trim_end_matches(" - Data").to_string())
+            })
+            .unwrap_or_else(|| DEFAULT_DISK_NAME.into())
+    }
+
+    fn load_snapshot(&self) -> Result<Option<LoadInfo>, FfiError> {
+        let container = (!self.config.fixture()).then(|| self.read_container());
+        let Some(path) = self.snapshot_path(container.as_ref()) else {
+            return Ok(None);
+        };
+        let loaded = match store::load_classified(&path) {
+            Ok(v) => v,
+            Err(GrainError::NotFound(_)) => return Ok(None),
+            Err(GrainError::Io { source, .. }) if source.kind() == ErrorKind::InvalidData => {
+                // A valid file of another format version is kept for the
+                // next save to replace; anything else unreadable is corrupt
+                // and deleted (spec §4). Either way: rescan.
+                if !is_other_version(&path) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let acc = self.accounting(&loaded.index, container);
+        let name = self.disk_name(&acc.container);
+        let source = Source {
+            whole_volume: !self.config.fixture(),
+            fsevents_id: loaded.fsevents_id,
+            excluded: Vec::new(),
+        };
+        let nodes = loaded.index.len() as u64;
+        let content = Content::new(loaded.index, acc, source, name);
+        let disk = content.info.clone();
+        let generation = self.install(content).generation;
+        Ok(Some(LoadInfo {
+            generation,
+            nodes,
+            age_secs: loaded.age.map_or(0, |a| a.as_secs()),
+            disk,
+        }))
+    }
+
+    fn disk(&self) -> Result<DiskInfo, FfiError> {
+        if let Some(loaded) = self.loaded() {
+            return Ok(read(&loaded.content).info.clone());
+        }
+        // Nothing scanned yet: the container's numbers over an empty index,
+        // so everything used is unattributed. In fixture mode the synthetic
+        // container needs the fixture's size: a quick walk.
+        let (root, container) = match &self.config.fixture_root {
+            Some(root) => {
+                let walked = scan::scan(&ScanOptions::new(root), &NoProgress, &CancelToken::new())?;
+                let size = checked::root_bytes(&walked.index);
+                (root.clone(), fixture_container(size))
+            }
+            None => (scan::default_root(), self.read_container()),
+        };
+        let empty = IndexBuilder::new(&root).finish();
+        let acc = self.accounting(&empty, Some(container));
+        let disk = DiskTotals::from_accounting(&acc, &empty);
+        let name = self.disk_name(&acc.container);
+        Ok(disk_info(
+            &empty,
+            &Derived::build(&empty),
+            &disk,
+            &acc,
+            name,
+        ))
+    }
+}
+
+/// Fixture mode's disk: twice the scan, half of it free.
+fn fixture_container(scanned: u64) -> Container {
+    Container {
+        capacity: scanned.saturating_mul(2),
+        free: scanned,
+        ..Container::default()
+    }
+}
+
+/// Whether the file at `path` is a Grain snapshot of another format version
+/// (a valid header), as opposed to a corrupt one.
+fn is_other_version(path: &Path) -> bool {
+    let mut header = [0u8; 6];
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut header));
+    read.is_ok()
+        && &header[..4] == b"GRNS"
+        && u16::from_le_bytes([header[4], header[5]]) != SNAPSHOT_VERSION
+}
+
+/// A container from the file system of the Data volume alone, for when
+/// `diskutil` fails: capacity and free space, no volumes.
+fn statfs_container() -> Container {
+    use nix::sys::statvfs::statvfs;
+    let (capacity, free) = statvfs(&scan::default_root())
+        .map(|s| {
+            let unit = s.fragment_size();
+            (
+                (s.blocks() as u64).saturating_mul(unit),
+                (s.blocks_available() as u64).saturating_mul(unit),
+            )
+        })
+        .unwrap_or((0, 0));
+    Container {
+        capacity,
+        free,
+        ..Container::default()
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    /// An engine with nothing loaded. `NotFound` when `fixture_root` is not
+    /// a folder.
+    #[uniffi::constructor]
+    pub fn new(config: EngineConfig) -> Result<Arc<Engine>, FfiError> {
+        guard_ffi(move || {
+            let fixture_root = config.fixture_root.map(PathBuf::from);
+            if let Some(root) = &fixture_root {
+                if !root.is_dir() {
+                    return Err(FfiError::NotFound {
+                        path: crate::shown(root),
+                    });
+                }
+            }
+            let config = Config {
+                data_dir: config.data_dir.map(PathBuf::from),
+                fixture_root,
+            };
+            Ok(Arc::new(Engine {
+                shared: Arc::new(Shared {
+                    config,
+                    state: RwLock::new(None),
+                    generation: AtomicU64::new(0),
+                    next_view: AtomicU64::new(FIRST_VIEW),
+                }),
+            }))
+        })
+    }
+
+    /// Load the snapshot as the next generation. `Ok(None)` when there is
+    /// none, or it is of another format version (kept) or corrupt (deleted):
+    /// then the app scans.
+    pub fn load_snapshot(&self) -> Result<Option<LoadInfo>, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| self.shared.load_snapshot()))
+    }
+
+    /// The disk as the current generation sees it; before anything is
+    /// loaded, the container's own numbers.
+    pub fn disk(&self) -> Result<DiskInfo, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| self.shared.disk()))
+    }
+}
+
+/// Hooks for the Rust tests only.
+#[cfg(feature = "test-hooks")]
+#[uniffi::export]
+impl Engine {
+    /// Panics inside the guard.
+    pub fn debug_panic(&self) -> Result<(), FfiError> {
+        guard_ffi(|| -> Result<(), FfiError> { panic!("debug_panic was called") })
+    }
+
+    /// [`checked::resolve`] against the current generation (`Changed` with
+    /// nothing loaded).
+    pub fn debug_resolve(&self, node: crate::NodeRef) -> Result<u32, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let loaded = self.shared.loaded().ok_or_else(FfiError::stale)?;
+            let content = read(&loaded.content);
+            checked::resolve(loaded.generation, &content.index, node).map(|id| id.0)
+        }))
+    }
+
+    /// The current generation, 0 before the first load.
+    pub fn debug_generation(&self) -> Result<u64, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            Ok(self.shared.loaded().map_or(0, |l| l.generation))
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grain_core::index::NodeId;
+    use grain_core::lens::Scope;
+
+    #[test]
+    fn registry_ids_are_fixed_reused_and_never_recycled() {
+        let next = AtomicU64::new(FIRST_VIEW);
+        let mut a = ViewRegistry::new(next.load(Ordering::Relaxed));
+        assert_eq!(a.id_of(&View::Root(Lens::Type), &next), 10);
+        assert_eq!(a.id_of(&View::Root(Lens::App), &next), 11);
+        assert_eq!(a.id_of(&View::Root(Lens::Age), &next), 12);
+        let folder = View::Folder {
+            node: NodeId(3),
+            scope: Scope::all(),
+        };
+        let id = a.id_of(&folder, &next);
+        assert_eq!(id, FIRST_VIEW);
+        assert_eq!(a.id_of(&folder, &next), id);
+        assert_eq!(a.view(id).unwrap(), folder);
+        assert_eq!(a.view(12).unwrap(), View::Root(Lens::Age));
+        assert_eq!(a.view(FREE_VIEW), Err(FfiError::gone()));
+        assert_eq!(a.view(UNSCANNED_VIEW), Err(FfiError::gone()));
+        // The next generation's registry: the old id is stale, not reused.
+        let mut b = ViewRegistry::new(next.load(Ordering::Relaxed));
+        assert_eq!(b.view(id), Err(FfiError::stale()));
+        let other = b.id_of(&View::MacOs, &next);
+        assert!(other > id);
+        assert_eq!(b.view(other + 50), Err(FfiError::gone()));
+    }
+}
