@@ -8,17 +8,19 @@ This file is updated after every completed step.
 ```
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-10-31, after M2 Task 22)
-- Milestone 1 (read-only Rust engine + `grain` CLI) is DONE, accepted on this Mac, and merged to `main` (2728f28). Results: docs/m1-results.md. Decision records: docs/m1-engine-notes.md, docs/m1-pure-notes.md.
-- Milestone 2 (App v1: the map) is in progress on branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
-  - Tasks 1–22: DONE. Rust 367 tests; grain-ffi complete (scan/map/search/trash/history/Put back); `make doctor` (SDK = MacOSX26.5, 27.2 lacks SwiftUIMacros), `make ffi` (universal lib), SwiftPM app shell in app/ signed "Grain Development". Notes: docs/m2-rust-notes.md, docs/m2-unverified.md.
-  - Ledger with every ruling: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports beside it).
-  - Tasks 23–42 (SwiftUI app, audit, perf, acceptance): NOT STARTED unless git log says otherwise.
+STATE (last updated: 2026-10-31, after M2 Task 30 + fix batch 1; stopped for usage limit)
+- Milestone 1 is DONE and on `main`. Results: docs/m1-results.md.
+- Milestone 2 (App v1: the map), branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
+  - Tasks 1–30 DONE + fix batch 1 (125188b). Rust 371 tests, Swift 103 + `make perf` (2 budget tests, optimized, serialized). `main` was fast-forwarded to the branch at the user's request (main == m2-app-map at the handoff commit).
+  - Ledger with every ruling and carry-in: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports, briefs and app-dispatch-common.md beside it). READ IT FIRST.
+  - UNCOMMITTED: ffi/Cargo.toml has a partial edit for fix-batch-2 item 4 (required-features for ffi/tests/engine.rs). Keep it or redo it as part of fix batch 2.
 
 NEXT
-1. Tasks 23–42: dispatch in batches of 2–3 tasks per opus implementer (briefs already extracted in the ledger dir). [GUI] steps that need a human (real FDA grant, visual checks) are collected for the user at Task 42, not done by subagents.
-2. Known carry-ins: clippy without --all-features fails (2 test-hooks-only fields in ffi/src/scan.rs); Swift must rescan on RESCAN_NEEDED from refresh_folder; entries cache not counted in memory_report.
-3. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask me how to merge m2-app-map into main.
+1. Re-dispatch ONE opus implementer for: fix batch 2 (.superpowers/sdd/2026-10-31-m2-app-map/fix-batch-2-brief.md: secondary label lines ≥4.5:1, darken ink3 to ≥4.5:1 and update the design doc, S tier never truncates the size, clippy --all-targets without features), then Tasks 31–33 (filters, list view, gallery + selection; wire the inspector's hidden "Add to selection"). The dispatch prompt pattern is in the ledger dir (app-dispatch-common.md + brief paths + report path).
+2. Then Tasks 34–42 in batches of 2–3. Carry-ins in the ledger: Task 36 right-click "Lock Inspector" for folders; Task 37 replaces AppModel.toast with ToastCenter; Task 40 pixel checks must use RenderLock.
+3. The user wants every concern an implementer reports to be fixed in a fix pass right after that batch (not saved for the end).
+4. [GUI] steps that need a human are collected in docs/m2-unverified.md and shown to the user at Task 42.
+5. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask the user about merging.
 
 MY STANDING PREFERENCES
 - Use the superpowers:subagent-driven-development approach, but EVERY subagent on model opus.
