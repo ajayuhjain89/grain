@@ -1,4 +1,9 @@
-.PHONY: build test universal bench lint
+.PHONY: build test universal bench lint doctor
+
+# The SDK `make doctor` found to build SwiftUI's macros (build.noindex/sdkroot).
+ifneq ($(wildcard build.noindex/sdkroot),)
+export SDKROOT ?= $(shell cat build.noindex/sdkroot)
+endif
 
 build:
 	cargo build --release
@@ -19,3 +24,6 @@ lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	scripts/ffi-lint.sh
+
+doctor:
+	scripts/doctor.sh
