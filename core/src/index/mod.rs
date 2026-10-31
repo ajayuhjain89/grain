@@ -618,11 +618,16 @@ impl Index {
     ///
     /// The current children are flagged [`flags::REMOVED`] with their
     /// subtrees (as [`Index::detach`] does). `fresh`'s root maps onto
-    /// `parent`, which keeps its id, name and flags apart from
-    /// [`flags::SKIPPED`] and [`flags::DATALESS`] (those come from `fresh`)
-    /// and takes `fresh`'s mtime and totals; `fresh`'s other nodes are
-    /// appended after the arena's end with ids rebased, names re-pushed and
-    /// links rewritten. So every existing [`NodeId`] stays valid. `parent`'s
+    /// `parent`, which keeps only its id, its name and its place in the tree
+    /// ([`flags::IN_PACKAGE`], which a scan rooted at the folder can't see)
+    /// and takes everything the scan found about the folder itself from
+    /// `fresh`'s root: inode, mtime, type, flags and totals. So a folder that
+    /// was deleted and made again at the same path passes
+    /// [`crate::safety::recheck`] after the refresh. `fresh`'s other nodes
+    /// are appended after the arena's end with ids rebased, names re-pushed
+    /// and links rewritten. So every existing [`NodeId`] stays valid. When
+    /// `parent` is a package or inside one, every appended node gets
+    /// [`flags::IN_PACKAGE`], as a full scan would have given it. `parent`'s
     /// ancestors are fixed up by the difference. [`Index::root_dev`] is
     /// kept. Classification is copied as `fresh` has it: run
     /// [`crate::classify::apply_subtree`] and [`crate::safety::apply_subtree`]
@@ -634,13 +639,15 @@ impl Index {
     ///
     /// Errors, with nothing changed: [`GrainError::Changed`] when
     /// `fresh.root_path()` is not `parent`'s path (or `parent` is not live,
-    /// or not a folder), [`GrainError::Io`] when the index would exceed its
-    /// node limit.
+    /// or not a folder), or `fresh.root_dev()` is not [`Index::root_dev`]
+    /// (another volume is mounted there now); [`GrainError::Io`] when the
+    /// index would exceed its node limit.
     pub fn replace_children(&mut self, parent: NodeId, fresh: Index) -> Result<()> {
         let fresh_root = fresh.root_path();
         if self.try_path(parent).as_deref() != Some(fresh_root.as_path())
             || !self.node(parent).is_dir()
             || fresh.nodes.is_empty()
+            || fresh.root_dev() != self.root_dev()
         {
             return Err(GrainError::Changed(fresh_root));
         }
@@ -668,12 +675,19 @@ impl Index {
             0 => parent.0,
             f => (base + f as usize - 1) as u32,
         };
-        let scan_bits = flags::SKIPPED | flags::DATALESS;
         let p = &mut self.nodes[parent.index()];
         p.first_child = map(fr.first_child);
+        p.inode = fr.inode;
         p.mtime = fr.mtime;
-        p.flags = (p.flags & !scan_bits) | (fr.flags & scan_bits);
+        p.kind = fr.kind;
+        // A scan rooted inside a package sees no package around its root.
+        p.flags = fr.flags | (p.flags & flags::IN_PACKAGE);
         (p.allocated, p.logical, p.private) = new_sizes;
+        let inherited = if p.flags & (flags::PACKAGE | flags::IN_PACKAGE) != 0 {
+            flags::IN_PACKAGE
+        } else {
+            0
+        };
 
         self.nodes.reserve(added);
         for n in &fresh.nodes[1..] {
@@ -683,6 +697,7 @@ impl Index {
                 first_child: map(n.first_child),
                 next_sibling: map(n.next_sibling),
                 name,
+                flags: n.flags | inherited,
                 ..n.clone()
             });
         }
@@ -975,6 +990,7 @@ mod tests {
         assert_ne!(ix.find(&x_path.join("sub")), Some(old_sub));
         assert_eq!(ix.root_dev(), dev);
         assert!(ix.validate().is_ok());
+        crate::safety::recheck(&ix, x).expect("the refreshed folder passes");
     }
 
     #[test]
@@ -997,6 +1013,59 @@ mod tests {
         ));
         assert_eq!(ix.node(ix.root()).allocated, before);
         assert!(ix.children(x).count() == 1);
+    }
+
+    #[test]
+    fn replace_children_takes_the_folders_new_identity() {
+        use crate::safety::recheck;
+        use std::os::unix::fs::MetadataExt;
+        let mut f = crate::testkit::Fixture::new();
+        f.file("x/old.bin", 5_000).file("y.bin", 10);
+        let mut ix = scan_of(f.root());
+        let root = ix.root_path();
+        let x_path = root.join("x");
+        let x = ix.find(&x_path).unwrap();
+        recheck(&ix, x).expect("unchanged folder passes");
+
+        // Changed in place: the same folder, a new entry in it.
+        f.file("x/more.bin", 2_000);
+        ix.replace_children(x, scan_of(&x_path)).unwrap();
+        recheck(&ix, x).expect("folder changed in place passes after the refresh");
+
+        // Replaced: a new folder (another inode, since the old one still
+        // exists while it is made) at the same path, as `rm -rf x; mkdir x`.
+        fs::rename(&x_path, root.join("x.old")).unwrap();
+        fs::create_dir(&x_path).unwrap();
+        fs::write(x_path.join("new.bin"), vec![1u8; 1_000]).unwrap();
+        fs::remove_dir_all(root.join("x.old")).unwrap();
+        assert!(matches!(recheck(&ix, x), Err(GrainError::Changed(_))));
+        ix.replace_children(x, scan_of(&x_path)).unwrap();
+        let meta = fs::symlink_metadata(&x_path).unwrap();
+        assert_eq!(ix.node(x).inode, meta.ino());
+        assert_eq!(ix.node(x).mtime, meta.mtime());
+        recheck(&ix, x).expect("replaced folder passes after the refresh");
+        let new = ix.find(&x_path.join("new.bin")).expect("x/new.bin");
+        recheck(&ix, new).expect("its new file passes");
+        assert!(ix.validate().is_ok());
+    }
+
+    #[test]
+    fn replace_children_refuses_another_device() {
+        let mut f = crate::testkit::Fixture::new();
+        f.file("x/a.bin", 1_000).file("y.bin", 10);
+        let mut ix = scan_of(f.root());
+        let x_path = ix.root_path().join("x");
+        let x = ix.find(&x_path).unwrap();
+        f.file("x/b.bin", 3_000);
+        // Another volume mounted at the folder's path.
+        let mut fresh = scan_of(&x_path);
+        fresh.set_root_dev(ix.root_dev().wrapping_add(1));
+        let (before, len) = (live_nodes(&ix), ix.len());
+        assert!(matches!(
+            ix.replace_children(x, fresh),
+            Err(GrainError::Changed(p)) if p == x_path
+        ));
+        assert_eq!((live_nodes(&ix), ix.len()), (before, len));
     }
 
     #[test]

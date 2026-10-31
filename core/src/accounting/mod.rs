@@ -30,14 +30,20 @@ const DISKUTIL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often [`run_with_timeout`] checks whether the child has exited.
 const POLL: Duration = Duration::from_millis(20);
 
+/// The least time [`run_with_timeout`] gives the output drains once the
+/// child has exited, so a child that exits just before the deadline still
+/// has its output read.
+const DRAIN_GRACE: Duration = Duration::from_millis(250);
+
 /// Runs `cmd` to completion, killing it if it takes longer than `timeout`.
 ///
 /// stdin is closed; stdout and stderr are piped and drained on two threads, so
 /// a child that fills a pipe can't deadlock against us. On a timeout the child
 /// is killed and reaped and the error is `Io` with kind `TimedOut`; a
 /// non-zero exit is `Io` whose message has the exit status and the trimmed
-/// stderr. The drain threads are waited for only until the deadline: a
-/// grandchild that keeps a pipe open can't hold the caller past it.
+/// stderr. Once the child has exited, the drain threads are waited for the
+/// rest of the timeout or [`DRAIN_GRACE`], whichever is longer, and no more:
+/// a grandchild that keeps a pipe open can't hold the caller past that.
 pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output> {
     let program = PathBuf::from(cmd.get_program());
     let io_err = |source: io::Error| GrainError::Io {
@@ -77,8 +83,9 @@ pub(crate) fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<O
         }
         thread::sleep(POLL.min(deadline - now));
     };
+    let drained_by = deadline.max(Instant::now() + DRAIN_GRACE);
     let collect = |rx: mpsc::Receiver<Vec<u8>>| {
-        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        rx.recv_timeout(drained_by.saturating_duration_since(Instant::now()))
             .map_err(|_| timed_out())
     };
     let stdout = collect(stdout)?;
@@ -986,6 +993,38 @@ mod tests {
         );
         assert!(
             e.to_string().contains("/bin/sleep did not finish in 0.3 s"),
+            "{e}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn output_finished_just_after_the_deadline_is_kept() {
+        // The child exits at once, well inside the timeout; its output ends
+        // (a grandchild holding stdout) a little after the deadline, within
+        // the drains' grace.
+        let out = run_with_timeout(
+            Command::new("/bin/sh").args(["-c", "(sleep 0.15; echo late) & echo early"]),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        assert_eq!(out.stdout, b"early\nlate\n");
+    }
+
+    #[test]
+    fn grandchild_holding_a_pipe_times_out() {
+        let start = Instant::now();
+        let e = run_with_timeout(
+            Command::new("/bin/sh").args(["-c", "sleep 5 & echo early"]),
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&e, GrainError::Io { source, .. } if source.kind() == io::ErrorKind::TimedOut),
             "{e}"
         );
         assert!(

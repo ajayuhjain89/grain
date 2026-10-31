@@ -14,9 +14,10 @@ use crate::{GrainError, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"GRNS";
 const VERSION: u16 = 2;
@@ -61,7 +62,9 @@ fn invalid(path: &Path, msg: impl Into<String>) -> GrainError {
 ///
 /// Missing parent directories are created. The data goes to a temp file of
 /// this save's own, `<path>.<pid>.<nanos>.tmp`, is synced, then renamed over
-/// `path`, and the directory is synced so the rename is durable. A reader
+/// `path`, and the directory is synced so the rename is durable. Temp files
+/// of that pattern left by a save that died (its pid is not a live process,
+/// or the file is over an hour old) are removed first; nothing else is. A reader
 /// sees the old snapshot or the new one, never half of one, and two writers
 /// saving to one path (the app and the CLI) never share or touch each
 /// other's temp file: the last rename wins. When the write or the rename
@@ -89,6 +92,7 @@ fn save_stamped(index: &Index, fsevents_id: u64, path: &Path, rules_version: u32
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    remove_stale_temps(dir, path);
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(format!(".{}.{}.tmp", std::process::id(), unique_nanos()));
     let tmp = PathBuf::from(tmp_name);
@@ -110,6 +114,73 @@ fn save_stamped(index: &Index, fsevents_id: u64, path: &Path, rules_version: u32
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| io_error(dir, e))
+}
+
+/// A temp file this old is stale whatever its pid says: a save takes about a
+/// second, and pids are reused.
+const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
+
+/// Remove the temp files `<file name of path>.<pid>.<nanos>.tmp` in `dir`
+/// that a save which died left behind: its pid is not a live process, or
+/// the file is older than [`STALE_TEMP_AGE`]. A temp file of a save still
+/// running (this process's or another's) is young and its pid live, so it
+/// stays; a name that doesn't match exactly is never touched. Best effort:
+/// errors are ignored, the save goes on either way.
+fn remove_stale_temps(dir: &Path, path: &Path) {
+    let Some(base) = path.file_name() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = temp_pid(base.as_bytes(), entry.file_name().as_bytes()) else {
+            continue;
+        };
+        // Not followed: a symlink is not a temp file of ours.
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > STALE_TEMP_AGE);
+        if meta.is_file() && (old || !process_is_alive(pid)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The pid in `name` when it is exactly `<base>.<pid>.<nanos>.tmp`, both
+/// numbers decimal digits and the pid a positive `pid_t`.
+fn temp_pid(base: &[u8], name: &[u8]) -> Option<i32> {
+    let middle = name
+        .strip_prefix(base)?
+        .strip_prefix(b".")?
+        .strip_suffix(b".tmp")?;
+    let dot = middle.iter().position(|&b| b == b'.')?;
+    let (pid, nanos) = (&middle[..dot], &middle[dot + 1..]);
+    let digits = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
+    if !digits(pid) || !digits(nanos) {
+        return None;
+    }
+    std::str::from_utf8(pid)
+        .ok()?
+        .parse::<i32>()
+        .ok()
+        .filter(|&p| p > 0)
+}
+
+/// `kill(pid, 0)`: the process exists (`EPERM` means it does, owned by
+/// someone else).
+fn process_is_alive(pid: i32) -> bool {
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    !matches!(
+        kill(Pid::from_raw(pid), None),
+        Err(nix::errno::Errno::ESRCH)
+    )
 }
 
 /// Nanoseconds since the Unix epoch, made unique within this process: never
@@ -476,6 +547,59 @@ mod tests {
         std::fs::write(&foreign, b"x").unwrap();
         save(&scanned_fixture(), 1, &path).unwrap();
         assert_eq!(std::fs::read(&foreign).unwrap(), b"x");
+        assert!(load(&path).is_ok());
+    }
+
+    #[test]
+    fn stale_temp_files_of_dead_saves_are_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("v.bin");
+        // A process that has exited: its pid is free now.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let me = std::process::id();
+        let put = |name: &str| {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            name.to_owned()
+        };
+        let dead_tmp = put(&format!("v.bin.{dead}.123.tmp"));
+        let live_tmp = put(&format!("v.bin.{me}.456.tmp"));
+        let old_tmp = put(&format!("v.bin.{me}.789.tmp"));
+        let hours_ago = SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        File::options()
+            .write(true)
+            .open(dir.join(&old_tmp))
+            .and_then(|f| f.set_modified(hours_ago))
+            .unwrap();
+        // Names that don't match `v.bin.<pid>.<nanos>.tmp` are never touched.
+        let foreign = [
+            put("v.bin.tmp"),
+            put(&format!("v.bin.{dead}.tmp")),
+            put(&format!("v.bin.{dead}.12x.tmp")),
+            put(&format!("v.bin.{dead}.1.2.tmp")),
+            put(&format!("w.bin.{dead}.123.tmp")),
+            put(&format!("v.bin.{dead}.123.tmp.keep")),
+            put("v.bin.0.123.tmp"),
+        ];
+
+        save(&scanned_fixture(), 1, &path).unwrap();
+
+        let mut left = tmp_files(dir);
+        left.sort();
+        let mut want: Vec<String> = foreign
+            .iter()
+            .filter(|n| n.ends_with(".tmp"))
+            .cloned()
+            .collect();
+        want.push(live_tmp);
+        want.sort();
+        assert_eq!(left, want, "{dead_tmp} and {old_tmp} should be gone");
+        assert!(dir.join(&foreign[5]).exists());
         assert!(load(&path).is_ok());
     }
 

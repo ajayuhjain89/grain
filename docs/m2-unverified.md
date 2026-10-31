@@ -16,6 +16,78 @@ Every macOS `cfg` path was compile-checked on Linux with
 - Clippy and fmt on macOS: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check`
 
 
+## Task 2
+
+`HARDLINKED` comes from getattrlistbulk's link count and `root_dev` from
+`MetadataExt::dev`; on Linux both come from the `std::fs` fallback.
+
+- On APFS: `cargo test -p grain-core --features testkit --test scan_integration`.
+  Expect `scan_records_root_dev` and `hardlinked_flag_on_every_link` to pass.
+
+## Task 3
+
+- The directory `sync_all` after the rename is `F_FULLFSYNC` on a folder fd on macOS, never run here.
+  Run `cargo test -p grain-core snapshot -- --nocapture`. Expect every snapshot test to pass (none
+  reports ENOTSUP from the folder sync); time `concurrent_saves_to_one_path_all_succeed` (40 full syncs),
+  which should stay within a few seconds.
+- Final review fix (M1): stale temp files are found with `kill(pid, 0)`; the same run covers
+  `stale_temp_files_of_dead_saves_are_removed` on macOS.
+
+## Task 5
+
+`replace_children` compares `fresh.root_path()` with the node's path byte for byte, and `fresh` comes
+from a scan, whose root is `fs::canonicalize`d. On macOS that form differs from the user's: `/var` →
+`/private/var`, firmlinks (`/Users/...` vs `/System/Volumes/Data/Users/...`), and case on a
+case-insensitive APFS volume.
+
+- `cargo test -p grain-core --features testkit replace_children` (includes the final review's
+  `replace_children_takes_the_folders_new_identity` and `replace_children_refuses_another_device`),
+  and `cargo test -p grain-core --features testkit refresh_inside_a_package`.
+  Expect all to pass; the fixture lives under `$TMPDIR` (`/var/folders/...` → `/private/var/...`).
+- Task 20's `refresh_folder` must pass the index's real-path form (the scan root's canonical prefix plus
+  the stored names), not a path the user typed; check it there.
+
+## Task 6
+
+- `Derived::build` at 2.66M nodes: the doc says about 20 ms on the Mac; Linux measured 61 ms (random
+  parents). Time it on a real scan of the Data volume (a throwaway timing around `Derived::build` after
+  `grain scan`, or Task 18's `load_snapshot` once it exists). Expect tens of milliseconds.
+
+## Task 7
+
+`recheck` is tested on Linux only (ext4/tmpfs, `dev_t` = `u64`).
+
+- `cargo test -p grain-core --features testkit recheck`. Expect all to pass: this checks the `st_dev`
+  round trip (`dev_t` is `i32` on macOS; `walk.rs` records `meta.dev() as i32`, `safety.rs` compares
+  `st_dev as u64 as i32`). If every recheck reads `Changed`, the two truncations disagree.
+- The no-follow walk on the real tree (no CLI command rechecks; run it through Task 20's
+  `verify_target` once it exists, or a throwaway test that scans and calls `safety::recheck`): an index
+  of the Data volume, recheck a file under `/System/Volumes/Data/Users/<me>/…`, and one under a
+  TCC-protected folder (`~/Library/Mail`) without Full Disk Access. Expect Ok, and `PermissionDenied`
+  for the TCC folder.
+- An index rooted at `/`: the firmlinked `/Users` is on the Data volume, another device than `/`, so
+  expect every recheck below `/Users` to be `Changed` (the app scans the Data volume, not `/`).
+- Dataless ancestor (final review I2). The walk now `fstatat`s every folder before opening it and
+  refuses one with `SF_DATALESS` (`Changed`), and `recheck` turns dataless materialization off first.
+  On Linux only the plumbing is tested, through a test hook (`recheck_refuses_a_dataless_ancestor_or_target`).
+  On the Mac:
+  1. An evicted file: in iCloud Drive make `grain-evict/f.bin`, let it upload, run
+     `brctl evict ~/Library/Mobile\ Documents/com~apple~CloudDocs/grain-evict/f.bin`, check
+     `ls -lO` shows `dataless`, then
+     `GRAIN_EVICTED_FILE=~/Library/Mobile\ Documents/com~apple~CloudDocs/grain-evict/f.bin cargo test -p grain-core --features testkit recheck_refuses_an_evicted_file -- --ignored`.
+     Expect it to pass (the recheck is `Changed` and the file is still dataless afterwards).
+  2. A dataless ancestor, by hand: scan `grain-evict` while it is downloaded, keep the index (a
+     throwaway test or Task 20's app), `brctl evict` the folder `grain-evict/sub`, then recheck a file
+     in `sub`.
+     Expect `Changed` and no download (`brctl log --wait --shorten` shows no materialization; `ls -lO`
+     still shows `dataless`).
+
+## Task 8
+
+- `cargo test -p grain-core --features testkit hardlinked_files_reclaim_nothing`. Expect it to pass:
+  the APFS private size of a hard-linked file must behave as on Linux (the scan reports it, and
+  `reclaimable` leaves it out).
+
 ## Task 9
 
 `run_with_timeout` itself is tested on Linux (`/bin/sleep`, `/bin/sh`, `/bin/echo`);
@@ -30,6 +102,12 @@ the real `diskutil` and `tmutil` calls routed through it are not.
   normally takes well under 1 s; `read_container` makes three `diskutil` calls in turn. A hung tool now ends
   its call after 10 s (`DISKUTIL_TIMEOUT`, `TMUTIL_TIMEOUT`), so accounting's worst case is about 40 s,
   not forever. With `time`, the CLI run should take about as long as before (a second or two plus the scan).
+- With an external disk attached and asleep, time `diskutil apfs list -plist`
+  (`time /usr/sbin/diskutil apfs list -plist > /dev/null`). It must stay well under the 10 s
+  `DISKUTIL_TIMEOUT`, or accounting fails on a normal Mac.
+- Final review fix (M7): the drains get `max(rest of the timeout, 250 ms)` after the child exits;
+  `cargo test -p grain-core accounting` runs `output_finished_just_after_the_deadline_is_kept` and
+  `grandchild_holding_a_pipe_times_out` with `/bin/sh` on macOS.
 
 ## Task 11
 
@@ -42,3 +120,22 @@ The bounded build's peak and its 5M time were measured on the 4-thread Linux con
 - 5M build time: `cargo test --release -p grain-core --features testkit search -- --ignored --nocapture`.
   Expect `search index built in` ≤ 2 s (M1's Mac figure was 1.05 s; on Linux the bounded build is about
   1.18× the old one, so roughly 1.2–1.3 s), and the query classes under 16 ms as before.
+
+## Task 12
+
+- `cargo build --release -p grain-cli`, then `sudo ./target/release/grain scan` (the whole Data volume,
+  the only scan that saves a snapshot). Expect the warning "running as root under sudo; the snapshot is
+  not saved …" and no root-owned file in `~/Library/Application Support/Grain/snapshots`.
+- Then `./target/release/grain scan` as yourself, and `sudo ./target/release/grain categories`: expect
+  "Using the snapshot from …", i.e. your own snapshot (`SUDO_USER`'s home through `getpwnam`), not root's.
+- Final review fix (item 4): `load_classified` always re-derives safety levels. With a snapshot saved by
+  the CLI, the app (Task 18's `load_snapshot`) must show its own bundle as Protected, not the CLI binary.
+
+## Task 13
+
+- O_APPEND atomicity between two processes (the test uses threads): run
+  `cargo test -p grain-core actions -- --nocapture` on APFS; once Task 20's trash path exists, trash from
+  the app and a second process into one `history.jsonl` at once. Expect every line whole.
+- `sync_data` is `F_FULLFSYNC` on macOS, so `two_writers_never_interleave` does 1,000 full syncs: time
+  it in the same run (`cargo test -p grain-core two_writers -- --nocapture`); it should finish in seconds,
+  not minutes.

@@ -113,24 +113,28 @@ pub struct LoadedVolume {
     /// How long ago the file was written (its mtime); `None` when unknown or
     /// in the future.
     pub age: Option<Duration>,
-    /// Whether the snapshot was saved with other rules and so was classified
-    /// and safety-levelled again on load.
+    /// Whether [`classify::apply`] ran again on load: the snapshot was saved
+    /// with other rules, or never classified.
     pub reclassified: bool,
 }
 
 /// Load the snapshot at `path` ([`snapshot::load_with_meta`], so its errors)
-/// ready to show: an index saved with the current [`RULES_VERSION`] is used
-/// as saved; one saved with other rules gets [`classify::apply`] and
-/// [`safety::apply`] again (about 1 s at 2.5M nodes), so a snapshot from an
-/// older binary never shows stale categories or levels.
+/// ready to show: an index saved with the current [`RULES_VERSION`] keeps
+/// its classification as saved; one saved with other rules, or never
+/// classified (its root has category 0), gets [`classify::apply`] again
+/// (about 1 s at 2.5M nodes), so a snapshot from an older binary never shows
+/// stale categories. [`safety::apply`] always runs again: levels depend on
+/// the running app and the home, which differ between the process that
+/// saved (the CLI, say) and this one.
 pub fn load_classified(path: &Path) -> Result<LoadedVolume> {
     let snap = snapshot::load_with_meta(path)?;
     let mut index = snap.index;
-    let reclassified = snap.rules_version != RULES_VERSION;
+    let reclassified =
+        snap.rules_version != RULES_VERSION || index.node(index.root()).category == 0;
     if reclassified {
         classify::apply(&mut index);
-        safety::apply(&mut index);
     }
+    safety::apply(&mut index);
     let age = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -266,14 +270,79 @@ mod tests {
         assert_eq!(snapshot::load(&path).unwrap().1, 7);
     }
 
+    /// Every node's (category, group, part, safety).
+    fn facts(x: &Index) -> Vec<(u8, u8, u8, u8)> {
+        x.ids()
+            .map(|i| {
+                let n = x.node(i);
+                (n.category, n.group, n.part, n.safety)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn load_classified_derives_safety_for_this_process() {
+        let mut idx = unclassified_fixture();
+        classify::apply(&mut idx);
+        safety::apply(&mut idx);
+        let expected = facts(&idx);
+        // Levels as another process saved them: that process's running app
+        // was `a/big.bin`, so it marked the file and its folders Protected.
+        let big = idx.find(&idx.root_path().join("a/big.bin")).unwrap();
+        for id in idx.lineage(big) {
+            idx.node_mut(id).safety = safety::Safety::Protected as u8;
+        }
+        assert_ne!(facts(&idx), expected);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.bin");
+        snapshot::save(&idx, 5, &path).unwrap();
+
+        let loaded = load_classified(&path).unwrap();
+        // Same rules, so classify did not run; the levels are this process's.
+        assert!(!loaded.reclassified);
+        assert_eq!(facts(&loaded.index), expected);
+    }
+
+    #[test]
+    fn load_classified_classifies_a_never_classified_snapshot() {
+        // Stamped with the current rules, but saved before classify ran.
+        let idx = unclassified_fixture();
+        assert_eq!(idx.node(idx.root()).category, 0);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("raw.bin");
+        snapshot::save(&idx, 13, &path).unwrap();
+        assert_eq!(
+            snapshot::load_with_meta(&path).unwrap().rules_version,
+            RULES_VERSION
+        );
+
+        let loaded = load_classified(&path).unwrap();
+
+        assert!(loaded.reclassified);
+        let mut expected = idx;
+        classify::apply(&mut expected);
+        safety::apply(&mut expected);
+        assert_eq!(facts(&loaded.index), facts(&expected));
+    }
+
     #[test]
     fn load_classified_reapplies_only_on_rules_change() {
         let idx = unclassified_fixture();
         let tmp = tempfile::tempdir().unwrap();
 
-        // Saved with the current rules: loaded as it is, so still unclassified.
+        // Saved classified with the current rules: classification as saved.
+        let mut classified = unclassified_fixture();
+        classify::apply(&mut classified);
+        safety::apply(&mut classified);
+        // A category only this snapshot has: kept, since classify doesn't run.
+        let big = classified
+            .find(&classified.root_path().join("a/big.bin"))
+            .unwrap();
+        let marked = classify::Category::Messages as u8;
+        assert_ne!(classified.node(big).category, marked);
+        classified.node_mut(big).category = marked;
         let current = tmp.path().join("current.bin");
-        snapshot::save(&idx, 11, &current).unwrap();
+        snapshot::save(&classified, 11, &current).unwrap();
         let two_h_ago = SystemTime::now() - Duration::from_secs(7200);
         std::fs::File::options()
             .write(true)
@@ -284,10 +353,7 @@ mod tests {
         assert!(!loaded.reclassified);
         assert_eq!(loaded.fsevents_id, 11);
         assert_eq!(loaded.index.len(), idx.len());
-        assert!(loaded
-            .index
-            .ids()
-            .all(|i| loaded.index.node(i).category == 0));
+        assert_eq!(loaded.index.node(big).category, marked);
         let age = loaded.age.expect("age from the mtime");
         assert!(
             (Duration::from_secs(7190)..Duration::from_secs(7300)).contains(&age),
@@ -308,14 +374,6 @@ mod tests {
         let mut expected = idx;
         classify::apply(&mut expected);
         safety::apply(&mut expected);
-        let facts = |x: &Index| {
-            x.ids()
-                .map(|i| {
-                    let n = x.node(i);
-                    (n.category, n.group, n.part, n.safety)
-                })
-                .collect::<Vec<_>>()
-        };
         assert_eq!(facts(&loaded.index), facts(&expected));
 
         // A missing file is NotFound, as from `snapshot::load`.

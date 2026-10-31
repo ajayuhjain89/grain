@@ -455,15 +455,21 @@ struct Frame<I> {
     children: I,
 }
 
-/// Some node below `id` (whose display path is `base`) is protected (see
-/// [`walk_protects`]). Nodes inside a package are not looked at: a folder
-/// holding a `Foo.app` may go as a whole. A depth-first walk with incremental
-/// display paths that skips every node already in `memo` and records each
-/// node it finishes; on the first protected node it records the folders on
-/// its stack as protected and stops.
+/// `id` (whose display path is `base`) or some node below it is protected
+/// (see [`walk_protects`]). Nodes inside a package are not looked at: a
+/// folder holding a `Foo.app` may go as a whole. A depth-first walk with
+/// incremental display paths that skips every node already in `memo` and
+/// records each node it finishes; on the first protected node it records the
+/// folders on its stack as protected and stops.
 fn contains_protected(index: &Index, id: NodeId, base: &[u8], env: &Env, memo: &mut Memo) -> bool {
     if let Some(&known) = memo.get(&id) {
         return known;
+    }
+    // `id` itself first: a later target above it reads this memo entry, so it
+    // must not say false for a protected `id`, whatever `refusal` checked.
+    if walk_protects(index, id, base, env) {
+        memo.insert(id, true);
+        return true;
     }
     count_visit();
     let mut path = base.to_vec();
@@ -708,17 +714,76 @@ fn walk_error(e: Errno, path: PathBuf) -> GrainError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Names that [`is_dataless_now`] reports as dataless on this thread, so
+    /// tests on a file system without `SF_DATALESS` can exercise the checks.
+    static FAKE_DATALESS: std::cell::RefCell<Vec<Vec<u8>>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// `st_flags` of `st` (macOS; elsewhere there are none).
+#[cfg(target_os = "macos")]
+fn st_flags(st: &FileStat) -> u32 {
+    st.st_flags
+}
+
+#[cfg(not(target_os = "macos"))]
+fn st_flags(_st: &FileStat) -> u32 {
+    0
+}
+
+/// The entry `name`, stated as `st`, is dataless (an iCloud placeholder)
+/// now. Looking anything up inside a dataless folder would download it.
+fn is_dataless_now(st: &FileStat, name: &[u8]) -> bool {
+    #[cfg(test)]
+    if FAKE_DATALESS.with(|names| names.borrow().iter().any(|n| n == name)) {
+        return true;
+    }
+    #[cfg(not(test))]
+    let _ = name;
+    crate::scan::attrs::is_dataless(st_flags(st))
+}
+
+/// Why [`stat_nofollow`] stopped.
+enum WalkStop {
+    /// A system call failed.
+    Errno(Errno),
+    /// A folder on the way, or the entry itself, is dataless now.
+    Dataless,
+}
+
+impl From<Errno> for WalkStop {
+    fn from(e: Errno) -> WalkStop {
+        WalkStop::Errno(e)
+    }
+}
+
 /// `lstat` of `id`, reached from the scan root one folder at a time without
 /// following a symlink: the root is opened as a folder, every folder below it
 /// with `O_NOFOLLOW`, and the last component is stated with
 /// `AT_SYMLINK_NOFOLLOW`. The root node itself is stated by its path, again
-/// without following a symlink.
-fn stat_nofollow(index: &Index, id: NodeId) -> std::result::Result<FileStat, Errno> {
+/// without following a symlink. Every folder is stated before it is opened,
+/// and the walk stops at one that is dataless (see [`is_dataless_now`]), so
+/// no lookup ever runs inside an evicted folder; a dataless entry at the end
+/// stops it too.
+fn stat_nofollow(index: &Index, id: NodeId) -> std::result::Result<FileStat, WalkStop> {
     let root = index.root_path();
     let lineage = index.lineage(id);
-    let Some((&last, folders)) = lineage.split_last().filter(|(_, up)| !up.is_empty()) else {
-        return fstatat(AT_FDCWD, &root, AtFlags::AT_SYMLINK_NOFOLLOW);
+    let checked = |st: FileStat, folder: NodeId| {
+        if is_dataless_now(&st, index.name(folder)) {
+            Err(WalkStop::Dataless)
+        } else {
+            Ok(st)
+        }
     };
+    let Some((&last, folders)) = lineage.split_last().filter(|(_, up)| !up.is_empty()) else {
+        let st = fstatat(AT_FDCWD, &root, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        return checked(st, index.root());
+    };
+    // Followed like the `open` below.
+    checked(fstatat(AT_FDCWD, &root, AtFlags::empty())?, index.root())?;
     let mut dir = open(
         &root,
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
@@ -726,18 +791,21 @@ fn stat_nofollow(index: &Index, id: NodeId) -> std::result::Result<FileStat, Err
     )?;
     // `folders[0]` is the root, already open.
     for &folder in &folders[1..] {
+        let name = OsStr::from_bytes(index.name(folder));
+        checked(fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)?, folder)?;
         dir = openat(
             &dir,
-            OsStr::from_bytes(index.name(folder)),
+            name,
             OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
             Mode::empty(),
         )?;
     }
-    fstatat(
+    let st = fstatat(
         &dir,
         OsStr::from_bytes(index.name(last)),
         AtFlags::AT_SYMLINK_NOFOLLOW,
-    )
+    )?;
+    checked(st, last)
 }
 
 /// Check that `id` still is what the scan saw, right before an action, and
@@ -754,15 +822,24 @@ fn stat_nofollow(index: &Index, id: NodeId) -> std::result::Result<FileStat, Err
 /// gone gives [`GrainError::NotFound`], an unreadable one
 /// [`GrainError::PermissionDenied`], an id that is not [`Index::is_live`]
 /// (outside the index, or removed) [`GrainError::NotFound`] with an empty
-/// path. Read-only.
+/// path. A folder on the way, or the entry itself, that is dataless now
+/// (iCloud evicted it since the scan) gives [`GrainError::Changed`] without
+/// anything inside it being looked up. Read-only.
+///
+/// Turns off dataless materialization for the process first, as a scan does,
+/// since a process may load a snapshot and recheck without ever scanning.
 pub fn recheck(index: &Index, id: NodeId) -> Result<Verified> {
+    // Idempotent and one system call. A failure leaves the walk's own
+    // dataless checks, so it is not fatal.
+    let _ = crate::scan::attrs::disable_dataless_materialization();
     if !index.is_live(id) {
         return Err(GrainError::NotFound(PathBuf::new()));
     }
     let path = index.path(id);
     let st = match stat_nofollow(index, id) {
         Ok(st) => st,
-        Err(e) => return Err(walk_error(e, path)),
+        Err(WalkStop::Errno(e)) => return Err(walk_error(e, path)),
+        Err(WalkStop::Dataless) => return Err(GrainError::Changed(path)),
     };
     let node = index.node(id);
     let kind = obj_type(st.st_mode);
@@ -1738,6 +1815,93 @@ mod tests {
         recheck(&index, index.root()).expect("root");
     }
 
+    /// Run `f` with the entries named in `names` reading as dataless.
+    fn with_dataless<R>(names: &[&str], f: impl FnOnce() -> R) -> R {
+        FAKE_DATALESS
+            .with(|d| *d.borrow_mut() = names.iter().map(|n| n.as_bytes().to_vec()).collect());
+        let r = f();
+        FAKE_DATALESS.with(|d| d.borrow_mut().clear());
+        r
+    }
+
+    #[test]
+    fn recheck_refuses_a_dataless_ancestor_or_target() {
+        let mut f = Fixture::new();
+        f.file("a/b/c/f.bin", 1000).file("a/g.bin", 10);
+        let index = scanned(&f);
+        let ids = ["a", "a/b", "a/b/c", "a/b/c/f.bin", "a/g.bin"].map(|rel| at(&index, rel));
+        for &id in &ids {
+            recheck(&index, id).expect("unchanged entry passes");
+        }
+        let changed =
+            |id| matches!(recheck(&index, id), Err(GrainError::Changed(p)) if p == index.path(id));
+
+        // An evicted folder: nothing below it is looked up, and it is
+        // refused itself.
+        with_dataless(&["b"], || {
+            let [a, b, c, file, g] = ids;
+            assert!(changed(b) && changed(c) && changed(file));
+            recheck(&index, a).expect("above the evicted folder");
+            recheck(&index, g).expect("beside the evicted folder");
+        });
+        // An evicted file.
+        with_dataless(&["f.bin"], || {
+            assert!(changed(ids[3]));
+            recheck(&index, ids[2]).expect("its folder");
+        });
+        // The scan root itself.
+        let root_name = index.name(index.root()).to_vec();
+        with_dataless(&[std::str::from_utf8(&root_name).unwrap()], || {
+            assert!(changed(index.root()) && changed(ids[0]) && changed(ids[3]));
+        });
+    }
+
+    /// Needs an iCloud Drive file evicted with `brctl evict <file>` (stat
+    /// shows `SF_DATALESS`), named by `GRAIN_EVICTED_FILE`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs an evicted iCloud Drive file in GRAIN_EVICTED_FILE"]
+    fn recheck_refuses_an_evicted_file_without_downloading_it() {
+        use std::os::macos::fs::MetadataExt as _;
+        let file =
+            PathBuf::from(std::env::var_os("GRAIN_EVICTED_FILE").expect("GRAIN_EVICTED_FILE"));
+        let dataless = |p: &Path| {
+            crate::scan::attrs::is_dataless(fs::symlink_metadata(p).expect("lstat").st_flags())
+        };
+        assert!(dataless(&file), "{} is not evicted", file.display());
+        let index = scan(
+            &ScanOptions::new(file.parent().expect("parent")),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .expect("scan")
+        .index;
+        let id = index
+            .find(&index.root_path().join(file.file_name().expect("name")))
+            .expect("the file is in the scan");
+        assert!(index.node(id).has(flags::DATALESS));
+        assert!(matches!(recheck(&index, id), Err(GrainError::Changed(_))));
+        assert!(dataless(&file), "recheck downloaded {}", file.display());
+    }
+
+    #[test]
+    fn contains_protected_counts_the_node_itself() {
+        let mut t = Tree::new();
+        let locked = t.dir("Users/me/stuff/locked", flags::PROTECTED);
+        t.file("Users/me/stuff/locked/plain.txt", 10);
+        let index = t.finish();
+        let mut memo = Memo::new();
+        let shown = index.display_path(locked);
+        assert!(contains_protected(
+            &index,
+            locked,
+            shown.as_bytes(),
+            &env(),
+            &mut memo
+        ));
+        assert_eq!(memo.get(&locked), Some(&true));
+    }
+
     #[test]
     fn recheck_reports_missing_and_out_of_range() {
         let mut f = Fixture::new();
@@ -2350,5 +2514,76 @@ mod tests {
         assert_eq!(plan.targets, vec![linked]);
         assert!(near(plan.bytes, 1_000_000), "bytes {}", plan.bytes);
         assert_eq!(plan.reclaimable, 0);
+    }
+
+    #[test]
+    fn refresh_inside_a_package_keeps_its_nodes_in_the_package() {
+        let mut f = Fixture::new();
+        f.file("Foo.app/Contents/Frameworks/big.dylib", 100_000)
+            .file("Foo.app/Contents/MacOS/foo", 4_096)
+            .file("plain/a.bin", 1_000);
+        let mut index = scanned(&f);
+        classify::apply(&mut index);
+        apply(&mut index);
+        let frameworks = at(&index, "Foo.app/Contents/Frameworks");
+        assert!(index.node(frameworks).has(flags::IN_PACKAGE));
+        let refused = |index: &Index, id| {
+            let plan = plan_cleanup(index, &[id]);
+            plan.targets.is_empty() && refused_ids(&plan) == vec![id]
+        };
+        assert!(refused(
+            &index,
+            at(&index, "Foo.app/Contents/Frameworks/big.dylib")
+        ));
+
+        // Rescan the deepest changed folder, as a refresh after an app update.
+        f.file("Foo.app/Contents/Frameworks/new.dylib", 50_000)
+            .file("Foo.app/Contents/Frameworks/Lib/x.so", 7_000);
+        let len_before = index.len();
+        let fresh = scan(
+            &ScanOptions::new(index.path(frameworks)),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .expect("rescan")
+        .index;
+        index.replace_children(frameworks, fresh).expect("refresh");
+        classify::apply_subtree(&mut index, frameworks);
+        apply_subtree(&mut index, frameworks);
+
+        assert!(index.node(frameworks).has(flags::IN_PACKAGE));
+        assert!(index.len() > len_before);
+        for i in len_before..index.len() {
+            let id = NodeId(i as u32);
+            let node = index.node(id);
+            let shown = index.display_path(id);
+            assert!(node.has(flags::IN_PACKAGE), "{shown}");
+            assert_eq!(
+                Safety::from_u8(node.safety),
+                Some(Safety::Protected),
+                "{shown}"
+            );
+        }
+        for rel in ["big.dylib", "new.dylib", "Lib", "Lib/x.so"] {
+            let id = at(&index, &format!("Foo.app/Contents/Frameworks/{rel}"));
+            assert!(id.index() >= len_before, "{rel} is a fresh node");
+            assert!(refused(&index, id), "{rel}");
+        }
+
+        // A folder outside any package gains nothing.
+        let plain = at(&index, "plain");
+        f.file("plain/b.bin", 2_000);
+        let fresh = scan(
+            &ScanOptions::new(index.path(plain)),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .expect("rescan")
+        .index;
+        let len_before = index.len();
+        index.replace_children(plain, fresh).expect("refresh");
+        for i in len_before..index.len() {
+            assert!(!index.node(NodeId(i as u32)).has(flags::IN_PACKAGE));
+        }
     }
 }

@@ -24,9 +24,9 @@
 //! byte offset), then the gaps between ranks as varints. That is one or two
 //! bytes per entry, and a cursor still jumps over blocks it does not need.
 //!
-//! The root and [`flags::HARDLINK_DUP`] nodes are never results. Category
-//! labels are not nodes; callers that want category rows use
-//! [`Category::ALL`] and [`Category::label`] themselves.
+//! The root, [`flags::HARDLINK_DUP`] and [`flags::REMOVED`] nodes are never
+//! results. Category labels are not nodes; callers that want category rows
+//! use [`Category::ALL`] and [`Category::label`] themselves.
 
 use crate::classify::Category;
 use crate::index::{flags, Index, NodeId};
@@ -1199,8 +1199,8 @@ fn encode_group(accs: &mut [Acc]) -> Group {
 }
 
 impl SearchIndex {
-    /// Index the names of `index`, lowercased, on all cores. The root and
-    /// [`flags::HARDLINK_DUP`] nodes are left out. Sizes (for the order) and
+    /// Index the names of `index`, lowercased, on all cores. The root,
+    /// [`flags::HARDLINK_DUP`] and [`flags::REMOVED`] nodes are left out. Sizes (for the order) and
     /// categories (for `kind:`) are read now: classify before building, and
     /// rebuild after a rescan.
     ///
@@ -1226,13 +1226,13 @@ impl SearchIndex {
         let n = index.len();
         // Rank: dirs first, larger first, lower id first, packed into a
         // `u128` so a plain integer sort gives the order. Hard-link
-        // duplicates sort last as `u128::MAX` and are cut off: a mapped
-        // collect is sized exactly, a filtered one is not.
+        // duplicates and removed nodes sort last as `u128::MAX` and are cut
+        // off: a mapped collect is sized exactly, a filtered one is not.
         let mut keys: Vec<u128> = (1..n)
             .into_par_iter()
             .map(|id| {
                 let node = index.node(NodeId(id as u32));
-                if node.has(flags::HARDLINK_DUP) {
+                if node.flags & (flags::HARDLINK_DUP | flags::REMOVED) != 0 {
                     u128::MAX
                 } else {
                     (u128::from(!node.is_dir()) << 96)
@@ -3150,7 +3150,7 @@ mod tests {
         let text = q.text.to_lowercase();
         let mut hits: Vec<NodeId> = index
             .ids()
-            .filter(|&id| id != index.root())
+            .filter(|&id| id != index.root() && index.is_live(id))
             .filter(|&id| {
                 let n = index.node(id);
                 if n.has(flags::HARDLINK_DUP) || n.allocated < q.min_bytes {
@@ -3391,6 +3391,62 @@ mod tests {
                 "root {root} by_folder {by_folder}: queries should mostly hit: {nonempty}"
             );
         }
+    }
+
+    #[test]
+    fn build_leaves_removed_nodes_out() {
+        let mut idx = random_index("/data/Users", true);
+        let full = SearchIndex::build(&idx);
+        // Detach every 9th live node: files and folders, some inside runs of
+        // children, some taking a subtree with them.
+        let picks: Vec<NodeId> = idx.ids().skip(1).step_by(9).collect();
+        for id in picks {
+            if idx.is_live(id) {
+                idx.detach(id).expect("detach");
+            }
+        }
+        let removed: Vec<NodeId> = idx
+            .ids()
+            .filter(|&id| idx.node(id).has(flags::REMOVED))
+            .collect();
+        assert!(removed.len() > 200, "{}", removed.len());
+
+        let built = SearchIndex::build(&idx);
+        let indexed = |id: &NodeId| *id != idx.root() && !idx.node(*id).has(flags::HARDLINK_DUP);
+        let live = idx
+            .ids()
+            .filter(|&id| idx.is_live(id) && indexed(&id))
+            .count();
+        assert_eq!(built.by_rank.len(), live);
+        assert!(built.by_rank.iter().all(|&id| idx.is_live(NodeId(id))));
+        assert!(
+            built.heap_bytes() < full.heap_bytes(),
+            "{} vs {}",
+            built.heap_bytes(),
+            full.heap_bytes()
+        );
+        // The same answers as brute force over the live nodes, however the
+        // folders are walked.
+        let mut walk = built.clone();
+        (walk.walk_limit, walk.name_lists, walk.walk_piece) = (u64::MAX, false, 3);
+        let mut scan = built.clone();
+        (scan.walk_limit, scan.scan_share) = (0, 0);
+        let mut nonempty = 0;
+        for text in BRUTE_QUERIES {
+            let q = parse_query(text);
+            for limit in [1, 5, 1000] {
+                let want = brute(&idx, &q, limit, NOW);
+                for (name, s) in [("default", &built), ("walk", &walk), ("scan", &scan)] {
+                    assert_eq!(
+                        s.search_at(&idx, &q, limit, NOW),
+                        want,
+                        "{text:?} {limit} {name}"
+                    );
+                }
+                nonempty += usize::from(!want.is_empty());
+            }
+        }
+        assert!(nonempty > 100, "{nonempty}");
     }
 
     // ---- performance ----
