@@ -282,6 +282,7 @@ dependencies = [
  "nix",
  "objc2 0.5.3",
  "objc2-foundation",
+ "peak_alloc",
  "plist",
  "rayon",
  "serde",
@@ -425,6 +426,12 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "peak_alloc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccc90935a8dd139fdf341762773687a1e361d3f54b396a55d9dd1f7001e484bb"
 
 [[package]]
 name = "pkg-config"

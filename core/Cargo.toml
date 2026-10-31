@@ -31,6 +31,8 @@ objc2-foundation = { workspace = true, features = ["NSURL", "NSString", "NSDicti
 [dev-dependencies]
 tempfile = { workspace = true }
 serde_json = { workspace = true }
+# Counting global allocator for `tests/search_peak.rs` (current and peak bytes).
+peak_alloc = { workspace = true }
 
 [[test]]
 name = "scan_integration"

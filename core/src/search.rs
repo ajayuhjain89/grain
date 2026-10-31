@@ -857,7 +857,28 @@ const WALK_LIMIT: u64 = 1 << 12;
 
 /// Ranks per work item of [`SearchIndex::build`]; tests build with smaller
 /// chunks through [`SearchIndex::build_with`].
-const BUILD_CHUNK: usize = 1 << 16;
+const BUILD_CHUNK: usize = 1 << 15;
+
+/// Build chunks in flight at once. A chunk's postings buffer holds 8 bytes
+/// per trigram of its names, several times their share of the finished
+/// index, so the chunks are built (each on all cores) and folded into the
+/// per-key [`Acc`]s this many at a time; that bounds the build's transient
+/// memory whatever the index size or core count.
+const BUILD_WAVE: usize = 2;
+
+/// The build's [`Acc`]s are sharded by the first byte of their key (see
+/// [`shard_of`]), so the shards fold in parallel and stay in key order.
+const SHARDS: usize = 512;
+
+/// The shard of `key`: a trigram's first byte, or 256 plus a prefix key's
+/// first byte. Ascending in `key`.
+fn shard_of(key: u32) -> usize {
+    if key < PREFIX_KEYS {
+        (key >> 16) as usize
+    } else {
+        256 + ((key >> 8) & 0xff) as usize
+    }
+}
 
 /// Posting groups, about equal in size, built in parallel.
 const GROUPS: usize = 64;
@@ -929,104 +950,249 @@ struct ChunkOut {
     ages: Vec<u8>,
     dir_names: Vec<u8>,
     dir_lens: Vec<usize>,
-    /// The chunk's own posting lists: per key, its ranks as varint gaps
-    /// from the chunk start.
-    keys: Vec<u32>,
-    counts: Vec<u32>,
-    starts: Vec<usize>,
+    /// Its postings, `key << 32 | rank`, as runs in rank order (one per
+    /// piece of [`BUILD_PIECE`] ranks), each sorted. Shard `s` of run `r`
+    /// is `cuts[r * (SHARDS + 1) + s]..cuts[r * (SHARDS + 1) + s + 1]`.
+    pairs: Vec<u64>,
+    cuts: Vec<usize>,
+}
+
+/// One key's posting list while the build runs: `count` ranks, ascending,
+/// as varint gaps from zero, the last of them `last`.
+#[derive(Debug, Default)]
+struct Acc {
+    key: u32,
+    count: u32,
+    last: u32,
     bytes: Vec<u8>,
+}
+
+impl Acc {
+    /// Append the ranks of `list` (`key << 32 | rank`, ascending, above
+    /// every rank appended before).
+    fn append(&mut self, list: &[u64]) {
+        // A varint takes at most 5 bytes. Grow by a quarter, not double:
+        // the lists are most of the index, so their slack is most of the
+        // build's.
+        let need = 5 * list.len();
+        if self.bytes.capacity() - self.bytes.len() < need {
+            self.bytes.reserve_exact(need.max(self.bytes.len() / 4));
+        }
+        let mut last = self.last;
+        for &p in list {
+            let rank = p as u32;
+            put_varint(&mut self.bytes, rank.wrapping_sub(last));
+            last = rank;
+        }
+        self.last = last;
+        let n = u32::try_from(list.len()).unwrap_or(u32::MAX);
+        self.count = self.count.saturating_add(n);
+    }
+}
+
+/// Fold the postings of shard `shard` from `chunks` (in rank order) into
+/// `accs`, that shard's accumulators sorted by key, adding the keys they
+/// have not seen.
+fn fold(accs: &mut Vec<Acc>, chunks: &[ChunkOut], shard: usize) {
+    let key = |p: u64| (p >> 32) as u32;
+    // Lists of keys `accs` lacks wait here, in rank order, until the keys
+    // are added.
+    let mut waiting: Vec<(u32, &[u64])> = Vec::new();
+    for c in chunks {
+        for cuts in c.cuts.as_chunks::<{ SHARDS + 1 }>().0 {
+            let part = &c.pairs[cuts[shard]..cuts[shard + 1]];
+            let mut i = 0;
+            for list in part.chunk_by(|x, y| key(*x) == key(*y)) {
+                let k = key(list[0]);
+                i += accs[i..].partition_point(|acc| acc.key < k);
+                match accs.get_mut(i) {
+                    Some(acc) if acc.key == k => acc.append(list),
+                    _ => waiting.push((k, list)),
+                }
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return;
+    }
+    // Stable: a key's lists stay in rank order.
+    waiting.sort_by_key(|w| w.0);
+    let mut old = std::mem::take(accs).into_iter().peekable();
+    let mut merged = Vec::with_capacity(old.len() + waiting.len());
+    for (k, list) in waiting {
+        if merged.last().is_none_or(|acc: &Acc| acc.key != k) {
+            while let Some(acc) = old.next_if(|acc| acc.key < k) {
+                merged.push(acc);
+            }
+            merged.push(Acc {
+                key: k,
+                ..Acc::default()
+            });
+        }
+        if let Some(acc) = merged.last_mut() {
+            acc.append(list);
+        }
+    }
+    merged.extend(old);
+    *accs = merged;
+}
+
+/// Ranks per parallel piece of one build chunk.
+const BUILD_PIECE: usize = 1 << 10;
+
+/// What one piece of a build chunk gives besides its sorted run.
+#[derive(Default)]
+struct PieceOut {
+    cats: Vec<u8>,
+    exts: Vec<u8>,
+    ages: Vec<u8>,
+    dir_names: Vec<u8>,
+    dir_lens: Vec<usize>,
+    /// Entries the piece wrote to its slice, and where each shard starts
+    /// in them (`SHARDS + 1` cuts).
+    len: usize,
+    cuts: Vec<usize>,
+}
+
+/// At most how many postings `name` gives: `len - 2` trigrams of its
+/// lowercased form, and a prefix key. `buf` is scratch.
+fn entry_bound(name: &[u8], buf: &mut Vec<u8>) -> u32 {
+    let len = if name.is_ascii() {
+        name.len()
+    } else {
+        lower_into(name, buf);
+        buf.len()
+    };
+    u32::try_from(len.saturating_sub(2) + 1).unwrap_or(u32::MAX)
 }
 
 fn build_chunk(
     index: &Index,
     by_rank: &[u32],
+    bounds: &[u32],
     ranks: Range<usize>,
     dir_count: usize,
     age_ref: i64,
 ) -> ChunkOut {
+    // The postings buffer is sized once from `bounds` (per node id, see
+    // [`entry_bound`]) and filled in pieces on all cores: each piece writes
+    // its names' postings to its own slice and sorts it while it is in
+    // cache. The pieces' runs stay in rank order, so a key's ranks ascend
+    // from one run to the next and the chunk needs no sort of its own.
+    let pieces: Vec<Range<usize>> = ranks
+        .clone()
+        .step_by(BUILD_PIECE)
+        .map(|lo| lo..(lo + BUILD_PIECE).min(ranks.end))
+        .collect();
+    let sizes: Vec<usize> = pieces
+        .par_iter()
+        .map(|piece| {
+            piece
+                .clone()
+                .map(|r| bounds.get(by_rank[r] as usize).map_or(0, |&b| b as usize))
+                .sum()
+        })
+        .collect();
+    let mut pairs = vec![0u64; sizes.iter().sum()];
+    let mut slices: Vec<&mut [u64]> = Vec::with_capacity(pieces.len());
+    let mut rest = &mut pairs[..];
+    for &size in &sizes {
+        let (slice, tail) = rest.split_at_mut(size);
+        slices.push(slice);
+        rest = tail;
+    }
+    let outs: Vec<PieceOut> = pieces
+        .into_par_iter()
+        .zip(slices)
+        .map(|(piece, slice)| {
+            let mut out = PieceOut {
+                cats: Vec::with_capacity(piece.len()),
+                exts: Vec::with_capacity(piece.len()),
+                ages: Vec::with_capacity(piece.len()),
+                ..PieceOut::default()
+            };
+            let mut buf = Vec::new();
+            let mut grams = Vec::new();
+            for r in piece {
+                let id = NodeId(by_rank[r]);
+                let node = index.node(id);
+                lower_into(index.name(id), &mut buf);
+                out.cats.push(node.category);
+                out.exts.push(ext_of(&buf).map_or(0, ext_code));
+                out.ages.push(age_bucket(age_ref, node.mtime));
+                if r < dir_count {
+                    out.dir_names.extend_from_slice(&buf);
+                    out.dir_lens.push(buf.len());
+                }
+                grams_into(&buf, &mut grams);
+                let rank = r as u64;
+                for k in grams.iter().copied().chain(prefix_key(&buf)) {
+                    // `bounds` holds for the names it was computed from.
+                    if let Some(slot) = slice.get_mut(out.len) {
+                        *slot = (u64::from(k) << 32) | rank;
+                        out.len += 1;
+                    }
+                }
+            }
+            let run = &mut slice[..out.len];
+            run.sort_unstable();
+            out.cuts = Vec::with_capacity(SHARDS + 1);
+            let mut at = 0;
+            for s in 0..SHARDS {
+                at += run[at..].partition_point(|&p| shard_of((p >> 32) as u32) < s);
+                out.cuts.push(at);
+            }
+            out.cuts.push(run.len());
+            out
+        })
+        .collect();
     let mut out = ChunkOut {
         cats: Vec::with_capacity(ranks.len()),
         exts: Vec::with_capacity(ranks.len()),
         ages: Vec::with_capacity(ranks.len()),
+        cuts: Vec::with_capacity(outs.len() * (SHARDS + 1)),
         ..ChunkOut::default()
     };
-    let mut pairs: Vec<u64> = Vec::with_capacity(ranks.len() * 16);
-    let mut buf = Vec::new();
-    let mut grams = Vec::new();
-    for r in ranks.clone() {
-        let id = NodeId(by_rank[r]);
-        let node = index.node(id);
-        lower_into(index.name(id), &mut buf);
-        out.cats.push(node.category);
-        out.exts.push(ext_of(&buf).map_or(0, ext_code));
-        out.ages.push(age_bucket(age_ref, node.mtime));
-        if r < dir_count {
-            out.dir_names.extend_from_slice(&buf);
-            out.dir_lens.push(buf.len());
-        }
-        grams_into(&buf, &mut grams);
-        let rank = r as u64;
-        pairs.extend(grams.iter().map(|&g| (u64::from(g) << 32) | rank));
-        if let Some(k) = prefix_key(&buf) {
-            pairs.push((u64::from(k) << 32) | rank);
-        }
+    let mut start = 0;
+    for (mut p, size) in outs.into_iter().zip(sizes) {
+        out.cuts.extend(p.cuts.iter().map(|&c| start + c));
+        start += size;
+        out.cats.append(&mut p.cats);
+        out.exts.append(&mut p.exts);
+        out.ages.append(&mut p.ages);
+        out.dir_names.append(&mut p.dir_names);
+        out.dir_lens.append(&mut p.dir_lens);
     }
-    pairs.sort_unstable();
-    let lo = ranks.start as u32;
-    let mut prev = lo;
-    for &p in &pairs {
-        let (key, rank) = ((p >> 32) as u32, p as u32);
-        if out.keys.last() != Some(&key) {
-            out.keys.push(key);
-            out.counts.push(0);
-            out.starts.push(out.bytes.len());
-            prev = lo;
-        }
-        put_varint(&mut out.bytes, rank.wrapping_sub(prev));
-        prev = rank;
-        if let Some(c) = out.counts.last_mut() {
-            *c += 1;
-        }
-    }
+    out.pairs = pairs;
     out
 }
 
-/// Join the chunks' lists for `keys` (with their total counts) into one
-/// group; chunk `c` starts at rank `c * chunk_len`.
-fn encode_group(keys: &[(u32, u64)], chunks: &[ChunkOut], chunk_len: usize) -> Group {
+/// Encode `accs` (ascending keys) into one group, freeing each list as it
+/// is copied.
+fn encode_group(accs: &mut [Acc]) -> Group {
     let mut g = Group::default();
-    let Some(&(first, _)) = keys.first() else {
-        return g;
-    };
-    let blocks: u64 = keys.iter().map(|k| k.1.div_ceil(BLOCK as u64)).sum();
-    let postings: u64 = keys.iter().map(|k| k.1).sum();
-    g.keys.reserve_exact(keys.len());
-    g.lens.reserve_exact(keys.len());
-    g.block0.reserve_exact(keys.len());
-    g.byte0.reserve_exact(keys.len());
+    let blocks: u64 = accs
+        .iter()
+        .map(|a| u64::from(a.count).div_ceil(BLOCK as u64))
+        .sum();
+    // A block's first rank moves to `firsts`, so the gaps take at most the
+    // bytes the lists hold now.
+    let bytes: usize = accs.iter().map(|a| a.bytes.len()).sum();
+    g.keys.reserve_exact(accs.len());
+    g.lens.reserve_exact(accs.len());
+    g.block0.reserve_exact(accs.len());
+    g.byte0.reserve_exact(accs.len());
     g.firsts.reserve_exact(blocks as usize);
     g.offs.reserve_exact(blocks as usize);
-    g.bytes.reserve(postings as usize);
-    let mut pos: Vec<usize> = chunks
-        .iter()
-        .map(|c| c.keys.partition_point(|&k| k < first))
-        .collect();
-    for &(key, _) in keys {
-        g.start_list(key);
-        let mut prev = 0;
-        for (c, (chunk, at)) in chunks.iter().zip(pos.iter_mut()).enumerate() {
-            if chunk.keys.get(*at) != Some(&key) {
-                continue;
-            }
-            let count = chunk.counts.get(*at).copied().unwrap_or(0);
-            let mut byte = chunk.starts.get(*at).copied().unwrap_or(usize::MAX);
-            *at += 1;
-            let mut rank = (c * chunk_len) as u32;
-            for _ in 0..count {
-                rank = rank.wrapping_add(get_varint(&chunk.bytes, &mut byte));
-                g.push(rank, &mut prev);
-            }
+    g.bytes.reserve_exact(bytes);
+    for acc in accs {
+        g.start_list(acc.key);
+        let (mut prev, mut rank, mut pos) = (0, 0u32, 0);
+        for _ in 0..acc.count {
+            rank = rank.wrapping_add(get_varint(&acc.bytes, &mut pos));
+            g.push(rank, &mut prev);
         }
+        acc.bytes = Vec::new();
     }
     g.shrink();
     g
@@ -1037,29 +1203,46 @@ impl SearchIndex {
     /// [`flags::HARDLINK_DUP`] nodes are left out. Sizes (for the order) and
     /// categories (for `kind:`) are read now: classify before building, and
     /// rebuild after a rescan.
+    ///
+    /// Its transient memory peaks at about twice the finished index (see
+    /// [`BUILD_WAVE`]), and it takes a while on a big index: call it off the
+    /// main thread.
     pub fn build(index: &Index) -> SearchIndex {
-        SearchIndex::build_with(index, BUILD_CHUNK)
+        SearchIndex::build_with(index, BUILD_CHUNK, BUILD_WAVE)
     }
 
-    /// [`SearchIndex::build`] with `chunk_len` ranks per work item (at
-    /// least one).
-    fn build_with(index: &Index, chunk_len: usize) -> SearchIndex {
-        let chunk_len = chunk_len.max(1);
+    /// [`SearchIndex::build`] with `wave` chunks in flight at once instead
+    /// of [`BUILD_WAVE`]. Gives the same index; for tests that compare the
+    /// bounded build with an unbounded one (`usize::MAX`).
+    #[doc(hidden)]
+    pub fn build_with_wave(index: &Index, wave: usize) -> SearchIndex {
+        SearchIndex::build_with(index, BUILD_CHUNK, wave)
+    }
+
+    /// [`SearchIndex::build`] with `chunk_len` ranks per work item and
+    /// `wave` work items at once (both at least one).
+    fn build_with(index: &Index, chunk_len: usize, wave: usize) -> SearchIndex {
+        let (chunk_len, wave) = (chunk_len.max(1), wave.max(1));
         let n = index.len();
         // Rank: dirs first, larger first, lower id first, packed into a
-        // `u128` so a plain integer sort gives the order.
+        // `u128` so a plain integer sort gives the order. Hard-link
+        // duplicates sort last as `u128::MAX` and are cut off: a mapped
+        // collect is sized exactly, a filtered one is not.
         let mut keys: Vec<u128> = (1..n)
             .into_par_iter()
-            .filter_map(|id| {
+            .map(|id| {
                 let node = index.node(NodeId(id as u32));
-                (!node.has(flags::HARDLINK_DUP)).then(|| {
+                if node.has(flags::HARDLINK_DUP) {
+                    u128::MAX
+                } else {
                     (u128::from(!node.is_dir()) << 96)
                         | (u128::from(u64::MAX - node.allocated) << 32)
                         | id as u128
-                })
+                }
             })
             .collect();
         keys.par_sort_unstable();
+        keys.truncate(keys.partition_point(|&k| k != u128::MAX));
         let dir_count = keys.partition_point(|&k| k >> 96 == 0);
         let by_rank: Vec<u32> = keys.par_iter().map(|&k| k as u32).collect();
         drop(keys);
@@ -1114,33 +1297,54 @@ impl SearchIndex {
             .collect();
         drop(dir_rank);
 
+        // Build the chunks `wave` at a time; fold each wave's columns and
+        // lists into the accumulators, then drop it.
         let total = by_rank.len();
-        let mut chunks: Vec<ChunkOut> = (0..total.div_ceil(chunk_len))
-            .into_par_iter()
-            .map(|c| {
-                let lo = c * chunk_len;
-                let hi = (lo + chunk_len).min(total);
-                build_chunk(index, &by_rank, lo..hi, dir_count, age_ref)
-            })
-            .collect();
-
         let mut cats = Vec::with_capacity(total);
         let mut exts = Vec::with_capacity(total);
         let mut ages = Vec::with_capacity(total);
         let mut dir_names = Vec::new();
         let mut dir_ends = Vec::with_capacity(dir_count);
         let mut end = 0u64;
-        for c in &mut chunks {
-            cats.append(&mut c.cats);
-            exts.append(&mut c.exts);
-            ages.append(&mut c.ages);
-            dir_names.append(&mut c.dir_names);
-            for &len in &c.dir_lens {
-                end += len as u64;
-                dir_ends.push(end);
+        let mut shards: Vec<Vec<Acc>> = (0..SHARDS).map(|_| Vec::new()).collect();
+        // Postings per node id, at most: sizes the chunks' buffers. A pass
+        // in id order reads the names where they lie.
+        let bounds: Vec<u32> = (0..n)
+            .into_par_iter()
+            .map_init(Vec::new, |buf, id| {
+                entry_bound(index.name(NodeId(id as u32)), buf)
+            })
+            .collect();
+        let chunk_count = total.div_ceil(chunk_len);
+        let mut next = 0;
+        while next < chunk_count {
+            let wave_end = next.saturating_add(wave).min(chunk_count);
+            let mut chunks: Vec<ChunkOut> = (next..wave_end)
+                .into_par_iter()
+                .map(|c| {
+                    let lo = c * chunk_len;
+                    let hi = (lo + chunk_len).min(total);
+                    build_chunk(index, &by_rank, &bounds, lo..hi, dir_count, age_ref)
+                })
+                .collect();
+            for c in &mut chunks {
+                cats.append(&mut c.cats);
+                exts.append(&mut c.exts);
+                ages.append(&mut c.ages);
+                dir_names.append(&mut c.dir_names);
+                for &len in &c.dir_lens {
+                    end += len as u64;
+                    dir_ends.push(end);
+                }
+                c.dir_lens = Vec::new();
             }
-            c.dir_lens = Vec::new();
+            shards
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(s, accs)| fold(accs, &chunks, s));
+            next = wave_end;
         }
+        drop(bounds);
         dir_names.shrink_to_fit();
         let counts = |col: &[u8]| {
             let mut out = [0u32; 256];
@@ -1150,42 +1354,31 @@ impl SearchIndex {
             out
         };
 
-        // Every key with its total count, ascending, cut into groups of
-        // about equal size.
-        let mut all: Vec<(u32, u64)> = chunks
-            .par_iter()
-            .flat_map_iter(|c| {
-                c.keys
-                    .iter()
-                    .copied()
-                    .zip(c.counts.iter().map(|&n| u64::from(n)))
-            })
-            .collect();
-        all.par_sort_unstable_by_key(|e| e.0);
-        let mut key_counts: Vec<(u32, u64)> = Vec::new();
-        for (k, c) in all {
-            match key_counts.last_mut() {
-                Some(last) if last.0 == k => last.1 += c,
-                _ => key_counts.push((k, c)),
-            }
+        // Every key's list, ascending, cut into groups of about equal size.
+        let mut accs: Vec<Acc> = Vec::with_capacity(shards.iter().map(Vec::len).sum());
+        for shard in shards {
+            accs.extend(shard);
         }
-        let postings: u64 = key_counts.iter().map(|e| e.1).sum();
+        let postings: u64 = accs.iter().map(|a| u64::from(a.count)).sum();
         let per_group = postings.div_ceil(GROUPS as u64).max(1);
-        let mut cuts = vec![0];
-        let mut acc = 0;
-        for (i, e) in key_counts.iter().enumerate() {
-            acc += e.1;
-            if acc >= per_group && i + 1 < key_counts.len() {
-                cuts.push(i + 1);
-                acc = 0;
+        let mut parts: Vec<&mut [Acc]> = Vec::with_capacity(GROUPS + 1);
+        let mut rest = &mut accs[..];
+        while !rest.is_empty() || parts.is_empty() {
+            let mut acc = 0;
+            let mut cut = rest.len();
+            for (i, a) in rest.iter().enumerate() {
+                acc += u64::from(a.count);
+                if acc >= per_group {
+                    cut = i + 1;
+                    break;
+                }
             }
+            let (part, tail) = rest.split_at_mut(cut);
+            parts.push(part);
+            rest = tail;
         }
-        cuts.push(key_counts.len());
-        let groups: Vec<Group> = cuts
-            .par_windows(2)
-            .map(|w| encode_group(&key_counts[w[0]..w[1]], &chunks, chunk_len))
-            .collect();
-        drop(chunks);
+        let groups: Vec<Group> = parts.into_par_iter().map(encode_group).collect();
+        drop(accs);
         let group_lo = groups
             .iter()
             .map(|g| g.keys.first().copied().unwrap_or(u32::MAX))
@@ -3156,14 +3349,14 @@ mod tests {
             (walk.walk_limit, walk.name_lists, walk.walk_piece) = (u64::MAX, false, 3);
             // Many build chunks, each list joined across them, and many
             // posting groups; once on the default pool, once on one thread.
-            let chunked = SearchIndex::build_with(&idx, 64);
+            let chunked = SearchIndex::build_with(&idx, 64, BUILD_WAVE);
             assert!(idx.len() > 16 * 64, "several build chunks");
             assert!(chunked.groups.len() > 16, "several posting groups");
             let one = rayon::ThreadPoolBuilder::new()
                 .num_threads(1)
                 .build()
                 .expect("one-thread pool");
-            let single = one.install(|| SearchIndex::build_with(&idx, 64));
+            let single = one.install(|| SearchIndex::build_with(&idx, 64, BUILD_WAVE));
             let settings = [
                 ("default", &built),
                 ("tiny", &tiny),

@@ -19,5 +19,6 @@ plist = "1.7"
 objc2 = "0.5"
 objc2-foundation = "0.2"
 tempfile = "3"
+peak_alloc = "0.3"
 ctrlc = "3.5"
 nix = { version = "0.31", default-features = false, features = ["resource"] }
