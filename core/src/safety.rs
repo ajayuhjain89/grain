@@ -28,8 +28,8 @@
 //! contains protected items, so a whole folder cannot carry them away.
 
 use crate::classify::{
-    ends_with_ci, group_name, home_from_env, home_rest, matches_prefix, normalize_home, strip_dir,
-    Category, Classification, ProjectPart,
+    ends_with_ci, group_name, home_from_env, home_rest, matches_prefix, normalize_home, pass_path,
+    push_component, strip_dir, Category, Classification, ProjectPart,
 };
 use crate::error::{GrainError, Result};
 use crate::index::{flags, Index, NodeId};
@@ -282,23 +282,43 @@ pub fn apply(index: &mut Index) {
 
 fn apply_in(index: &mut Index, env: &Env) {
     let root_display = index.display_path(index.root()).into_bytes();
+    run_pass(index, index.root(), root_display, env);
+}
+
+/// [`apply`] for the subtree of `id` only, after
+/// [`Index::replace_children`] and [`crate::classify::apply_subtree`]. A
+/// level depends on the node's own classification and its display path, so
+/// the path is rebuilt from root → `id` and the normal pass runs on `id` and
+/// everything below it. Does nothing for an id that is not
+/// [`Index::is_live`].
+pub fn apply_subtree(index: &mut Index, id: NodeId) {
+    with_env(|env| apply_subtree_in(index, id, env));
+}
+
+fn apply_subtree_in(index: &mut Index, id: NodeId, env: &Env) {
+    if index.is_live(id) {
+        let path = pass_path(index, id);
+        run_pass(index, id, path, env);
+    }
+}
+
+/// The pre-order pass over `start`'s subtree; `start_path` is `start`'s
+/// display path.
+fn run_pass(index: &mut Index, start: NodeId, start_path: Vec<u8>, env: &Env) {
     // Display path of the node being visited, built from its parent's.
     let mut path: Vec<u8> = Vec::new();
     // `lens[d]` is the length of `path` for the ancestor at depth `d`.
     let mut lens: Vec<usize> = Vec::new();
-    let mut stack = vec![(index.root(), 0usize)];
+    let mut stack = vec![(start, 0usize)];
     while let Some((id, depth)) = stack.pop() {
         match depth.checked_sub(1) {
             None => {
                 path.clear();
-                path.extend_from_slice(&root_display);
+                path.extend_from_slice(&start_path);
             }
             Some(up) => {
                 path.truncate(lens.get(up).copied().unwrap_or(0));
-                if path.last() != Some(&b'/') {
-                    path.push(b'/');
-                }
-                path.extend_from_slice(index.name(id));
+                push_component(&mut path, index.name(id));
             }
         }
         lens.truncate(depth);
@@ -447,7 +467,8 @@ fn has_ancestor_in(index: &Index, id: NodeId, set: &HashSet<NodeId>) -> bool {
 /// (`/Users`, `~/Library/Application Support`) or contains a node that is
 /// protected by path or belongs to another account or macOS (a
 /// `.photoslibrary` inside `~/Pictures`). Packages inside a target do not
-/// block it. Ids outside the index are refused with [`GrainError::NotFound`].
+/// block it. Ids that are not [`Index::is_live`] (outside the index, or
+/// removed) are refused with [`GrainError::NotFound`] and an empty path.
 ///
 /// A symlink is planned as the link itself, never its target. A hard-link
 /// duplicate adds no bytes, as in the folder rollups. Duplicate targets and
@@ -469,7 +490,7 @@ fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
         if !seen.insert(id) {
             continue;
         }
-        let verdict = if id.index() >= index.len() {
+        let verdict = if !index.is_live(id) {
             Some(GrainError::NotFound(PathBuf::new()))
         } else {
             refusal(index, id, env, &roots)
@@ -521,10 +542,11 @@ fn obj_type(file_type: std::fs::FileType) -> ObjType {
 /// folder's stored size is the sum over its children, not its own size, so it
 /// is not compared; its children are rechecked on their own. A path that is
 /// gone gives [`GrainError::NotFound`], an unreadable one
-/// [`GrainError::PermissionDenied`], an id outside the index
-/// [`GrainError::NotFound`] with an empty path. Read-only.
+/// [`GrainError::PermissionDenied`], an id that is not [`Index::is_live`]
+/// (outside the index, or removed) [`GrainError::NotFound`] with an empty
+/// path. Read-only.
 pub fn recheck(index: &Index, id: NodeId) -> Result<()> {
-    if id.index() >= index.len() {
+    if !index.is_live(id) {
         return Err(GrainError::NotFound(PathBuf::new()));
     }
     let path = index.path(id);
@@ -611,7 +633,13 @@ mod tests {
 
     impl Tree {
         fn new() -> Tree {
-            let builder = IndexBuilder::new(Path::new("/System/Volumes/Data"));
+            Tree::at(Path::new("/System/Volumes/Data"))
+        }
+
+        /// A tree rooted at `root`; paths given to [`Tree::add`] are relative
+        /// to it.
+        fn at(root: &Path) -> Tree {
+            let builder = IndexBuilder::new(root);
             let mut ids = HashMap::new();
             ids.insert(String::new(), builder.root());
             Tree { builder, ids }
@@ -1764,5 +1792,125 @@ mod tests {
             recheck(&index, as_dir),
             Err(GrainError::Changed(_))
         ));
+    }
+
+    /// The volume a rescan replaces part of: projects, caches, a photo
+    /// library, another account.
+    fn rescan_base() -> Index {
+        let mut t = Tree::new();
+        t.file("Users/me/proj/Cargo.toml", 1);
+        t.file("Users/me/proj/src/main.rs", 10);
+        t.file("Users/me/proj/target/debug/app", 100);
+        t.file("Users/me/work/notes.txt", 5);
+        t.file("Users/me/Library/Caches/com.foo/x.bin", 50);
+        t.file(
+            "Users/me/Library/Developer/Xcode/DerivedData/App-1/Build/x.o",
+            20,
+        );
+        t.dir("Users/me/Pictures", 0);
+        t.dir("Users/me/Pictures/P.photoslibrary", flags::PACKAGE);
+        t.dir(
+            "Users/me/Pictures/P.photoslibrary/originals",
+            flags::IN_PACKAGE,
+        );
+        t.file_flags(
+            "Users/me/Pictures/P.photoslibrary/originals/a.jpg",
+            30,
+            flags::IN_PACKAGE,
+        );
+        t.file("Users/ana/Documents/a.pdf", 8);
+        t.file("Users/me/Downloads/a.mov", 40);
+        t.finish()
+    }
+
+    #[test]
+    fn apply_subtree_equals_full_apply() {
+        let in_pkg = flags::IN_PACKAGE;
+        /// A rescanned folder and the files the rescan finds below it.
+        type Rescan<'a> = (&'a str, &'a [(&'a str, u64, u16)]);
+        let cases: [Rescan; 7] = [
+            (
+                "Users/me/proj/target",
+                &[("debug/app", 100, 0), ("release/big", 500, 0)],
+            ),
+            (
+                "Users/me/proj",
+                &[
+                    ("Cargo.toml", 1, 0),
+                    ("src/lib.rs", 3, 0),
+                    ("node_modules/dep/index.js", 9, 0),
+                    (".git/HEAD", 1, 0),
+                ],
+            ),
+            // Gains a marker: becomes a project root on the rescan.
+            (
+                "Users/me/work",
+                &[
+                    ("package.json", 1, 0),
+                    ("notes.txt", 5, 0),
+                    ("node_modules/x/y.js", 7, 0),
+                ],
+            ),
+            ("Users/me/Library/Caches", &[("com.bar/y.bin", 70, 0)]),
+            (
+                "Users/me/Library/Developer/Xcode/DerivedData",
+                &[("App-2/Build/y.o", 11, 0)],
+            ),
+            (
+                "Users/me/Pictures/P.photoslibrary/originals",
+                &[("b.jpg", 31, in_pkg)],
+            ),
+            ("Users/ana", &[("Documents/b.pdf", 9, 0)]),
+        ];
+        for (rel, fresh_files) in cases {
+            let mut index = rescan_base();
+            let display = format!("/{rel}");
+            let parent = index.find(Path::new(&display)).expect("parent");
+            let mut fresh = Tree::at(&index.path(parent));
+            for &(path, size, node_flags) in fresh_files {
+                fresh.file_flags(path, size, node_flags);
+            }
+            index
+                .replace_children(parent, fresh.builder.finish())
+                .expect("replace");
+            classify::apply_subtree_with_home(&mut index, parent, Some(ME));
+            apply_subtree_in(&mut index, parent, &env());
+
+            let mut full = index.clone();
+            classify::apply_with_home(&mut full, Some(ME));
+            apply_in(&mut full, &env());
+            let facts = |ix: &Index, id: NodeId| {
+                let n = ix.node(id);
+                (n.category, n.group, n.part, n.safety)
+            };
+            for id in index.ids().filter(|&id| index.is_live(id)) {
+                assert_eq!(
+                    facts(&index, id),
+                    facts(&full, id),
+                    "{rel}: {}",
+                    index.display_path(id)
+                );
+                assert_ne!(index.node(id).category, 0, "{}", index.display_path(id));
+            }
+        }
+        // The rescans really changed something the context decides.
+        let mut index = rescan_base();
+        let work = index.find(Path::new("/Users/me/work")).expect("work");
+        let mut fresh = Tree::at(&index.path(work));
+        fresh.file("package.json", 1);
+        fresh.file("node_modules/x/y.js", 7);
+        index
+            .replace_children(work, fresh.builder.finish())
+            .unwrap();
+        classify::apply_subtree_with_home(&mut index, work, Some(ME));
+        apply_subtree_in(&mut index, work, &env());
+        assert_eq!(
+            Category::from_u8(index.node(work).category),
+            Some(Category::Projects)
+        );
+        assert_eq!(
+            level(&index, "/Users/me/work/node_modules/x/y.js"),
+            Safety::Safe
+        );
     }
 }

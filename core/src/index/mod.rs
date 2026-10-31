@@ -4,8 +4,11 @@
 //! next sibling are `u32` indices into it, so the whole tree is a single
 //! allocation (plus the [`names::NameArena`]) and serialises cheaply. The
 //! scanner fills an [`IndexBuilder`], [`IndexBuilder::finish`] rolls folder
-//! totals up, and the resulting [`Index`] is immutable apart from the
-//! classification fields ([`Index::node_mut`]).
+//! totals up, and the resulting [`Index`] changes only through the
+//! classification fields ([`Index::node_mut`]) and two tree edits:
+//! [`Index::detach`] (a trashed item) and [`Index::replace_children`] (a
+//! rescanned folder). Neither moves a node: removed nodes stay in the arena,
+//! flagged [`flags::REMOVED`], so every [`NodeId`] handed out stays valid.
 //!
 //! "Size" everywhere means allocated bytes.
 
@@ -14,6 +17,7 @@ pub mod names;
 pub mod snapshot;
 
 use crate::scan::attrs::{ObjType, RawEntry};
+use crate::{GrainError, Result};
 use names::NameArena;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -40,6 +44,11 @@ pub mod flags {
     /// A file with more than one hard link, on every sighting (the counted
     /// one too); the second and later sightings also carry [`HARDLINK_DUP`].
     pub const HARDLINKED: u16 = 128;
+    /// Taken out of the tree by [`super::Index::detach`] or
+    /// [`super::Index::replace_children`], together with its subtree: no
+    /// longer linked from its parent or counted in any total, but kept in the
+    /// arena so ids stay valid. Not [`super::Index::is_live`].
+    pub const REMOVED: u16 = 256;
 }
 
 /// Sentinel for "no node" in the `u32` link fields.
@@ -416,10 +425,10 @@ impl Index {
         self.nodes.get(id.index())
     }
 
-    /// Whether `id` names a node of this index: in range. (Nodes removed
-    /// later in the index's life are not live either.)
+    /// Whether `id` names a node of this index that is still in the tree: in
+    /// range and not [`flags::REMOVED`].
     pub fn is_live(&self, id: NodeId) -> bool {
-        self.try_node(id).is_some()
+        self.try_node(id).is_some_and(|n| !n.has(flags::REMOVED))
     }
 
     /// Mutable access, for later passes that fill `category`, `safety`,
@@ -462,7 +471,7 @@ impl Index {
         path
     }
 
-    /// [`Index::path`], or `None` when `id` is out of range.
+    /// [`Index::path`], or `None` when `id` is not [`Index::is_live`].
     pub fn try_path(&self, id: NodeId) -> Option<PathBuf> {
         self.is_live(id).then(|| self.path(id))
     }
@@ -483,18 +492,187 @@ impl Index {
         String::from_utf8_lossy(shown).into_owned()
     }
 
-    /// [`Index::display_path`], or `None` when `id` is out of range.
+    /// [`Index::display_path`], or `None` when `id` is not
+    /// [`Index::is_live`].
     pub fn try_display_path(&self, id: NodeId) -> Option<String> {
         self.is_live(id).then(|| self.display_path(id))
     }
 
-    /// The children of `id` in insertion order.
+    /// The children of `id` in insertion order. [`flags::REMOVED`] nodes are
+    /// left out, so a removed folder has none.
     pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self.links(id)
+            .filter(move |&c| !self.node(c).has(flags::REMOVED))
+    }
+
+    /// Every node on `id`'s child list, removed or not.
+    fn links(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let first = self.node(id).first_child;
         std::iter::successors((first != NONE).then_some(NodeId(first)), move |&c| {
             let next = self.node(c).next_sibling;
             (next != NONE).then_some(NodeId(next))
         })
+    }
+
+    /// The ids from the root down to `id`, both included. Same validity rule
+    /// as [`Index::node`].
+    pub(crate) fn lineage(&self, id: NodeId) -> Vec<NodeId> {
+        let mut ids = vec![id];
+        let mut cur = self.node(id).parent;
+        // A valid index has no cycles; the bound keeps a corrupt one finite.
+        while cur != NONE && ids.len() <= self.nodes.len() {
+            ids.push(NodeId(cur));
+            cur = self.node(NodeId(cur)).parent;
+        }
+        ids.reverse();
+        ids
+    }
+
+    /// Add `(allocated, logical, private)` to every proper ancestor of `id`,
+    /// or subtract it when `add` is false.
+    fn adjust_ancestors(&mut self, id: NodeId, (a, l, p): (u64, u64, u64), add: bool) {
+        let mut cur = self.node(id).parent;
+        let mut steps = 0;
+        while cur != NONE && steps < self.nodes.len() {
+            let n = &mut self.nodes[cur as usize];
+            if add {
+                n.allocated = n.allocated.saturating_add(a);
+                n.logical = n.logical.saturating_add(l);
+                n.private = n.private.saturating_add(p);
+            } else {
+                n.allocated = n.allocated.saturating_sub(a);
+                n.logical = n.logical.saturating_sub(l);
+                n.private = n.private.saturating_sub(p);
+            }
+            cur = n.parent;
+            steps += 1;
+        }
+    }
+
+    /// Flag `id` and everything below it [`flags::REMOVED`]. An explicit
+    /// stack, so depth costs no call frames.
+    fn mark_removed(&mut self, id: NodeId) {
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            self.nodes[cur.index()].flags |= flags::REMOVED;
+            stack.extend(self.links(cur));
+        }
+    }
+
+    /// Take `id` and its subtree out of the tree, as after moving it to the
+    /// Trash: unlink it from its parent's child list, subtract its
+    /// `allocated`, `logical` and `private` from every ancestor and flag it
+    /// and everything below it [`flags::REMOVED`]. Ids stay valid; the names
+    /// stay readable ([`Index::try_name`]).
+    ///
+    /// Returns the allocated bytes taken off the root: 0 for a
+    /// [`flags::HARDLINK_DUP`], which was never counted.
+    ///
+    /// Errors: [`GrainError::Protected`] for the root,
+    /// [`GrainError::NotFound`] for an id that is not [`Index::is_live`]
+    /// (out of range: with an empty path).
+    pub fn detach(&mut self, id: NodeId) -> Result<u64> {
+        if id == self.root() {
+            return Err(GrainError::Protected(self.root_path()));
+        }
+        if !self.is_live(id) {
+            let path = self.try_node(id).map(|_| self.path(id)).unwrap_or_default();
+            return Err(GrainError::NotFound(path));
+        }
+        let node = self.node(id);
+        let (parent, next) = (node.parent, node.next_sibling);
+        let sizes = if node.has(flags::HARDLINK_DUP) {
+            (0, 0, 0)
+        } else {
+            (node.allocated, node.logical, node.private)
+        };
+        let prev = self.links(NodeId(parent)).take_while(|&c| c != id).last();
+        match prev {
+            Some(p) => self.nodes[p.index()].next_sibling = next,
+            None => self.nodes[parent as usize].first_child = next,
+        }
+        self.nodes[id.index()].next_sibling = NONE;
+        self.adjust_ancestors(id, sizes, false);
+        self.mark_removed(id);
+        Ok(sizes.0)
+    }
+
+    /// Replace the children of the folder `parent` with those of `fresh`, a
+    /// scan rooted at `parent`'s own path (a rescanned folder).
+    ///
+    /// The current children are flagged [`flags::REMOVED`] with their
+    /// subtrees (as [`Index::detach`] does). `fresh`'s root maps onto
+    /// `parent`, which keeps its id, name and flags apart from
+    /// [`flags::SKIPPED`] and [`flags::DATALESS`] (those come from `fresh`)
+    /// and takes `fresh`'s mtime and totals; `fresh`'s other nodes are
+    /// appended after the arena's end with ids rebased, names re-pushed and
+    /// links rewritten. So every existing [`NodeId`] stays valid. `parent`'s
+    /// ancestors are fixed up by the difference. [`Index::root_dev`] is
+    /// kept. Classification is copied as `fresh` has it: run
+    /// [`crate::classify::apply_subtree`] and [`crate::safety::apply_subtree`]
+    /// on `parent` next.
+    ///
+    /// [`flags::HARDLINK_DUP`] in `fresh` was decided within that scan: a
+    /// file hard-linked from inside and outside the folder can be counted
+    /// twice until the next full scan.
+    ///
+    /// Errors, with nothing changed: [`GrainError::Changed`] when
+    /// `fresh.root_path()` is not `parent`'s path (or `parent` is not live,
+    /// or not a folder), [`GrainError::Io`] when the index would exceed its
+    /// node limit.
+    pub fn replace_children(&mut self, parent: NodeId, fresh: Index) -> Result<()> {
+        let fresh_root = fresh.root_path();
+        if self.try_path(parent).as_deref() != Some(fresh_root.as_path())
+            || !self.node(parent).is_dir()
+            || fresh.nodes.is_empty()
+        {
+            return Err(GrainError::Changed(fresh_root));
+        }
+        let base = self.nodes.len();
+        let added = fresh.nodes.len().saturating_sub(1);
+        if base.saturating_add(added) >= (NONE - 1) as usize {
+            return Err(GrainError::Io {
+                path: fresh_root,
+                source: std::io::Error::other("the index is full"),
+            });
+        }
+
+        let old: Vec<NodeId> = self.children(parent).collect();
+        for c in old {
+            self.mark_removed(c);
+        }
+        let p = self.node(parent);
+        let old_sizes = (p.allocated, p.logical, p.private);
+        let fr = &fresh.nodes[0];
+        let new_sizes = (fr.allocated, fr.logical, fr.private);
+        // A fresh id maps to `parent` for the root and shifts down by one
+        // (the root is not appended) for everything else.
+        let map = |f: u32| match f {
+            NONE => NONE,
+            0 => parent.0,
+            f => (base + f as usize - 1) as u32,
+        };
+        let scan_bits = flags::SKIPPED | flags::DATALESS;
+        let p = &mut self.nodes[parent.index()];
+        p.first_child = map(fr.first_child);
+        p.mtime = fr.mtime;
+        p.flags = (p.flags & !scan_bits) | (fr.flags & scan_bits);
+        (p.allocated, p.logical, p.private) = new_sizes;
+
+        self.nodes.reserve(added);
+        for n in &fresh.nodes[1..] {
+            let name = self.names.push(fresh.names.get(n.name));
+            self.nodes.push(Node {
+                parent: map(n.parent),
+                first_child: map(n.first_child),
+                next_sibling: map(n.next_sibling),
+                name,
+                ..n.clone()
+            });
+        }
+        self.adjust_ancestors(parent, old_sizes, false);
+        self.adjust_ancestors(parent, new_sizes, true);
+        Ok(())
     }
 
     /// Up to `limit` children of `id`, ordered by `key` (see [`SortKey`]).
@@ -522,13 +700,14 @@ impl Index {
     }
 
     /// The `n` largest files by allocated bytes, largest first. Directories,
-    /// symlinks and [`flags::HARDLINK_DUP`] nodes are left out.
+    /// symlinks, [`flags::HARDLINK_DUP`] and [`flags::REMOVED`] nodes are
+    /// left out.
     pub fn largest_files(&self, n: usize) -> Vec<NodeId> {
         let mut ids: Vec<NodeId> = self
             .ids()
             .filter(|&i| {
                 let node = self.node(i);
-                node.is_file() && node.flags & flags::HARDLINK_DUP == 0
+                node.is_file() && node.flags & (flags::HARDLINK_DUP | flags::REMOVED) == 0
             })
             .collect();
         let key = |i: &NodeId| (Reverse(self.node(*i).allocated), *i);
@@ -577,6 +756,8 @@ impl Index {
 mod tests {
     use super::*;
     use crate::scan::attrs::{ObjType, RawEntry};
+    use crate::GrainError;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     fn entry(name: &[u8], kind: ObjType, allocated: u64) -> RawEntry {
@@ -634,6 +815,149 @@ mod tests {
             assert_eq!(ix.try_display_path(id), Some(ix.display_path(id)));
             assert_eq!(ix.try_node(id).map(|n| n.name), Some(ix.node(id).name));
         }
+    }
+
+    /// `root/a(10)`, `root/b/c(5)`, `root/b/d(7)`.
+    fn abcd() -> (Index, [NodeId; 4]) {
+        let mut b = IndexBuilder::new(Path::new("/root"));
+        let root = b.root();
+        let a = b.add(root, &file(b"a", 10), 0);
+        let bd = b.add(root, &dir(b"b"), 0);
+        let c = b.add(bd, &file(b"c", 5), 0);
+        let d = b.add(bd, &file(b"d", 7), 0);
+        (b.finish(), [a, bd, c, d])
+    }
+
+    #[test]
+    fn detach_subtracts_sizes_and_removes_the_subtree() {
+        let (mut ix, [a, b, c, d]) = abcd();
+        let root = ix.root();
+        assert_eq!(ix.node(root).allocated, 22);
+        assert_eq!(ix.detach(b).unwrap(), 12);
+        let r = ix.node(root);
+        assert_eq!((r.allocated, r.logical, r.private), (10, 10, 10));
+        for id in [b, c, d] {
+            assert!(!ix.is_live(id), "{id:?}");
+            assert!(ix.node(id).has(flags::REMOVED));
+            assert!(ix.try_path(id).is_none());
+            // The name is still there, for history and undo.
+            assert!(ix.try_name(id).is_some());
+        }
+        assert!(ix.is_live(a));
+        assert_eq!(ix.children(root).collect::<Vec<_>>(), vec![a]);
+        assert_eq!(ix.find(Path::new("/root/b")), None);
+        assert_eq!(ix.largest_files(10), vec![a]);
+        assert!(ix.validate().is_ok());
+
+        // A hard-link duplicate carried no bytes, so removing it frees none.
+        let mut bld = IndexBuilder::new(Path::new("/root"));
+        let root = bld.root();
+        bld.add(root, &file(b"f", 10), 0);
+        let dup = bld.add(root, &file(b"g", 10), flags::HARDLINK_DUP);
+        let mut ix = bld.finish();
+        assert_eq!(ix.detach(dup).unwrap(), 0);
+        assert_eq!(ix.node(root).allocated, 10);
+    }
+
+    #[test]
+    fn detach_root_is_protected_and_twice_is_not_found() {
+        let (mut ix, [a, b, c, _]) = abcd();
+        let root = ix.root();
+        assert!(matches!(ix.detach(root), Err(GrainError::Protected(_))));
+        assert_eq!(ix.detach(a).unwrap(), 10);
+        assert!(matches!(ix.detach(a), Err(GrainError::NotFound(_))));
+        ix.detach(b).unwrap();
+        // Below a detached folder nothing is live either.
+        assert!(matches!(ix.detach(c), Err(GrainError::NotFound(_))));
+        let bad = NodeId(ix.len() as u32);
+        assert!(matches!(ix.detach(bad), Err(GrainError::NotFound(_))));
+        assert_eq!(ix.node(root).allocated, 0);
+    }
+
+    fn scan_of(path: &Path) -> Index {
+        use crate::scan::{scan, CancelToken, NoProgress, ScanOptions};
+        scan(&ScanOptions::new(path), &NoProgress, &CancelToken::new())
+            .expect("scan")
+            .index
+    }
+
+    /// Live nodes as (path, allocated, logical, is_dir), sorted.
+    fn live_nodes(ix: &Index) -> Vec<(PathBuf, u64, u64, bool)> {
+        let mut v: Vec<_> = ix
+            .ids()
+            .filter(|&id| ix.is_live(id))
+            .map(|id| {
+                let n = ix.node(id);
+                (ix.path(id), n.allocated, n.logical, n.is_dir())
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn replace_children_matches_a_fresh_full_scan() {
+        let mut f = crate::testkit::Fixture::new();
+        f.file("a/one.bin", 100_000)
+            .file("x/old.bin", 50_000)
+            .file("x/sub/s.bin", 20_000)
+            .file("x/sub/deep/t.bin", 3_000)
+            .file("y.bin", 7_000);
+        let mut ix = scan_of(f.root());
+        let dev = ix.root_dev();
+        let names: Vec<Vec<u8>> = ix.ids().map(|id| ix.name(id).to_vec()).collect();
+        let x_path = ix.root_path().join("x");
+        let x = ix.find(&x_path).expect("x");
+        let old_sub = ix.find(&x_path.join("sub")).expect("x/sub");
+        let len_before = ix.len();
+
+        f.file("x/new.bin", 1_000_000);
+        fs::remove_file(f.root().join("x/sub/deep/t.bin")).unwrap();
+        let fresh = scan_of(&x_path);
+        let fresh_len = fresh.len();
+        ix.replace_children(x, fresh).unwrap();
+
+        let full = scan_of(f.root());
+        let root = ix.root();
+        assert_eq!(ix.node(root).allocated, full.node(full.root()).allocated);
+        assert_eq!(
+            ix.node(x).allocated,
+            full.node(full.find(&x_path).unwrap()).allocated
+        );
+        assert_eq!(live_nodes(&ix), live_nodes(&full));
+        assert!(ix.find(&x_path.join("new.bin")).is_some());
+        assert!(ix.find(&x_path.join("sub/deep/t.bin")).is_none());
+        // Fresh nodes are appended; every old id keeps its name.
+        assert_eq!(ix.len(), len_before + fresh_len - 1);
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(ix.try_name(NodeId(i as u32)), Some(name.as_slice()));
+        }
+        assert!(ix.is_live(x) && !ix.is_live(old_sub));
+        assert_ne!(ix.find(&x_path.join("sub")), Some(old_sub));
+        assert_eq!(ix.root_dev(), dev);
+        assert!(ix.validate().is_ok());
+    }
+
+    #[test]
+    fn replace_children_refuses_another_path() {
+        let mut f = crate::testkit::Fixture::new();
+        f.file("x/a.bin", 1_000).file("z/b.bin", 1_000);
+        let mut ix = scan_of(f.root());
+        let x = ix.find(&ix.root_path().join("x")).unwrap();
+        let z = scan_of(&ix.root_path().join("z"));
+        let before = ix.node(ix.root()).allocated;
+        assert!(matches!(
+            ix.replace_children(x, z),
+            Err(GrainError::Changed(_))
+        ));
+        let bad = NodeId(ix.len() as u32);
+        let x_again = scan_of(&ix.root_path().join("x"));
+        assert!(matches!(
+            ix.replace_children(bad, x_again),
+            Err(GrainError::Changed(_))
+        ));
+        assert_eq!(ix.node(ix.root()).allocated, before);
+        assert!(ix.children(x).count() == 1);
     }
 
     #[test]

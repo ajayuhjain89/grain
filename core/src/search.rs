@@ -693,7 +693,7 @@ impl Filters<'_> {
         let Some(node) = index.try_node(NodeId(id)) else {
             return false;
         };
-        if node.has(flags::HARDLINK_DUP)
+        if node.flags & (flags::HARDLINK_DUP | flags::REMOVED) != 0
             || node.allocated < self.min_bytes
             || self.cutoff.is_some_and(|c| node.mtime >= c)
             || self.category.is_some_and(|c| node.category != c)
@@ -2692,6 +2692,36 @@ mod tests {
             assert_eq!(s.search(&grown, &q, 50), before, "{q:?}");
         }
         assert!(answered > 10, "{answered}");
+    }
+
+    #[test]
+    fn search_skips_removed_nodes() {
+        const A: [&str; 6] = ["Cache", "docker", "Report", "img", "node_modules", "ab"];
+        let mut idx = word_tree(1_000, 3, &A, 0);
+        let s = SearchIndex::build(&idx);
+        let queries = mixed_queries(&A);
+        let before: Vec<Vec<NodeId>> = queries.iter().map(|q| s.search(&idx, q, 50)).collect();
+        // Detach every third hit (folders take their subtree with them).
+        let mut hits: Vec<NodeId> = before.iter().flatten().copied().collect();
+        hits.sort();
+        hits.dedup();
+        for &id in hits.iter().step_by(3) {
+            if id != idx.root() && idx.is_live(id) {
+                idx.detach(id).expect("detach");
+            }
+        }
+        let removed = |id: &NodeId| idx.node(*id).has(flags::REMOVED);
+        assert!(before.iter().flatten().filter(|id| removed(id)).count() > 20);
+        for (q, was) in queries.iter().zip(&before) {
+            for limit in [1, 5, 50] {
+                let got = s.search(&idx, q, limit);
+                assert!(got.iter().all(|&id| idx.is_live(id)), "{q:?}: {got:?}");
+                // Removed hits make room for live ones; nothing new appears
+                // that the full answer did not have.
+                let live_before = was.iter().filter(|id| !removed(id)).count();
+                assert!(got.len() >= live_before.min(limit), "{q:?} limit {limit}");
+            }
+        }
     }
 
     #[test]

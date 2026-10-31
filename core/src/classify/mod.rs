@@ -656,29 +656,95 @@ struct Frame {
     parent: Ctx,
 }
 
+/// Append `name` to the display path `path`, as a new last component.
+pub(crate) fn push_component(path: &mut Vec<u8>, name: &[u8]) {
+    if path.last() != Some(&b'/') {
+        path.push(b'/');
+    }
+    path.extend_from_slice(name);
+}
+
+/// The display path of `id` as the passes build it: the root's display path,
+/// then the raw names down to `id` (so non-UTF-8 names stay exact).
+pub(crate) fn pass_path(index: &Index, id: NodeId) -> Vec<u8> {
+    let mut path = index.display_path(index.root()).into_bytes();
+    for &a in &index.lineage(id)[1..] {
+        push_component(&mut path, index.name(a));
+    }
+    path
+}
+
 pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
     let root_display = index.display_path(index.root()).into_bytes();
+    run_pass(index, index.root(), root_display, Ctx::ROOT, home);
+}
+
+/// [`apply`] for the subtree of `id` only, after
+/// [`Index::replace_children`]: the context `id` inherits is rebuilt by
+/// classifying root → `id`'s parent (without writing them), then the normal
+/// pass runs on `id` and everything below it. The result equals a full
+/// [`apply`] wherever nothing outside the subtree changed. Does nothing for
+/// an id that is not [`Index::is_live`].
+pub fn apply_subtree(index: &mut Index, id: NodeId) {
+    let home = home_from_env();
+    apply_subtree_with_home(index, id, normalize_home(home.as_deref()));
+}
+
+pub(crate) fn apply_subtree_with_home(index: &mut Index, id: NodeId, home: Option<&str>) {
+    if !index.is_live(id) {
+        return;
+    }
+    let lineage = index.lineage(id);
+    let mut path = index.display_path(index.root()).into_bytes();
+    let mut ctx = Ctx::ROOT;
+    for (i, &a) in lineage[..lineage.len() - 1].iter().enumerate() {
+        if i > 0 {
+            push_component(&mut path, index.name(a));
+        }
+        let node = index.node(a);
+        let info = NodeInfo {
+            path: &path,
+            name: index.name(a),
+            is_dir: node.is_dir(),
+            node_flags: node.flags,
+        };
+        ctx = decide(&info, &ctx, home, || {
+            index.children(a).any(|c| is_marker(index.name(c)))
+        });
+    }
+    if id != index.root() {
+        push_component(&mut path, index.name(id));
+    }
+    run_pass(index, id, path, ctx, home);
+}
+
+/// The pre-order pass over `start`'s subtree; `start_path` is `start`'s
+/// display path and `parent` the context it inherits.
+fn run_pass(
+    index: &mut Index,
+    start: NodeId,
+    start_path: Vec<u8>,
+    parent: Ctx,
+    home: Option<&str>,
+) {
     // Display path of the node being visited, built from its parent's.
     let mut path: Vec<u8> = Vec::new();
     // `lens[d]` is the length of `path` for the ancestor at depth `d`.
     let mut lens: Vec<usize> = Vec::new();
     let mut stack = vec![Frame {
-        id: index.root(),
+        id: start,
         depth: 0,
-        parent: Ctx::ROOT,
+        parent,
     }];
     while let Some(Frame { id, depth, parent }) = stack.pop() {
         match depth.checked_sub(1) {
             None => {
                 path.clear();
-                path.extend_from_slice(&root_display);
+                path.extend_from_slice(&start_path);
             }
             Some(up) => {
                 path.truncate(lens.get(up).copied().unwrap_or(0));
-                if path.last() != Some(&b'/') {
-                    path.push(b'/');
-                }
-                path.extend_from_slice(index.name(id));
+                push_component(&mut path, index.name(id));
             }
         }
         lens.truncate(depth);
@@ -707,11 +773,11 @@ pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
 }
 
 /// Whether a node's bytes count in the totals: every non-directory node
-/// (files, symlinks, others) except second sightings of a hard link. This is
-/// exactly what the index rolls up into the root.
+/// (files, symlinks, others) except second sightings of a hard link and
+/// removed nodes. This is exactly what the index rolls up into the root.
 fn counts_in_totals(index: &Index, id: NodeId) -> bool {
     let node = index.node(id);
-    !node.is_dir() && node.flags & flags::HARDLINK_DUP == 0
+    !node.is_dir() && node.flags & (flags::HARDLINK_DUP | flags::REMOVED) == 0
 }
 
 /// Allocated bytes per category over all non-directory nodes (hard-link
