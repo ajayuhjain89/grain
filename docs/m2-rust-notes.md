@@ -92,6 +92,7 @@ from an integration test, so the engine exposes it under the `test-hooks` featur
 | 11 | 6e1a9f3 | 2 | 269 / 5 ignored |
 | 12 | b54f00f | 5 (net +4) | 273 / 5 ignored |
 | 13 | 7877cd2 | 8 | 281 / 5 ignored |
+| final-review fixes | f736658 | 11 (+1 ignored, macOS-only) | 292 / 5 ignored |
 
 Controller rulings during execution:
 - Ruling (user, 2026-10-31): stop after Task 13 (cloud credits); Tasks 14–20 run locally on the Mac. The final review covers Tasks 2–13 (`origin/main..HEAD`) — cost if wrong: none; 14–20 get their own review locally.
@@ -246,3 +247,38 @@ the fix report). Suite after: 292 passed / 5 ignored (gate), +11 tests; macOS ch
 - M7: fixed — once the child exits, the drains are waited for until `max(deadline, now + DRAIN_GRACE)`, `DRAIN_GRACE` = 250 ms — tests: `output_finished_just_after_the_deadline_is_kept` (timeout 100 ms, output ends at about 150 ms), `grandchild_holding_a_pipe_times_out` (pins the bound: a 5 s grandchild still ends in `TimedOut` under 2 s).
 - docs/m2-unverified.md: fixed — added §§ Task 2, 3, 5, 6, 7 (with I2's evict steps), 8, 12, 13 and the Task 9 `diskutil` timing, each with its Mac command; the review's "sudo grain scan" and recheck-on-the-real-tree items name the commands that exist (`grain scan` only saves a whole-volume snapshot; no CLI command rechecks).
 - Not in this pass (controller): M2(b), M4, M5, M8, M9, M10, the arena-growth policy.
+
+## Final review outcome
+
+- Whole-range review (opus) of 2728f28..4d455db, Tasks 2–13: **With fixes**. 1 Critical, 2 Important, 10 Minor. The full text is in `docs/m2-rust-review.md`.
+  - C1: `replace_children` dropped `IN_PACKAGE` on nodes refreshed inside a package, so `plan_cleanup` accepted a file inside an app bundle.
+  - I1: `replace_children` kept the folder's old inode and ignored the fresh device.
+  - I2: `recheck` opened ancestors without a dataless check.
+- One fix pass (opus), f736658: the 10 items in the fix brief (C1, I1, I2, the Task 12 safety re-derive, M2(a), M1, M3, M6, M7, the m2-unverified additions).
+- Scoped re-review (opus): **all 10 ADDRESSED**, no new Critical or Important problems; 3 new Minors (parked below).
+- Ruling: the Task 5 ruling "parent keeps id, name, inode and flags" is reversed by I1 — the reviewer showed a recreated `node_modules` failed recheck until a full rescan — cost if wrong: none; the parent now keeps id, name and `IN_PACKAGE`.
+- Ruling: the Task 12 deferral is fixed, not parked: `load_classified` always re-runs `safety::apply`, against the plan's "only when rules_version changes", which now holds for `classify::apply` alone — safety levels depend on the running process (its app, its home), so a CLI-saved snapshot showed Grain.app as trashable — cost if wrong: one safety pass per launch (cheap next to classify).
+
+## Parked findings (not fixed; for the Mac session)
+
+- Parked: M2(b), the rules pin hashes only `rules.rs`, not `classify::decide` or safety's tables — Ruling: keep the pin narrow; hashing `classify/mod.rs` would change it on every test edit; bump `RULES_VERSION` by hand when `decide` or the safety tables change (the doc says so) — cost if wrong: stale levels until the next scan after a missed bump.
+- Parked: M4, the `plan_cleanup` memos are `HashMap<NodeId, bool>` (~40 MB for a 1M-node plan) — Ruling: real but no dependent task builds on it; switch to a dense `Vec<u8>` if Task 20 plans huge folders — cost if wrong: memory on huge plans.
+- Parked: M5, `detach` walks the parent's child list to find the previous sibling (O(k²) for k siblings trashed one by one) — Ruling: real; Task 20's batch `record_trashed` should rebuild each parent's child list once — cost if wrong: slow batch trash of a 100k-file folder.
+- Parked: M8, `reclaimable` is 0 for a `HARDLINKED` file even when every link is in the plan — Ruling: conservative and documented; the UI copy may say "at least" — cost if wrong: under-reported Frees.
+- Parked: M9, `History` has no sudo guard — Ruling: no M2 code path writes history under sudo (the CLI's `clean`/`history` are M3) — cost if wrong: a root-owned `history.jsonl` once a sudo CLI path writes it.
+- Parked: M10, after trashing the counted link of a hard-linked pair the other sighting stays `HARDLINK_DUP` until the next full scan — Ruling: cosmetic (bytes show as Unattributed) — cost if wrong: a temporary gap in the map totals.
+- Parked: arena growth (Task 5 deferred line, triaged "must be designed in Task 20") — Ruling: Task 20 owns it: `refresh_folder` must fall back to a full rescan once removed nodes pass a share of the arena (e.g. 25 %) or on `Io("the index is full")` — cost if wrong: unbounded memory in a long-running app.
+- Parked (re-review minor): `recheck` refuses any target that is dataless now, even one the scan saw as dataless, while `plan_cleanup` doesn't refuse dataless files — Ruling: keep the strict rule (never touch a dataless object); Task 16 (`can_trash`) or Task 20 must make the plan refuse dataless targets too, so the UI never offers a trash recheck always blocks — cost if wrong: an evicted iCloud file can't be trashed from Grain in M2.
+- Parked (re-review minor): `replace_children` drops `PROTECTED` on the refreshed folder — Ruling: only tests set `PROTECTED` on folders today; a task that sets it keeps it like `IN_PACKAGE` — cost if wrong: none today.
+- Parked (re-review minor): the one-hour stale-temp rule can delete the temp file of a save that's still running if the Mac slept mid-save for over an hour — Ruling: that save fails with an error and the existing snapshot is untouched — cost if wrong: one lost save.
+- Parked (re-review minor): three m2-unverified items have no single runnable command (Task 6 `Derived::build` timing, Task 7 real-tree walk, the I2 dataless-ancestor step) — Ruling: they need Task 18/20 code or a throwaway test; run them there — cost if wrong: none.
+
+## Handoff to the Mac session
+
+- Branch `m2-app-map` holds Tasks 2–13 plus the final-review fixes, reviewed. The Mac first runs `docs/m2-unverified.md` ("Always" and §§ Tasks 2–13).
+- Tasks 14–20 are **not started** (the user stopped the cloud run after Task 13). They build on this branch as the plan says; carry these into them:
+  - Task 16 / 20: refuse dataless targets in the plan (parked above), and the arena-growth policy in `refresh_folder` (parked above).
+  - Task 20: `refresh_folder` passes the index's real-path form to the scan (m2-unverified § Task 5), and batches `detach` per parent (M5).
+  - Task 18: preflight rulings above (every export returns `Result` inside `guard_ffi`; the `data_dir` layout; a v1 snapshot is `Ok(None)`, not deleted).
+  - Task 20: FFI `HistoryEntry.original_path: String` must decide how to show a non-UTF-8 path; core stores those as `{"hex":…}`.
+- The plan's preflight table above still applies to Tasks 14–20.
