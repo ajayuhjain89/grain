@@ -21,6 +21,8 @@ test-hooks = []
 grain-core = { path = "../core" }
 uniffi = { version = "=0.28.3", features = ["cli"] }
 thiserror = { workspace = true }
+# The safety levels of a level's virtual entries, computed in parallel.
+rayon = { workspace = true }
 # `statvfs` for the disk's size when `diskutil` fails.
 nix = { workspace = true, features = ["fs"] }
 

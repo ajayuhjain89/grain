@@ -421,6 +421,13 @@ impl Index {
         self.nodes.is_empty()
     }
 
+    /// Heap bytes held: the node arena, the names and the root path.
+    pub fn heap_bytes(&self) -> usize {
+        self.nodes.capacity() * std::mem::size_of::<Node>()
+            + self.names.heap_bytes()
+            + self.root_path.capacity()
+    }
+
     /// The scan root path.
     pub fn root_path(&self) -> PathBuf {
         PathBuf::from(OsStr::from_bytes(&self.root_path))

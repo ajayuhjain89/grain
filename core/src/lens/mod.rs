@@ -31,9 +31,9 @@ pub mod owners;
 pub mod pages;
 pub mod projection;
 
-pub use filter::{matches, Filter};
+pub use filter::{matches, safety_of, Filter};
 pub use owners::{owner_scope, Owner};
-pub use projection::{projected, ProjectionCache};
+pub use projection::{contained_categories, projected, ProjectionCache};
 
 use crate::accounting::Accounting;
 use crate::classify::{self, group_name, normalize_home, Category};
@@ -41,6 +41,7 @@ use crate::index::derived::Derived;
 use crate::index::{flags, Index, Node, NodeId};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
+use std::sync::Arc;
 
 /// Seconds in a month, for ages: the mean Gregorian month (365.2425 / 12 days).
 pub const MONTH_SECS: i64 = 2_629_746;
@@ -52,10 +53,10 @@ pub const ALL_GROUPS: u32 = u32::MAX;
 const GROUP_SLOTS: usize = 32;
 
 /// Per category (by [`Category::index`]), per group id: file bytes.
-type GroupSums = [[u64; GROUP_SLOTS]; 17];
+pub(crate) type GroupSums = [[u64; GROUP_SLOTS]; 17];
 
 /// Per age bucket, per category (by [`Category::index`]): file bytes.
-type AgeSums = [[u64; 17]; AGE_BUCKETS];
+pub(crate) type AgeSums = [[u64; 17]; AGE_BUCKETS];
 
 /// Number of age buckets ([`age_bucket`]).
 pub const AGE_BUCKETS: usize = 5;
@@ -437,7 +438,7 @@ pub(crate) fn all_bytes(node: &Node) -> u64 {
 /// What removing `node` frees: its rolled-up private bytes; 0 for a file
 /// with another hard link, which frees nothing while that link remains (as
 /// folders roll it up, Task 8).
-pub(crate) fn reclaimable(node: &Node) -> u64 {
+pub fn reclaimable(node: &Node) -> u64 {
     if !node.is_dir() && node.has(flags::HARDLINKED) {
         0
     } else {
@@ -450,8 +451,9 @@ pub(crate) fn node_name(index: &Index, id: NodeId) -> String {
     String::from_utf8_lossy(index.try_name(id).unwrap_or_default()).into_owned()
 }
 
-/// `id`'s display path with `home` shown as `~`.
-pub(crate) fn shown_path(ctx: &LensCtx, id: NodeId) -> String {
+/// `id`'s display path with `ctx.home` shown as `~`; "" when `id` is not
+/// live.
+pub fn shown_path(ctx: &LensCtx, id: NodeId) -> String {
     let path = ctx.index.try_display_path(id).unwrap_or_default();
     let Some(home) = normalize_home(ctx.home) else {
         return path;
@@ -463,11 +465,12 @@ pub(crate) fn shown_path(ctx: &LensCtx, id: NodeId) -> String {
     }
 }
 
-/// Totals computed at most once per call: one pass over the index each.
+/// Totals computed at most once per index: one pass over the index each,
+/// kept in `ctx.cache` until it is cleared.
 pub(crate) struct Sums<'c, 'a> {
     pub(crate) ctx: &'c LensCtx<'a>,
-    groups: OnceCell<Box<GroupSums>>,
-    ages: OnceCell<Box<AgeSums>>,
+    groups: OnceCell<Arc<GroupSums>>,
+    ages: OnceCell<Arc<AgeSums>>,
 }
 
 impl<'c, 'a> Sums<'c, 'a> {
@@ -481,21 +484,24 @@ impl<'c, 'a> Sums<'c, 'a> {
 
     /// File bytes per age bucket and category.
     pub(crate) fn ages(&self) -> &AgeSums {
-        self.ages.get_or_init(|| {
-            let mut sums = Box::new([[0u64; 17]; AGE_BUCKETS]);
-            let (index, now) = (self.ctx.index, self.ctx.now);
-            for id in index.ids() {
-                let node = index.node(id);
-                if !counts_as_file(node) {
-                    continue;
-                }
-                if let Some(c) = Category::from_u8(node.category) {
-                    let slot = &mut sums[usize::from(age_bucket(now, node.mtime))][c.index()];
-                    *slot = slot.saturating_add(node.allocated);
-                }
+        self.ages
+            .get_or_init(|| self.ctx.cache.ages_or(|| self.count_ages()))
+    }
+
+    fn count_ages(&self) -> AgeSums {
+        let mut sums = [[0u64; 17]; AGE_BUCKETS];
+        let (index, now) = (self.ctx.index, self.ctx.now);
+        for id in index.ids() {
+            let node = index.node(id);
+            if !counts_as_file(node) {
+                continue;
             }
-            sums
-        })
+            if let Some(c) = Category::from_u8(node.category) {
+                let slot = &mut sums[usize::from(age_bucket(now, node.mtime))][c.index()];
+                *slot = slot.saturating_add(node.allocated);
+            }
+        }
+        sums
     }
 
     /// The file bytes of `scope`'s (category, group) pairs; its age is not
@@ -516,23 +522,26 @@ impl<'c, 'a> Sums<'c, 'a> {
 
     /// File bytes per category and group.
     pub(crate) fn groups(&self) -> &GroupSums {
-        self.groups.get_or_init(|| {
-            let mut sums = Box::new([[0u64; GROUP_SLOTS]; 17]);
-            let index = self.ctx.index;
-            for id in index.ids() {
-                let node = index.node(id);
-                if !counts_as_file(node) {
-                    continue;
-                }
-                let Some(c) = Category::from_u8(node.category) else {
-                    continue;
-                };
-                if let Some(slot) = sums[c.index()].get_mut(usize::from(node.group)) {
-                    *slot = slot.saturating_add(node.allocated);
-                }
+        self.groups
+            .get_or_init(|| self.ctx.cache.groups_or(|| self.count_groups()))
+    }
+
+    fn count_groups(&self) -> GroupSums {
+        let mut sums = [[0u64; GROUP_SLOTS]; 17];
+        let index = self.ctx.index;
+        for id in index.ids() {
+            let node = index.node(id);
+            if !counts_as_file(node) {
+                continue;
             }
-            sums
-        })
+            let Some(c) = Category::from_u8(node.category) else {
+                continue;
+            };
+            if let Some(slot) = sums[c.index()].get_mut(usize::from(node.group)) {
+                *slot = slot.saturating_add(node.allocated);
+            }
+        }
+        sums
     }
 
     /// A category's file bytes, plus the swap volume for System internals.
@@ -967,6 +976,48 @@ pub(crate) mod testing {
 
     pub(crate) fn sum(c: &Children) -> u64 {
         c.entries.iter().map(|e| e.bytes).sum()
+    }
+
+    /// About `nodes` nodes: folders of 8 to 23 children, nested 6 deep below
+    /// 64 top-level folders, one in eight children a folder; categories and
+    /// groups spread over all 17 and 26.
+    pub(crate) fn generated(nodes: usize) -> Index {
+        let mut b = IndexBuilder::new(Path::new("/System/Volumes/Data"));
+        let mut state: u64 = 42;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            state >> 33
+        };
+        let mut folders = vec![b.root()];
+        let mut count = 1;
+        let mut i = 0;
+        while count < nodes {
+            let parent = folders[i % folders.len()];
+            i += 1;
+            let kids = 8 + next() % 16;
+            for k in 0..kids {
+                let is_dir = folders.len() < nodes / 8 && k % 8 == 0;
+                let kind = if is_dir { ObjType::Dir } else { ObjType::File };
+                let name = format!("n{count:07}");
+                let size = 1_000 + next() % 4_000_000;
+                let mtime = 1_700_000_000 - (next() % 100_000_000) as i64;
+                let id = b.add(parent, &entry(name.as_bytes(), kind, size, mtime), 0);
+                if is_dir {
+                    folders.push(id);
+                }
+                count += 1;
+            }
+        }
+        let mut index = b.finish();
+        let ids: Vec<NodeId> = index.ids().collect();
+        for (k, id) in ids.into_iter().enumerate() {
+            let node = index.node_mut(id);
+            node.category = Category::ALL[k % 17] as u8;
+            node.group = (k % 26) as u8;
+        }
+        index
     }
 }
 

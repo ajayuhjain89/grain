@@ -126,16 +126,7 @@ impl Facts {
         for part in parts {
             match part {
                 Part::All(scope) => index.ids().for_each(|id| visit(id, scope)),
-                Part::Under(root, scope) => {
-                    if !index.is_live(*root) {
-                        continue;
-                    }
-                    let mut stack = vec![*root];
-                    while let Some(id) = stack.pop() {
-                        visit(id, scope);
-                        stack.extend(index.children(id));
-                    }
-                }
+                Part::Under(root, scope) => below(ctx, *root, |id| visit(id, scope)),
             }
         }
         facts
@@ -168,6 +159,53 @@ impl Facts {
                     .map(|n| shown_path(ctx, NodeId(n.parent))),
             })
             .collect()
+    }
+}
+
+/// A subtree holding more than this share of the arena (1 in 8) is walked by
+/// one pass over the ids instead of along its child lists.
+const LINEAR_SHARE: u64 = 8;
+
+/// Call `f` on `root` and every live node below it (nothing when `root` is
+/// not live), in no particular order. A big subtree is walked by one
+/// sequential pass over the ids after `root` (a child's id is always above
+/// its parent's), marking each node whose parent is marked: about 3× faster
+/// than following child lists, which jump around the arena, once the subtree
+/// is a good share of it (`~` on a whole disk: 1.2M of 2.6M nodes).
+fn below(ctx: &LensCtx, root: NodeId, f: impl FnMut(NodeId)) {
+    let index = ctx.index;
+    if !index.is_live(root) {
+        return;
+    }
+    let after = (index.len() - root.index()) as u64;
+    if ctx.derived.files(root).saturating_mul(LINEAR_SHARE) > after {
+        below_linear(index, root, f);
+    } else {
+        below_dfs(index, root, f);
+    }
+}
+
+fn below_dfs(index: &crate::index::Index, root: NodeId, mut f: impl FnMut(NodeId)) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        f(id);
+        stack.extend(index.children(id));
+    }
+}
+
+fn below_linear(index: &crate::index::Index, root: NodeId, mut f: impl FnMut(NodeId)) {
+    let r = root.index();
+    // `inside[i - r]`: node `i` is `root` or below it, and live.
+    let mut inside = vec![false; index.len() - r];
+    inside[0] = true;
+    f(root);
+    for i in r + 1..index.len() {
+        let node = index.node(NodeId(i as u32));
+        let parent = node.parent as usize;
+        if parent >= r && parent < i && inside[parent - r] && !node.has(flags::REMOVED) {
+            inside[i - r] = true;
+            f(NodeId(i as u32));
+        }
     }
 }
 
@@ -409,8 +447,7 @@ fn home_of(ctx: &LensCtx, id: NodeId) -> Option<(Category, u8)> {
         return (counts_as_file(node) && node.allocated > 0).then_some((c, node.group));
     }
     let mut sums = [[0u64; GROUP_SLOTS]; 17];
-    let mut stack = vec![id];
-    while let Some(cur) = stack.pop() {
+    below(ctx, id, |cur| {
         let n = index.node(cur);
         if counts_as_file(n) {
             if let Some(c) = Category::from_u8(n.category) {
@@ -419,8 +456,7 @@ fn home_of(ctx: &LensCtx, id: NodeId) -> Option<(Category, u8)> {
                 }
             }
         }
-        stack.extend(index.children(cur));
-    }
+    });
     let mut best: Option<(u64, Category, u8)> = None;
     for c in Category::ALL {
         for (g, &bytes) in sums[c.index()].iter().enumerate() {
@@ -511,6 +547,43 @@ mod tests {
 
     fn names(entries: &[crate::lens::Entry]) -> Vec<&str> {
         entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn both_subtree_walks_visit_the_same_nodes() {
+        let mut t = Tree::new();
+        for i in 0..40 {
+            t.file(&format!("Users/me/A/f{i}.bin"), MB);
+            t.file(&format!("Users/me/A/s{}/g{i}.bin", i % 5), MB);
+            t.file(&format!("Users/me/B/h{i}.bin"), MB);
+        }
+        let mut w = World::new(t.finish());
+        // Removed nodes are visited by neither: a detached file and folder.
+        let gone = [w.id("/Users/me/A/f3.bin"), w.id("/Users/me/A/s2")];
+        for id in gone {
+            w.index.detach(id).unwrap();
+        }
+        w.derived = crate::index::derived::Derived::build(&w.index);
+        for root in [
+            w.index.root(),
+            w.id("/Users/me"),
+            w.id("/Users/me/A"),
+            w.id("/Users/me/A/s1"),
+            w.id("/Users/me/B/h7.bin"),
+        ] {
+            let mut dfs = Vec::new();
+            below_dfs(&w.index, root, |id| dfs.push(id));
+            let mut linear = Vec::new();
+            below_linear(&w.index, root, |id| linear.push(id));
+            dfs.sort();
+            linear.sort();
+            assert_eq!(dfs, linear, "below {root:?}");
+            assert!(gone.iter().all(|g| !linear.contains(g)));
+        }
+        // A removed root holds nothing.
+        let mut none = Vec::new();
+        below(&w.ctx(), gone[1], |id| none.push(id));
+        assert!(none.is_empty());
     }
 
     #[test]
@@ -761,5 +834,89 @@ mod tests {
             );
         }
         assert!(checked > 10, "only {checked} chains checked");
+    }
+
+    #[test]
+    #[ignore = "release timing: cargo test --release -p grain-core inspect_2_5m -- --ignored --nocapture"]
+    fn inspect_2_5m_nodes_is_interactive() {
+        let w = World::new(generated(2_500_000));
+        let ctx = w.ctx();
+        let root = w.index.root();
+        // The largest top-level folder: about 1 / 64 of the tree.
+        let top = w
+            .index
+            .children(root)
+            .filter(|&c| w.index.node(c).is_dir())
+            .max_by_key(|&c| w.derived.files(c))
+            .unwrap();
+        // A folder walked along its child lists (under 1 / 8 of the arena
+        // after it): the one nearest 250,000 files.
+        let mid = w
+            .index
+            .ids()
+            .filter(|&id| w.index.node(id).is_dir())
+            .filter(|&id| {
+                let after = (w.index.len() - id.index()) as u64;
+                w.derived.files(id) * LINEAR_SHARE <= after
+            })
+            .min_by_key(|&id| w.derived.files(id).abs_diff(250_000))
+            .unwrap();
+        let cases = [
+            ("Root(Type)", View::Root(Lens::Type)),
+            ("Category(Developer)", View::Category(Category::Developer)),
+            (
+                "Folder(root, all)",
+                View::Folder {
+                    node: root,
+                    scope: Scope::all(),
+                },
+            ),
+            (
+                "Folder(root, Developer)",
+                View::Folder {
+                    node: root,
+                    scope: Scope::category(Category::Developer),
+                },
+            ),
+            (
+                "Folder(top-level, all)",
+                View::Folder {
+                    node: top,
+                    scope: Scope::all(),
+                },
+            ),
+            (
+                "Folder(mid-size, all)",
+                View::Folder {
+                    node: mid,
+                    scope: Scope::all(),
+                },
+            ),
+        ];
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        let mut worst = 0f64;
+        for (what, view) in cases {
+            w.cache.clear();
+            let t = std::time::Instant::now();
+            let d = inspect(&ctx, &view);
+            let cold = ms(t);
+            let mut warm = f64::MAX;
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                std::hint::black_box(inspect(&ctx, &view));
+                warm = warm.min(ms(t));
+            }
+            worst = worst.max(warm);
+            eprintln!(
+                "inspect {what} over {} nodes: first {cold:.1} ms, then best {warm:.1} ms ({} items)",
+                w.index.len(),
+                d.items
+            );
+        }
+        let t = std::time::Instant::now();
+        std::hint::black_box(inspect_file(&ctx, root));
+        eprintln!("inspect_file(root): {:.1} ms", ms(t));
+        // The interactive budget: the list's first page (60 ms).
+        assert!(worst < 60.0, "inspect took {worst:.1} ms");
     }
 }

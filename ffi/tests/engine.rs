@@ -192,3 +192,671 @@ fn a_missing_fixture_root_is_not_found() {
     .expect("an error");
     assert!(matches!(err, FfiError::NotFound { .. }), "{err:?}");
 }
+
+// ---- Task 19: scan, map, search -------------------------------------------
+
+use grain_ffi::{
+    ChildrenRequest, FilterSpec, HitGroup, LayoutRequest, Lens, MapBlockKind, ScanListener,
+    ScanProgressInfo, ScanRequest, ScanSummary, SortBy,
+};
+use std::sync::{mpsc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+enum Event {
+    Progress(ScanProgressInfo),
+    Finished(ScanSummary),
+    Failed(FfiError),
+}
+
+/// A listener that records every event and wakes waiters on the last one.
+#[derive(Default)]
+struct Recorder {
+    events: Mutex<Vec<Event>>,
+    done: Condvar,
+    /// Also sent the terminal event here, for tests that drop the recorder.
+    tx: Mutex<Option<mpsc::Sender<Event>>>,
+}
+
+impl Recorder {
+    fn push(&self, e: Event) {
+        let terminal = !matches!(e, Event::Progress(_));
+        if terminal {
+            if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+                let _ = tx.send(e.clone());
+            }
+        }
+        self.events.lock().unwrap().push(e);
+        if terminal {
+            self.done.notify_all();
+        }
+    }
+
+    /// Wait for the terminal event; the events so far.
+    fn wait(&self, timeout: Duration) -> Vec<Event> {
+        let deadline = Instant::now() + timeout;
+        let mut events = self.events.lock().unwrap();
+        while !events.iter().any(|e| !matches!(e, Event::Progress(_))) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no terminal event within {timeout:?}");
+            events = self.done.wait_timeout(events, left).unwrap().0;
+        }
+        events.clone()
+    }
+}
+
+impl ScanListener for Recorder {
+    fn on_progress(&self, p: ScanProgressInfo) {
+        self.push(Event::Progress(p));
+    }
+    fn on_finished(&self, s: ScanSummary) {
+        self.push(Event::Finished(s));
+    }
+    fn on_failed(&self, e: FfiError) {
+        self.push(Event::Failed(e));
+    }
+}
+
+/// Scan the fixture and wait for it.
+fn scan(engine: &Engine) -> ScanSummary {
+    let rec = Arc::new(Recorder::default());
+    engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .expect("start");
+    match rec.wait(Duration::from_secs(30)).pop() {
+        Some(Event::Finished(s)) => s,
+        other => panic!("scan ended with {other:?}"),
+    }
+}
+
+fn layout_of(engine: &Engine, view: u64) -> Vec<grain_ffi::MapBlock> {
+    engine
+        .layout(LayoutRequest {
+            view,
+            w: 1200.0,
+            h: 800.0,
+            show_free: true,
+            filter: FilterSpec::default(),
+        })
+        .expect("layout")
+}
+
+fn page(engine: &Engine, view: u64, offset: u32, limit: u32) -> grain_ffi::ChildPage {
+    engine
+        .children(ChildrenRequest {
+            view,
+            sort: SortBy::Size,
+            descending: true,
+            filter: FilterSpec::default(),
+            offset,
+            limit,
+        })
+        .expect("children")
+}
+
+/// The view of the fixture root's folder (the Type root has categories; the
+/// App lens's "Everything else" and friends lead to folders). Found through
+/// `path_to` of a file: its last level is the file's folder.
+fn folder_view_of(engine: &Engine, g: u64, name: &str) -> u64 {
+    let hits = engine.search(name.into(), 10, None).unwrap();
+    let hit = hits
+        .hits
+        .iter()
+        .find(|h| h.name == name)
+        .unwrap_or_else(|| panic!("no hit {name} in {hits:?}"));
+    let node = hit.node.unwrap();
+    assert_eq!(node.generation, g);
+    *engine.path_to(node).unwrap().last().unwrap()
+}
+
+/// Wait until search is ready.
+fn wait_for_search(engine: &Engine) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !engine.search("x".into(), 1, None).unwrap().ready {
+        assert!(Instant::now() < deadline, "search never became ready");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn scan_reports_progress_then_exactly_one_finished() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let rec = Arc::new(Recorder::default());
+    engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .unwrap();
+    let events = rec.wait(Duration::from_secs(30));
+    let terminal: Vec<&Event> = events
+        .iter()
+        .filter(|e| !matches!(e, Event::Progress(_)))
+        .collect();
+    assert_eq!(terminal.len(), 1, "{events:?}");
+    let Some(Event::Finished(summary)) = events.last() else {
+        panic!("last event is {:?}", events.last());
+    };
+    let progress: Vec<&ScanProgressInfo> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Progress(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert!(!progress.is_empty(), "the final totals arrive as progress");
+    for p in &progress {
+        assert_eq!(p.category_bytes.len(), 17);
+    }
+    let last = progress.last().unwrap();
+    assert_eq!(last.files, 11);
+    assert_eq!(last.category_bytes.iter().sum::<u64>(), last.bytes);
+    assert_eq!(summary.generation, 1);
+    assert_eq!(summary.files, 11);
+    assert!(!summary.snapshot_saved, "fixture mode never saves");
+    assert_eq!(summary.disk.category_bytes.len(), 17);
+    // Nothing arrives after the end.
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(rec.events.lock().unwrap().len(), events.len());
+}
+
+#[test]
+fn cancel_reports_failed_cancelled() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_hold_scan(true).unwrap();
+    let rec = Arc::new(Recorder::default());
+    let task = engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .unwrap();
+    let again = engine.start_scan(ScanRequest::default(), Arc::new(Recorder::default()));
+    match again {
+        Err(FfiError::Io { message, .. }) => assert_eq!(message, "a scan is already running"),
+        other => panic!("second scan: {:?}", other.map(|_| ())),
+    }
+    task.cancel().unwrap();
+    let events = rec.wait(Duration::from_secs(5));
+    let terminal: Vec<&Event> = events
+        .iter()
+        .filter(|e| !matches!(e, Event::Progress(_)))
+        .collect();
+    assert_eq!(terminal.len(), 1, "{events:?}");
+    assert!(
+        matches!(events.last(), Some(Event::Failed(FfiError::Cancelled))),
+        "{events:?}"
+    );
+    // Nothing was installed, and a new scan may start.
+    assert_eq!(engine.debug_generation().unwrap(), 0);
+    engine.debug_hold_scan(false).unwrap();
+    assert_eq!(scan(&engine).generation, 1);
+}
+
+#[test]
+fn generation_bumps_and_old_refs_go_stale() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g1 = scan(&engine).generation;
+    wait_for_search(&engine);
+    let folder = folder_view_of(&engine, g1, "clip.mov");
+    let file = engine.search("clip.mov".into(), 5, None).unwrap().hits[0]
+        .node
+        .unwrap();
+    assert!(engine.inspect_node(file).is_ok());
+    assert!(!layout_of(&engine, folder).is_empty());
+    let g2 = scan(&engine).generation;
+    assert_eq!(g2, g1 + 1);
+    assert!(matches!(
+        engine.inspect_node(file),
+        Err(FfiError::Changed { .. })
+    ));
+    assert!(matches!(
+        engine.layout(LayoutRequest {
+            view: folder,
+            w: 800.0,
+            h: 600.0,
+            show_free: false,
+            filter: FilterSpec::default()
+        }),
+        Err(FfiError::Changed { .. })
+    ));
+    assert!(matches!(
+        engine.path_to(file),
+        Err(FfiError::Changed { .. })
+    ));
+    // The lens roots never go stale.
+    assert!(!layout_of(&engine, engine.root_view(Lens::Type).unwrap()).is_empty());
+}
+
+#[test]
+fn root_layout_has_the_free_block_last_and_keys_stable() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    let root = engine.root_view(Lens::Type).unwrap();
+    assert_eq!(root, 10);
+    assert_eq!(engine.root_view(Lens::App).unwrap(), 11);
+    assert_eq!(engine.root_view(Lens::Age).unwrap(), 12);
+    let blocks = layout_of(&engine, root);
+    let last = blocks.last().unwrap();
+    assert_eq!(last.kind, MapBlockKind::Free);
+    assert_eq!((last.key, last.view), (1, 1));
+    let disk = engine.disk().unwrap();
+    assert_eq!(last.bytes, disk.free);
+    let keyed = |blocks: &[grain_ffi::MapBlock]| -> Vec<(u64, u8, u64)> {
+        let mut v: Vec<(u64, u8, u64)> = blocks
+            .iter()
+            .filter(|b| b.kind == MapBlockKind::Item)
+            .map(|b| (b.key, b.category, b.bytes))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = keyed(&blocks);
+    assert!(!before.is_empty());
+    for (key, category, _) in &before {
+        assert_eq!(*key, 1000 + u64::from(*category), "{before:?}");
+    }
+    // Root blocks: tone 0, and no file at the root.
+    for b in &blocks {
+        assert!(
+            b.kind != MapBlockKind::Item
+                || b.tone == 0
+                || b.category == 15
+                || b.category == 16
+                || b.category == 17
+        );
+        assert!(b.node.is_none());
+    }
+    scan(&engine);
+    assert_eq!(keyed(&layout_of(&engine, root)), before);
+    // Without show_free there is no Free block; off the root never.
+    let no_free = engine
+        .layout(LayoutRequest {
+            view: root,
+            w: 1200.0,
+            h: 800.0,
+            show_free: false,
+            filter: FilterSpec::default(),
+        })
+        .unwrap();
+    assert!(no_free.iter().all(|b| b.kind != MapBlockKind::Free));
+}
+
+#[test]
+fn live_layout_unscanned_shrinks_as_bytes_grow() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let capacity = 1_000_000_000u64;
+    let mut bytes = vec![0u64; 17];
+    let mut areas = Vec::new();
+    for step in 1..=4u64 {
+        bytes[0] = 50_000_000 * step; // Videos
+        bytes[10] = 30_000_000 * step; // Documents
+        let blocks = engine
+            .live_layout(bytes.clone(), capacity, 1000.0, 700.0)
+            .unwrap();
+        let unscanned = blocks.last().unwrap();
+        assert_eq!(unscanned.kind, MapBlockKind::Unscanned);
+        assert_eq!((unscanned.key, unscanned.view), (2, 2));
+        assert_eq!(unscanned.bytes, capacity - bytes.iter().sum::<u64>());
+        let keys: Vec<u64> = blocks[..blocks.len() - 1].iter().map(|b| b.key).collect();
+        assert_eq!(keys, [1001, 1011]);
+        areas.push(unscanned.w * unscanned.h);
+    }
+    assert!(areas.windows(2).all(|w| w[1] < w[0]), "{areas:?}");
+    // Everything read: no strip at all.
+    let full = engine
+        .live_layout(vec![capacity / 17; 17], capacity / 17 * 17, 1000.0, 700.0)
+        .unwrap();
+    assert!(full.iter().all(|b| b.kind != MapBlockKind::Unscanned));
+}
+
+#[test]
+fn children_pages_are_consistent() {
+    let mut f = fixture();
+    f.many_files("Big", 40, 1_000);
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let view = folder_view_of(&engine, g, "f000007");
+    let whole = page(&engine, view, 0, 1000);
+    assert_eq!(whole.total, 40);
+    assert_eq!(whole.rows.len(), 40);
+    assert!(whole.opens_files);
+    let mut paged = Vec::new();
+    let mut offset = 0;
+    while offset < whole.total {
+        let p = page(&engine, view, offset, 7);
+        assert_eq!(p.total, whole.total);
+        paged.extend(p.rows);
+        offset += 7;
+    }
+    assert_eq!(paged, whole.rows);
+    assert!(page(&engine, view, 40, 7).rows.is_empty());
+    assert!(page(&engine, view, u32::MAX, 7).rows.is_empty());
+    for row in &whole.rows {
+        assert_eq!(row.view, 0, "files don't open");
+        assert!(!row.is_dir && !row.has_children);
+        assert!(row.node.unwrap().generation == g);
+        assert_eq!(row.items, 1);
+    }
+    // Size descending, ties by name.
+    let keys: Vec<(u64, &str)> = whole
+        .rows
+        .iter()
+        .map(|r| (r.bytes, r.name.as_str()))
+        .collect();
+    let mut sorted = keys.clone();
+    sorted.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    assert_eq!(keys, sorted);
+    // The same rows sorted by name, ascending.
+    let by_name = engine
+        .children(ChildrenRequest {
+            view,
+            sort: SortBy::Name,
+            descending: false,
+            filter: FilterSpec::default(),
+            offset: 0,
+            limit: 3,
+        })
+        .unwrap();
+    let names: Vec<&str> = by_name.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["f000000", "f000001", "f000002"]);
+}
+
+#[test]
+fn inspect_category_cannot_trash() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    let root = layout_of(&engine, engine.root_view(Lens::Type).unwrap());
+    let videos = root
+        .iter()
+        .find(|b| b.category == 1)
+        .expect("a Videos block");
+    let d = engine.inspect(videos.view).unwrap();
+    assert_eq!(d.title, "Videos");
+    assert_eq!(d.path, "Category");
+    assert!(!d.can_trash);
+    assert!(d.node.is_none());
+    assert_eq!(d.age_histogram.len(), 5);
+    assert_eq!(d.age_histogram.iter().sum::<u64>(), d.bytes);
+    assert!(d.percent_of_disk > 0.0 && d.percent_of_disk < 100.0);
+    // A plain file can be trashed and says why it is safe or not.
+    wait_for_search(&engine);
+    let readme = engine.search("readme.txt".into(), 5, None).unwrap().hits[0]
+        .node
+        .unwrap();
+    assert_eq!(readme.generation, g);
+    let file = engine.inspect_node(readme).unwrap();
+    assert_eq!(file.title, "readme.txt");
+    assert!(file.can_trash, "{file:?}");
+    assert!(
+        file.safety_line == "Look before removing" || file.safety_line.ends_with("safe to remove"),
+        "{}",
+        file.safety_line
+    );
+    // The photos library is protected.
+    let lib = engine
+        .search("Library.photoslibrary".into(), 5, None)
+        .unwrap()
+        .hits
+        .into_iter()
+        .find(|h| h.name == "Library.photoslibrary")
+        .expect("the library");
+    let lib = engine.inspect_node(lib.node.unwrap()).unwrap();
+    assert!(!lib.can_trash);
+    assert_eq!(lib.safety_line, "Grain never touches this");
+    assert_eq!(lib.trash_block.as_deref(), Some("Protected"));
+    assert!(!lib.show_age);
+}
+
+#[test]
+fn category_chip_keeps_plain_folders_holding_the_category() {
+    // `Docs/notes` is a plain folder (no rule: category Other) holding a
+    // PDF. A Documents chip must keep it, and the map must not dim it.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let docs = engine.search("Docs".into(), 10, None).unwrap();
+    let docs = docs.hits.iter().find(|h| h.name == "Docs").unwrap().view;
+    let chip = |category: u8| FilterSpec {
+        category_mask: 1 << (category - 1),
+        ..FilterSpec::default()
+    };
+    let (documents, videos) = (chip(11), chip(1));
+    let req = |filter| LayoutRequest {
+        view: docs,
+        w: 900.0,
+        h: 600.0,
+        show_free: false,
+        filter,
+    };
+    let blocks = engine.layout(req(documents)).unwrap();
+    let notes = blocks.iter().find(|b| b.name == "notes").expect("notes");
+    assert_ne!(notes.category, 11, "the folder itself isn't Documents");
+    assert!(notes.matches, "{notes:?}");
+    let blocks = engine.layout(req(videos)).unwrap();
+    assert!(blocks.iter().all(|b| !b.matches), "{blocks:?}");
+    let rows = |filter| -> Vec<String> {
+        engine
+            .children(ChildrenRequest {
+                view: docs,
+                sort: SortBy::Name,
+                descending: false,
+                filter,
+                offset: 0,
+                limit: 50,
+            })
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    };
+    assert_eq!(rows(documents), ["notes", "report.pdf"]);
+    assert!(rows(videos).is_empty());
+}
+
+#[test]
+fn search_is_not_ready_then_ready() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_hold_search(true).unwrap();
+    scan(&engine);
+    let early = engine.search("vid".into(), 10, None).unwrap();
+    assert!(!early.ready);
+    // Categories are always searchable.
+    assert_eq!(early.hits.len(), 1, "{early:?}");
+    assert_eq!(early.hits[0].group, HitGroup::Category);
+    assert_eq!(early.hits[0].name, "Videos");
+    assert_eq!(early.hits[0].category, 1);
+    engine.debug_hold_search(false).unwrap();
+    wait_for_search(&engine);
+    let hits = engine.search("clip".into(), 10, None).unwrap();
+    assert!(hits.ready);
+    let clip = hits.hits.iter().find(|h| h.name == "clip.mov").unwrap();
+    assert_eq!(clip.group, HitGroup::File);
+    assert!(clip.path.ends_with("/Media/clip.mov"), "{}", clip.path);
+    assert_eq!(clip.view, 0);
+    let media = engine.search("media".into(), 10, None).unwrap();
+    let folder = media.hits.iter().find(|h| h.name == "Media").unwrap();
+    assert_eq!(folder.group, HitGroup::Folder);
+    assert_ne!(folder.view, 0);
+    // Within a folder: only what is below it.
+    let within = engine.search(".pdf".into(), 10, None).unwrap();
+    assert_eq!(within.hits.len(), 2, "{within:?}");
+    let docs = engine.search("Docs".into(), 10, None).unwrap();
+    let docs = docs.hits.iter().find(|h| h.name == "Docs").unwrap();
+    let notes = engine.search("notes".into(), 10, None).unwrap();
+    let notes = notes.hits.iter().find(|h| h.name == "notes").unwrap();
+    let in_notes = engine.search(".pdf".into(), 10, Some(notes.view)).unwrap();
+    let names: Vec<&str> = in_notes.hits.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["plan.pdf"]);
+    let in_docs = engine.search(".pdf".into(), 10, Some(docs.view)).unwrap();
+    assert_eq!(in_docs.hits.len(), 2);
+}
+
+#[test]
+fn calls_during_index_swap_never_panic() {
+    let mut f = fixture();
+    f.many_files("Big", 300, 2_000);
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let errors = Arc::new(Mutex::new(Vec::<FfiError>::new()));
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let first_folder = folder_view_of(&engine, g, "f000007");
+    let first_file = engine.search("clip.mov".into(), 1, None).unwrap().hits[0]
+        .node
+        .unwrap();
+    // The newest folder view and file ref thread 3 found, for the others.
+    let latest = Arc::new(Mutex::new((first_folder, first_file)));
+    let ok = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut threads = Vec::new();
+    for t in 0..4 {
+        let (engine, stop, errors, calls, latest, ok) = (
+            engine.clone(),
+            stop.clone(),
+            errors.clone(),
+            calls.clone(),
+            latest.clone(),
+            ok.clone(),
+        );
+        threads.push(std::thread::spawn(move || {
+            let note = |r: Result<(), FfiError>| match r {
+                Ok(()) => {
+                    ok.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(e) => errors.lock().unwrap().push(e),
+            };
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let (mut folder, mut file) = *latest.lock().unwrap();
+                let root = engine.root_view(Lens::Type).unwrap();
+                match t {
+                    0 => {
+                        note(
+                            engine
+                                .layout(LayoutRequest {
+                                    view: root,
+                                    w: 900.0,
+                                    h: 600.0,
+                                    show_free: true,
+                                    filter: FilterSpec {
+                                        safety_mask: 1 << 2,
+                                        ..FilterSpec::default()
+                                    },
+                                })
+                                .map(drop),
+                        );
+                        note(
+                            engine
+                                .layout(LayoutRequest {
+                                    view: folder,
+                                    w: 900.0,
+                                    h: 600.0,
+                                    show_free: false,
+                                    filter: FilterSpec::default(),
+                                })
+                                .map(drop),
+                        );
+                    }
+                    1 => note(
+                        engine
+                            .children(ChildrenRequest {
+                                view: folder,
+                                sort: SortBy::Name,
+                                descending: false,
+                                filter: FilterSpec::default(),
+                                offset: 3,
+                                limit: 50,
+                            })
+                            .map(drop),
+                    ),
+                    2 => {
+                        note(engine.inspect(folder).map(drop));
+                        note(engine.inspect_node(file).map(drop));
+                        note(engine.path_to(file).map(drop));
+                    }
+                    _ => {
+                        if let Ok(r) = engine.search("Big".into(), 5, None) {
+                            if let Some(h) = r.hits.iter().find(|h| h.name == "Big") {
+                                folder = h.view;
+                            }
+                        }
+                        if let Ok(r) = engine.search("f0001".into(), 20, Some(folder)) {
+                            if let Some(h) = r.hits.first() {
+                                file = h.node.unwrap();
+                            }
+                        }
+                        *latest.lock().unwrap() = (folder, file);
+                    }
+                }
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }));
+    }
+    for _ in 0..5 {
+        scan(&engine);
+        // Let the callers catch up with the new generation before the next.
+        wait_for_search(&engine);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for t in threads {
+        t.join().expect("no thread panicked");
+    }
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) > 20);
+    eprintln!(
+        "{} calls: {} answers, {} errors over 5 rescans",
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        ok.load(std::sync::atomic::Ordering::Relaxed),
+        errors.lock().unwrap().len()
+    );
+    assert!(ok.load(std::sync::atomic::Ordering::Relaxed) > 20);
+    for e in errors.lock().unwrap().iter() {
+        assert!(
+            matches!(e, FfiError::Changed { .. } | FfiError::NotFound { .. }),
+            "unexpected error {e:?}"
+        );
+    }
+}
+
+#[test]
+fn dropped_listener_owner_does_not_crash() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_hold_scan(true).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let rec = Arc::new(Recorder::default());
+    *rec.tx.lock().unwrap() = Some(tx);
+    let task = engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .unwrap();
+    drop(rec);
+    drop(engine);
+    let cancelled_at = Instant::now();
+    task.cancel().unwrap();
+    while !task.debug_finished().unwrap() {
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(1),
+            "the scan thread is still running 1 s after cancel"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    match rx.recv_timeout(Duration::from_secs(1)) {
+        Ok(Event::Failed(FfiError::Cancelled)) => {}
+        other => panic!("expected Failed(Cancelled), got {other:?}"),
+    }
+}

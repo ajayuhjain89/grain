@@ -90,6 +90,11 @@ impl NameArena {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Heap bytes held: the name bytes and the offsets.
+    pub fn heap_bytes(&self) -> usize {
+        self.data.capacity() + self.offsets.capacity() * std::mem::size_of::<u32>()
+    }
 }
 
 #[cfg(test)]

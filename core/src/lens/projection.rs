@@ -1,48 +1,70 @@
 //! Scope projection: the bytes of one [`Scope`]'s files at or below every
-//! node, and a small cache of the last two projections.
+//! node, and a small cache of the last two projections, plus what the lens
+//! functions ask for again and again: the file bytes per (category, group)
+//! and per (age, category), the categories held below every node, and the
+//! safety level of virtual levels.
 //!
 //! A projection is one pass over the ids in descending order. A child's id is
 //! always greater than its parent's (the builder adds parents first and
 //! [`crate::index::Index::replace_children`] appends), so that order is
 //! bottom-up: a node's sum is final before it is added to its parent.
 
-use super::{age_bucket, counts_as_file, LensCtx, Scope};
+use super::{age_bucket, category_bit, counts_as_file, AgeSums, GroupSums, LensCtx, Scope, View};
+use crate::classify::Category;
 use crate::index::{flags, Index, NodeId};
-use std::sync::{Arc, Mutex};
+use crate::safety::Safety;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// How many projections the cache keeps.
 const CACHED: usize = 2;
 
 /// The last [`CACHED`] projections, most recently used first, keyed by
-/// [`Scope`]. A projection belongs to the index (and, for a scope with an
-/// age, the `now`) it was computed from: whoever swaps or edits the index,
-/// or moves `now`, calls [`ProjectionCache::clear`].
+/// [`Scope`]; the per-index totals behind every virtual level; the
+/// categories below every node ([`contained_categories`]); and the safety
+/// level of every virtual level asked about
+/// ([`super::filter::view_safety`]). All of it belongs to the index (and,
+/// for a scope with an age, the `now`) it was computed from: whoever swaps
+/// or edits the index, or moves `now`, calls [`ProjectionCache::clear`].
 #[derive(Debug, Default)]
 pub struct ProjectionCache {
     entries: Mutex<Vec<(Scope, Arc<Vec<u64>>)>>,
+    contained: Mutex<Option<Arc<Vec<u32>>>>,
+    safety: Mutex<HashMap<View, Option<Safety>>>,
+    groups: Mutex<Option<Arc<GroupSums>>>,
+    ages: Mutex<Option<Arc<AgeSums>>>,
+}
+
+/// A guard that survives a poisoned lock: a panic while holding one of the
+/// cache's locks leaves a valid value behind.
+fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl ProjectionCache {
-    /// Drop every cached projection.
+    /// Drop everything cached.
     pub fn clear(&self) {
-        self.lock().clear();
+        guard(&self.entries).clear();
+        *guard(&self.contained) = None;
+        guard(&self.safety).clear();
+        *guard(&self.groups) = None;
+        *guard(&self.ages) = None;
     }
 
-    /// Heap bytes held by the cached projections.
+    /// Heap bytes held by the cached projections and category masks.
     pub fn heap_bytes(&self) -> usize {
-        self.lock()
+        let projections: usize = guard(&self.entries)
             .iter()
             .map(|(_, v)| v.capacity() * std::mem::size_of::<u64>())
-            .sum()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(Scope, Arc<Vec<u64>>)>> {
-        // A panic while holding the lock leaves a valid list behind.
-        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+            .sum();
+        let masks = guard(&self.contained)
+            .as_ref()
+            .map_or(0, |v| v.capacity() * std::mem::size_of::<u32>());
+        projections + masks
     }
 
     fn get(&self, scope: &Scope) -> Option<Arc<Vec<u64>>> {
-        let mut entries = self.lock();
+        let mut entries = guard(&self.entries);
         let at = entries.iter().position(|(s, _)| s == scope)?;
         let hit = entries.remove(at);
         let value = Arc::clone(&hit.1);
@@ -51,11 +73,73 @@ impl ProjectionCache {
     }
 
     fn put(&self, scope: Scope, value: Arc<Vec<u64>>) {
-        let mut entries = self.lock();
+        let mut entries = guard(&self.entries);
         entries.retain(|(s, _)| *s != scope);
         entries.insert(0, (scope, value));
         entries.truncate(CACHED);
     }
+
+    /// The cached safety of virtual level `view`, if computed.
+    pub(crate) fn safety_of(&self, view: &View) -> Option<Option<Safety>> {
+        guard(&self.safety).get(view).copied()
+    }
+
+    pub(crate) fn put_safety(&self, view: View, level: Option<Safety>) {
+        guard(&self.safety).insert(view, level);
+    }
+
+    /// The cached file bytes per category and group, computed with `count`
+    /// when missing. The lock is not held while `count` runs.
+    pub(crate) fn groups_or(&self, count: impl FnOnce() -> GroupSums) -> Arc<GroupSums> {
+        if let Some(hit) = guard(&self.groups).as_ref() {
+            return Arc::clone(hit);
+        }
+        let sums = Arc::new(count());
+        *guard(&self.groups) = Some(Arc::clone(&sums));
+        sums
+    }
+
+    /// [`ProjectionCache::groups_or`] for the bytes per age bucket.
+    pub(crate) fn ages_or(&self, count: impl FnOnce() -> AgeSums) -> Arc<AgeSums> {
+        if let Some(hit) = guard(&self.ages).as_ref() {
+            return Arc::clone(hit);
+        }
+        let sums = Arc::new(count());
+        *guard(&self.ages) = Some(Arc::clone(&sums));
+        sums
+    }
+}
+
+/// The categories of the files with bytes at or below every node, as masks
+/// (bit [`Category::index`]), indexed by [`NodeId::index`] (0 for removed
+/// nodes). One pass, cached in `ctx.cache` until it is cleared.
+pub fn contained_categories(ctx: &LensCtx) -> Arc<Vec<u32>> {
+    if let Some(hit) = guard(&ctx.cache.contained).as_ref() {
+        return Arc::clone(hit);
+    }
+    let index = ctx.index;
+    let n = index.len();
+    let mut masks = vec![0u32; n];
+    for i in (0..n).rev() {
+        let node = index.node(NodeId(i as u32));
+        if node.has(flags::REMOVED) {
+            masks[i] = 0;
+            continue;
+        }
+        if counts_as_file(node) && node.allocated > 0 {
+            if let Some(c) = Category::from_u8(node.category) {
+                masks[i] |= category_bit(c);
+            }
+        }
+        let m = masks[i];
+        let parent = node.parent as usize;
+        if m != 0 && parent < i {
+            masks[parent] |= m;
+        }
+    }
+    let masks = Arc::new(masks);
+    *guard(&ctx.cache.contained) = Some(Arc::clone(&masks));
+    masks
 }
 
 /// The allocated bytes of `scope`'s files at or below every node, indexed by
@@ -104,53 +188,8 @@ pub(crate) fn project(index: &Index, scope: &Scope, now: i64) -> Vec<u64> {
 mod tests {
     use super::*;
     use crate::classify::Category;
-    use crate::index::IndexBuilder;
-    use crate::lens::testing::entry;
-    use crate::scan::attrs::ObjType;
-    use std::path::Path;
+    use crate::lens::testing::generated;
     use std::time::Instant;
-
-    /// About `nodes` nodes: folders of 8 to 23 children, nested 6 deep below
-    /// 64 top-level folders, one in eight children a folder; categories and
-    /// groups spread over all 17 and 26.
-    fn generated(nodes: usize) -> Index {
-        let mut b = IndexBuilder::new(Path::new("/System/Volumes/Data"));
-        let mut state: u64 = 42;
-        let mut next = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            state >> 33
-        };
-        let mut folders = vec![b.root()];
-        let mut count = 1;
-        let mut i = 0;
-        while count < nodes {
-            let parent = folders[i % folders.len()];
-            i += 1;
-            let kids = 8 + next() % 16;
-            for k in 0..kids {
-                let is_dir = folders.len() < nodes / 8 && k % 8 == 0;
-                let kind = if is_dir { ObjType::Dir } else { ObjType::File };
-                let name = format!("n{count:07}");
-                let size = 1_000 + next() % 4_000_000;
-                let mtime = 1_700_000_000 - (next() % 100_000_000) as i64;
-                let id = b.add(parent, &entry(name.as_bytes(), kind, size, mtime), 0);
-                if is_dir {
-                    folders.push(id);
-                }
-                count += 1;
-            }
-        }
-        let mut index = b.finish();
-        let ids: Vec<NodeId> = index.ids().collect();
-        for (k, id) in ids.into_iter().enumerate() {
-            let node = index.node_mut(id);
-            node.category = Category::ALL[k % 17] as u8;
-            node.group = (k % 26) as u8;
-        }
-        index
-    }
 
     #[test]
     fn projection_counts_only_live_matching_files() {

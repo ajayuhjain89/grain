@@ -19,15 +19,19 @@ use grain_core::accounting::{self, Accounting, Container};
 use grain_core::classify::Category;
 use grain_core::index::derived::Derived;
 use grain_core::index::{Index, IndexBuilder};
-use grain_core::lens::{DiskTotals, Lens, ProjectionCache, View};
+use grain_core::lens::{Children, DiskTotals, Entry, Lens, LensCtx, ProjectionCache, View};
 use grain_core::scan::{self, CancelToken, NoProgress, ScanOptions};
+use grain_core::search::SearchIndex;
 use grain_core::{classify, store, GrainError};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "test-hooks")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The name shown for the disk when the container doesn't name it, and in
@@ -52,6 +56,16 @@ pub(crate) struct Shared {
     /// The next view id. Never reset, so a view id from an earlier
     /// generation is never reused (see [`ViewRegistry`]).
     pub(crate) next_view: AtomicU64,
+    /// The user's home, for `~` in paths.
+    pub(crate) home: Option<String>,
+    /// The running scan's cancel token; `None` when no scan runs.
+    pub(crate) scan: Mutex<Option<CancelToken>>,
+    /// Test hook: progress blocks until the scan is cancelled.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) hold_scan: AtomicBool,
+    /// Test hook: search-index builds wait until this is false.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) hold_search: AtomicBool,
 }
 
 /// [`EngineConfig`] with paths.
@@ -68,35 +82,180 @@ impl Config {
 }
 
 /// One generation: an index and everything derived from it.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) struct Loaded {
     pub(crate) generation: u64,
     pub(crate) content: RwLock<Content>,
+    /// The name index; `None` until its first build finishes.
+    pub(crate) search: RwLock<Option<Arc<SearchIndex>>>,
     pub(crate) views: Mutex<ViewRegistry>,
     /// The lens projections of `content`; cleared whenever it changes.
     pub(crate) projections: ProjectionCache,
+    /// Lists and details of `content`; cleared whenever it changes.
+    pub(crate) caches: Caches,
+    /// The prefetch queue (see `map::prefetch`).
+    pub(crate) prefetch: Mutex<PrefetchQueue>,
+}
+
+/// The views waiting to be prefetched, and whether a thread works on them.
+#[derive(Debug, Default)]
+pub(crate) struct PrefetchQueue {
+    pub(crate) pending: Option<Vec<u64>>,
+    pub(crate) running: bool,
+}
+
+/// How many levels' entries [`Caches::lists`] keeps.
+const LISTS_CACHED: usize = 24;
+/// How many sorted lists [`Caches::sorted`] keeps (each can be 200,000
+/// entries).
+const SORTED_CACHED: usize = 4;
+/// How many inspector details [`Caches::details`] keeps.
+const DETAILS_CACHED: usize = 64;
+
+/// What [`Caches::sorted`] is keyed by: the content version, the view id,
+/// the sort, the direction and the filter.
+pub(crate) type SortedKey = (
+    u64,
+    u64,
+    grain_core::lens::pages::SortBy,
+    bool,
+    grain_core::lens::Filter,
+);
+
+/// What a detail was asked for: a view, or a node seen whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailKey {
+    View(u64),
+    Node(u32),
+}
+
+/// Results that are costly to compute and asked for again: the entries of a
+/// level (layout, prefetch), sorted lists (the list view's pages) and the
+/// inspector's details. Every key holds the content version it was computed
+/// from; entries are put while that content's read lock is held, and a
+/// writer clears everything under its write lock, so nothing stale survives.
+pub(crate) struct Caches {
+    pub(crate) lists: Mutex<Lru<(u64, View), Arc<Children>>>,
+    pub(crate) sorted: Mutex<Lru<SortedKey, Arc<Vec<Entry>>>>,
+    pub(crate) details: Mutex<Lru<(u64, DetailKey), crate::Detail>>,
+}
+
+impl Caches {
+    fn new() -> Caches {
+        Caches {
+            lists: Mutex::new(Lru::new(LISTS_CACHED)),
+            sorted: Mutex::new(Lru::new(SORTED_CACHED)),
+            details: Mutex::new(Lru::new(DETAILS_CACHED)),
+        }
+    }
+
+    #[allow(dead_code)] // Cleared by trash and refresh (Task 20).
+    pub(crate) fn clear(&self) {
+        lock(&self.lists).clear();
+        lock(&self.sorted).clear();
+        lock(&self.details).clear();
+    }
+
+    /// Heap bytes of the sorted lists (the large ones).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        lock(&self.sorted)
+            .values()
+            .map(|v| v.capacity() * std::mem::size_of::<Entry>())
+            .sum()
+    }
+}
+
+/// A small least-recently-used map: most recent first, linear lookups.
+pub(crate) struct Lru<K, V> {
+    cap: usize,
+    items: Vec<(K, V)>,
+}
+
+impl<K: PartialEq, V: Clone> Lru<K, V> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Lru {
+            cap,
+            items: Vec::new(),
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<V> {
+        let at = self.items.iter().position(|(k, _)| k == key)?;
+        let hit = self.items.remove(at);
+        let value = hit.1.clone();
+        self.items.insert(0, hit);
+        Some(value)
+    }
+
+    pub(crate) fn put(&mut self, key: K, value: V) {
+        self.items.retain(|(k, _)| *k != key);
+        self.items.insert(0, (key, value));
+        self.items.truncate(self.cap);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
+        self.items.iter().map(|(_, v)| v)
+    }
+}
+
+impl Loaded {
+    /// What the lens functions read, over `content` (held by the caller).
+    pub(crate) fn ctx<'a>(&'a self, content: &'a Content, home: Option<&'a str>) -> LensCtx<'a> {
+        LensCtx {
+            index: &content.index,
+            derived: &content.derived,
+            disk: &content.disk,
+            home,
+            now: content.now,
+            cache: &self.projections,
+        }
+    }
+
+    /// The level `id` names in this generation.
+    pub(crate) fn view(&self, id: u64) -> Result<View, FfiError> {
+        lock(&self.views).view(id)
+    }
+
+    /// The id of `view` in this generation.
+    pub(crate) fn view_id(&self, view: &View, next: &AtomicU64) -> u64 {
+        lock(&self.views).id_of(view, next)
+    }
+
+    /// The entries of `view`, cached per content version.
+    pub(crate) fn entries(&self, ctx: &LensCtx, version: u64, view: &View) -> Arc<Children> {
+        let key = (version, view.clone());
+        if let Some(hit) = lock(&self.caches.lists).get(&key) {
+            return hit;
+        }
+        let children = Arc::new(grain_core::lens::children(ctx, view));
+        lock(&self.caches.lists).put(key, Arc::clone(&children));
+        children
+    }
 }
 
 /// What the scan saw, for saving and refreshing.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) struct Source {
-    /// Whether this is a scan of the whole Data volume (so it is saved as
-    /// the snapshot), not a fixture or another folder.
-    pub(crate) whole_volume: bool,
     /// The FSEvents id from just before the walk.
     pub(crate) fsevents_id: u64,
     /// The folders the scan left out.
+    #[allow(dead_code)] // Folder refreshes leave them out too (Task 20).
     pub(crate) excluded: Vec<PathBuf>,
+    /// Where this index is saved as the snapshot: a whole-volume scan outside
+    /// fixture mode, not under `sudo`; `None` otherwise.
+    pub(crate) snapshot: Option<PathBuf>,
 }
 
 /// The index of a generation and the facts derived from it, which always
 /// change together.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) struct Content {
     pub(crate) index: Index,
     pub(crate) derived: Derived,
     pub(crate) disk: DiskTotals,
+    #[allow(dead_code)] // Accounted again after a trash (Task 20).
     pub(crate) accounting: Accounting,
     pub(crate) source: Source,
     /// Bumped by every change to `index` within the generation.
@@ -167,16 +326,13 @@ pub(crate) fn now_secs() -> i64 {
 }
 
 /// The view id of the Free block.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) const FREE_VIEW: u64 = 1;
 /// The view id of the Unscanned strip.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) const UNSCANNED_VIEW: u64 = 2;
 /// The first id [`ViewRegistry`] hands out; below it are the fixed ids.
 pub(crate) const FIRST_VIEW: u64 = 100;
 
 /// The fixed id of a lens root.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) fn root_view_id(lens: Lens) -> u64 {
     match lens {
         Lens::Type => 10,
@@ -190,7 +346,6 @@ pub(crate) fn root_view_id(lens: Lens) -> u64 {
 /// [`Shared::next_view`], which never goes back, so an id from an earlier
 /// generation is recognised as stale (`Changed`) instead of naming another
 /// level.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) struct ViewRegistry {
     /// The first id this generation handed out.
     first: u64,
@@ -198,7 +353,6 @@ pub(crate) struct ViewRegistry {
     by_view: HashMap<View, u64>,
 }
 
-#[allow(dead_code)] // Used by the map exports (Task 19).
 impl ViewRegistry {
     pub(crate) fn new(first: u64) -> Self {
         ViewRegistry {
@@ -255,7 +409,6 @@ pub(crate) fn write<T>(l: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 }
 
 /// [`read`] for a mutex.
-#[allow(dead_code)] // Read by the map and scan exports (Task 19).
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -267,24 +420,40 @@ impl Shared {
     }
 
     /// [`Shared::loaded`], or `NotFound` when nothing is loaded yet.
-    #[allow(dead_code)] // Used by the map exports (Task 19).
     pub(crate) fn current(&self) -> Result<Arc<Loaded>, FfiError> {
         self.loaded().ok_or_else(FfiError::gone)
     }
 
-    /// Swap `content` in as the next generation.
+    /// Swap `content` in as the next generation. Its name index is not
+    /// built yet: the caller starts that ([`crate::search::start_build`])
+    /// once the new generation is announced.
     pub(crate) fn install(&self, content: Content) -> Arc<Loaded> {
-        let first = self.next_view.load(Ordering::Relaxed);
         let mut state = write(&self.state);
+        // Read under the state lock, so ids handed out by the old generation
+        // after this point are still below every id of the new one... except
+        // those registered concurrently, which read as NotFound (never as
+        // another level).
+        let first = self.next_view.load(Ordering::Relaxed);
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let loaded = Arc::new(Loaded {
             generation,
             content: RwLock::new(content),
+            search: RwLock::new(None),
             views: Mutex::new(ViewRegistry::new(first)),
             projections: ProjectionCache::default(),
+            caches: Caches::new(),
+            prefetch: Mutex::new(PrefetchQueue::default()),
         });
         *state = Some(Arc::clone(&loaded));
         loaded
+    }
+
+    /// The snapshot path for a whole-volume index, if it would be saved.
+    pub(crate) fn snapshot_target(&self, container: &Container) -> Option<PathBuf> {
+        if self.config.fixture() || classify::sudo_user().is_some() {
+            return None;
+        }
+        self.snapshot_path(Some(container))
     }
 
     /// The snapshot file, given the container (for the Data volume's uuid).
@@ -345,7 +514,7 @@ impl Shared {
             .unwrap_or_else(|| DEFAULT_DISK_NAME.into())
     }
 
-    fn load_snapshot(&self) -> Result<Option<LoadInfo>, FfiError> {
+    fn load_snapshot(self: &Arc<Self>) -> Result<Option<LoadInfo>, FfiError> {
         let container = (!self.config.fixture()).then(|| self.read_container());
         let Some(path) = self.snapshot_path(container.as_ref()) else {
             return Ok(None);
@@ -367,14 +536,16 @@ impl Shared {
         let acc = self.accounting(&loaded.index, container);
         let name = self.disk_name(&acc.container);
         let source = Source {
-            whole_volume: !self.config.fixture(),
             fsevents_id: loaded.fsevents_id,
             excluded: Vec::new(),
+            snapshot: self.snapshot_target(&acc.container),
         };
         let nodes = loaded.index.len() as u64;
         let content = Content::new(loaded.index, acc, source, name);
         let disk = content.info.clone();
-        let generation = self.install(content).generation;
+        let installed = self.install(content);
+        crate::search::start_build(self, &installed);
+        let generation = installed.generation;
         Ok(Some(LoadInfo {
             generation,
             nodes,
@@ -476,6 +647,12 @@ impl Engine {
                     state: RwLock::new(None),
                     generation: AtomicU64::new(0),
                     next_view: AtomicU64::new(FIRST_VIEW),
+                    home: classify::home_from_env(),
+                    scan: Mutex::new(None),
+                    #[cfg(feature = "test-hooks")]
+                    hold_scan: AtomicBool::new(false),
+                    #[cfg(feature = "test-hooks")]
+                    hold_search: AtomicBool::new(false),
                 }),
             }))
         })
@@ -495,10 +672,49 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    /// The app is done with the engine (its window closed, or it quits): a
+    /// running scan is cancelled. Background threads keep what they need
+    /// alive and end on their own.
+    fn drop(&mut self) {
+        if let Some(cancel) = lock(&self.shared.scan).as_ref() {
+            cancel.cancel();
+        }
+    }
+}
+
+/// Start a thread named `name`. (`Builder::name` is called as a path, not
+/// as a method: the FFI lint flags method calls named like the panicking
+/// index accessors outside `checked.rs`.)
+pub(crate) fn spawn_named<T: Send + 'static>(
+    name: &str,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<JoinHandle<T>, FfiError> {
+    std::thread::Builder::name(std::thread::Builder::new(), name.to_string())
+        .spawn(f)
+        .map_err(|e| FfiError::other(format!("couldn't start a thread: {e}")))
+}
+
 /// Hooks for the Rust tests only.
 #[cfg(feature = "test-hooks")]
 #[uniffi::export]
 impl Engine {
+    /// While `hold` is true, a scan's progress blocks until it is cancelled.
+    pub fn debug_hold_scan(&self, hold: bool) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            self.shared.hold_scan.store(hold, Ordering::Relaxed);
+            Ok(())
+        }))
+    }
+
+    /// While `hold` is true, name-index builds wait before they start.
+    pub fn debug_hold_search(&self, hold: bool) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            self.shared.hold_search.store(hold, Ordering::Relaxed);
+            Ok(())
+        }))
+    }
+
     /// Panics inside the guard.
     pub fn debug_panic(&self) -> Result<(), FfiError> {
         guard_ffi(|| -> Result<(), FfiError> { panic!("debug_panic was called") })

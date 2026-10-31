@@ -16,9 +16,13 @@ uniffi::setup_scaffolding!();
 
 mod checked;
 mod engine;
+mod map;
+mod scan;
+mod search;
 mod types;
 
 pub use engine::Engine;
+pub use scan::{ScanListener, ScanTask};
 pub use types::*;
 
 use grain_core::GrainError;
@@ -65,7 +69,6 @@ impl FfiError {
     }
 
     /// Something that is not (or no longer) there, without a path.
-    #[allow(dead_code)] // Used by the map exports (Task 19).
     pub(crate) fn gone() -> FfiError {
         FfiError::NotFound {
             path: String::new(),

@@ -1,6 +1,7 @@
 //! Filters: which entries of a level match (the map dims the rest, the list
 //! hides them).
 
+use super::projection::contained_categories;
 use super::{
     category_bit, list, owner_scope, Entry, LensCtx, Names, Owner, Synthetic, View, MONTH_SECS,
 };
@@ -37,8 +38,9 @@ impl Filter {
 /// - **age:** for a node, its newest mtime ([`crate::index::derived::Derived`])
 ///   is at least `not_modified_months` before `ctx.now`; a virtual entry
 ///   passes;
-/// - **category:** a node's category, a scoped folder's scope categories, a
-///   virtual entry's categories meet `category_mask`;
+/// - **category:** a file's category; for a folder, the categories of the
+///   files with bytes below it (in a scope, only the scope's); a virtual
+///   entry's categories: one of them is in `category_mask`;
 /// - **safety:** a node's `Node.safety`; a virtual entry takes its largest
 ///   child's, down to the first node (its largest frontier child). macOS
 ///   volumes are Protected, swap and Unattributed Managed. An entry without a
@@ -73,17 +75,28 @@ pub fn matches(ctx: &LensCtx, f: &Filter, e: &Entry) -> bool {
 /// Every category bit.
 const ALL_CATEGORIES: u32 = (1 << 17) - 1;
 
-/// The categories `e` holds, as a mask (bit [`Category::index`]).
+/// The categories `e` holds, as a mask (bit [`Category::index`]): a file's
+/// own; for a folder, those of the files with bytes below it
+/// ([`contained_categories`]), within its scope's categories when it has
+/// one, so a plain folder (category Other) holding PDFs passes a Documents
+/// chip; for a virtual level, its view's.
 pub(crate) fn entry_categories(ctx: &LensCtx, e: &Entry) -> u32 {
-    match (&e.view, e.node) {
-        (Some(View::Folder { scope, .. }), _) if !scope.is_all() => scope.category_mask(),
-        (_, Some(id)) => ctx
-            .index
-            .try_node(id)
-            .and_then(|n| Category::from_u8(n.category))
-            .map_or(0, category_bit),
-        (Some(v), None) => view_categories(v),
-        (None, None) => 0,
+    let Some(id) = e.node else {
+        return e.view.as_ref().map_or(0, view_categories);
+    };
+    let Some(node) = ctx.index.try_node(id) else {
+        return 0;
+    };
+    if !node.is_dir() {
+        return Category::from_u8(node.category).map_or(0, category_bit);
+    }
+    let below = contained_categories(ctx)
+        .get(id.index())
+        .copied()
+        .unwrap_or(0);
+    match &e.view {
+        Some(View::Folder { scope, .. }) if !scope.is_all() => below & scope.category_mask(),
+        _ => below,
     }
 }
 
@@ -101,6 +114,11 @@ fn view_categories(v: &View) -> u32 {
     }
 }
 
+/// `e`'s safety level, as the safety filter reads it: see [`matches`].
+pub fn safety_of(ctx: &LensCtx, e: &Entry) -> Option<Safety> {
+    entry_safety(ctx, e)
+}
+
 /// `e`'s safety level: its node's, else its view's ([`view_safety`]).
 pub(crate) fn entry_safety(ctx: &LensCtx, e: &Entry) -> Option<Safety> {
     match (e.node, &e.view) {
@@ -113,12 +131,22 @@ pub(crate) fn entry_safety(ctx: &LensCtx, e: &Entry) -> Option<Safety> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`view_safety`] listed a level to find its largest
+    /// child, on this thread.
+    pub(crate) static SAFETY_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// How deep [`view_safety`] looks for a node: Category › Group › frontier is
 /// three levels.
 const SAFETY_DEPTH: usize = 6;
 
 /// A virtual view's safety: that of its largest child, recursively, until a
-/// node; the synthetic leaves have fixed levels.
+/// node; the synthetic leaves have fixed levels. Each level's answer is
+/// cached in `ctx.cache` (finding the largest child lists the level, one
+/// projection), so a filter at the root costs one list per category once
+/// per index, not per call.
 pub(crate) fn view_safety(ctx: &LensCtx, v: &View, depth: usize) -> Option<Safety> {
     match v {
         View::MacOs | View::SyntheticLeaf(Synthetic::Volume(_)) => Some(Safety::Protected),
@@ -129,12 +157,19 @@ pub(crate) fn view_safety(ctx: &LensCtx, v: &View, depth: usize) -> Option<Safet
             .and_then(|n| Safety::from_u8(n.safety)),
         _ if depth >= SAFETY_DEPTH => None,
         _ => {
-            let largest = list(ctx, v, Names::Defer).entries.into_iter().next()?;
-            match (largest.node, &largest.view) {
+            if let Some(hit) = ctx.cache.safety_of(v) {
+                return hit;
+            }
+            #[cfg(test)]
+            SAFETY_PASSES.with(|c| c.set(c.get() + 1));
+            let largest = list(ctx, v, Names::Defer).entries.into_iter().next();
+            let level = largest.and_then(|largest| match (largest.node, &largest.view) {
                 (Some(_), _) => entry_safety(ctx, &largest),
                 (None, Some(inner)) => view_safety(ctx, inner, depth + 1),
                 (None, None) => None,
-            }
+            });
+            ctx.cache.put_safety(v.clone(), level);
+            level
         }
     }
 }
@@ -265,6 +300,113 @@ mod tests {
             }),
             [f, f, t, f, f, f, f]
         );
+    }
+
+    #[test]
+    fn category_chip_keeps_folders_that_hold_the_category() {
+        let mut t = Tree::new();
+        t.file("Users/me/Documents/report.pdf", MB);
+        t.file("Users/me/Documents/deep/more.pdf", MB);
+        t.file("Users/me/Clips/a.mov", 2 * MB);
+        t.file("Users/me/Mixed/b.pdf", MB);
+        t.file("Users/me/Mixed/c.mov", MB);
+        t.file("Users/me/Empty/zero.pdf", 0);
+        t.file("Users/me/Empty/d.mov", MB);
+        t.file("Users/me/loose.pdf", MB);
+        let w = World::new(t.finish());
+        let ctx = w.ctx();
+        let bit = |c: Category| 1u32 << c.index();
+        // The folders themselves are plain folders, not Documents.
+        let docs = w.id("/Users/me/Documents");
+        assert_ne!(
+            Category::from_u8(w.index.node(docs).category),
+            Some(Category::Documents)
+        );
+        let me = w.folder("/Users/me", crate::lens::Scope::all());
+        let entries = children(&ctx, &me).entries;
+        let passing = |mask: u32| -> Vec<String> {
+            let f = Filter {
+                category_mask: mask,
+                ..Filter::default()
+            };
+            let mut names: Vec<String> = entries
+                .iter()
+                .filter(|e| matches(&ctx, &f, e))
+                .map(|e| e.name.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        // A folder passes when it holds bytes of the category; a zero-byte
+        // file holds none. A file passes by its own category.
+        assert_eq!(
+            passing(bit(Category::Documents)),
+            ["Documents", "Mixed", "loose.pdf"]
+        );
+        assert_eq!(passing(bit(Category::Videos)), ["Clips", "Empty", "Mixed"]);
+        assert!(passing(bit(Category::Audio)).is_empty());
+        // In a scope, only the scope's categories count.
+        let videos = w.folder("/Users/me", crate::lens::Scope::category(Category::Videos));
+        let scoped = children(&ctx, &videos).entries;
+        let mixed = scoped.iter().find(|e| e.name == "Mixed").unwrap();
+        let only = |c: Category| Filter {
+            category_mask: bit(c),
+            ..Filter::default()
+        };
+        assert!(matches(&ctx, &only(Category::Videos), mixed));
+        assert!(!matches(&ctx, &only(Category::Documents), mixed));
+    }
+
+    #[test]
+    fn virtual_safety_is_computed_once_per_cache() {
+        let w = world();
+        let ctx = w.ctx();
+        let videos = root_entry(&w, View::Category(Category::Videos));
+        let review = Filter {
+            safety_mask: REVIEW,
+            ..Filter::default()
+        };
+        let before = SAFETY_PASSES.with(|c| c.get());
+        assert!(matches(&ctx, &review, &videos));
+        let first = SAFETY_PASSES.with(|c| c.get()) - before;
+        assert!(first > 0);
+        for _ in 0..3 {
+            assert!(matches(&ctx, &review, &videos));
+        }
+        assert_eq!(SAFETY_PASSES.with(|c| c.get()) - before, first);
+        // Clearing the cache (the index changed) computes it again.
+        w.cache.clear();
+        assert!(matches(&ctx, &review, &videos));
+        assert_eq!(SAFETY_PASSES.with(|c| c.get()) - before, 2 * first);
+    }
+
+    #[test]
+    fn alternating_root_categories_never_recompute_safety() {
+        // More categories than the projection cache keeps (2): before the
+        // per-level cache, going back and forth recomputed each one.
+        let w = world();
+        let ctx = w.ctx();
+        let roots: Vec<Entry> = children(&ctx, &View::Root(Lens::Type))
+            .entries
+            .into_iter()
+            .filter(|e| matches!(e.view, Some(View::Category(_))))
+            .collect();
+        assert!(roots.len() > 2, "{} categories", roots.len());
+        let safe = Filter {
+            safety_mask: SAFE,
+            ..Filter::default()
+        };
+        let before = SAFETY_PASSES.with(|c| c.get());
+        let first: Vec<bool> = roots.iter().map(|e| matches(&ctx, &safe, e)).collect();
+        let computed = SAFETY_PASSES.with(|c| c.get()) - before;
+        for _ in 0..3 {
+            for e in roots.iter().rev().chain(roots.iter()) {
+                matches(&ctx, &safe, e);
+            }
+        }
+        let again: Vec<bool> = roots.iter().map(|e| matches(&ctx, &safe, e)).collect();
+        assert_eq!(first, again);
+        assert_eq!(SAFETY_PASSES.with(|c| c.get()) - before, computed);
     }
 
     #[test]

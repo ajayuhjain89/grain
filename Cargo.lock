@@ -424,6 +424,7 @@ version = "0.1.0"
 dependencies = [
  "grain-core",
  "nix",
+ "rayon",
  "tempfile",
  "thiserror",
  "uniffi",

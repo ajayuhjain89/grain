@@ -203,7 +203,7 @@ pub fn group_name(g: u8) -> Option<&'static str> {
 /// valid UTF-8), except under `sudo` (see [`sudo_user`]), where it is the home
 /// of `SUDO_USER` from the user database, so "your" files stay yours and
 /// root's home is not mistaken for it.
-pub(crate) fn home_from_env() -> Option<String> {
+pub fn home_from_env() -> Option<String> {
     select_home(sudo_user(), std::env::var("HOME").ok(), user_home_dir)
 }
 
