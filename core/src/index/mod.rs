@@ -12,6 +12,7 @@
 //!
 //! "Size" everywhere means allocated bytes.
 
+pub mod derived;
 pub mod fsevents;
 pub mod names;
 pub mod snapshot;
@@ -1038,6 +1039,103 @@ mod tests {
                 b"zeta".to_vec()
             ]
         );
+    }
+
+    fn file_at(name: &[u8], allocated: u64, mtime: i64) -> RawEntry {
+        RawEntry {
+            mtime,
+            ..file(name, allocated)
+        }
+    }
+
+    fn names_of(idx: &Index, ids: &[NodeId]) -> Vec<Vec<u8>> {
+        ids.iter().map(|&i| idx.name(i).to_vec()).collect()
+    }
+
+    #[test]
+    fn children_sorted_modified_is_newest_first_ties_by_name() {
+        let mut b = IndexBuilder::new(Path::new("/root"));
+        let root = b.root();
+        b.add(root, &file_at(b"old", 1, 100), 0);
+        b.add(root, &file_at(b"tie-b", 1, 500), 0);
+        b.add(root, &file_at(b"new", 1, 900), 0);
+        b.add(root, &file_at(b"tie-a", 9, 500), 0);
+        b.add(root, &file_at(b"neg", 1, -5), 0);
+        let idx = b.finish();
+        let got = idx.children_sorted(idx.root(), SortKey::Modified, usize::MAX);
+        assert_eq!(
+            names_of(&idx, &got),
+            [&b"new"[..], b"tie-a", b"tie-b", b"old", b"neg"].map(<[u8]>::to_vec)
+        );
+    }
+
+    #[test]
+    fn children_sorted_name_is_bytewise_ascending() {
+        let mut b = IndexBuilder::new(Path::new("/root"));
+        let root = b.root();
+        for name in ["é", "a", "B", "Z", "_", "aa", "1"] {
+            b.add(root, &file(name.as_bytes(), 1), 0);
+        }
+        let idx = b.finish();
+        let got = idx.children_sorted(idx.root(), SortKey::Name, usize::MAX);
+        // Raw bytes: digits < upper case < `_` < lower case < UTF-8 lead bytes.
+        assert_eq!(
+            names_of(&idx, &got),
+            ["1", "B", "Z", "_", "a", "aa", "é"].map(|n| n.as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn children_sorted_limit_keeps_the_top_k_in_order() {
+        let mut b = IndexBuilder::new(Path::new("/root"));
+        let root = b.root();
+        // Ties in size and mtime, so the name tie-break decides the cut.
+        for (i, name) in ["j", "c", "h", "a", "f", "e", "b", "i", "d", "g"]
+            .iter()
+            .enumerate()
+        {
+            let size = [5, 9, 5, 1, 9, 5, 3, 9, 1, 5][i];
+            let mtime = [7, 7, 2, 9, 7, 1, 9, 3, 3, 2][i];
+            b.add(root, &file_at(name.as_bytes(), size, mtime), 0);
+        }
+        let idx = b.finish();
+        for key in [SortKey::Size, SortKey::Name, SortKey::Modified] {
+            let full = idx.children_sorted(idx.root(), key, usize::MAX);
+            assert_eq!(full.len(), 10);
+            for limit in [0, 1, 3, 9, 10, 11] {
+                let top = idx.children_sorted(idx.root(), key, limit);
+                assert_eq!(top, full[..limit.min(10)], "{key:?} limit {limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn children_skip_detached_nodes() {
+        let (mut ix, [a, b, c, _]) = abcd();
+        let root = ix.root();
+        let mut bld = IndexBuilder::new(Path::new("/root"));
+        let r = bld.root();
+        let x = bld.add(r, &file(b"x", 1), 0);
+        let y = bld.add(r, &file(b"y", 2), 0);
+        let z = bld.add(r, &file(b"z", 3), 0);
+        let mut flat = bld.finish();
+        // Unlinking the first, a middle and the last child keeps the rest.
+        flat.detach(y).unwrap();
+        assert_eq!(flat.children(r).collect::<Vec<_>>(), vec![x, z]);
+        flat.detach(x).unwrap();
+        assert_eq!(flat.children(r).collect::<Vec<_>>(), vec![z]);
+        flat.detach(z).unwrap();
+        assert_eq!(flat.children(r).count(), 0);
+
+        ix.detach(c).unwrap();
+        assert!(ix.children(b).all(|id| id != c));
+        ix.detach(b).unwrap();
+        for key in [SortKey::Size, SortKey::Name, SortKey::Modified] {
+            assert_eq!(ix.children_sorted(root, key, usize::MAX), vec![a]);
+            // A removed folder has no children.
+            assert!(ix.children_sorted(b, key, usize::MAX).is_empty());
+        }
+        assert_eq!(ix.children(b).count(), 0);
     }
 
     #[test]
