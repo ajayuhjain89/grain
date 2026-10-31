@@ -149,15 +149,16 @@ private func onScanThread(_ body: @escaping @Sendable () -> Void) {
 @Test func refreshThatNeedsARescanSaysSo() async throws {
     let fake = FakeEngine()
     let client = EngineClient(engine: fake)
-    fake.refreshFolderHandler = { path in
-        throw FfiError.Io(path: path, message: "the index is full: a full rescan is needed")
-    }
+    fake.refreshFolderHandler = { path in throw FfiError.RescanNeeded(path: path) }
     #expect(try await client.refreshFolder(path: "/fixture/a") == .rescanNeeded)
-    // Any other error still throws.
+    // Any other error still throws, an `Io` with the old text included.
     fake.refreshFolderHandler = { path in throw FfiError.NotFound(path: path) }
     await #expect(throws: FfiError.NotFound(path: "/fixture/a")) {
         try await client.refreshFolder(path: "/fixture/a")
     }
+    let io = FfiError.Io(path: "/fixture/a", message: "the index is full: a full rescan is needed")
+    fake.refreshFolderHandler = { _ in throw io }
+    await #expect(throws: io) { try await client.refreshFolder(path: "/fixture/a") }
 }
 
 @Test func theRealEngineWorksThroughTheClient() async throws {

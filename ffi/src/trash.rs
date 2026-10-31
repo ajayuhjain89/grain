@@ -39,11 +39,6 @@ const MANAGED: &str = "Managed by macOS";
 const NOT_DOWNLOADED: &str = "Not downloaded";
 const UNNAMEABLE: &str = "Its name can't be handed over exactly";
 
-/// What `refresh_folder` answers when the index has to be read again from
-/// scratch: the app starts a full rescan. The app matches this text
-/// (`EngineClient.rescanNeededMessage`): change both together.
-pub(crate) const RESCAN_NEEDED: &str = "the index is full: a full rescan is needed";
-
 /// A refresh is refused (a full rescan is needed) once removed nodes are
 /// more than 1 / `RESCAN_SHARE` of the arena and at least
 /// [`RESCAN_MIN_REMOVED`]: the arena only grows until the next scan.
@@ -56,10 +51,11 @@ fn needs_rescan(removed: usize, len: usize) -> bool {
     removed >= RESCAN_MIN_REMOVED && removed.saturating_mul(RESCAN_SHARE) > len
 }
 
+/// What `refresh_folder` answers when the index has to be read again from
+/// scratch: the app starts a full rescan.
 fn rescan_needed(folder: &Path) -> FfiError {
-    FfiError::Io {
+    FfiError::RescanNeeded {
         path: shown(folder),
-        message: RESCAN_NEEDED.into(),
     }
 }
 
@@ -405,8 +401,8 @@ impl Engine {
     }
 
     /// Read the nearest folder of the index at or above `path` again (after
-    /// a Put back to `path`). `Io(RESCAN_NEEDED)` when the index has grown
-    /// too much since the scan: start a full rescan instead.
+    /// a Put back to `path`). `RescanNeeded` when the index has grown too
+    /// much since the scan: start a full rescan instead.
     pub fn refresh_folder(&self, path: String) -> Result<(), FfiError> {
         guard_ffi(AssertUnwindSafe(|| refresh_folder(&self.shared, &path)))
     }
@@ -426,6 +422,18 @@ impl Engine {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn rescan_needed_is_its_own_error_with_the_shown_path() {
+        let e = rescan_needed(Path::new("/System/Volumes/Data/Users/me/Movies"));
+        assert_eq!(
+            e,
+            FfiError::RescanNeeded {
+                path: "/Users/me/Movies".into()
+            }
+        );
+        assert_eq!(e.to_string(), "a full rescan is needed: /Users/me/Movies");
+    }
 
     #[test]
     fn rescan_is_needed_past_a_quarter_removed_and_a_floor() {

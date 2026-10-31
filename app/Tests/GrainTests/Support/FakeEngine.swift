@@ -23,6 +23,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var searchHandler: ((String) throws -> SearchResults)?
     var refreshFolderHandler: ((String) throws -> Void)?
     var rootViewHandler: ((Lens) throws -> UInt64)?
+    var loadSnapshotHandler: (() throws -> LoadInfo?)?
+    /// Without it, `startScan` throws; a scripted scan usually returns
+    /// `ScanTask(noPointer: .init())` and drives the listener itself.
+    var startScanHandler: ((ScanRequest, ScanListener) throws -> ScanTask)?
 
     private func record(_ method: String = #function) {
         let call = Call(method: String(method.prefix { $0 != "(" }), onMain: Thread.isMainThread)
@@ -51,7 +55,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return []
     }
 
-    func loadSnapshot() throws -> LoadInfo? { record(); return nil }
+    func loadSnapshot() throws -> LoadInfo? {
+        record()
+        return try loadSnapshotHandler?()
+    }
     func memoryReport() throws -> MemoryReport { record(); throw unscripted() }
     func moreContains(more: UInt64, view: UInt64) throws -> Bool { record(); return false }
     func pathTo(node: NodeRef) throws -> [UInt64] { record(); return [] }
@@ -76,6 +83,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return try searchHandler(query)
     }
 
-    func startScan(req: ScanRequest, listener: ScanListener) throws -> ScanTask { record(); throw unscripted() }
+    func startScan(req: ScanRequest, listener: ScanListener) throws -> ScanTask {
+        record()
+        guard let startScanHandler else { throw unscripted() }
+        return try startScanHandler(req, listener)
+    }
     func verifyTarget(node: NodeRef) throws -> VerifiedTarget { record(); throw unscripted() }
 }

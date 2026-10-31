@@ -5,7 +5,7 @@ enum RefreshOutcome: Sendable, Equatable {
     /// The folder was read again.
     case refreshed
     /// The index has grown too much since the scan (Rust's
-    /// `Io(RESCAN_NEEDED)`): start a full rescan instead.
+    /// `FfiError::RescanNeeded`): start a full rescan instead.
     case rescanNeeded
 }
 

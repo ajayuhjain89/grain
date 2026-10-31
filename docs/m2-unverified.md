@@ -158,3 +158,26 @@ The bounded build's peak and its 5M time were measured on the 4-thread Linux con
 - The debounced (10 s) snapshot save after a trash or a refresh runs only outside fixture mode: trash a
   file in the app, wait 10 s, and expect the snapshot's mtime to move; relaunch and expect the file gone
   from the map.
+
+## Task 25
+
+Full Disk Access detection is tested with a fake probe (`LaunchFlowTests`): a grant turns the
+phase to `.scanning(firstScan: true)` within 2.5 s. The built app was launched with an empty
+`GrainDataDir` and shows onboarding (its window's accessibility tree has the note and both buttons);
+`build.noindex/renders/onboarding-{light,dark}.png` are offscreen renders of the screen. The real
+TCC grant was not exercised.
+
+1. `make app`, and make sure Grain is **not** in System Settings › Privacy & Security › Full Disk
+   Access (remove it with "−" if a previous build is listed).
+2. `open -n build.noindex/Grain.app --args -GrainDataDir "$(mktemp -d)"`. Expect the onboarding screen:
+   the empty outline, "Scan Macintosh HD", the Full Disk Access note and "Open Settings".
+3. Click "Open Settings". Expect System Settings to open at Full Disk Access.
+4. Add `build.noindex/Grain.app` with "+" (or switch it on). Expect the scan to start by itself
+   within about 2 s, without clicking anything (the window leaves onboarding).
+5. Ad-hoc signatures change on every build, so after a rebuild the grant may have to be removed and
+   given again before repeating step 4.
+6. Partial access: without Full Disk Access, click "Scan Macintosh HD" and let the scan finish.
+   Expect the banner "Some folders couldn't be read. Grant Full Disk Access" above the map area,
+   whose "Open Settings" button opens the same pane.
+7. Snapshot age: with a snapshot older than an hour (scan, quit, wait over an hour, or relaunch the
+   next day), expect "Last scanned {n} hours/days ago" with a "Rescan" link at the top of the map area.

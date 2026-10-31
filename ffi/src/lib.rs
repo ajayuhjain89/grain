@@ -49,6 +49,10 @@ pub enum FfiError {
     Protected { path: String },
     #[error("cancelled")]
     Cancelled,
+    /// `refresh_folder` can't read the folder into this index (it has grown
+    /// too much since the scan): start a full rescan instead.
+    #[error("a full rescan is needed: {path}")]
+    RescanNeeded { path: String },
     #[error("I/O error on {path}: {message}")]
     Io { path: String, message: String },
 }

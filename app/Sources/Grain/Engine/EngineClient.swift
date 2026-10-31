@@ -15,10 +15,6 @@ final class EngineClient: EngineAPI {
     private let interactive = DispatchQueue(label: "dev.grain.engine.interactive", qos: .userInitiated)
     private let searchQueue = DispatchQueue(label: "dev.grain.engine.search", qos: .userInitiated)
 
-    /// What Rust's `refresh_folder` puts in `Io.message` when a full rescan
-    /// is needed (`RESCAN_NEEDED` in ffi/src/trash.rs).
-    static let rescanNeededMessage = "the index is full: a full rescan is needed"
-
     init(engine: any EngineProtocol) {
         self.engine = engine
     }
@@ -131,7 +127,7 @@ final class EngineClient: EngineAPI {
             do {
                 try engine.refreshFolder(path: path)
                 return .refreshed
-            } catch FfiError.Io(_, let message) where message == Self.rescanNeededMessage {
+            } catch FfiError.RescanNeeded {
                 return .rescanNeeded
             }
         }
