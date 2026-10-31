@@ -29,7 +29,8 @@
 //! over, and before the totals roll up, the sighting with the smallest path
 //! (raw bytes) in each `(dev, inode)` group is the counted one; the others
 //! are flagged `HARDLINK_DUP`. So which folder carries the bytes is the same
-//! on every run.
+//! on every run. Every sighting, the counted one included, is flagged
+//! `HARDLINKED`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -377,8 +378,13 @@ struct Collector<'a> {
 }
 
 impl<'a> Collector<'a> {
-    fn new(root: &Path, sink: &'a dyn ProgressSink, counts: &'a TopLevelCounts) -> Self {
-        let builder = IndexBuilder::new(root);
+    fn new(
+        root: &Path,
+        root_dev: i32,
+        sink: &'a dyn ProgressSink,
+        counts: &'a TopLevelCounts,
+    ) -> Self {
+        let builder = builder_for(root, root_dev);
         let root_id = builder.root().0;
         Collector {
             builder,
@@ -459,7 +465,13 @@ impl<'a> Collector<'a> {
     /// Add one entry of the directory at `dir` (node `parent`).
     fn add(&mut self, parent: NodeId, dir: &Path, child: Child, work: &mut Vec<Msg>) {
         let e = &child.entry;
-        let id = self.builder.add(parent, e, child.flags);
+        let linked = e.kind == ObjType::File && e.link_count > 1;
+        let node_flags = if linked {
+            child.flags | flags::HARDLINKED
+        } else {
+            child.flags
+        };
+        let id = self.builder.add(parent, e, node_flags);
         if e.kind == ObjType::Dir {
             if child.flags & flags::DATALESS != 0 {
                 self.dataless_dirs += 1;
@@ -467,7 +479,7 @@ impl<'a> Collector<'a> {
         } else {
             self.progress.files += 1;
             let mut counted = true;
-            if e.kind == ObjType::File && e.link_count > 1 {
+            if linked {
                 let key = (e.dev, e.inode);
                 let path = dir.join(OsStr::from_bytes(&e.name)).into_os_string();
                 self.links.push((key, path.into_vec(), id));
@@ -549,10 +561,11 @@ pub(super) fn run(
         match *h {}
     }
 
+    let root_dev = meta.dev() as i32;
     let counts = TopLevelCounts::default();
     let (tx, rx) = mpsc::sync_channel(CHANNEL_DEPTH);
     let walker = Walker {
-        root_dev: meta.dev() as i32,
+        root_dev,
         one_device: opts.one_device,
         excluded,
         cancel,
@@ -582,14 +595,14 @@ pub(super) fn run(
 
     // Excluding the root, or a folder above it, leaves nothing to scan.
     if walker.excluded.iter().any(|x| root.starts_with(x)) {
-        let mut index = IndexBuilder::new(&root).finish();
+        let mut index = builder_for(&root, root_dev).finish();
         let r = index.root();
         index.node_mut(r).flags |= flags::SKIPPED;
         return Ok(finished(index, Vec::new(), 0));
     }
     // A dataless root is never opened.
     if is_dataless(st_flags(&meta)) {
-        let mut index = IndexBuilder::new(&root).finish();
+        let mut index = builder_for(&root, root_dev).finish();
         let r = index.root();
         index.node_mut(r).flags |= flags::DATALESS;
         return Ok(finished(index, Vec::new(), 1));
@@ -600,7 +613,7 @@ pub(super) fn run(
     walker.adjust_listing(&root, &mut listing);
 
     let (walked, collected) = std::thread::scope(|threads| {
-        let collector = Collector::new(&root, sink, &counts);
+        let collector = Collector::new(&root, root_dev, sink, &counts);
         let handle = threads.spawn(move || collector.run(rx, cancel));
         // A panicking worker must not escape the public API.
         let walked = catch_unwind(AssertUnwindSafe(|| {
@@ -631,6 +644,13 @@ pub(super) fn run(
     }
     let (index, skipped, dataless_dirs) = collector.finish();
     Ok(finished(index, skipped, dataless_dirs))
+}
+
+/// An empty builder for `root`, which is on device `root_dev`.
+fn builder_for(root: &Path, root_dev: i32) -> IndexBuilder {
+    let mut builder = IndexBuilder::new(root);
+    builder.set_root_dev(root_dev);
+    builder
 }
 
 /// Map a failure to read the root itself to the public error.

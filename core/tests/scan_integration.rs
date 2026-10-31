@@ -77,6 +77,46 @@ fn hardlink_counted_once() {
 }
 
 #[test]
+fn hardlinked_flag_on_every_link() {
+    let mut f = Fixture::new();
+    f.file("a/x.bin", 1_000_000)
+        .hardlink("a/x.bin", "b/y.bin")
+        .file("c/plain.bin", 1_000);
+    let r = run(&f);
+    let idx = &r.index;
+    let base = canon(&f);
+    for rel in ["a/x.bin", "b/y.bin"] {
+        assert!(
+            idx.node(node(idx, &base.join(rel))).has(flags::HARDLINKED),
+            "{rel}"
+        );
+    }
+    assert!(!idx
+        .node(node(idx, &base.join("c/plain.bin")))
+        .has(flags::HARDLINKED));
+    let dups = idx
+        .ids()
+        .filter(|&i| idx.node(i).has(flags::HARDLINK_DUP))
+        .count();
+    assert_eq!(dups, 1);
+    let linked = idx
+        .ids()
+        .filter(|&i| idx.node(i).has(flags::HARDLINKED))
+        .count();
+    assert_eq!(linked, 2);
+}
+
+#[test]
+fn scan_records_root_dev() {
+    use std::os::unix::fs::MetadataExt;
+    let mut f = Fixture::new();
+    f.file("a.bin", 10);
+    let r = run(&f);
+    let dev = std::fs::metadata(f.root()).unwrap().dev() as i32;
+    assert_eq!(r.index.root_dev(), dev);
+}
+
+#[test]
 fn symlink_not_followed() {
     let mut f = Fixture::new();
     f.file("outside/big.bin", 1_000_000)

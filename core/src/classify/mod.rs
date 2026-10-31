@@ -31,31 +31,36 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 /// What a node is, as shown in the UI. The discriminant is stored in
-/// `Node.category`.
+/// `Node.category`; 0 means "not classified yet" (see [`Category::from_u8`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Category {
-    Videos,
-    Developer,
-    Photos,
-    SystemInternals,
-    Projects,
-    Apps,
-    Backups,
-    CachesTemp,
-    Archives,
-    MacOS,
-    Documents,
-    Audio,
-    Messages,
-    Cloud,
-    Other,
-    OtherAccounts,
-    Unattributed,
+    Videos = 1,
+    Developer = 2,
+    Photos = 3,
+    SystemInternals = 4,
+    Projects = 5,
+    Apps = 6,
+    Backups = 7,
+    CachesTemp = 8,
+    Archives = 9,
+    MacOS = 10,
+    Documents = 11,
+    Audio = 12,
+    Messages = 13,
+    Cloud = 14,
+    Other = 15,
+    OtherAccounts = 16,
+    Unattributed = 17,
 }
 
+/// Version of the classification rules a snapshot was classified with.
+/// Bump it whenever `classify/rules.rs` or the decisions in
+/// `safety::safety_for_in` change, so stored snapshots are classified again.
+pub const RULES_VERSION: u32 = 1;
+
 impl Category {
-    /// Every category, in discriminant order.
+    /// Every category, in discriminant order; `ALL[c.index()] == c`.
     pub const ALL: [Category; 17] = [
         Category::Videos,
         Category::Developer,
@@ -99,9 +104,18 @@ impl Category {
         }
     }
 
-    /// The category stored in `Node.category`, or `None` for an unknown value.
+    /// The category stored in `Node.category`, or `None` for 0 (not
+    /// classified yet) and for an unknown value.
     pub fn from_u8(v: u8) -> Option<Category> {
-        Category::ALL.get(v as usize).copied()
+        match v {
+            1..=17 => Category::ALL.get(usize::from(v) - 1).copied(),
+            _ => None,
+        }
+    }
+
+    /// Position in [`Category::ALL`] (0..17), for arrays indexed by category.
+    pub fn index(self) -> usize {
+        self as usize - 1
     }
 }
 
@@ -689,13 +703,14 @@ fn counts_in_totals(index: &Index, id: NodeId) -> bool {
 
 /// Allocated bytes per category over all non-directory nodes (hard-link
 /// duplicates excluded), largest first, ties by category order. Categories
-/// with no bytes are left out. The sum equals the root's `allocated`.
+/// with no bytes are left out, and so are nodes not classified yet. After
+/// [`apply`] the sum equals the root's `allocated`.
 pub fn category_totals(index: &Index) -> Vec<(Category, u64)> {
     let mut sums = [0u64; Category::ALL.len()];
     for id in index.ids().filter(|&id| counts_in_totals(index, id)) {
         let node = index.node(id);
-        if let Some(sum) = sums.get_mut(node.category as usize) {
-            *sum = sum.saturating_add(node.allocated);
+        if let Some(c) = Category::from_u8(node.category) {
+            sums[c.index()] = sums[c.index()].saturating_add(node.allocated);
         }
     }
     let mut totals: Vec<(Category, u64)> = Category::ALL
@@ -1291,10 +1306,10 @@ mod tests {
     fn category_basics() {
         assert_eq!(Category::ALL.len(), 17);
         for (i, c) in Category::ALL.iter().enumerate() {
-            assert_eq!(*c as usize, i);
-            assert_eq!(Category::from_u8(i as u8), Some(*c));
+            assert_eq!(*c as usize, i + 1);
+            assert_eq!(Category::from_u8(i as u8 + 1), Some(*c));
         }
-        assert_eq!(Category::from_u8(17), None);
+        assert_eq!(Category::from_u8(18), None);
         assert_eq!(Category::from_u8(255), None);
         let labels: Vec<&str> = Category::ALL.iter().map(Category::label).collect();
         assert_eq!(
@@ -1331,6 +1346,35 @@ mod tests {
         }
         assert_eq!(ProjectPart::Source as u8, 1);
         assert_eq!(ProjectPart::GitHistory as u8, 4);
+    }
+
+    #[test]
+    fn category_zero_is_unclassified() {
+        assert_eq!(Category::from_u8(0), None);
+        assert_eq!(Category::Videos as u8, 1);
+        assert_eq!(Category::Unattributed as u8, 17);
+        for (i, c) in Category::ALL.iter().enumerate() {
+            assert_eq!(Category::from_u8(*c as u8), Some(*c));
+            assert_eq!(c.index(), i);
+        }
+    }
+
+    #[test]
+    fn unclassified_nodes_read_as_none_until_apply() {
+        let mut t = Tree::new();
+        t.file("Users/me/Movies/a.mov", 5)
+            .file("Users/me/notes.txt", 1)
+            .dir("Users/me/empty");
+        let mut index = t.builder.finish();
+        assert!(index
+            .ids()
+            .all(|id| Category::from_u8(index.node(id).category).is_none()));
+        // Unclassified bytes are in no category (they used to land in Videos).
+        assert!(category_totals(&index).is_empty());
+        apply_with_home(&mut index, Some(ME));
+        assert!(index
+            .ids()
+            .all(|id| Category::from_u8(index.node(id).category).is_some()));
     }
 
     #[test]

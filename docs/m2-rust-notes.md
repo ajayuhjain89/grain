@@ -77,3 +77,12 @@ from an integration test, so the engine exposes it under the `test-hooks` featur
 
 ## Per-task status
 
+
+### Task 2: Category 0 = unclassified, hard-link and device facts, snapshot format v2
+- Status: done. Tests: 6 new (`category_zero_is_unclassified`, `unclassified_nodes_read_as_none_until_apply`, `hardlinked_flag_on_every_link`, `scan_records_root_dev`, `version_1_is_rejected`, `round_trip_keeps_root_dev_flags_and_rules_version`); `category_basics`, `wrong_version_is_rejected` and the garbage-body case updated to the new discriminants / v2 header; suite 228 passed / 5 ignored (gate).
+- RED: lib tests don't compile, 10 errors (`load_with_meta`, `HARDLINKED`, `RULES_VERSION`, `Category::index`, `Index::root_dev` missing). GREEN: the 6 pass; gate passes, CLI labels unchanged.
+- Ruling: `category_totals` leaves out nodes with category 0 rather than counting them as Other — before `apply` nothing has a category, after it every node does, so classified totals are unchanged (before, unclassified bytes silently landed in Videos) — cost if wrong: an unclassified index's totals sum below the root.
+- Ruling: search's one-byte category column keeps the raw stored byte and compares it with `c as u8` (no `index()`), so it is correct for any discriminant; only the search test generator that wrote raw 0..2 now writes Videos/Developer/Photos — cost if wrong: none.
+- Ruling: `root_dev` is set through one `builder_for(root, dev)` helper in walk.rs, so the excluded-root and dataless-root early returns record it too — cost if wrong: none.
+- Ruling: the `#[cfg(test)]` `Index::set_root_dev` is left to Task 7 — unused, it fails clippy `-D warnings` (dead code) — cost if wrong: Task 7 adds three lines.
+- Ruling: the `RULES_VERSION` doc sentence from Task 3's brief is written here, where the const is born — cost if wrong: none.

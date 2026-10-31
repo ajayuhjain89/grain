@@ -37,6 +37,9 @@ pub mod flags {
     pub const PROTECTED: u16 = 32;
     /// Not scanned (permission denied, other volume, excluded).
     pub const SKIPPED: u16 = 64;
+    /// A file with more than one hard link, on every sighting (the counted
+    /// one too); the second and later sightings also carry [`HARDLINK_DUP`].
+    pub const HARDLINKED: u16 = 128;
 }
 
 /// Sentinel for "no node" in the `u32` link fields.
@@ -154,6 +157,7 @@ pub struct IndexBuilder {
     /// insertion order in O(1).
     last_child: Vec<u32>,
     root_path: Vec<u8>,
+    root_dev: i32,
 }
 
 impl IndexBuilder {
@@ -185,7 +189,13 @@ impl IndexBuilder {
             names,
             last_child: vec![NONE],
             root_path: root_path.as_os_str().as_bytes().to_vec(),
+            root_dev: 0,
         }
+    }
+
+    /// Record the device (`st_dev`) of the scan root; see [`Index::root_dev`].
+    pub fn set_root_dev(&mut self, dev: i32) {
+        self.root_dev = dev;
     }
 
     /// The root node, always present.
@@ -294,6 +304,7 @@ impl IndexBuilder {
             nodes: self.nodes,
             names: self.names,
             root_path: self.root_path,
+            root_dev: self.root_dev,
         }
     }
 }
@@ -305,11 +316,19 @@ pub struct Index {
     names: NameArena,
     /// Raw bytes of the scan root (not necessarily UTF-8).
     root_path: Vec<u8>,
+    /// `st_dev` of the scan root, 0 when not recorded.
+    root_dev: i32,
 }
 
 impl Index {
     pub fn root(&self) -> NodeId {
         NodeId(0)
+    }
+
+    /// The device (`st_dev`) the scan root was on, as
+    /// [`IndexBuilder::set_root_dev`] recorded it; 0 when nothing did.
+    pub fn root_dev(&self) -> i32 {
+        self.root_dev
     }
 
     /// Check the structural invariants every index built by

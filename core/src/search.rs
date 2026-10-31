@@ -2753,11 +2753,12 @@ mod tests {
                 id
             };
             real[v] = id;
-            // Mostly three common categories, now and then a rare one.
+            // Mostly three common categories (Videos, Developer, Photos),
+            // now and then a rare one.
             cats[id.index()] = if rng.next(40) == 0 {
                 Category::Messages as u8
             } else {
-                rng.next(3) as u8
+                Category::ALL[rng.next(3)] as u8
             };
         }
         let mut idx = b.finish();

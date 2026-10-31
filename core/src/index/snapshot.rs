@@ -1,12 +1,14 @@
 //! Saving and loading an [`Index`] so the app can show the last scan at once.
 //!
-//! File format: the magic `GRNS`, a little-endian `u16` format version (1),
-//! then zstd (level 3, with checksum) of the bincode encoding of the FSEvents id and the
-//! index. A snapshot comes from disk, so [`load`] treats it as untrusted:
+//! File format: the magic `GRNS`, a little-endian `u16` format version (2),
+//! then zstd (level 3, with checksum) of the bincode encoding of the FSEvents
+//! id, the [`RULES_VERSION`] the index was classified with, and the index.
+//! A snapshot comes from disk, so [`load`] treats it as untrusted:
 //! anything corrupt, truncated, from another version or structurally invalid
 //! is an error (`Io` with `InvalidData`), never a panic.
 
 use super::Index;
+use crate::classify::RULES_VERSION;
 use crate::{GrainError, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -14,7 +16,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"GRNS";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const ZSTD_LEVEL: i32 = 3;
 
 /// The encoded payload. [`Payload`] and [`PayloadRef`] must keep the same
@@ -22,13 +24,25 @@ const ZSTD_LEVEL: i32 = 3;
 #[derive(Deserialize)]
 struct Payload {
     fsevents_id: u64,
+    rules_version: u32,
     index: Index,
 }
 
 #[derive(Serialize)]
 struct PayloadRef<'a> {
     fsevents_id: u64,
+    rules_version: u32,
     index: &'a Index,
+}
+
+/// A snapshot as [`load_with_meta`] reads it.
+#[derive(Debug)]
+pub struct LoadedSnapshot {
+    pub index: Index,
+    /// The FSEvents id from just before the scan.
+    pub fsevents_id: u64,
+    /// The [`RULES_VERSION`] the index was classified with when it was saved.
+    pub rules_version: u32,
 }
 
 /// Map an I/O failure on `path` to the matching [`GrainError`].
@@ -51,7 +65,8 @@ fn invalid(path: &Path, msg: impl Into<String>) -> GrainError {
     }
 }
 
-/// Save `index` and the FSEvents id from just before its scan to `path`.
+/// Save `index` and the FSEvents id from just before its scan to `path`,
+/// stamped with the current [`RULES_VERSION`].
 ///
 /// Missing parent directories are created. The data goes to `<path>.tmp`,
 /// is synced, then renamed over `path`, so a reader sees the old snapshot or
@@ -84,25 +99,36 @@ fn write_file(index: &Index, fsevents_id: u64, tmp: &Path) -> io::Result<()> {
     {
         // bincode makes many tiny writes; batch them before zstd sees them.
         let mut body = BufWriter::with_capacity(1 << 20, &mut enc);
-        bincode::serialize_into(&mut body, &PayloadRef { fsevents_id, index }).map_err(
-            |e| match *e {
-                bincode::ErrorKind::Io(e) => e,
-                other => io::Error::other(other),
-            },
-        )?;
+        let payload = PayloadRef {
+            fsevents_id,
+            rules_version: RULES_VERSION,
+            index,
+        };
+        bincode::serialize_into(&mut body, &payload).map_err(|e| match *e {
+            bincode::ErrorKind::Io(e) => e,
+            other => io::Error::other(other),
+        })?;
         body.flush()?;
     }
     let file = enc.finish()?.into_inner().map_err(|e| e.into_error())?;
     file.sync_all()
 }
 
-/// Load a snapshot written by [`save`]: the index and its FSEvents id.
+/// Load a snapshot written by [`save`]: the index and its FSEvents id. A
+/// thin wrapper over [`load_with_meta`].
+pub fn load(path: &Path) -> Result<(Index, u64)> {
+    let snap = load_with_meta(path)?;
+    Ok((snap.index, snap.fsevents_id))
+}
+
+/// Load a snapshot written by [`save`], with the FSEvents id and the rules
+/// version it was saved with.
 ///
 /// A missing or unreadable file gives `NotFound` or `PermissionDenied`.
 /// Everything else wrong with it (bad magic, other version, truncated or
 /// corrupt data, trailing bytes, an index that fails
 /// [`Index::validate`]) gives `Io` with `InvalidData`.
-pub fn load(path: &Path) -> Result<(Index, u64)> {
+pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
     let file = File::open(path).map_err(|e| io_error(path, e))?;
     let mut input = BufReader::new(file);
 
@@ -137,7 +163,11 @@ pub fn load(path: &Path) -> Result<(Index, u64)> {
         .index
         .validate()
         .map_err(|msg| invalid(path, format!("invalid snapshot: {msg}")))?;
-    Ok((payload.index, payload.fsevents_id))
+    Ok(LoadedSnapshot {
+        index: payload.index,
+        fsevents_id: payload.fsevents_id,
+        rules_version: payload.rules_version,
+    })
 }
 
 /// Where the snapshot of the volume with `volume_uuid` lives:
@@ -240,7 +270,7 @@ mod tests {
         std::fs::write(&path, b"GR").unwrap();
         assert!(invalid_data(load(&path).unwrap_err()));
         // Right header, garbage body.
-        let mut bytes = b"GRNS\x01\x00".to_vec();
+        let mut bytes = b"GRNS\x02\x00".to_vec();
         bytes.extend((0..4096u32).map(|i| (i * 31 % 251) as u8));
         std::fs::write(&path, &bytes).unwrap();
         assert!(invalid_data(load(&path).unwrap_err()));
@@ -269,7 +299,7 @@ mod tests {
         save(&scanned_fixture(), 1, &path).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], b"GRNS");
-        assert_eq!(&bytes[4..6], &[1, 0]);
+        assert_eq!(&bytes[4..6], &[2, 0]);
         bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
         match load(&path).unwrap_err() {
@@ -279,6 +309,65 @@ mod tests {
             }
             other => panic!("unexpected error {other:?}"),
         }
+    }
+
+    #[test]
+    fn version_1_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v1.bin");
+        let mut bytes = b"GRNS".to_vec();
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend((0..64u32).map(|i| i as u8));
+        std::fs::write(&path, &bytes).unwrap();
+        match load_with_meta(&path).map(|_| ()).unwrap_err() {
+            GrainError::Io { source, .. } => {
+                assert_eq!(source.kind(), ErrorKind::InvalidData);
+                assert!(
+                    source
+                        .to_string()
+                        .contains("unsupported snapshot version 1 (expected 2)"),
+                    "{source}"
+                );
+            }
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn round_trip_keeps_root_dev_flags_and_rules_version() {
+        let mut f = Fixture::new();
+        f.file("a/x.bin", 10_000).hardlink("a/x.bin", "b/y.bin");
+        let idx = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        let linked: Vec<_> = idx
+            .ids()
+            .filter(|&i| idx.node(i).has(super::super::flags::HARDLINKED))
+            .collect();
+        assert_eq!(linked.len(), 2);
+        assert_ne!(idx.root_dev(), 0);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.bin");
+        save(&idx, 77, &path).unwrap();
+        let back = load_with_meta(&path).unwrap();
+        assert_eq!(back.fsevents_id, 77);
+        assert_eq!(back.rules_version, crate::classify::RULES_VERSION);
+        assert_eq!(back.index.root_dev(), idx.root_dev());
+        for &id in &linked {
+            assert!(back.index.node(id).has(super::super::flags::HARDLINKED));
+        }
+        assert_eq!(debug_nodes(&back.index), debug_nodes(&idx));
+        // `load` is the same file, without the metadata.
+        let (plain, id) = load(&path).unwrap();
+        assert_eq!(
+            (plain.len(), plain.root_dev(), id),
+            (idx.len(), idx.root_dev(), 77)
+        );
     }
 
     #[test]
