@@ -9,6 +9,7 @@
 
 use super::Index;
 use crate::classify::RULES_VERSION;
+use crate::error::io_error;
 use crate::{GrainError, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -45,18 +46,6 @@ pub struct LoadedSnapshot {
     pub fsevents_id: u64,
     /// The [`RULES_VERSION`] the index was classified with when it was saved.
     pub rules_version: u32,
-}
-
-/// Map an I/O failure on `path` to the matching [`GrainError`].
-fn io_error(path: &Path, source: io::Error) -> GrainError {
-    match source.kind() {
-        io::ErrorKind::NotFound => GrainError::NotFound(path.to_path_buf()),
-        io::ErrorKind::PermissionDenied => GrainError::PermissionDenied(path.to_path_buf()),
-        _ => GrainError::Io {
-            path: path.to_path_buf(),
-            source,
-        },
-    }
 }
 
 /// A snapshot that cannot be understood: `Io` with `InvalidData`.
@@ -125,8 +114,9 @@ fn save_stamped(index: &Index, fsevents_id: u64, path: &Path, rules_version: u32
 
 /// Nanoseconds since the Unix epoch, made unique within this process: never
 /// the same value twice, even from threads that read the clock in the same
-/// tick (macOS's clock has microsecond resolution).
-fn unique_nanos() -> u64 {
+/// tick (macOS's clock has microsecond resolution). Also the source of
+/// [`crate::actions`]' ids.
+pub(crate) fn unique_nanos() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

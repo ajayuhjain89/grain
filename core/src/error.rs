@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The single error type for the Grain engine.
 #[derive(Debug, thiserror::Error)]
@@ -22,3 +22,16 @@ pub enum GrainError {
 }
 
 pub type Result<T> = std::result::Result<T, GrainError>;
+
+/// Map an I/O failure on `path` to the matching [`GrainError`]: `NotFound`,
+/// `PermissionDenied`, else `Io`.
+pub(crate) fn io_error(path: &Path, source: std::io::Error) -> GrainError {
+    match source.kind() {
+        std::io::ErrorKind::NotFound => GrainError::NotFound(path.to_path_buf()),
+        std::io::ErrorKind::PermissionDenied => GrainError::PermissionDenied(path.to_path_buf()),
+        _ => GrainError::Io {
+            path: path.to_path_buf(),
+            source,
+        },
+    }
+}

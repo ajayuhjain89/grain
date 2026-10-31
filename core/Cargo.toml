@@ -20,6 +20,8 @@ zstd = { workspace = true }
 rayon = { workspace = true }
 tempfile = { workspace = true, optional = true }
 plist = { workspace = true }
+# The `history.jsonl` lines (`actions`).
+serde_json = { workspace = true }
 # `geteuid` and `getpwnam_r` through safe wrappers (sudo handling in classify);
 # `openat` and `fstatat` for the no-follow walk in `safety::recheck`.
 nix = { workspace = true, features = ["user", "fs"] }
@@ -30,7 +32,6 @@ objc2-foundation = { workspace = true, features = ["NSURL", "NSString", "NSDicti
 
 [dev-dependencies]
 tempfile = { workspace = true }
-serde_json = { workspace = true }
 # Counting global allocator for `tests/search_peak.rs` (current and peak bytes).
 peak_alloc = { workspace = true }
 

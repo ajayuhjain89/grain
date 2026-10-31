@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod accounting;
+pub mod actions;
 pub mod classify;
 pub mod error;
 pub mod index;
