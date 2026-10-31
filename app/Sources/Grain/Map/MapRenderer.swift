@@ -57,6 +57,9 @@ struct RenderBlock {
     var locked = false
     /// Its category is still being read: no hover arrow.
     var scanning = false
+    /// While being read, how far (0…1): a 3 pt line along the bottom edge
+    /// in the block's ink at 22 %, as wide as this (design §27).
+    var scanLine: Double?
     /// Fails the filter: drawn at 18 % (design §9.5).
     var dimmed = false
     var hovered = false
@@ -316,6 +319,11 @@ enum MapRenderer {
             for rect in rects { cg.fill(rect) }
         }
         cg.setShouldAntialias(true)
+        for d in drawn where blocks[d.index].scanLine != nil {
+            let style = styles[d.style].style
+            set(alpha: style.dimmed ? dimmedOpacity : 1)
+            scanLine(blocks[d.index], path: path(d.rect).0, ink: style.ink, in: cg)
+        }
         for d in drawn where d.labelled {
             let style = styles[d.style].style
             set(alpha: style.dimmed ? dimmedOpacity : 1)
@@ -353,6 +361,7 @@ enum MapRenderer {
             cg.addPath(path)
             cg.fillPath()
             if r.lift > 0 { cg.setShadow(offset: .zero, blur: 0, color: nil) }
+            scanLine(r, path: path, ink: style.ink, in: cg)
         }
         if style.focused { focusRing(rect, radius: radius, colours: colours, in: cg) }
         guard label.tier != .none else { return }
@@ -363,6 +372,24 @@ enum MapRenderer {
             cg.clip()
         }
         drawText(r, style: style, label: label, in: cg, scale: scale)
+    }
+
+    /// A block still being read: the line along its bottom edge, as wide as
+    /// its fraction, with a rounded leading end (mockup `.sb`), inside the
+    /// block's corners.
+    private static func scanLine(_ r: RenderBlock, path: CGPath, ink: RGBA, in cg: CGContext) {
+        guard let fraction = r.scanLine, fraction > 0 else { return }
+        let rect = r.rect, h = Motion.Scan.lineHeight
+        let line = CGRect(x: rect.minX, y: rect.maxY - h, width: rect.width * min(fraction, 1), height: h)
+        cg.saveGState()
+        cg.addPath(path)
+        cg.clip()
+        cg.setFillColor(ink.opacity(Motion.Scan.lineOpacity).cgColor)
+        let radius = min(2, line.width / 2)
+        cg.addPath(CGPath(roundedRect: line.insetBy(dx: -radius, dy: 0).offsetBy(dx: -radius, dy: 0),
+                          cornerWidth: radius, cornerHeight: radius, transform: nil))
+        cg.fillPath()
+        cg.restoreGState()
     }
 
     /// The focus ring: 2 pt accent over a 5 pt `accentSoft` ring, outside

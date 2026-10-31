@@ -1,0 +1,271 @@
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// The map screen: the toolbar with the scan's progress line, the context
+/// line (the snapshot's age, a rescan's "Showing the last scan…", the
+/// partial-access banner), the map, and the inspector on the right. During
+/// the very first scan the map is the live scan animation.
+struct MapArea: View {
+    let model: AppModel
+    @State private var map: MapViewModel?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                toolbar
+                VStack(alignment: .leading, spacing: 10) {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        if let line = model.snapshotAgeLine(now: context.date) {
+                            SnapshotAgeLine(text: line) { Task { await model.scanTapped() } }
+                        }
+                    }
+                    if let line = model.scanContextLine {
+                        Text(line)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Tokens.ink3)
+                    }
+                    if model.showsPartialAccessBanner {
+                        PartialAccessBanner()
+                    }
+                }
+                .padding(.horizontal, 30)
+                ZStack {
+                    if let map {
+                        MapView(map: map, capacity: model.disk?.capacity ?? 0)
+                    } else if let scan = model.scanAnimation, scan.showsLiveMap {
+                        ScanMapView(scan: scan)
+                    } else {
+                        Color.clear
+                    }
+                    if let scan = model.scanAnimation, scan.showsLiveMap {
+                        ScanCounter(scan: scan)
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let toast = model.toast {
+                    InfoToastView(text: toast.text)
+                        .padding(.bottom, 24)
+                        .transition(.opacity.combined(with: .offset(y: 14)))
+                        .id(toast.id)
+                }
+            }
+            .animation(Motion.snap, value: model.toast)
+            if let scan = model.scanAnimation {
+                ScrollView {
+                    ScanInspectorView(scan: scan)
+                        .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
+                }
+                .frame(width: 300)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Tokens.line).frame(width: 0.5)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Tokens.sheet)
+        .task(id: model.indexVersion) { await loadMap() }
+    }
+
+    /// The toolbar, or during the first scan just the disk's crumb; the
+    /// progress line runs along its bottom edge either way, so it can fade
+    /// out after the scan whichever toolbar is showing.
+    private var toolbar: some View {
+        ZStack {
+            if let map {
+                ToolbarView(map: map, diskName: model.disk?.name ?? "Macintosh HD")
+            } else if case .scanning = model.phase {
+                HStack(spacing: 6) {
+                    // Where the back button sits once there is a map.
+                    Color.clear.frame(width: 30, height: 28)
+                    Breadcrumbs(titles: [model.scanEstimate?.name ?? "Macintosh HD"]) { _ in }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 16)
+            }
+        }
+        .frame(height: 56)
+        .overlay(alignment: .bottom) {
+            ScanProgressLine(progress: model.scanFraction)
+        }
+    }
+
+    /// Make the map once an index is loaded, and start it over on every
+    /// new one. After the first scan the map starts from the live map's
+    /// last frame and morphs into the real root.
+    private func loadMap() async {
+        guard model.hasIndex, let engine = model.engine else { return }
+        if let map {
+            map.disk = model.disk
+            await map.reload()
+        } else {
+            let made = MapViewModel(engine: engine, reduceMotion: Motion.reduceMotion)
+            made.disk = model.disk
+            if let scan = model.scanAnimation, scan.showsLiveMap, scan.finished, scan.canvasSize != .zero {
+                made.seed(fromScan: scan.blocks)
+                await made.setCanvasSize(scan.canvasSize)
+            }
+            map = made
+        }
+    }
+}
+
+/// The interactive map: drawn every frame while the animator moves, idle
+/// otherwise; hover, click and VoiceOver go to the model.
+struct MapView: View {
+    let map: MapViewModel
+    let capacity: UInt64
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.animation(paused: !map.animator.isAnimating)) { context in
+                MapCanvas(blocks: map.renderBlocks(at: context.date.timeIntervalSinceReferenceDate))
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case let .active(p): map.hover(at: p)
+                case .ended: map.endHover()
+                }
+            }
+            .gesture(SpatialTapGesture().onEnded { tap in Task { await map.click(at: tap.location) } })
+            .mapAccessibility(map.accessibilityElements(capacity: capacity)) { key in
+                Task { await map.activate(key: key) }
+            }
+            .task(id: geo.size) {
+                // Live resize sends every size: lay out once it pauses.
+                if map.canvasSize != .zero { try? await Task.sleep(for: .milliseconds(80)) }
+                guard !Task.isCancelled else { return }
+                await map.setCanvasSize(geo.size)
+            }
+        }
+    }
+}
+
+/// The first scan's map (design §9.1, §27): the disk's empty outline until
+/// the first bytes, then the category blocks growing out of it and the
+/// Unscanned strip on the right. A click says the block can open once the
+/// scan finishes.
+struct ScanMapView: View {
+    let scan: ScanAnimationModel
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.animation(paused: scan.finished && !scan.animator.isAnimating)) { context in
+                MapCanvas(blocks: scan.renderBlocks(at: context.date.timeIntervalSinceReferenceDate))
+            }
+            .overlay {
+                // One empty rounded block, the whole canvas, 1 pt `line2`.
+                RoundedRectangle(cornerRadius: MapGeometry.radius)
+                    .strokeBorder(Tokens.line2, lineWidth: 1)
+                    .padding(MapGeometry.edgeInsets)
+                    .opacity(scan.hasBytes ? 0 : 1)
+                    .animation(Motion.reduceMotion ? nil : .easeOut(duration: Motion.Reveal.duration),
+                               value: scan.hasBytes)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                switch phase {
+                case let .active(p): scan.hover(at: p)
+                case .ended: scan.endHover()
+                }
+            }
+            .gesture(SpatialTapGesture().onEnded { tap in scan.click(at: tap.location) })
+            .mapAccessibility(scan.accessibilityElements()) { _ in
+                scan.onInfo?(ScanAnimationModel.notYetOpenable)
+            }
+            .task(id: geo.size) { await scan.setCanvasSize(geo.size) }
+        }
+    }
+}
+
+/// The first scan's counter in the middle of the canvas: files read in
+/// 30 pt semibold over "{GB} read" in 12 pt `ink3`. Once blocks cover the
+/// canvas it sits on a `pop` plate so it stays readable; it fades out over
+/// 0.32 s when the scan finishes.
+struct ScanCounter: View {
+    let scan: ScanAnimationModel
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scan.finished)) { context in
+            VStack(spacing: 4) {
+                Text("\(Int(clamping: scan.files).formatted()) files")
+                    .font(.system(size: 30, weight: .semibold))
+                    .monospacedDigit()
+                    .tracking(-0.6)
+                    .foregroundStyle(Tokens.ink)
+                Text("\(ByteFormat.string(scan.bytesRead(at: context.date.timeIntervalSinceReferenceDate))) read")
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink3)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Tokens.pop)
+                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Tokens.line2, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+                    .opacity(scan.hasBytes ? 1 : 0)
+            }
+        }
+        .padding(MapGeometry.edgeInsets)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(scan.finished ? 0 : 1)
+        .animation(.easeOut(duration: Motion.Scan.counterFade), value: scan.finished)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// An info toast (design §32): a glass card at the bottom centre of the
+/// content area. Task 37's toast centre adds Undo, the close button and
+/// the countdown line.
+struct InfoToastView: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle")
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 15))
+                .foregroundStyle(Tokens.ink2)
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(Tokens.ink)
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .background(Tokens.glass, in: RoundedRectangle(cornerRadius: 14))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Tokens.line2, lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.14), radius: 15, y: 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+/// "Last scanned 2 days ago · Rescan", in the context bar (12 pt `ink3`).
+struct SnapshotAgeLine: View {
+    let text: String
+    let rescan: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+                .foregroundStyle(Tokens.ink3)
+            Button("Rescan", action: rescan)
+                .buttonStyle(.link)
+        }
+        .font(.system(size: 12))
+    }
+}
+
+extension MapGeometry {
+    /// The canvas margins as SwiftUI insets.
+    static var edgeInsets: EdgeInsets {
+        EdgeInsets(top: inset.top, leading: inset.left, bottom: inset.bottom, trailing: inset.right)
+    }
+}

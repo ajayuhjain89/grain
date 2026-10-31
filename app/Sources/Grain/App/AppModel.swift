@@ -47,6 +47,13 @@ final class AppModel {
     /// index's, or before the first scan the container's own numbers. The
     /// scan's percentage and the sidebar's live bar are measured against it.
     private(set) var scanEstimate: DiskInfo?
+    /// The running scan's animation (the live map on the first scan, the
+    /// scan inspector, the count-ups); kept after it finishes so the
+    /// finish can play out, replaced by the next scan.
+    private(set) var scanAnimation: ScanAnimationModel?
+    /// The info toast showing, if any. (Task 37's `ToastCenter` takes over
+    /// toasts with Undo.)
+    private(set) var toast: InfoToast?
 
     @ObservationIgnored private var scanTask: ScanTask?
     @ObservationIgnored private var accessPoll: Task<Void, Never>?
@@ -78,6 +85,22 @@ final class AppModel {
         let expected = estimate.used.saturatingSubtract(estimate.macos)
         guard expected > 0 else { return nil }
         return min(0.99, Double(progress.bytes) / Double(expected))
+    }
+
+    /// The context bar during a rescan: the map is the previous index.
+    var scanContextLine: String? {
+        guard case .scanning(firstScan: false) = phase else { return nil }
+        return "Showing the last scan until this one finishes"
+    }
+
+    /// Show `text` as an info toast for 2.6 s (design §32).
+    func showInfo(_ text: String) {
+        let shown = InfoToast(text: text)
+        toast = shown
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(InfoToast.duration))
+            if let self, self.toast?.id == shown.id { self.toast = nil }
+        }
     }
 
     /// "Last scanned 2 days ago", once the index is more than an hour old.
@@ -156,6 +179,9 @@ final class AppModel {
         progress = nil
         scanError = nil
         scanEstimate = disk
+        scanAnimation?.stop()
+        scanAnimation = nil
+        if let disk { startScanAnimation(capacity: disk.capacity) }
         let bridge = ScanBridge(
             onProgress: { [weak self] p in self?.scanProgressed(p) },
             onFinished: { [weak self] s in self?.scanFinished(s) },
@@ -170,6 +196,9 @@ final class AppModel {
                 // numbers (in fixture mode, a quick walk of the fixture).
                 let estimate = try? await engine.disk()
                 if case .scanning = phase, scanEstimate == nil { scanEstimate = estimate }
+                if case .scanning = phase, scanAnimation == nil {
+                    startScanAnimation(capacity: scanEstimate?.capacity ?? 0)
+                }
             }
         } catch let error as FfiError {
             scanFailed(error)
@@ -183,10 +212,23 @@ final class AppModel {
     func scanProgressed(_ p: ScanProgressInfo) {
         guard case .scanning = phase else { return }
         progress = p
+        scanAnimation?.apply(p)
+    }
+
+    /// The scan's animation, against the loaded index's bytes when there is
+    /// one (a rescan).
+    private func startScanAnimation(capacity: UInt64) {
+        let animation = ScanAnimationModel(expected: disk?.categoryBytes, capacity: capacity, engine: engine,
+                                           reduceMotion: Motion.reduceMotion)
+        animation.onInfo = { [weak self] text in self?.showInfo(text) }
+        if let progress { animation.apply(progress) }
+        animation.start()
+        scanAnimation = animation
     }
 
     /// The scan finished and its index is loaded.
     func scanFinished(_ summary: ScanSummary) {
+        scanAnimation?.finish(final: summary.disk.categoryBytes)
         scanTask = nil
         progress = nil
         scanEstimate = nil
@@ -200,6 +242,8 @@ final class AppModel {
 
     /// The scan ended without an index: back to what was there before.
     func scanFailed(_ error: FfiError) {
+        scanAnimation?.stop()
+        scanAnimation = nil
         scanTask = nil
         progress = nil
         scanEstimate = nil
@@ -266,6 +310,15 @@ final class AppModel {
         }
         NSApplication.shared.terminate(nil)
     }
+}
+
+/// A short message at the bottom centre of the content area (design §32).
+struct InfoToast: Equatable, Identifiable {
+    let id = UUID()
+    let text: String
+
+    /// How long an info toast stays.
+    static let duration: TimeInterval = 2.6
 }
 
 extension UInt64 {

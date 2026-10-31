@@ -114,6 +114,8 @@ final class MapViewModel {
     @ObservationIgnored private var hitGrid = HitGrid(rects: [])
     @ObservationIgnored private var rects: [CGRect] = []
     @ObservationIgnored private var zooming = false
+    /// How the next layout arrives instead of the usual (`seed`).
+    @ObservationIgnored private var pendingTransition: MapAnimator.Transition?
     /// The level's bytes: the percentages' base.
     @ObservationIgnored private var levelTotal: UInt64 = 0
 
@@ -131,6 +133,8 @@ final class MapViewModel {
     // MARK: - state
 
     var canGoBack: Bool { !path.isEmpty }
+    /// A level has been laid out (the map has something to show).
+    var hasLayout: Bool { !blocks.isEmpty }
     var isAtRoot: Bool { path.isEmpty }
     var hoveredBlock: MapBlock? { hovered.map { blocks[$0] } }
     var focusedBlock: MapBlock? { focused.map { blocks[$0] } }
@@ -185,7 +189,18 @@ final class MapViewModel {
         guard size.width > 0, size.height > 0, size != canvasSize else { return }
         canvasSize = size
         animator.canvas = CGRect(origin: MapGeometry.origin, size: MapGeometry.layoutSize(canvas: size))
-        await relayout(style: blocks.isEmpty ? .crossfade : .move)
+        let style = pendingTransition ?? (blocks.isEmpty ? .crossfade : .move)
+        pendingTransition = nil
+        await relayout(style: style)
+    }
+
+    /// Start from the first scan's last live frame: the root's first layout
+    /// then morphs out of it (`.scanFinish`): the categories spring to
+    /// their rects, Unscanned fades and Free draws in last.
+    func seed(fromScan live: [MapBlock]) {
+        guard !live.isEmpty, blocks.isEmpty else { return }
+        animator.target(live, style: .crossfade, at: MapAnimator.now() - 1)
+        pendingTransition = .scanFinish
     }
 
     /// The index changed (a scan finished): forget every layout and view id

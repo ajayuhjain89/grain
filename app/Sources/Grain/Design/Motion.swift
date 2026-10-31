@@ -35,6 +35,29 @@ enum Motion {
         static let drift: CGFloat = 8
     }
 
+    /// The live scan, "settling grains" (design §9.1, §27).
+    enum Scan {
+        /// The live layout is fetched again, and the numbers count up, once
+        /// per tick.
+        static let tick: TimeInterval = 0.15
+        /// A category's settle once read: 0.5 s, up to `settleScale` at
+        /// `settlePeak` of it, then back.
+        static let settleDuration: TimeInterval = 0.5
+        static let settlePeak = 0.4
+        static let settleScale: CGFloat = 1.02
+        /// The line along the bottom of a block still being read: 3 pt, in
+        /// the block's ink at 22 %.
+        static let lineHeight: CGFloat = 3
+        static let lineOpacity = 0.22
+        /// The inspector ring's arcs move on a 0.35 s spring per update.
+        static let ring = Animation.spring(duration: 0.35)
+        /// On finish: the counter fades out, then Free draws in.
+        static let counterFade: TimeInterval = 0.32
+        static let freeIn: TimeInterval = 0.26
+        /// The toolbar's progress line fades out.
+        static let progressFade: TimeInterval = 0.5
+    }
+
     /// Search fly-to: the zoom per level.
     static let flyStep: TimeInterval = 0.22
 

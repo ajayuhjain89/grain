@@ -126,8 +126,10 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
 
 @Test @MainActor func reduceMotionCrossfadesIn150ms() async {
     let (vm, _) = await model(reduceMotion: true)
-    let t0 = MapAnimator.now()
     await vm.zoom(into: typeRoot[0])
+    // Read after the zoom: under load the layout call may take a while,
+    // and the crossfade starts when it returns.
+    let t0 = MapAnimator.now()
     #expect(vm.animator.lastTransition == .crossfade)
     let mid = vm.renderBlocks(at: t0 + 0.075)
     // Opacity only: every block sits at its own rect, unscaled.
@@ -145,8 +147,8 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
 @Test @MainActor func lensSwitchMorphsSharedKeys() async {
     let (vm, _) = await model()
     vm.setColorMode(.age)
-    let t0 = MapAnimator.now()
     await vm.setLens(.app)
+    let t0 = MapAnimator.now()
     #expect(vm.lens == .app)
     #expect(vm.colorMode == .type)
     #expect(vm.animator.lastTransition == .move)
@@ -295,7 +297,8 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     #expect(vm.blocks.contains { $0.name == "Videos" })
     for theme in ThemeID.allCases {
         let appearance: NSAppearance.Name = theme == .light ? .aqua : .darkAqua
-        _ = try Offscreen.render(ToolbarView(map: vm, progress: 0.42).frame(width: 1000).background(Tokens.sheet),
+        _ = try Offscreen.render(ToolbarView(map: vm).frame(width: 1000)
+            .overlay(alignment: .bottom) { ScanProgressLine(progress: 0.42) }.background(Tokens.sheet),
                                  size: CGSize(width: 1000, height: 56), appearance: appearance,
                                  savingAs: "toolbar-root-\(theme)")
         _ = try Offscreen.render(ArrangeMenuContent(selected: .age) { _ in }.background(Tokens.pop),

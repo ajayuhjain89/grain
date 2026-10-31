@@ -68,6 +68,8 @@ struct CapacityBar: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+            // During a scan the segments grow with each progress update.
+            .animation(Motion.reduceMotion ? nil : .linear(duration: Motion.Scan.tick), value: segments.map(\.1))
         }
         .frame(height: 5)
         .background(Tokens.line)

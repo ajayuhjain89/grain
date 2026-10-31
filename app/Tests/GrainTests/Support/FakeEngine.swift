@@ -26,6 +26,13 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// Without it, `layout` returns no blocks.
     var layoutHandler: ((LayoutRequest) throws -> [MapBlock])?
     var diskHandler: (() throws -> DiskInfo)?
+    /// Without it, `liveLayout` returns no blocks.
+    var liveLayoutHandler: ((_ categoryBytes: [UInt64], _ capacity: UInt64, _ w: Float, _ h: Float) throws
+        -> [MapBlock])?
+    /// Without them, `inspect` and `inspectNode` throw.
+    var inspectHandler: ((UInt64) throws -> Detail)?
+    var inspectNodeHandler: ((NodeRef) throws -> Detail)?
+    var verifyTargetHandler: ((NodeRef) throws -> VerifiedTarget)?
     var loadSnapshotHandler: (() throws -> LoadInfo?)?
     /// Without it, `startScan` throws; a scripted scan usually returns
     /// `ScanTask(noPointer: .init())` and drives the listener itself.
@@ -53,8 +60,18 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     }
     func freedSince() throws -> UInt64 { record(); return 0 }
     func history() throws -> [HistoryEntry] { record(); return [] }
-    func inspect(view: UInt64) throws -> Detail { record(); throw unscripted() }
-    func inspectNode(node: NodeRef) throws -> Detail { record(); throw unscripted() }
+    func inspect(view: UInt64) throws -> Detail {
+        record()
+        guard let inspectHandler else { throw unscripted() }
+        return try inspectHandler(view)
+    }
+
+    func inspectNode(node: NodeRef) throws -> Detail {
+        record()
+        guard let inspectNodeHandler else { throw unscripted() }
+        return try inspectNodeHandler(node)
+    }
+
     func layout(req: LayoutRequest) throws -> [MapBlock] {
         record()
         return try layoutHandler?(req) ?? []
@@ -62,7 +79,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
 
     func liveLayout(categoryBytes: [UInt64], capacity: UInt64, w: Float, h: Float) throws -> [MapBlock] {
         record()
-        return []
+        return try liveLayoutHandler?(categoryBytes, capacity, w, h) ?? []
     }
 
     func loadSnapshot() throws -> LoadInfo? {
@@ -98,5 +115,9 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         guard let startScanHandler else { throw unscripted() }
         return try startScanHandler(req, listener)
     }
-    func verifyTarget(node: NodeRef) throws -> VerifiedTarget { record(); throw unscripted() }
+    func verifyTarget(node: NodeRef) throws -> VerifiedTarget {
+        record()
+        guard let verifyTargetHandler else { throw unscripted() }
+        return try verifyTargetHandler(node)
+    }
 }

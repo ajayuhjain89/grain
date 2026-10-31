@@ -22,6 +22,17 @@ final class MapAnimator {
         case zoomOut(to: CGRect)
         /// Everything fades out and in over 150 ms (Reduce Motion).
         case crossfade
+        /// Shared keys take their new rects at once; the rest crossfade
+        /// over 150 ms. The live scan's re-layout under Reduce Motion: a
+        /// whole-map crossfade every 150 ms would flicker.
+        case cut
+        /// The live scan's first blocks growing out of its empty outline
+        /// `from`: like `move`, but the unread strip shrinks out of the
+        /// outline, and arriving blocks scale up from 0.96 as they fade in.
+        case grow(from: CGRect)
+        /// The end of the first scan: like `move`, and blocks that weren't
+        /// shown (Free) fade in last, once the counter has faded.
+        case scanFinish
     }
 
     /// The area a zoomed block grows to fill: the layout area, in canvas
@@ -73,25 +84,14 @@ final class MapAnimator {
                       opacity: Tween(0, 1, start: now, duration: Motion.reducedDuration, curve: .easeInOut))
             }
         case .move:
-            let shown = Dictionary(current.filter { $0.role == .incoming }.map { ($0.key, $0) },
-                                   uniquingKeysWith: { a, _ in a })
-            let keys = Set(blocks.map(\.key))
-            out += current.filter { $0.role != .incoming || !keys.contains($0.key) }
-                .map { $0.fading(at: now, over: Motion.Reveal.duration, curve: .easeInOut) }
-            for b in blocks {
-                var t = Track(incoming: b, block: decorate(b), at: now,
-                              opacity: Tween(0, 1, start: now, duration: Motion.Reveal.duration, curve: .easeOut))
-                if let was = shown[b.key] {
-                    t.rect = .spring(from: was.rect.value(at: now), to: t.block.rect, start: now, spring: Motion.move)
-                    t.opacity = Tween(was.opacity.value(at: now), 1, start: now, duration: Motion.snapDuration,
-                                      curve: .easeOut)
-                    t.scale = Tween(was.scale.value(at: now), 1, start: now, duration: Motion.snapDuration,
-                                    curve: .easeOut)
-                    t.lift = Tween(was.lift.value(at: now), 0, start: now, duration: Motion.snapDuration,
-                                   curve: .easeOut)
-                }
-                out.append(t)
-            }
+            out += morph(blocks, current: current, at: now)
+        case .cut:
+            out += morph(blocks, current: current, at: now, springs: false, fade: Motion.reducedDuration)
+        case let .grow(from):
+            out += morph(blocks, current: current, at: now, growFrom: from)
+        case .scanFinish:
+            out += morph(blocks, current: current, at: now, appearAfter: Motion.Scan.counterFade,
+                         fade: Motion.Scan.freeIn)
         case let .zoomIn(from):
             out += zoomIn(blocks, from: from, current: current, at: now)
         case let .zoomOut(to):
@@ -158,6 +158,47 @@ final class MapAnimator {
     var isSettled: Bool { isSettled(at: Self.now()) }
 
     // MARK: - private
+
+    /// Shared keys move to their new rects (on `move`, or at once without
+    /// `springs`); the others leave and arrive with a fade of `fade`,
+    /// starting `appearAfter` seconds from now. With `growFrom`, arriving
+    /// blocks also scale up, and the unread strip shrinks out of it.
+    private func morph(_ blocks: [MapBlock], current: [Track], at now: TimeInterval, springs: Bool = true,
+                       growFrom: CGRect? = nil, appearAfter: TimeInterval = 0,
+                       fade: TimeInterval = Motion.Reveal.duration) -> [Track] {
+        var out: [Track] = []
+        let shown = Dictionary(current.filter { $0.role == .incoming }.map { ($0.key, $0) },
+                               uniquingKeysWith: { a, _ in a })
+        let keys = Set(blocks.map(\.key))
+        out += current.filter { $0.role != .incoming || !keys.contains($0.key) }
+            .map { $0.fading(at: now, over: fade, curve: .easeInOut) }
+        for b in blocks {
+            var t = Track(incoming: b, block: decorate(b), at: now,
+                          opacity: Tween(0, 1, start: now + appearAfter, duration: fade, curve: .easeOut))
+            if let was = shown[b.key] {
+                if springs {
+                    t.rect = .spring(from: was.rect.value(at: now), to: t.block.rect, start: now, spring: Motion.move)
+                }
+                t.opacity = Tween(was.opacity.value(at: now), 1, start: now, duration: Motion.snapDuration,
+                                  curve: .easeOut)
+                t.scale = Tween(was.scale.value(at: now), 1, start: now, duration: Motion.snapDuration,
+                                curve: .easeOut)
+                t.lift = Tween(was.lift.value(at: now), 0, start: now, duration: Motion.snapDuration,
+                               curve: .easeOut)
+            } else if let growFrom {
+                if b.kind.opens {
+                    t.scale = Tween(Motion.Reveal.fromScale, 1, start: now + appearAfter, duration: fade,
+                                    curve: .easeOut)
+                } else {
+                    // The outline itself, becoming the strip: no fade.
+                    t.rect = .spring(from: growFrom, to: t.block.rect, start: now, spring: Motion.move)
+                    t.opacity = .constant(1)
+                }
+            }
+            out.append(t)
+        }
+        return out
+    }
 
     private func zoomIn(_ blocks: [MapBlock], from: CGRect, current: [Track], at now: TimeInterval) -> [Track] {
         var out: [Track] = []

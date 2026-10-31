@@ -49,25 +49,32 @@ final class SidebarModel {
     }
 
     /// The capacity bar: each category's bytes as a share of capacity,
-    /// largest first, empty categories left out. During a scan, the bytes
-    /// read so far.
+    /// largest first, empty categories left out. During a scan it fills by
+    /// category with the bytes read so far, in the last index's order when
+    /// there is one, so segments grow in place instead of trading places.
     var barSegments: [(GrainCategory, Double)] {
         let bytes: [UInt64]
         let capacity: UInt64
+        var order: [UInt64]?
         if case .scanning = app.phase {
             guard let progress = app.progress, let estimate = app.scanEstimate else { return [] }
             (bytes, capacity) = (progress.categoryBytes, estimate.capacity)
+            order = app.disk?.categoryBytes
         } else {
             guard let disk = app.disk else { return [] }
             (bytes, capacity) = (disk.categoryBytes, disk.capacity)
         }
         guard capacity > 0 else { return [] }
+        func rank(_ i: Int, _ b: UInt64) -> UInt64 {
+            guard let order, i < order.count, order[i] > 0 else { return b }
+            return order[i]
+        }
         return bytes.enumerated()
-            .compactMap { i, b -> (GrainCategory, UInt64)? in
+            .compactMap { i, b -> (GrainCategory, UInt64, UInt64)? in
                 guard b > 0, let c = GrainCategory(rawValue: UInt8(i + 1)) else { return nil }
-                return (c, b)
+                return (c, b, rank(i, b))
             }
-            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.rawValue < $1.0.rawValue }
+            .sorted { $0.2 != $1.2 ? $0.2 > $1.2 : $0.0.rawValue < $1.0.rawValue }
             .map { ($0.0, Double($0.1) / Double(capacity)) }
     }
 

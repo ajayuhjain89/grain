@@ -235,3 +235,40 @@ errors. What needs a person at the screen:
    button"; Free reads "Free space, …". VO-Space on a block zooms into it.
 10. During a rescan (⌘R is Task 36; use the sidebar's Rescan), the toolbar's bottom edge shows a thin
     grey progress line that grows.
+
+## Task 29
+
+Tested headlessly: `ScanAnimationTests` drives `ScanAnimationModel` at chosen times (fractions with and
+without a snapshot, the settle, the count-up, the 150 ms timer, the ring's arcs, the first-scan click)
+and the finish morph through `MapViewModel.seed`. `rendersTheScanKeyFrames` writes
+`build.noindex/renders/scan-{1-grow,2-mid,3-late,4-settle}-{light,dark}.png` (the live map through the
+real `Engine.liveLayout`), `scan-view-{outline,blocks}-{light,dark}.png` (the SwiftUI map with the
+outline and the counter) and `scan-inspector-{light,dark}.png`, all looked at by eye. What needs a
+person at the screen (the feel of the motion):
+
+1. First scan: `make app && open -n build.noindex/Grain.app --args -GrainFixture "$(mktemp -d)/fx"
+   -GrainDataDir "$(mktemp -d)"` (the fixture scan is short; for a longer look, run the real first scan
+   with an empty `-GrainDataDir` and Full Disk Access). Expect, before any bytes, one empty rounded
+   outline filling the canvas with the file counter in its centre ("{n} files" large, "{GB} read"
+   small and grey), and the right panel's ring.
+2. As bytes arrive, the category blocks scale up out of the outline while the hatched "Scanning… not
+   yet read" strip shrinks from the full outline to the right edge. Every 150 ms the blocks spring to
+   their new rects: it should read as steady growth, never a jump or a flicker, and the numbers in the
+   blocks, the counter and the ring centre should count up smoothly with steady (tabular) digits.
+3. A block still being read shows a faint line along its bottom edge in its own ink colour, as wide
+   as its progress. When a category finishes, the line goes and the block gives one small (2 %)
+   "settle" pulse, once. Nothing blinks or sweeps.
+4. Click a block mid-scan: no zoom; a toast at the bottom says "Grain can open this when the scan
+   finishes" and leaves after about 2.6 s.
+5. On finish: the counter fades out (about 0.3 s), the blocks spring to the final map, the strip fades
+   and Free draws in last, the toolbar's grey progress line fades out over half a second.
+6. The right panel during a scan: "Reading the whole disk", the ring (arcs per category, filling with
+   a soft spring, never jumping), "{GB} of {capacity} read" in its centre, "{files} files · {done} of
+   {total} categories", the folder being read cut from the left so its name stays visible, and the
+   categories list (rows not started dimmed, "{pct}%" while reading, the size once done).
+7. Rescan (sidebar Rescan): the map stays on the last scan and still zooms; the context bar reads
+   "Showing the last scan until this one finishes"; the sidebar bar fills by category without the
+   segments trading places, and its subtitle reads "Scanning · {pct}%".
+8. Reduce Motion (System Settings › Accessibility › Display, or `--args -GrainReduceMotion YES`): the
+   blocks take their new rects at once each tick (new ones crossfade in 150 ms), no settle pulse, no
+   bottom line, numbers jump to their values, the ring's arcs don't spring.

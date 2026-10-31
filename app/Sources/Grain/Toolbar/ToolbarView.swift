@@ -3,14 +3,12 @@ import SwiftUI
 
 /// The toolbar above the map (mockup `toolbar()`, design §4, §29): back,
 /// the breadcrumbs, the lens control at the disk root, and on the right the
-/// controls whose features exist. 56 pt tall, with the scan's progress line
-/// along its bottom.
+/// controls whose features exist. 56 pt tall; the map screen draws the
+/// scan's progress line along its bottom (`ScanProgressLine`).
 struct ToolbarView: View {
     let map: MapViewModel
     /// The root crumb.
     var diskName = "Macintosh HD"
-    /// The running scan's fraction; `nil` hides the progress line.
-    var progress: Double?
 
     var body: some View {
         ZStack {
@@ -30,19 +28,32 @@ struct ToolbarView: View {
         .padding(.leading, 12)
         .padding(.trailing, 16)
         .frame(height: 56)
-        .overlay(alignment: .bottomLeading) {
-            if let progress {
-                GeometryReader { geo in
-                    Rectangle()
-                        .fill(Tokens.ink3.opacity(0.55))
-                        .frame(width: geo.size.width * min(max(progress, 0), 1), height: 1.5)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
-                .frame(height: 1.5)
-                .accessibilityLabel("Scan progress")
-                .accessibilityValue("\(Int(progress * 100)) percent")
-            }
+    }
+}
+
+/// The scan's progress along the toolbar's bottom edge (design §27): a
+/// 1.5 pt neutral line, `ink3` at 55 %. When the scan ends it keeps its
+/// width and fades out over 0.5 s.
+struct ScanProgressLine: View {
+    /// The running scan's fraction; `nil` once it has ended (or before).
+    let progress: Double?
+    @State private var width: Double = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(Tokens.ink3.opacity(0.55))
+                .frame(width: geo.size.width * min(max(width, 0), 1), height: 1.5)
         }
+        .frame(height: 1.5)
+        .opacity(progress == nil ? 0 : 1)
+        .animation(.easeOut(duration: Motion.Scan.progressFade), value: progress == nil)
+        .onChange(of: progress, initial: true) { _, p in
+            if let p { width = p }
+        }
+        .accessibilityHidden(progress == nil)
+        .accessibilityLabel("Scan progress")
+        .accessibilityValue("\(Int((progress ?? width) * 100)) percent")
     }
 }
 
