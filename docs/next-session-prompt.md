@@ -8,20 +8,17 @@ This file is updated after every completed step.
 ```
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-10-31, during M2 Tasks 18–20)
+STATE (last updated: 2026-10-31, after M2 Task 22)
 - Milestone 1 (read-only Rust engine + `grain` CLI) is DONE, accepted on this Mac, and merged to `main` (2728f28). Results: docs/m1-results.md. Decision records: docs/m1-engine-notes.md, docs/m1-pure-notes.md.
 - Milestone 2 (App v1: the map) is in progress on branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
-  - Tasks 2–13: DONE (cloud session) incl. its final review + fixes; verified on this Mac (295 tests pass, real-disk scan OK: macOS 34 GB / System Data 98 GB). Notes: docs/m2-rust-notes.md, docs/m2-rust-review.md, docs/m2-unverified.md.
-  - Tasks 14–17: DONE locally (200e163..23fa7a2; 327 tests). Rulings: .superpowers/sdd/2026-10-31-m2-app-map/task-14-17-report.md (git-ignored) — key ones copied into docs/m2-rust-notes.md by the FFI step.
-  - Tasks 18–20 (grain-ffi): DONE locally (6c1cd13, then Task 19 and Task 20 commits; carry-ins done). Report: .superpowers/sdd/2026-10-31-m2-app-map/task-19-20-report.md (git-ignored); rulings in docs/m2-rust-notes.md.
-  - Task 1 (Mac toolchain check / `make doctor`) was skipped by the cloud — do it when Task 21/22 starts.
+  - Tasks 1–22: DONE. Rust 367 tests; grain-ffi complete (scan/map/search/trash/history/Put back); `make doctor` (SDK = MacOSX26.5, 27.2 lacks SwiftUIMacros), `make ffi` (universal lib), SwiftPM app shell in app/ signed "Grain Development". Notes: docs/m2-rust-notes.md, docs/m2-unverified.md.
+  - Ledger with every ruling: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports beside it).
+  - Tasks 23–42 (SwiftUI app, audit, perf, acceptance): NOT STARTED unless git log says otherwise.
 
 NEXT
-1. Tasks 18–20 are committed (check git log); their local review is still due with the final review.
-2. (was) Tasks 18–20: `grain-ffi` UniFFI crate (Engine, refs, errors, panic guard; scan/map/search; trash/history/Put back). UniFFI pinned =0.28.3.
-3. Task 21: `make ffi` — universal static lib (lipo arm64+x86_64), Swift bindings, C module `grain_ffiFFI` for SwiftPM.
-4. Tasks 22–42: the SwiftPM app in `app/` (no Xcode — built like ~/lucid-macos: Package.swift + build.sh + codesign; Swift Testing). Then UI audit (offscreen render, both themes), perf checks, acceptance (scan → explore → trash → Undo → Put back).
-5. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask me how to merge m2-app-map into main.
+1. Tasks 23–42: dispatch in batches of 2–3 tasks per opus implementer (briefs already extracted in the ledger dir). [GUI] steps that need a human (real FDA grant, visual checks) are collected for the user at Task 42, not done by subagents.
+2. Known carry-ins: clippy without --all-features fails (2 test-hooks-only fields in ffi/src/scan.rs); Swift must rescan on RESCAN_NEEDED from refresh_folder; entries cache not counted in memory_report.
+3. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask me how to merge m2-app-map into main.
 
 MY STANDING PREFERENCES
 - Use the superpowers:subagent-driven-development approach, but EVERY subagent on model opus.
