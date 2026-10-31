@@ -341,6 +341,12 @@ impl Index {
         self.root_dev
     }
 
+    /// Overwrite [`Index::root_dev`], so tests can fake another device.
+    #[cfg(test)]
+    pub(crate) fn set_root_dev(&mut self, dev: i32) {
+        self.root_dev = dev;
+    }
+
     /// Check the structural invariants every index built by
     /// [`IndexBuilder`] has, for an index that came from untrusted bytes
     /// (a snapshot). On success, walking parents, children and siblings

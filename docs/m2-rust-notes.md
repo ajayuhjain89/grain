@@ -137,3 +137,13 @@ Controller rulings during execution:
 - Ruling: REMOVED nodes fold into nothing and read as `files 0`, `newest` = own mtime; ids the build never saw (out of range, or appended later) read 0 for both rather than panicking — the derived data is reachable from the FFI — cost if wrong: none.
 - Ruling: `files` is stored as `u32` (saturating) per the brief's 12 B/node and returned as `u64` — cost if wrong: a folder of more than 4 billion files caps.
 - Measured: `Derived::build` at 2.66M nodes, release, Linux container, synthetic tree with random parents (worst-case locality): best of 7 = 61 ms (the brief's ~20 ms is the Mac figure; a real scan's ids are more local). Measured with a throwaway test, not committed.
+
+### Task 7: `recheck` that never follows a symlink and compares the device
+- Status: done. Tests: 3 new (`recheck_returns_the_verified_identity`, `recheck_refuses_symlinked_parent`, `recheck_refuses_other_device`); M1's recheck tests kept unchanged (6, incl. `recheck_detects_modification`, `recheck_detects_replacement`); suite 254 passed / 5 ignored (gate).
+- RED: 4 compile errors (no fields `inode`/`dev`/`path` on `()`, no `Index::set_root_dev`); with M1's single `lstat` of the full path patched back in, `recheck_refuses_symlinked_parent` fails (the link is followed). GREEN: all 9 recheck tests pass.
+- Ruling: the root node itself is rechecked by `fstatat(AT_FDCWD, root, AT_SYMLINK_NOFOLLOW)` — there is no component below the root to walk, and the scan root is canonical, so a symlink there reads as a type change — cost if wrong: none.
+- Ruling: the scan root is opened as the brief says (`O_RDONLY | O_DIRECTORY | O_CLOEXEC`, following links); only components below it get `O_NOFOLLOW`, and nothing above the root is checked — the brief's walk starts at the scan root — cost if wrong: a symlink swapped in at or above the root is only caught through the device and inode compare.
+- Ruling: errors from every step map the same way: `ELOOP`/`ENOTDIR` → `Changed`, `ENOENT` → `NotFound`, `EACCES`/`EPERM` → `PermissionDenied`, else `Io` — cost if wrong: one match arm.
+- Ruling: the device is compared as `st_dev as u64 as i32`, the truncation `walk.rs` applies to `MetadataExt::dev()` when it records `root_dev` (`dev_t` is `u64` on Linux, `i32` on macOS, so both round-trip) — cost if wrong: every recheck on a Mac reads Changed; the Mac's `cargo test` catches it.
+- Ruling: `Index::set_root_dev` is `#[cfg(test)] pub(crate)` — tests only — cost if wrong: none.
+- Deferred: each folder on the way is opened `O_RDONLY`, so one with search but not read permission gives `PermissionDenied` where M1's `lstat` passed; the scan can't list such a folder, so no scanned node sits below one.

@@ -34,8 +34,12 @@ use crate::classify::{
 use crate::error::{GrainError, Result};
 use crate::index::{flags, Index, NodeId};
 use crate::scan::attrs::ObjType;
+use nix::errno::Errno;
+use nix::fcntl::{open, openat, AtFlags, OFlag, AT_FDCWD};
+use nix::sys::stat::{fstatat, FileStat, Mode};
 use std::collections::HashSet;
-use std::os::unix::fs::MetadataExt;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -522,52 +526,119 @@ fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
     plan
 }
 
-fn obj_type(file_type: std::fs::FileType) -> ObjType {
-    if file_type.is_dir() {
-        ObjType::Dir
-    } else if file_type.is_symlink() {
-        ObjType::Symlink
-    } else if file_type.is_file() {
-        ObjType::File
-    } else {
-        ObjType::Other
+/// What [`recheck`] found on disk for a node that still matches the scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verified {
+    /// The node's real path, [`Index::path`].
+    pub path: PathBuf,
+    /// The entry's `st_dev`, equal to [`Index::root_dev`].
+    pub dev: i32,
+    /// The entry's inode, equal to the node's.
+    pub inode: u64,
+}
+
+/// The entry type in `mode` (`st_mode`).
+fn obj_type(mode: libc::mode_t) -> ObjType {
+    match mode & libc::S_IFMT {
+        libc::S_IFDIR => ObjType::Dir,
+        libc::S_IFLNK => ObjType::Symlink,
+        libc::S_IFREG => ObjType::File,
+        _ => ObjType::Other,
     }
 }
 
-/// Check that `id` still is what the scan saw, right before an action.
+/// `st_dev` as the scan records it in [`Index::root_dev`]: the `u64` that
+/// `MetadataExt::dev` returns, truncated to `i32`.
+#[allow(clippy::unnecessary_cast)] // `dev_t` is `u64` on Linux, `i32` on macOS.
+fn dev_of(st: &FileStat) -> i32 {
+    st.st_dev as u64 as i32
+}
+
+/// The public error for a failed step of the walk to `path`. A symlink
+/// (`ELOOP` under `O_NOFOLLOW`) or a non-folder (`ENOTDIR`) where the scan saw
+/// a folder means the path no longer leads where it did.
+fn walk_error(e: Errno, path: PathBuf) -> GrainError {
+    match e {
+        Errno::ELOOP | Errno::ENOTDIR => GrainError::Changed(path),
+        Errno::ENOENT => GrainError::NotFound(path),
+        Errno::EACCES | Errno::EPERM => GrainError::PermissionDenied(path),
+        _ => GrainError::Io {
+            path,
+            source: e.into(),
+        },
+    }
+}
+
+/// `lstat` of `id`, reached from the scan root one folder at a time without
+/// following a symlink: the root is opened as a folder, every folder below it
+/// with `O_NOFOLLOW`, and the last component is stated with
+/// `AT_SYMLINK_NOFOLLOW`. The root node itself is stated by its path, again
+/// without following a symlink.
+fn stat_nofollow(index: &Index, id: NodeId) -> std::result::Result<FileStat, Errno> {
+    let root = index.root_path();
+    let lineage = index.lineage(id);
+    let Some((&last, folders)) = lineage.split_last().filter(|(_, up)| !up.is_empty()) else {
+        return fstatat(AT_FDCWD, &root, AtFlags::AT_SYMLINK_NOFOLLOW);
+    };
+    let mut dir = open(
+        &root,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )?;
+    // `folders[0]` is the root, already open.
+    for &folder in &folders[1..] {
+        dir = openat(
+            &dir,
+            OsStr::from_bytes(index.name(folder)),
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?;
+    }
+    fstatat(
+        &dir,
+        OsStr::from_bytes(index.name(last)),
+        AtFlags::AT_SYMLINK_NOFOLLOW,
+    )
+}
+
+/// Check that `id` still is what the scan saw, right before an action, and
+/// return what was found.
 ///
-/// Stats the real path without following symlinks and returns
-/// [`GrainError::Changed`] when the inode, the entry type or the mtime (whole
-/// seconds) differ, or, for anything but a folder, the logical size. A
+/// Walks from the scan root to the node without following a symlink at any
+/// step (see [`stat_nofollow`]), so a folder on the way that was swapped for
+/// a symlink gives [`GrainError::Changed`] even when the link leads to the
+/// same file. Also [`GrainError::Changed`] when the entry is on another
+/// device than [`Index::root_dev`], or the inode, the entry type or the mtime
+/// (whole seconds) differ, or, for anything but a folder, the logical size. A
 /// folder's stored size is the sum over its children, not its own size, so it
 /// is not compared; its children are rechecked on their own. A path that is
 /// gone gives [`GrainError::NotFound`], an unreadable one
 /// [`GrainError::PermissionDenied`], an id that is not [`Index::is_live`]
 /// (outside the index, or removed) [`GrainError::NotFound`] with an empty
 /// path. Read-only.
-pub fn recheck(index: &Index, id: NodeId) -> Result<()> {
+pub fn recheck(index: &Index, id: NodeId) -> Result<Verified> {
     if !index.is_live(id) {
         return Err(GrainError::NotFound(PathBuf::new()));
     }
     let path = index.path(id);
-    let meta = match std::fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(e) => {
-            return Err(match e.kind() {
-                std::io::ErrorKind::NotFound => GrainError::NotFound(path),
-                std::io::ErrorKind::PermissionDenied => GrainError::PermissionDenied(path),
-                _ => GrainError::Io { path, source: e },
-            })
-        }
+    let st = match stat_nofollow(index, id) {
+        Ok(st) => st,
+        Err(e) => return Err(walk_error(e, path)),
     };
     let node = index.node(id);
-    let kind = obj_type(meta.file_type());
-    let same = meta.ino() == node.inode
+    let kind = obj_type(st.st_mode);
+    let dev = dev_of(&st);
+    let same = dev == index.root_dev()
+        && st.st_ino == node.inode
         && kind == node.obj_type()
-        && meta.mtime() == node.mtime
-        && (kind == ObjType::Dir || meta.len() == node.logical);
+        && st.st_mtime == node.mtime
+        && (kind == ObjType::Dir || st.st_size as u64 == node.logical);
     if same {
-        Ok(())
+        Ok(Verified {
+            path,
+            dev,
+            inode: node.inode,
+        })
     } else {
         Err(GrainError::Changed(path))
     }
@@ -837,6 +908,59 @@ mod tests {
         fs::rename(&beside, &original).expect("rename over original");
 
         assert!(matches!(recheck(&index, id), Err(GrainError::Changed(_))));
+    }
+
+    #[test]
+    fn recheck_returns_the_verified_identity() {
+        let mut f = Fixture::new();
+        f.file("a/data.bin", 1000);
+        let index = scanned(&f);
+        assert_ne!(index.root_dev(), 0);
+        let id = at(&index, "a/data.bin");
+
+        let v = recheck(&index, id).expect("unchanged file passes");
+
+        assert_eq!(v.inode, index.node(id).inode);
+        assert_eq!(v.dev, index.root_dev());
+        assert_eq!(v.path, index.path(id));
+    }
+
+    #[test]
+    fn recheck_refuses_symlinked_parent() {
+        let mut f = Fixture::new();
+        f.file("a/f", 100);
+        let index = scanned(&f);
+        let id = at(&index, "a/f");
+        recheck(&index, id).expect("unchanged file passes");
+
+        // The same file, reached through a symlink where the folder was.
+        fs::rename(f.root().join("a"), f.root().join("a2")).expect("rename");
+        std::os::unix::fs::symlink("a2", f.root().join("a")).expect("symlink");
+        let followed = fs::metadata(f.root().join("a/f")).expect("stat through link");
+        assert_eq!(followed.ino(), index.node(id).inode);
+
+        assert!(matches!(
+            recheck(&index, id),
+            Err(GrainError::Changed(p)) if p == index.path(id)
+        ));
+    }
+
+    #[test]
+    fn recheck_refuses_other_device() {
+        let mut f = Fixture::new();
+        f.file("a/data.bin", 1000);
+        let mut index = scanned(&f);
+        let id = at(&index, "a/data.bin");
+        recheck(&index, id).expect("unchanged file passes");
+
+        let real = index.root_dev();
+        index.set_root_dev(real.wrapping_add(1));
+
+        assert!(matches!(recheck(&index, id), Err(GrainError::Changed(_))));
+        assert!(matches!(
+            recheck(&index, index.root()),
+            Err(GrainError::Changed(_))
+        ));
     }
 
     #[test]

@@ -20,8 +20,9 @@ zstd = { workspace = true }
 rayon = { workspace = true }
 tempfile = { workspace = true, optional = true }
 plist = { workspace = true }
-# `geteuid` and `getpwnam_r` through safe wrappers (sudo handling in classify).
-nix = { workspace = true, features = ["user"] }
+# `geteuid` and `getpwnam_r` through safe wrappers (sudo handling in classify);
+# `openat` and `fstatat` for the no-follow walk in `safety::recheck`.
+nix = { workspace = true, features = ["user", "fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
