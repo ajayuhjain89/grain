@@ -1,0 +1,167 @@
+import AppKit
+import Testing
+@testable import Grain
+
+private let themes: [ThemeID] = [.light, .dark]
+
+@Test func everyCategoryToneMeets4_5InBothThemes() {
+    for c in GrainCategory.allCases {
+        for t in 0..<3 {
+            for th in themes {
+                #expect(Contrast.ratio(Palette.fill(c, tone: t, theme: th), Palette.ink(c, theme: th)) >= 4.5,
+                        "\(c) \(t) \(th)")
+            }
+        }
+    }
+}
+
+@Test func ageAndSafetyLabelsMeet4_5() {
+    for th in themes {
+        for bucket in 0..<5 {
+            let (fill, ink) = Palette.age(bucket, theme: th)
+            #expect(Contrast.ratio(fill, ink) >= 4.5, "age \(bucket) \(th)")
+        }
+        for s in GrainSafety.allCases {
+            let (fill, ink) = Palette.safety(s, theme: th)
+            #expect(Contrast.ratio(fill, ink) >= 4.5, "\(s) \(th)")
+        }
+    }
+}
+
+@Test func darkTonesAreTheSoftenedValues() {
+    #expect(Palette.fill(.videos, tone: 0, theme: .dark) == RGBA(hex: "#753721"))
+    // The mockup's soften() of each ramp's dark stops, recomputed here.
+    for c in GrainCategory.allCases where c != .unattributed {
+        for t in 0..<3 {
+            #expect(Palette.fill(c, tone: t, theme: .dark) == soften(RGBA(hex: mockupDarkStops[c.ramp]![t])), "\(c) \(t)")
+        }
+    }
+}
+
+@Test func all17CategoriesHaveARampAndSymbol() {
+    #expect(GrainCategory.allCases.count == 17)
+    #expect(GrainCategory.allCases.map(\.rawValue) == Array(1...17))
+    #expect(GrainCategory(rawValue: 0) == nil)
+    for c in GrainCategory.allCases {
+        #expect(!c.label.isEmpty)
+        #expect(!c.symbol.isEmpty)
+        #expect(NSImageExists(c.symbol), "\(c.symbol) is not an SF Symbol")
+    }
+    #expect(GrainCategory.cachesTemp.label == "Caches and temp")
+    #expect(GrainCategory.videos.symbol == "film")
+    // Unattributed is grey tone 2 whatever tone a block asks for.
+    for th in themes {
+        for t in 0..<3 {
+            #expect(Palette.fill(.unattributed, tone: t, theme: th) == Palette.fill(.other, tone: 2, theme: th))
+        }
+    }
+}
+
+@Test func hoverBrightenedFillStillMeets4_5() {
+    // §5: a hovered block brightens 4 % (the mockup's `brightness(1.04)`).
+    for c in GrainCategory.allCases {
+        for t in 0..<3 {
+            for th in themes {
+                let hovered = Palette.fill(c, tone: t, theme: th).brightened(by: 1.04)
+                #expect(Contrast.ratio(hovered, Palette.ink(c, theme: th)) >= 4.5, "\(c) \(t) \(th)")
+            }
+        }
+    }
+    for th in themes {
+        for s in GrainSafety.allCases {
+            let (fill, ink) = Palette.safety(s, theme: th)
+            #expect(Contrast.ratio(fill.brightened(by: 1.04), ink) >= 4.5, "\(s) \(th)")
+        }
+    }
+}
+
+@Test func contrastIsWCAG() {
+    #expect(abs(Contrast.ratio(RGBA(hex: "#000000"), RGBA(hex: "#FFFFFF")) - 21) < 0.001)
+    #expect(Contrast.ratio(RGBA(hex: "#777777"), RGBA(hex: "#777777")) == 1)
+    // The design plan's muted-text figures (§28): the old light ink3 was 2.9:1.
+    #expect(Contrast.ratio(Tokens.rgba(.ink3, theme: .light), Tokens.rgba(.sheet, theme: .light)) >= 4.0)
+}
+
+@Test func tokensResolvePerTheme() {
+    #expect(Tokens.rgba(.sheet, theme: .light) == RGBA(hex: "#FFFFFF"))
+    #expect(Tokens.rgba(.sheet, theme: .dark) == RGBA(hex: "#232220"))
+    #expect(Tokens.rgba(.line, theme: .light) == RGBA(r: 28 / 255, g: 25 / 255, b: 20 / 255, a: 0.08))
+    #expect(Tokens.rgba(.accentSoft, theme: .light).a == Tokens.rgba(.accent, theme: .light).a * 0.11)
+    #expect(Tokens.rgba(.accentSoft, theme: .dark).a == Tokens.rgba(.accent, theme: .dark).a * 0.18)
+    // The dynamic colour resolves to each theme's value.
+    for name in Tokens.Name.allCases {
+        for th in themes {
+            var resolved = RGBA(r: -1, g: -1, b: -1)
+            th.appearance.performAsCurrentDrawingAppearance {
+                let c = Tokens.nsColor(name).usingColorSpace(.sRGB)!
+                resolved = RGBA(r: c.redComponent, g: c.greenComponent, b: c.blueComponent, a: c.alphaComponent)
+            }
+            let want = Tokens.rgba(name, theme: th)
+            #expect(abs(resolved.r - want.r) < 0.002 && abs(resolved.g - want.g) < 0.002
+                    && abs(resolved.b - want.b) < 0.002 && abs(resolved.a - want.a) < 0.002, "\(name) \(th)")
+        }
+    }
+}
+
+@Test func ageInkFollowsLuminance() {
+    #expect(Palette.age(0, theme: .light).ink == RGBA(hex: "#412402"))
+    #expect(Palette.age(4, theme: .light).ink == RGBA(hex: "#FAEEDA"))
+    #expect(Palette.age(4, theme: .dark).ink == RGBA(hex: "#412402"))
+    #expect(Palette.age(0, theme: .dark).ink == RGBA(hex: "#FAEEDA"))
+    #expect(Palette.chartSafety(.review, theme: .dark) == RGBA(hex: "#BA7517"))
+}
+
+// MARK: - helpers
+
+/// The mockup's `RAMP[r][3…5]`, before `soften()`.
+private let mockupDarkStops: [Ramp: [String]] = [
+    .purple: ["#3C3489", "#534AB7", "#26215C"], .teal: ["#085041", "#0F6E56", "#04342C"],
+    .coral: ["#712B13", "#993C1D", "#4A1B0C"], .pink: ["#72243E", "#993556", "#4B1528"],
+    .gray: ["#444441", "#5F5E5A", "#2C2C2A"], .blue: ["#0C447C", "#185FA5", "#042C53"],
+    .green: ["#27500A", "#3B6D11", "#173404"], .amber: ["#633806", "#854F0B", "#412402"],
+    .sky: ["#0E4560", "#1A6386", "#082B3C"], .rose: ["#6E2226", "#8F3036", "#45141A"],
+    .sand: ["#5A4630", "#745B3E", "#3A2C1D"], .olive: ["#4A4B1C", "#666828", "#2E2F10"],
+    .slate: ["#334155", "#475569", "#1E293B"], .stone: ["#4A453F", "#625B53", "#2F2B27"],
+]
+
+private func NSImageExists(_ symbol: String) -> Bool {
+    NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
+}
+
+/// The mockup's `soften()`: saturation × 0.78, lightness + 0.035 capped at
+/// 0.42, back to sRGB rounded to 8 bits.
+private func soften(_ c: RGBA) -> RGBA {
+    let (r, g, b) = (c.r, c.g, c.b)
+    let mx = max(r, g, b), mn = min(r, g, b)
+    var h = 0.0, s0 = 0.0
+    let l0 = (mx + mn) / 2
+    if mx != mn {
+        let d = mx - mn
+        s0 = l0 > 0.5 ? d / (2 - mx - mn) : d / (mx + mn)
+        h = mx == r ? (g - b) / d + (g < b ? 6 : 0) : mx == g ? (b - r) / d + 2 : (r - g) / d + 4
+        h /= 6
+    }
+    let s1 = s0 * 0.78, l1 = min(0.42, l0 + 0.035)
+    let q = l1 < 0.5 ? l1 * (1 + s1) : l1 + s1 - l1 * s1
+    let p = 2 * l1 - q
+    func f(_ t0: Double) -> Double {
+        let t = (t0 + 1).truncatingRemainder(dividingBy: 1)
+        return t < 1 / 6 ? p + (q - p) * 6 * t : t < 0.5 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p
+    }
+    func byte(_ v: Double) -> Double { (v * 255).rounded() / 255 }
+    return RGBA(r: byte(f(h + 1 / 3)), g: byte(f(h)), b: byte(f(h - 1 / 3)), a: 1)
+}
+
+
+@Test @MainActor func appearanceStoreAppliesThePreference() {
+    let saved = NSApplication.shared.appearance
+    defer { NSApplication.shared.appearance = saved }
+    let store = AppearanceStore(theme: .dark)
+    #expect(NSApplication.shared.appearance?.name == .darkAqua)
+    #expect(store.effective == .dark)
+    store.theme = .light
+    #expect(NSApplication.shared.appearance?.name == .aqua)
+    #expect(store.effective == .light)
+    store.theme = .system
+    #expect(NSApplication.shared.appearance == nil)
+}
