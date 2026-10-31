@@ -303,6 +303,13 @@ pub fn apply(index: &mut Index) {
     with_env(|env| apply_in(index, env));
 }
 
+/// [`apply`] as the user whose home is `home`, with no running app, for
+/// tests outside this module that build `/Users/<name>` trees.
+#[cfg(test)]
+pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
+    apply_in(index, &Env { home, app: None });
+}
+
 fn apply_in(index: &mut Index, env: &Env) {
     let root_display = index.display_path(index.root()).into_bytes();
     run_pass(index, index.root(), root_display, env);

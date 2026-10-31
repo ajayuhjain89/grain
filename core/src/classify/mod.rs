@@ -168,6 +168,28 @@ pub struct Classification {
     pub project_part: Option<ProjectPart>,
 }
 
+/// Group ids as stored in `Node.group`, for code that names a group (the
+/// lenses). [`group_name`] gives the label.
+pub mod groups {
+    use super::rules;
+
+    /// Number of group ids, "no group" (0) included.
+    pub const COUNT: usize = rules::GROUPS.len();
+    /// No group.
+    pub const NONE: u8 = rules::NONE;
+    pub const DOCKER: u8 = rules::DOCKER;
+    pub const XCODE: u8 = rules::XCODE;
+    pub const SIMULATORS: u8 = rules::SIMULATORS;
+    pub const AI_MODELS: u8 = rules::AI_MODELS;
+    pub const PACKAGE_MANAGERS: u8 = rules::PACKAGE_MANAGERS;
+    pub const TOOLCHAINS: u8 = rules::TOOLCHAINS;
+    pub const EDITORS_AND_TOOLS: u8 = rules::EDITORS_AND_TOOLS;
+    pub const SWAP: u8 = rules::SWAP;
+    pub const APP_CACHES: u8 = rules::APP_CACHES;
+    pub const ICLOUD_DRIVE: u8 = rules::ICLOUD_DRIVE;
+    pub const PHOTOS_LIBRARY: u8 = rules::PHOTOS_LIBRARY;
+}
+
 /// The label of group id `g` as stored in `Node.group`; `None` for 0 and for
 /// an unknown id.
 pub fn group_name(g: u8) -> Option<&'static str> {
@@ -386,7 +408,7 @@ pub fn app_name(display_path: &str) -> Option<&str> {
     app_name_with_home(display_path, normalize_home(home.as_deref()))
 }
 
-fn app_name_with_home<'a>(display_path: &'a str, home: Option<&str>) -> Option<&'a str> {
+pub(crate) fn app_name_with_home<'a>(display_path: &'a str, home: Option<&str>) -> Option<&'a str> {
     let path = display_path.as_bytes();
     let below = strip_dir(path, b"/Applications").or_else(|| {
         let rest = home_rest(path, home)?;

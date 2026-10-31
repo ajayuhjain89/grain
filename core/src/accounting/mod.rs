@@ -178,6 +178,29 @@ impl Container {
     pub fn booted_system_volume(&self) -> Option<&Volume> {
         self.volume_with("System", self.booted_system_uuid.as_deref())
     }
+
+    /// The volumes System Settings shows as "macOS": those with a role in
+    /// [`MACOS_ROLES`], each once, without a System volume other than the
+    /// booted one (when that is known), which belongs to another install.
+    pub fn macos_volumes(&self) -> impl Iterator<Item = &Volume> {
+        let booted_system = self.booted_system_volume().map(|v| v.uuid.as_str());
+        self.volumes.iter().filter(move |v| {
+            has_any_role(v, &MACOS_ROLES)
+                && !(v.has_role("System") && booted_system.is_some_and(|u| u != v.uuid))
+        })
+    }
+
+    /// The swap volumes (a role in [`SYSTEM_DATA_ROLES`]); one that also
+    /// carries a macOS role is in [`Container::macos_volumes`] instead.
+    pub fn vm_volumes(&self) -> impl Iterator<Item = &Volume> {
+        self.volumes
+            .iter()
+            .filter(|v| has_any_role(v, &SYSTEM_DATA_ROLES) && !has_any_role(v, &MACOS_ROLES))
+    }
+}
+
+fn has_any_role(v: &Volume, roles: &[&str]) -> bool {
+    roles.iter().any(|r| v.has_role(r))
 }
 
 fn invalid(what: impl Into<String>) -> GrainError {
@@ -489,26 +512,14 @@ pub fn account(
             .fold(0u64, |sum, &(_, _, bytes)| sum.saturating_add(bytes))
     };
 
-    let has_any = |v: &Volume, roles: &[&str]| roles.iter().any(|r| v.has_role(r));
-    let booted_system = c.booted_system_volume().map(|v| v.uuid.as_str());
-    // A System volume other than the booted one belongs to another install.
-    let counts_as_macos = |v: &Volume| {
-        has_any(v, &MACOS_ROLES)
-            && !(v.has_role("System") && booted_system.is_some_and(|u| u != v.uuid))
-    };
     let role_sum = c
-        .volumes
-        .iter()
-        .filter(|v| counts_as_macos(v))
+        .macos_volumes()
         .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
     let ai = group(Category::SystemInternals, MACOS_GROUP);
     let macos = role_sum.saturating_add(ai);
 
-    // Volumes that also carry a macOS role are already in `macos`.
     let vm = c
-        .volumes
-        .iter()
-        .filter(|v| has_any(v, &SYSTEM_DATA_ROLES) && !has_any(v, &MACOS_ROLES))
+        .vm_volumes()
         .fold(0u64, |sum, v| sum.saturating_add(v.in_use));
 
     let developer = SYSTEM_DATA_DEVELOPER_GROUPS.iter().fold(0u64, |sum, g| {

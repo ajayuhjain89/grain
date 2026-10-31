@@ -7,6 +7,7 @@ pub mod classify;
 pub mod error;
 pub mod index;
 pub mod layout;
+pub mod lens;
 pub mod safety;
 pub mod scan;
 pub mod search;
