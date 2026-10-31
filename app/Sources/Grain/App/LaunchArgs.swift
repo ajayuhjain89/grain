@@ -1,0 +1,61 @@
+import Foundation
+
+/// The launch arguments Grain reads from UserDefaults' argument domain
+/// (`-GrainDataDir /tmp/x`). A Release build ignores every key except
+/// `GrainDataDir` and `GrainSmoke`.
+struct LaunchArgs: Sendable, Equatable {
+    enum Theme: String, Sendable {
+        case light, dark
+    }
+
+    /// Overrides Application Support/Grain.
+    var dataDir: URL?
+    /// After the first window appears, write `smoke-ok` into the data dir
+    /// and quit.
+    var smoke = false
+    /// DEBUG: build the fixture there if missing and scan it instead of the
+    /// disk.
+    var fixture: URL?
+    /// DEBUG: run the live audit sweep and write its report there.
+    var uiAudit: URL?
+    /// Write in-app timings and memory there as JSON.
+    var perfReport: URL?
+    /// Start in that theme.
+    var theme: Theme?
+    /// Force Reduce Motion.
+    var reduceMotion = false
+
+    /// The arguments this process was launched with.
+    static let current = LaunchArgs(
+        UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain))
+
+    /// The arguments in `domain`, as UserDefaults parses them from the
+    /// command line (every value a string).
+    init(_ domain: [String: Any], release: Bool = LaunchArgs.isRelease) {
+        func path(_ key: String) -> URL? {
+            guard let value = domain[key] as? String, !value.isEmpty else { return nil }
+            return URL(filePath: value, directoryHint: .isDirectory)
+        }
+        func yes(_ key: String) -> Bool {
+            switch domain[key] {
+            case let value as String: ["YES", "yes", "1", "true"].contains(value)
+            case let value as Bool: value
+            default: false
+            }
+        }
+        dataDir = path("GrainDataDir")
+        smoke = yes("GrainSmoke")
+        guard !release else { return }
+        fixture = path("GrainFixture")
+        uiAudit = path("GrainUIAudit")
+        perfReport = (domain["GrainPerfReport"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
+        theme = (domain["GrainTheme"] as? String).flatMap(Theme.init(rawValue:))
+        reduceMotion = yes("GrainReduceMotion")
+    }
+
+    #if DEBUG
+    static let isRelease = false
+    #else
+    static let isRelease = true
+    #endif
+}

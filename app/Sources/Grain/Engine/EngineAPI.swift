@@ -1,0 +1,47 @@
+import GrainFFI
+
+/// Every method of the Rust `Engine`, as `async throws`: the app calls the
+/// engine off the main thread through a conforming client (`EngineClient`),
+/// and the tests through `FakeEngine`.
+protocol EngineAPI: Sendable {
+    /// Load the snapshot as the next generation; `nil` when there is none.
+    func loadSnapshot() async throws -> LoadInfo?
+    /// The disk as the current generation sees it.
+    func disk() async throws -> DiskInfo
+    /// Start a scan; its progress and end arrive through `listener`.
+    func startScan(req: ScanRequest, listener: ScanListener) async throws -> ScanTask
+    /// The scan animation's map for the bytes read so far.
+    func liveLayout(categoryBytes: [UInt64], capacity: UInt64, w: Float, h: Float) async throws -> [MapBlock]
+    /// The fixed view id of a lens root.
+    func rootView(lens: Lens) async throws -> UInt64
+    /// Lay out a level in a `w × h` canvas.
+    func layout(req: LayoutRequest) async throws -> [MapBlock]
+    /// A page of a level as a sorted, filtered list.
+    func children(req: ChildrenRequest) async throws -> ChildPage
+    /// The inspector's detail of a level.
+    func inspect(view: UInt64) async throws -> Detail
+    /// The inspector's detail of an item.
+    func inspectNode(node: NodeRef) async throws -> Detail
+    /// Whether the "N more" level `more` holds level `view`.
+    func moreContains(more: UInt64, view: UInt64) async throws -> Bool
+    /// The levels from the Type root down to the one that lists `node`.
+    func pathTo(node: NodeRef) async throws -> [UInt64]
+    /// Heap bytes the current generation holds.
+    func memoryReport() async throws -> MemoryReport
+    /// Search names (and categories) for `query`.
+    func search(query: String, limit: UInt32, within: UInt64?) async throws -> SearchResults
+    /// What trashing `nodes` would do.
+    func planTrash(nodes: [NodeRef]) async throws -> TrashPlan
+    /// Check `node` on disk right before it is trashed.
+    func verifyTarget(node: NodeRef) async throws -> VerifiedTarget
+    /// Record items the app moved to the Trash.
+    func recordTrashed(items: [TrashedItem]) async throws -> [HistoryEntry]
+    /// Every trash in the action log, newest first.
+    func history() async throws -> [HistoryEntry]
+    /// Record that the trashes `ids` were put back.
+    func recordPutBack(ids: [String]) async throws
+    /// Read the nearest folder of the index at or above `path` again.
+    func refreshFolder(path: String) async throws
+    /// The bytes trashed and not put back, over the whole log.
+    func freedSince() async throws -> UInt64
+}

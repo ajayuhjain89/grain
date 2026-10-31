@@ -1,4 +1,4 @@
-.PHONY: build test universal bench lint doctor ffi clean-rust
+.PHONY: build test universal bench lint doctor ffi clean-rust app dmg test-swift
 
 # The SDK `make doctor` found to build SwiftUI's macros (build.noindex/sdkroot).
 ifneq ($(wildcard build.noindex/sdkroot),)
@@ -8,8 +8,9 @@ endif
 build:
 	cargo build --release
 
+# grain-ffi's tests need its test-hooks feature, so they run on their own.
 test:
-	cargo test --workspace
+	cargo test --workspace --exclude grain-ffi --features grain-core/testkit && cargo test -p grain-ffi --features test-hooks && $(MAKE) ffi && $(MAKE) test-swift
 
 universal:
 	MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --release -p grain-cli --target aarch64-apple-darwin
@@ -55,3 +56,13 @@ ffi:
 
 clean-rust:
 	cargo clean
+
+app:
+	$(MAKE) ffi && app/build.sh
+
+dmg:
+	$(MAKE) ffi && app/build.sh --dmg
+
+# FILTER=SmokeTests runs one suite or test.
+test-swift:
+	scripts/swift-test.sh --package-path app $(if $(FILTER),--filter $(FILTER))
