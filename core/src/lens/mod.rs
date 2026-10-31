@@ -8,6 +8,10 @@
 //!   holds the space the scan can't see: the macOS volumes ([`View::MacOs`])
 //!   and what nothing accounts for ([`Synthetic::Unattributed`]), so it sums
 //!   to the used space of the disk.
+//! - **App:** who the space belongs to ([`View::Owner`], see [`owners`]);
+//!   the same total as the Type root.
+//! - **Age:** five age buckets of file bytes ([`View::AgeBucket`]), each
+//!   split by category ([`View::AgeCategory`]).
 //!
 //! A virtual level (a group, an owner, an age) has no folder of its own. It
 //! is a [`Scope`], a set of (category, group) pairs and optionally an age,
@@ -21,8 +25,12 @@
 //! and isn't a second sighting of a hard link, exactly what the index rolls
 //! up into its folders.
 
+pub mod filter;
+pub mod owners;
 pub mod projection;
 
+pub use filter::{matches, Filter};
+pub use owners::{owner_scope, Owner};
 pub use projection::{projected, ProjectionCache};
 
 use crate::accounting::Accounting;
@@ -43,6 +51,26 @@ const GROUP_SLOTS: usize = 32;
 
 /// Per category (by [`Category::index`]), per group id: file bytes.
 type GroupSums = [[u64; GROUP_SLOTS]; 17];
+
+/// Per age bucket, per category (by [`Category::index`]): file bytes.
+type AgeSums = [[u64; 17]; AGE_BUCKETS];
+
+/// Number of age buckets ([`age_bucket`]).
+pub const AGE_BUCKETS: usize = 5;
+
+/// The names of the age buckets, by bucket.
+const AGE_LABELS: [&str; AGE_BUCKETS] = [
+    "Modified this month",
+    "1–6 months ago",
+    "6–12 months ago",
+    "1–2 years ago",
+    "Over 2 years ago",
+];
+
+/// The name of age bucket `b` ("" for one that doesn't exist).
+pub fn age_label(b: u8) -> &'static str {
+    AGE_LABELS.get(usize::from(b)).copied().unwrap_or_default()
+}
 
 /// How the map is organised at its top level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +153,16 @@ impl Scope {
             .into_iter()
             .filter(|c| self.groups[c.index()] != 0)
     }
+
+    /// [`Scope::categories`] as a mask, bit [`Category::index`] each.
+    pub fn category_mask(&self) -> u32 {
+        self.categories().fold(0, |m, c| m | category_bit(c))
+    }
+}
+
+/// The mask bit of category `c`: bit [`Category::index`].
+pub fn category_bit(c: Category) -> u32 {
+    1 << c.index()
 }
 
 /// The mask bit of group id `g`; 0 for an id no mask can hold.
@@ -155,6 +193,12 @@ pub enum View {
     Category(Category),
     /// A group of a category (0: its ungrouped bytes).
     Group(Category, u8),
+    /// Who the space belongs to, in the App lens.
+    Owner(Owner),
+    /// One age bucket ([`age_bucket`]), in the Age lens.
+    AgeBucket(u8),
+    /// One category's files in one age bucket.
+    AgeCategory(u8, Category),
     /// The macOS volumes, one [`Synthetic::Volume`] each.
     MacOs,
     /// Space that is not a file of the scan; nothing inside.
@@ -297,9 +341,18 @@ pub(crate) fn list(ctx: &LensCtx, view: &View, names: Names) -> Children {
     let sums = Sums::new(ctx);
     let entries = match view {
         View::Root(Lens::Type) => type_root(&sums),
-        View::Root(Lens::App) | View::Root(Lens::Age) => Vec::new(),
+        View::Root(Lens::App) => owners::app_root(&sums),
+        View::Root(Lens::Age) => (0..AGE_BUCKETS as u8)
+            .map(|b| entry_with(&sums, &View::AgeBucket(b)))
+            .collect(),
         View::Category(c) => return category_children(&sums, *c, names),
         View::Group(c, g) => return frontier(ctx, &Scope::group(*c, *g), names),
+        View::Owner(o) => return owners::owner_children(&sums, o, names),
+        View::AgeBucket(b) => Category::ALL
+            .iter()
+            .map(|&c| entry_with(&sums, &View::AgeCategory(*b, c)))
+            .collect(),
+        View::AgeCategory(b, c) => return frontier(ctx, &age_scope(*b, *c), names),
         View::MacOs => ctx
             .disk
             .macos_volumes
@@ -320,7 +373,7 @@ pub(crate) fn list(ctx: &LensCtx, view: &View, names: Names) -> Children {
 }
 
 /// Sort `entries` (bytes descending, ties by name) and drop empty ones.
-fn finish(ctx: &LensCtx, mut entries: Vec<Entry>) -> Children {
+pub(crate) fn finish(ctx: &LensCtx, mut entries: Vec<Entry>) -> Children {
     entries.retain(|e| e.bytes > 0);
     entries.sort_by(|a, b| {
         Reverse(a.bytes)
@@ -343,7 +396,7 @@ pub(crate) fn name_key<'e>(ctx: &'e LensCtx, e: &'e Entry) -> &'e [u8] {
     }
 }
 
-fn virtual_entry(view: View, bytes: u64, name: String) -> Entry {
+pub(crate) fn virtual_entry(view: View, bytes: u64, name: String) -> Entry {
     Entry {
         view: Some(view),
         node: None,
@@ -391,6 +444,7 @@ pub(crate) fn shown_path(ctx: &LensCtx, id: NodeId) -> String {
 pub(crate) struct Sums<'c, 'a> {
     pub(crate) ctx: &'c LensCtx<'a>,
     groups: OnceCell<Box<GroupSums>>,
+    ages: OnceCell<Box<AgeSums>>,
 }
 
 impl<'c, 'a> Sums<'c, 'a> {
@@ -398,7 +452,43 @@ impl<'c, 'a> Sums<'c, 'a> {
         Sums {
             ctx,
             groups: OnceCell::new(),
+            ages: OnceCell::new(),
         }
+    }
+
+    /// File bytes per age bucket and category.
+    pub(crate) fn ages(&self) -> &AgeSums {
+        self.ages.get_or_init(|| {
+            let mut sums = Box::new([[0u64; 17]; AGE_BUCKETS]);
+            let (index, now) = (self.ctx.index, self.ctx.now);
+            for id in index.ids() {
+                let node = index.node(id);
+                if !counts_as_file(node) {
+                    continue;
+                }
+                if let Some(c) = Category::from_u8(node.category) {
+                    let slot = &mut sums[usize::from(age_bucket(now, node.mtime))][c.index()];
+                    *slot = slot.saturating_add(node.allocated);
+                }
+            }
+            sums
+        })
+    }
+
+    /// The file bytes of `scope`'s (category, group) pairs; its age is not
+    /// looked at.
+    pub(crate) fn scope_bytes(&self, scope: &Scope) -> u64 {
+        let sums = self.groups();
+        let mut total = 0u64;
+        for c in scope.categories() {
+            let mask = scope.groups[c.index()];
+            for (g, bytes) in sums[c.index()].iter().enumerate() {
+                if mask & (1 << g) != 0 {
+                    total = total.saturating_add(*bytes);
+                }
+            }
+        }
+        total
     }
 
     /// File bytes per category and group.
@@ -445,6 +535,14 @@ pub(crate) fn group_label(c: Category, g: u8) -> String {
 
 /// The name of the swap volume's entry.
 const VM_LABEL: &str = "Swap (VM volume)";
+
+/// Category `c`'s files in age bucket `b`.
+pub(crate) fn age_scope(b: u8, c: Category) -> Scope {
+    Scope {
+        age: Some(b),
+        ..Scope::category(c)
+    }
+}
 
 fn type_root(sums: &Sums) -> Vec<Entry> {
     let ctx = sums.ctx;
@@ -605,6 +703,21 @@ pub(crate) fn entry_with(sums: &Sums, view: &View) -> Entry {
                 .unwrap_or(0);
             named(bytes, group_label(*c, *g))
         }
+        View::Owner(o) => owners::owner_entry(sums, o),
+        View::AgeBucket(b) => {
+            let bytes = sums
+                .ages()
+                .get(usize::from(*b))
+                .map_or(0, |row| row.iter().fold(0u64, |s, x| s.saturating_add(*x)));
+            named(bytes, age_label(*b).into())
+        }
+        View::AgeCategory(b, c) => {
+            let bytes = sums
+                .ages()
+                .get(usize::from(*b))
+                .map_or(0, |row| row[c.index()]);
+            named(bytes, c.label().into())
+        }
         View::MacOs => named(ctx.disk.macos_bytes(), Category::MacOS.label().into()),
         View::SyntheticLeaf(Synthetic::Volume(name)) => {
             let bytes = ctx
@@ -725,6 +838,10 @@ pub(crate) mod testing {
 
         pub(crate) fn file(&mut self, path: &str, size: u64) -> NodeId {
             self.add(path, ObjType::File, size, NOW, 0)
+        }
+
+        pub(crate) fn file_at(&mut self, path: &str, size: u64, mtime: i64) -> NodeId {
+            self.add(path, ObjType::File, size, mtime, 0)
         }
 
         pub(crate) fn package(&mut self, path: &str) -> NodeId {
