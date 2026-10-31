@@ -1,0 +1,2 @@
+# The rules-version pin hashes this file byte for byte (classify::RULES_SOURCE_HASH).
+core/src/classify/rules.rs text eol=lf

@@ -50,6 +50,12 @@ impl NameArena {
         id
     }
 
+    /// An arena from raw parts, unchecked, to test [`NameArena::validate`].
+    #[cfg(test)]
+    pub(crate) fn from_parts(data: Vec<u8>, offsets: Vec<u32>) -> Self {
+        NameArena { data, offsets }
+    }
+
     /// The bytes of name `id`. Empty for a handle this arena never issued.
     pub fn get(&self, id: u32) -> &[u8] {
         let i = id as usize;
@@ -83,5 +89,33 @@ impl NameArena {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_rejects_offsets_not_starting_at_zero() {
+        let n = NameArena::from_parts(b"ab".to_vec(), vec![1, 2]);
+        assert_eq!(n.validate(), Err("name offsets must start at 0"));
+    }
+
+    #[test]
+    fn validate_rejects_decreasing_offsets() {
+        let n = NameArena::from_parts(b"abcdef".to_vec(), vec![0, 5, 3]);
+        assert_eq!(n.validate(), Err("name offsets are not monotonic"));
+    }
+
+    #[test]
+    fn validate_rejects_offsets_past_data() {
+        let n = NameArena::from_parts(b"ab".to_vec(), vec![0, 9]);
+        assert_eq!(n.validate(), Err("name offsets run past the name data"));
+    }
+
+    #[test]
+    fn get_of_unknown_handle_is_empty() {
+        assert_eq!(NameArena::new().get(7), b"");
     }
 }

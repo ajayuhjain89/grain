@@ -59,6 +59,19 @@ pub enum Category {
 /// `safety::safety_for_in` change, so stored snapshots are classified again.
 pub const RULES_VERSION: u32 = 1;
 
+/// FNV-1a (64-bit) of `classify/rules.rs` as of [`RULES_VERSION`]. A test
+/// fails when the file changes, as a reminder to bump the version.
+#[cfg(test)]
+const RULES_SOURCE_HASH: u64 = 15_880_009_294_289_817_322;
+
+/// FNV-1a, 64-bit.
+#[cfg(test)]
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 impl Category {
     /// Every category, in discriminant order; `ALL[c.index()] == c`.
     pub const ALL: [Category; 17] = [
@@ -1346,6 +1359,18 @@ mod tests {
         }
         assert_eq!(ProjectPart::Source as u8, 1);
         assert_eq!(ProjectPart::GitHistory as u8, 4);
+    }
+
+    #[test]
+    fn rules_version_is_pinned_to_rule_sources() {
+        // The published FNV-1a 64 test vectors.
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(
+            fnv1a(include_str!("rules.rs").as_bytes()),
+            RULES_SOURCE_HASH,
+            "rules.rs changed: bump RULES_VERSION and update RULES_SOURCE_HASH"
+        );
     }
 
     #[test]

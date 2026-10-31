@@ -11,9 +11,11 @@ use super::Index;
 use crate::classify::RULES_VERSION;
 use crate::{GrainError, Result};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"GRNS";
 const VERSION: u16 = 2;
@@ -68,29 +70,62 @@ fn invalid(path: &Path, msg: impl Into<String>) -> GrainError {
 /// Save `index` and the FSEvents id from just before its scan to `path`,
 /// stamped with the current [`RULES_VERSION`].
 ///
-/// Missing parent directories are created. The data goes to `<path>.tmp`,
-/// is synced, then renamed over `path`, so a reader sees the old snapshot or
-/// the new one, never half of one. When anything fails the temp file is
-/// removed and an existing snapshot at `path` is left as it was.
+/// Missing parent directories are created. The data goes to a temp file of
+/// this save's own, `<path>.<pid>.<nanos>.tmp`, is synced, then renamed over
+/// `path`, and the directory is synced so the rename is durable. A reader
+/// sees the old snapshot or the new one, never half of one, and two writers
+/// saving to one path (the app and the CLI) never share or touch each
+/// other's temp file: the last rename wins. When the write or the rename
+/// fails, this save's temp file is removed and an existing snapshot at `path`
+/// is left as it was; a failed directory sync is an error after the rename.
 pub fn save(index: &Index, fsevents_id: u64, path: &Path) -> Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
-    }
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
     let mut tmp_name = path.as_os_str().to_owned();
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".{}.{}.tmp", std::process::id(), unique_nanos()));
     let tmp = PathBuf::from(tmp_name);
 
-    let result = write_file(index, fsevents_id, &tmp)
+    // `create_new`: should the name exist after all, it is someone else's
+    // file, so fail without removing it.
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| io_error(&tmp, e))?;
+    let result = write_file(file, index, fsevents_id)
         .map_err(|e| io_error(&tmp, e))
         .and_then(|()| fs::rename(&tmp, path).map_err(|e| io_error(path, e)));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    result
+    result?;
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| io_error(dir, e))
 }
 
-fn write_file(index: &Index, fsevents_id: u64, tmp: &Path) -> io::Result<()> {
-    let mut file = File::create(tmp)?;
+/// Nanoseconds since the Unix epoch, made unique within this process: never
+/// the same value twice, even from threads that read the clock in the same
+/// tick (macOS's clock has microsecond resolution).
+fn unique_nanos() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.wrapping_add(1));
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => last = actual,
+        }
+    }
+}
+
+fn write_file(mut file: File, index: &Index, fsevents_id: u64) -> io::Result<()> {
     file.write_all(MAGIC)?;
     file.write_all(&VERSION.to_le_bytes())?;
     let mut enc = zstd::Encoder::new(BufWriter::new(file), ZSTD_LEVEL)?;
@@ -196,6 +231,7 @@ pub fn snapshot_path(volume_uuid: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::super::names::NameArena;
     use super::*;
     use crate::scan::{scan, CancelToken, NoProgress, ScanOptions};
     use crate::testkit::Fixture;
@@ -222,6 +258,15 @@ mod tests {
         .index
     }
 
+    /// Names of the `*.tmp` files in `dir`.
+    fn tmp_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect()
+    }
+
     fn debug_nodes(idx: &Index) -> Vec<String> {
         idx.ids()
             .map(|i| format!("{:?} {:?}", idx.node(i), idx.name(i)))
@@ -234,7 +279,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("nested/dir/v.bin");
         save(&idx, 12345, &path).unwrap();
-        assert!(!path.with_file_name("v.bin.tmp").exists());
+        assert_eq!(tmp_files(path.parent().unwrap()), Vec::<String>::new());
         let (back, id) = load(&path).unwrap();
         assert_eq!(id, 12345);
         assert_eq!(back.len(), idx.len());
@@ -394,15 +439,73 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(res.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert!(!dir.join("v.bin.tmp").exists());
+        assert_eq!(tmp_files(&dir), Vec::<String>::new());
         let (loaded, id) = load(&path).unwrap();
         assert_eq!((loaded.len(), id), (first.len(), 1));
 
         // A successful save replaces it and leaves no temp file behind.
         save(&second, 2, &path).unwrap();
-        assert!(!dir.join("v.bin.tmp").exists());
+        assert_eq!(tmp_files(&dir), Vec::<String>::new());
         let (loaded, id) = load(&path).unwrap();
         assert_eq!((loaded.len(), id), (second.len(), 2));
+    }
+
+    #[test]
+    fn concurrent_saves_to_one_path_all_succeed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.bin");
+        let a = scanned_fixture();
+        let mut f = Fixture::new();
+        f.file("other/one.bin", 1_000).file("two.bin", 20);
+        let b = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        std::thread::scope(|s| {
+            for (idx, id) in [(&a, 1), (&b, 2)] {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..20 {
+                        save(idx, id, path).expect("concurrent save");
+                    }
+                });
+            }
+        });
+        let (back, id) = load(&path).unwrap();
+        let expected = if id == 1 { &a } else { &b };
+        assert!(id == 1 || id == 2, "{id}");
+        assert_eq!(debug_nodes(&back), debug_nodes(expected));
+        assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn foreign_tmp_file_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.bin");
+        let foreign = tmp.path().join("v.bin.tmp");
+        std::fs::write(&foreign, b"x").unwrap();
+        save(&scanned_fixture(), 1, &path).unwrap();
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"x");
+        assert!(load(&path).is_ok());
+    }
+
+    #[test]
+    fn corrupt_name_table_is_invalid_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("n.bin");
+        let mut idx = scanned_fixture();
+        idx.names = NameArena::from_parts(b"abcdefghij".to_vec(), vec![0, 9, 3]);
+        save(&idx, 1, &path).unwrap();
+        match load(&path).unwrap_err() {
+            GrainError::Io { source, .. } => {
+                assert_eq!(source.kind(), ErrorKind::InvalidData);
+                assert!(source.to_string().contains("name offsets"), "{source}");
+            }
+            other => panic!("unexpected error {other:?}"),
+        }
     }
 
     #[test]
@@ -464,7 +567,7 @@ mod tests {
         // Name table damage.
         let mut idx = base.clone();
         idx.names = {
-            let mut n = super::super::names::NameArena::new();
+            let mut n = NameArena::new();
             n.push(b"only");
             n
         };
