@@ -122,13 +122,21 @@ enum MapFixtures {
         return (client, summary.disk)
     }
 
-    /// A top-left-origin (y down) bitmap context, as the map canvas draws.
-    static func bitmap(_ size: CGSize, scale: CGFloat = 2) -> CGContext {
+    /// A top-left-origin (y down) bitmap context, as the map canvas draws;
+    /// filled with `sheet`'s sheet colour (inside `RenderLock`, like every
+    /// test drawing) when one is given.
+    static func bitmap(_ size: CGSize, scale: CGFloat = 2, sheet: ThemeID? = nil) -> CGContext {
         let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
                             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)!
         ctx.translateBy(x: 0, y: size.height * scale)
         ctx.scaleBy(x: scale, y: -scale)
+        if let sheet {
+            RenderLock.run {
+                ctx.setFillColor(Tokens.rgba(.sheet, theme: sheet).cgColor)
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
+        }
         return ctx
     }
 }

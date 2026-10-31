@@ -253,3 +253,38 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
                                  size: size, appearance: appearance, savingAs: "inspector-protected-\(theme)")
     }
 }
+
+/// Reveal in Finder asks the engine for the path with `nodePath` (read-only)
+/// and never with `verifyTarget`, the pre-trash recheck.
+@Test @MainActor func revealUsesNodePathNotVerifyTarget() async throws {
+    let dir = TestDirs.temp()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { TestDirs.remove(dir) }
+    let file = dir.appending(path: "clip.mov")
+    try Data("x".utf8).write(to: file)
+    let fake = FakeEngine()
+    let node = NodeRef(generation: 3, id: 7)
+    fake.nodePathHandler = { asked in
+        guard asked == node else { throw FfiError.Changed(path: "") }
+        return file.path(percentEncoded: false)
+    }
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake))
+    var selected: [URL] = []
+    await model.reveal(node, name: "clip.mov") { selected = $0 }
+    #expect(selected.map(\.standardizedFileURL) == [file.standardizedFileURL])
+    #expect(model.toast?.text == "Revealed clip.mov in Finder")
+    #expect(fake.calls.map(\.method) == ["nodePath"])
+    #expect(fake.calls.allSatisfy { !$0.onMain })
+
+    // A stale ref: no Finder window, a toast instead.
+    selected = []
+    await model.reveal(NodeRef(generation: 2, id: 7), name: "clip.mov") { selected = $0 }
+    #expect(selected.isEmpty)
+    #expect(model.toast?.text == "Couldn't find clip.mov. It may have changed since the scan.")
+    // Gone from disk since the scan: the same.
+    try FileManager.default.removeItem(at: file)
+    await model.reveal(node, name: "clip.mov") { selected = $0 }
+    #expect(selected.isEmpty)
+    #expect(model.toast?.text == "Couldn't find clip.mov. It may have changed since the scan.")
+    #expect(!fake.calls.contains { $0.method == "verifyTarget" })
+}

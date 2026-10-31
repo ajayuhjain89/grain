@@ -58,16 +58,18 @@ struct SplitMix64: RandomNumberGenerator {
     #expect(elements.allSatisfy { $0.rect.width > 0 && $0.rect.height > 0 })
 }
 
-@Test func render2000BlocksUnder6ms() {
-    let size = CGSize(width: 1024, height: 700)
-    let blocks2000 = MapFixtures.blocks2000(size: size)
-    #expect(blocks2000.count == 2_000)
-    let bitmap = MapFixtures.bitmap(size)
-    let p95 = Perf.p95(runs: 50, attempts: 8, pause: .milliseconds(500), budget: .milliseconds(6)) {
-        _ = MapRenderer.draw(blocks2000, in: bitmap, theme: .light, size: size)
+extension PerfBudgetTests {
+    @Test func render2000BlocksUnder6ms() {
+        let size = CGSize(width: 1024, height: 700)
+        let blocks2000 = MapFixtures.blocks2000(size: size)
+        #expect(blocks2000.count == 2_000)
+        let bitmap = MapFixtures.bitmap(size)
+        let p95 = Perf.p95(runs: 50, attempts: 3, budget: .milliseconds(6)) {
+            _ = MapRenderer.draw(blocks2000, in: bitmap, theme: .light, size: size)
+        }
+        print("render2000 p95: \(p95)")
+        #expect(p95 < .milliseconds(6))
     }
-    print("render2000 p95: \(p95)")
-    #expect(p95 < .milliseconds(6))
 }
 
 @Test func frameRecordHasEveryLabelInTheThemeDrawn() throws {
@@ -77,8 +79,43 @@ struct SplitMix64: RandomNumberGenerator {
         let record = MapRenderer.draw(blocks, in: MapFixtures.bitmap(canvas), theme: theme, size: canvas)
         #expect(record.theme == theme)
         #expect(record.labels.count == blocks.count)
-        for entry in record.labels where !entry.dimmed && entry.fill.a > 0 {
-            #expect(Contrast.ratio(entry.fill, entry.ink) >= 4.5, "\(theme) \(entry.fill) \(entry.ink)")
+        for entry in record.labels where !entry.dimmed {
+            for background in record.backgrounds(of: entry) {
+                #expect(Contrast.ratio(background, entry.ink) >= 4.5,
+                        "\(theme) \(entry.label.lines.first?.text ?? "") \(background) \(entry.ink)")
+            }
+        }
+    }
+}
+
+/// Labels drawn on the sheet itself (Free and the unread area are hatched,
+/// with no fill) meet 4.5:1 too, on the sheet and on a hatch line, in both
+/// themes, hovered or not.
+@Test func sheetLabelsMeet4_5InBothThemes() {
+    let size = CGSize(width: 300, height: 600)
+    var free = RenderBlock(key: 1, rect: CGRect(x: 0, y: 0, width: 140, height: 600), name: "Free",
+                           sizeText: "104 GB", paint: .hatched)
+    free.subText = "available · +21 GB purgeable"
+    var unscanned = free
+    unscanned.key = 2
+    unscanned.rect.origin.x = 150
+    unscanned.name = "Scanning…"
+    unscanned.subText = "not yet read"
+    for theme in ThemeID.allCases {
+        for hovered in [false, true] {
+            var blocks = [free, unscanned]
+            for i in blocks.indices { blocks[i].hovered = hovered }
+            let record = MapRenderer.draw(blocks, in: MapFixtures.bitmap(size), theme: theme, size: size)
+            #expect(record.labels.count == 2)
+            for entry in record.labels {
+                #expect(entry.fill.a == 0 && !entry.label.lines.isEmpty)
+                let backgrounds = record.backgrounds(of: entry)
+                #expect(backgrounds.count == 2)
+                for background in backgrounds {
+                    let ratio = Contrast.ratio(background, entry.ink)
+                    #expect(ratio >= 4.5, "\(theme) hovered \(hovered) \(entry.label.lines[0].text): \(ratio)")
+                }
+            }
         }
     }
 }
@@ -160,9 +197,7 @@ struct SplitMix64: RandomNumberGenerator {
 
     for theme in ThemeID.allCases {
         for (name, blocks) in [("mockup", hoveredMockup), ("fixture", fixture)] {
-            let ctx = MapFixtures.bitmap(full)
-            ctx.setFillColor(Tokens.rgba(.sheet, theme: theme).cgColor)
-            ctx.fill(CGRect(origin: .zero, size: full))
+            let ctx = MapFixtures.bitmap(full, sheet: theme)
             let record = MapRenderer.draw(blocks, in: ctx, theme: theme, size: full)
             #expect(record.labels.allSatisfy { !$0.label.clipped }, "\(name) \(theme)")
             try savePNG(ctx, "map-\(name)-\(theme)")
@@ -210,9 +245,7 @@ struct SplitMix64: RandomNumberGenerator {
         block(20, 260, 720, 140, "Free", .hatched),
     ]
     for theme in ThemeID.allCases {
-        let ctx = MapFixtures.bitmap(size)
-        ctx.setFillColor(Tokens.rgba(.sheet, theme: theme).cgColor)
-        ctx.fill(CGRect(origin: .zero, size: size))
+        let ctx = MapFixtures.bitmap(size, sheet: theme)
         let record = MapRenderer.draw(blocks, in: ctx, theme: theme, size: size)
         #expect(record.labels.map(\.label.tier) == [.xl, .l, .m, .xs, .m, .s, .xs, .m, .xl])
         #expect(record.labels[0].label.lock != nil)
@@ -244,9 +277,7 @@ private func savePNG(_ ctx: CGContext, _ name: String) throws {
     }
     var tinted = 0
     for _ in 0..<20 {
-        let ctx = MapFixtures.bitmap(size)
-        ctx.setFillColor(Tokens.rgba(.sheet, theme: .dark).cgColor)
-        ctx.fill(CGRect(origin: .zero, size: size))
+        let ctx = MapFixtures.bitmap(size, sheet: .dark)
         MapRenderer.draw([free], in: ctx, theme: .dark, size: size)
         let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
         for y in 0..<rep.pixelsHigh {
@@ -258,6 +289,51 @@ private func savePNG(_ ctx: CGContext, _ name: String) throws {
     done.set()
     await other.value
     #expect(tinted == 0)
+}
+
+/// One serialization point for every drawing: bodies on different threads
+/// never overlap, and the same thread can take it again (an offscreen view
+/// render that holds the map canvas).
+@Test func renderLockSerializesAndIsRecursive() async {
+    let inside = Counter()
+    await withTaskGroup(of: Void.self) { group in
+        for _ in 0..<8 {
+            group.addTask {
+                for _ in 0..<50 {
+                    RenderLock.run {
+                        inside.enter()
+                        RenderLock.run { #expect(RenderLock.isHeldByCurrentThread) }
+                        Thread.sleep(forTimeInterval: 0.0002)
+                        inside.leave()
+                    }
+                }
+            }
+        }
+    }
+    #expect(inside.most == 1)
+    #expect(!RenderLock.isHeldByCurrentThread)
+}
+
+/// `Offscreen.render` draws inside `RenderLock`: a canvas in the rendered
+/// view sees the lock held on its own thread.
+@Test @MainActor func offscreenRendersHoldTheRenderLock() throws {
+    let seen = Counter()
+    let view = Canvas { _, _ in
+        if RenderLock.isHeldByCurrentThread { seen.enter() }
+    }
+    _ = try Offscreen.render(view, size: CGSize(width: 40, height: 40), appearance: .aqua,
+                             savingAs: "render-lock-probe")
+    #expect(seen.most >= 1)
+    #expect(!RenderLock.isHeldByCurrentThread)
+}
+
+/// Counts bodies inside a section: `most` is the largest number at once.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now = 0, peak = 0
+    var most: Int { lock.withLock { peak } }
+    func enter() { lock.withLock { now += 1; peak = max(peak, now) } }
+    func leave() { lock.withLock { now -= 1 } }
 }
 
 private final class Flag: @unchecked Sendable {

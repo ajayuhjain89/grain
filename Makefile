@@ -1,4 +1,4 @@
-.PHONY: build test universal bench lint doctor ffi clean-rust app dmg test-swift
+.PHONY: build test universal bench lint doctor ffi clean-rust app dmg test-swift perf
 
 # The SDK `make doctor` found to build SwiftUI's macros (build.noindex/sdkroot).
 ifneq ($(wildcard build.noindex/sdkroot),)
@@ -42,7 +42,7 @@ ffi:
 		target/x86_64-apple-darwin/release/libgrain_ffi.a
 	MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --release -p grain-ffi
 	rm -rf $(BINDINGS_OUT)
-	cargo run --release -p grain-ffi --bin uniffi-bindgen -- generate \
+	cargo run --release -p grain-ffi --bin uniffi-bindgen -- generate --no-format \
 		--library target/release/libgrain_ffi.dylib --language swift --out-dir $(BINDINGS_OUT)
 	mkdir -p app/Sources/GrainFFI app/Sources/grain_ffiFFI/include
 	cp $(BINDINGS_OUT)/grain_ffi.swift app/Sources/GrainFFI/grain_ffi.swift
@@ -63,6 +63,22 @@ app:
 dmg:
 	$(MAKE) ffi && app/build.sh --dmg
 
-# FILTER=SmokeTests runs one suite or test.
+# Every Swift test: all but the timing budgets in parallel, then the budgets
+# alone (`make perf`). FILTER=SmokeTests runs one suite or test instead.
 test-swift:
-	scripts/swift-test.sh --package-path app $(if $(FILTER),--filter '$(FILTER)')
+ifeq ($(FILTER),)
+	scripts/swift-test.sh --package-path app --skip PerfBudgetTests
+	$(MAKE) perf
+else
+	scripts/swift-test.sh --package-path app --filter '$(FILTER)'
+endif
+
+# The tests that hold the plan's timing budgets (PerfBudgetTests), run alone
+# and optimized, as the app ships: beside the parallel run, other suites'
+# scans take every core; and a debug build's draw time moves with the rest of
+# the machine (4 to 7 ms for one draw under load) while an optimized one stays
+# near 3 ms. Its own build folder, so the debug test build stays incremental;
+# DEBUG is defined because the tests use the debug fixture builder.
+perf:
+	scripts/swift-test.sh --package-path app --scratch-path build.noindex/swift-perf -c release \
+		-Xswiftc -enable-testing -Xswiftc -DDEBUG --filter PerfBudgetTests

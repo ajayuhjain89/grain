@@ -1191,3 +1191,48 @@ fn trashed_folder_views_read_as_gone() {
         );
     }
 }
+
+#[test]
+fn node_path_is_the_real_path_and_generation_checked() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let readme = node_named(&engine, "readme.txt");
+    let path = engine.node_path(readme).unwrap();
+    assert_eq!(Path::new(&path), f.root().join("Plain/readme.txt"));
+    assert!(Path::new(&path).is_file());
+    // Read-only, and it reads the index: an edit since the scan doesn't
+    // change it (verify_target is what refuses that).
+    std::fs::write(&path, b"edited since the scan").unwrap();
+    assert_eq!(engine.node_path(readme).unwrap(), path);
+    // A ref of another generation is stale, not misread.
+    for generation in [g + 1, g - 1, 0] {
+        let err = engine
+            .node_path(NodeRef {
+                generation,
+                id: readme.id,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, FfiError::Changed { ref path } if path.is_empty()),
+            "{err:?}"
+        );
+    }
+    let err = engine
+        .node_path(NodeRef {
+            generation: g,
+            id: u32::MAX,
+        })
+        .unwrap_err();
+    assert!(matches!(err, FfiError::NotFound { .. }), "{err:?}");
+    // Gone from the index after a trash.
+    let clip = node_named(&engine, "clip.mov");
+    let trash = trash_dir();
+    trash_one(&engine, clip, trash.path());
+    assert!(matches!(
+        engine.node_path(clip),
+        Err(FfiError::NotFound { .. })
+    ));
+}

@@ -38,6 +38,17 @@ private extension BlockLabel {
     }
 }
 
+/// The tier is the largest one the block allows (the tier drop walks
+/// `allows` down from it).
+@Test func tierIsTheLargestAllowed() {
+    for w in stride(from: CGFloat(0), through: 480, by: 3) {
+        for h in stride(from: CGFloat(0), through: 480, by: 3) {
+            let largest = MapLabelLayout.tiers.first { MapLabelLayout.allows($0, width: w, height: h) } ?? .none
+            #expect(MapLabelLayout.tier(width: w, height: h) == largest, "\(w) × \(h)")
+        }
+    }
+}
+
 @Test func titlesWrapToTwoLinesAndThreeWhenNarrow() {
     let long = "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p"
     // XL: at most 2 title lines.
@@ -145,7 +156,7 @@ private extension BlockLabel {
     // is the measured intersection with the glyphs.
     let overlapping = MapLabelLayout.layout(
         name: "Free", context: nil, sizeText: "104 GB", percentText: nil,
-        subText: String(repeating: "W", count: 60),
+        subText: String(repeating: "Wi ", count: 60),
         rect: CGRect(x: 0, y: 0, width: 220, height: 85), locked: false, scale: 2)
     #expect(overlapping.overlapsArrow)
     #expect(overlapping.overlapsArrow == overlapping.lines.contains { line in
@@ -165,4 +176,67 @@ func mockupLayoutsHaveNoClipsOrArrowOverlaps(window: CGSize) throws {
         #expect(!l.clipped, "\(r.name) \(r.rect) \(l.tier)")
         #expect(!l.overlapsArrow, "\(r.name) \(r.rect)")
     }
+}
+
+/// Wrapped lines break only between words (design §28: no truncation in
+/// blocks). A word wider than the block's content isn't split ("Develop" /
+/// "er"): the label drops to the next tier the block allows, down to the
+/// size alone.
+@Test func labelsBreakOnlyBetweenWords() {
+    let names = ["Developer", "CoreSimulator", "com.apple.Safari", "Application Support", "DerivedData",
+                 "Photos Library", "node_modules"]
+    let wrapped: Set<LabelLine.Role> = [.name, .context, .percent, .sub]
+    var dropped = 0
+    for name in names {
+        let words = Set(name.split(whereSeparator: \.isWhitespace).map(String.init))
+        for locked in [false, true] {
+            for h in [CGFloat(60), 90, 140, 300] {
+                for w in stride(from: CGFloat(47), through: 220, by: 1) {
+                    let l = label(w, h, name: name, context: "in Library", percent: "22% of Developer",
+                                  locked: locked)
+                    if l.tier != MapLabelLayout.tier(width: w, height: h) { dropped += 1 }
+                    for line in l.lines where wrapped.contains(line.role) {
+                        let tokens = line.text.split(whereSeparator: \.isWhitespace).map(String.init)
+                            .filter { $0 != "\u{FFFC}" }
+                        let source = line.role == .name ? words
+                            : line.role == .context ? ["in", "Library"] : ["22%", "of", "Developer"]
+                        for t in tokens {
+                            #expect(source.contains { isWholePiece(t, of: $0) },
+                                    "\(name) \(w) × \(h) \(l.tier): \(line.text)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Narrow blocks did drop a tier rather than split.
+    #expect(dropped > 0)
+    // The case that was seen: "Developer" at L in a 101 pt block.
+    let developer = label(101, 200, name: "Developer")
+    #expect(developer.lines(.name).map(\.text) == ["Developer"] || developer.tier != .l)
+    #expect(!developer.clipped)
+    // An empty name or context lays out (no lines to break).
+    #expect(label(400, 300, name: "", context: "").tier == .xl)
+    #expect(!WordBreaks.splits("Developer", at: 0) && !WordBreaks.splits("Developer", at: 9))
+    #expect(WordBreaks.splits("Developer", at: 7))
+    #expect(!WordBreaks.splits("Application Support", at: 12))
+    #expect(!WordBreaks.splits("com.apple.Safari", at: 10))
+    #expect(!WordBreaks.splits("写真ライブラリ", at: 1))
+}
+
+/// Whether `token` is `word`, or a part of it cut only where a letter or
+/// digit doesn't meet another ("com.apple." of "com.apple.Safari"; not
+/// "Develop" of "Developer").
+private func isWholePiece(_ token: String, of word: String) -> Bool {
+    let chars = Array(word)
+    let piece = Array(token)
+    guard !piece.isEmpty, piece.count <= chars.count else { return false }
+    func cuttable(_ i: Int) -> Bool {
+        i == 0 || i == chars.count || !(chars[i - 1].isLetter || chars[i - 1].isNumber)
+            || !(chars[i].isLetter || chars[i].isNumber)
+    }
+    for start in 0...(chars.count - piece.count) where Array(chars[start..<start + piece.count]) == piece {
+        if cuttable(start) && cuttable(start + piece.count) { return true }
+    }
+    return false
 }

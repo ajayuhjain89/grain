@@ -679,6 +679,25 @@ impl Engine {
         }))
     }
 
+    /// The real path of `node` (Reveal in Finder). Read-only: it reads the
+    /// index, not the disk. `Changed` for a ref of another generation,
+    /// `NotFound` when the node is gone, `Io` when the path isn't UTF-8 (a
+    /// lossy path could name another item).
+    pub fn node_path(&self, node: NodeRef) -> Result<String, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            with_cx(&self.shared, |cx| {
+                let id = cx.resolve(node)?;
+                let path = checked::real_path(&cx.content.index, id).ok_or_else(FfiError::gone)?;
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|p| FfiError::Io {
+                        path: p.to_string_lossy().into_owned(),
+                        message: "the path is not valid UTF-8".into(),
+                    })
+            })
+        }))
+    }
+
     /// Whether the "N more" level `more` holds level `view`.
     pub fn more_contains(&self, more: u64, view: u64) -> Result<bool, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {

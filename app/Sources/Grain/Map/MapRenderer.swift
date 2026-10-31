@@ -115,6 +115,15 @@ struct FrameRecord {
     var labels: [Entry]
 
     typealias Entry = (label: BlockLabel, rect: CGRect, fill: RGBA, ink: RGBA, dimmed: Bool)
+
+    /// What `entry`'s label sits on, as it shows on screen: its fill over
+    /// the sheet; for a hatched block (Free, the unread area) the sheet
+    /// itself and a hatch line over it. Every one must give the ink 4.5:1.
+    func backgrounds(of entry: Entry) -> [RGBA] {
+        let sheet = Tokens.rgba(.sheet, theme: theme)
+        guard entry.fill.a == 0 else { return [entry.fill.composited(over: sheet)] }
+        return [sheet, Tokens.rgba(.line, theme: theme).composited(over: sheet)]
+    }
 }
 
 /// Draws the map with CoreGraphics and CoreText into a top-left-origin
@@ -141,7 +150,9 @@ enum MapRenderer {
                 (fill, ink) = (Palette.fill(.gray, tone: 2, theme: theme), Palette.ink(.gray, theme: theme))
             }
         case .hatched:
-            (fill, ink, hatched) = (RGBA(r: 0, g: 0, b: 0, a: 0), Tokens.rgba(.ink3, theme: theme), true)
+            // `ink2`, not the mockup's `ink3`: on the sheet `ink3` is 4.16:1
+            // in light, and on a hatch line 3.5:1 (light) and 3.8:1 (dark).
+            (fill, ink, hatched) = (RGBA(r: 0, g: 0, b: 0, a: 0), Tokens.rgba(.ink2, theme: theme), true)
         }
         if r.hovered && !hatched {
             // Brighten only while the label keeps 4.5:1 (the light age stop
@@ -171,16 +182,17 @@ enum MapRenderer {
 
     /// Draw `blocks` in order (later ones on top) on a canvas of `size`.
     ///
-    /// One draw runs at a time in the process: CoreGraphics on this macOS
-    /// mixes antialiasing coverage between contexts that rasterize at the
-    /// same time on different threads (plain fills on one thread tint the
-    /// edges of strokes on another; docs/m2-unverified.md, Task 27). The app draws
-    /// on the main thread only, so the lock is uncontended there.
+    /// One draw runs at a time in the process, inside `RenderLock` (the
+    /// CoreGraphics cross-thread antialiasing bug). The app draws on the
+    /// main thread only, so the lock is uncontended there.
     @discardableResult
     static func draw(_ blocks: [RenderBlock], in cg: CGContext, theme: ThemeID, size: CGSize,
                      scale: CGFloat = 2) -> FrameRecord {
-        drawLock.lock()
-        defer { drawLock.unlock() }
+        RenderLock.run { drawLocked(blocks, in: cg, theme: theme, size: size, scale: scale) }
+    }
+
+    private static func drawLocked(_ blocks: [RenderBlock], in cg: CGContext, theme: ThemeID, size: CGSize,
+                                   scale: CGFloat) -> FrameRecord {
         var record = FrameRecord(theme: theme, labels: [])
         record.labels.reserveCapacity(blocks.count)
         let visible = CGRect(origin: .zero, size: size).insetBy(dx: -16, dy: -16)
@@ -459,7 +471,6 @@ enum MapRenderer {
     }
 
     private static let labels = LabelCache()
-    private static let drawLock = NSLock()
 }
 
 /// Laid-out labels by text and size, shared by every draw: a frame redraws

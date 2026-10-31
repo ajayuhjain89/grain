@@ -48,6 +48,12 @@ pub(crate) fn display(index: &Index, id: NodeId) -> String {
     }
 }
 
+/// `id`'s real path on disk, `None` unless it is live. Read from the index
+/// alone: nothing on disk is checked.
+pub(crate) fn real_path(index: &Index, id: NodeId) -> Option<std::path::PathBuf> {
+    index.try_path(id)
+}
+
 /// The root's allocated bytes.
 pub(crate) fn root_bytes(index: &Index) -> u64 {
     index.try_node(index.root()).map_or(0, |n| n.allocated)

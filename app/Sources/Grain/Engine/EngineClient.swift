@@ -94,6 +94,10 @@ final class EngineClient: EngineAPI {
         try await call { try $0.pathTo(node: node) }
     }
 
+    func nodePath(node: NodeRef) async throws -> String {
+        try await call { try $0.nodePath(node: node) }
+    }
+
     func memoryReport() async throws -> MemoryReport {
         try await call { try $0.memoryReport() }
     }

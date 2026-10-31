@@ -267,9 +267,7 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     let t0 = MapAnimator.now()
     func save(_ name: String, at time: TimeInterval) throws {
         for theme in ThemeID.allCases {
-            let ctx = MapFixtures.bitmap(canvas, scale: 2)
-            ctx.setFillColor(Tokens.rgba(.sheet, theme: theme).cgColor)
-            ctx.fill(CGRect(origin: .zero, size: canvas))
+            let ctx = MapFixtures.bitmap(canvas, scale: 2, sheet: theme)
             MapRenderer.draw(scan.renderBlocks(at: time), in: ctx, theme: theme, size: canvas, scale: 2)
             let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
             let out = TestDirs.buildDir.appending(path: "renders/scan-\(name)-\(theme).png")

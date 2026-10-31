@@ -266,20 +266,22 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     #expect(vm.path.isEmpty)
 }
 
-@Test @MainActor func hoverHandlerUnder1msWith2000Blocks() async {
-    let script = Script()
-    let many = MapFixtures.blocks2000(size: CGSize(width: 1000, height: 700)).enumerated().map { i, r in
-        mapBlock(UInt64(10_000 + i), Float(r.rect.minX - 4), Float(r.rect.minY - 4), Float(r.rect.width + 8),
-                 Float(r.rect.height + 8))
+extension PerfBudgetTests {
+    @Test @MainActor func hoverHandlerUnder1msWith2000Blocks() async {
+        let script = Script()
+        let many = MapFixtures.blocks2000(size: CGSize(width: 1000, height: 700)).enumerated().map { i, r in
+            mapBlock(UInt64(10_000 + i), Float(r.rect.minX - 4), Float(r.rect.minY - 4), Float(r.rect.width + 8),
+                     Float(r.rect.height + 8))
+        }
+        script.layouts[10] = many
+        let (vm, _) = await model(script: script)
+        #expect(vm.blocks.count == 2_000)
+        var rng = SplitMix64(state: 28)
+        func randomPoint() -> CGPoint { point(.random(in: 0..<1000, using: &rng), .random(in: 0..<700, using: &rng)) }
+        let p95 = Perf.p95(runs: 200, attempts: 3, budget: .milliseconds(1)) { vm.hover(at: randomPoint()) }
+        print("hover p95: \(p95)")
+        #expect(p95 < .milliseconds(1))
     }
-    script.layouts[10] = many
-    let (vm, _) = await model(script: script)
-    #expect(vm.blocks.count == 2_000)
-    var rng = SplitMix64(state: 28)
-    func randomPoint() -> CGPoint { point(.random(in: 0..<1000, using: &rng), .random(in: 0..<700, using: &rng)) }
-    let p95 = Perf.p95(runs: 200, attempts: 5, budget: .milliseconds(1)) { vm.hover(at: randomPoint()) }
-    print("hover p95: \(p95)")
-    #expect(p95 < .milliseconds(1))
 }
 
 /// Visual check: the toolbar at the root and inside a level, the Arrange
@@ -311,9 +313,7 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     #expect(vm.path.map(\.name) == ["Videos"])
     let full = CGSize(width: canvasSize.width, height: canvasSize.height)
     for (i, dt) in [0.04, 0.2, 0.45, 0.6, 2.0].enumerated() {
-        let ctx = MapFixtures.bitmap(full, scale: 1)
-        ctx.setFillColor(Tokens.rgba(.sheet, theme: .light).cgColor)
-        ctx.fill(CGRect(origin: .zero, size: full))
+        let ctx = MapFixtures.bitmap(full, scale: 1, sheet: .light)
         MapRenderer.draw(vm.renderBlocks(at: t0 + dt), in: ctx, theme: .light, size: full, scale: 1)
         let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
         let out = TestDirs.buildDir.appending(path: "renders/zoom-\(i)-\(Int(dt * 1000))ms.png")

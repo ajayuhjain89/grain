@@ -40,6 +40,13 @@ struct RGBA: Equatable, Hashable, Sendable {
     func opacity(_ alpha: Double) -> RGBA {
         RGBA(r: r, g: g, b: b, a: a * alpha)
     }
+
+    /// This colour painted over the opaque `background` (source-over), as
+    /// it shows on screen.
+    func composited(over background: RGBA) -> RGBA {
+        RGBA(r: r * a + background.r * (1 - a), g: g * a + background.g * (1 - a),
+             b: b * a + background.b * (1 - a))
+    }
 }
 
 /// WCAG 2 contrast.

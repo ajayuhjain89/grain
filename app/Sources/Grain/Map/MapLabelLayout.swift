@@ -83,7 +83,9 @@ struct BlockLabel: @unchecked Sendable {
 
 /// The pure label layout: block size in, measured lines out.
 enum MapLabelLayout {
-    /// The tier a `width × height` block gets (pinned values, Task 27).
+    /// The tier a `width × height` block gets (pinned values, Task 27): the
+    /// largest it allows (`allows`). Straight-line, not a search over
+    /// `tiers`: the renderer asks it for every block of every frame.
     static func tier(width w: CGFloat, height h: CGFloat) -> LabelTier {
         let area = w * h
         if area > 60_000 && h > 130 && w > 150 { return .xl }
@@ -92,6 +94,23 @@ enum MapLabelLayout {
         if w > 110 && h > 22 { return .s }
         if w > 46 && h > 30 { return .xs }
         return .none
+    }
+
+    /// The tiers from the largest down.
+    static let tiers: [LabelTier] = [.xl, .l, .m, .s, .xs]
+
+    /// Whether a `w × h` block is large enough for `tier` (the same values
+    /// as `tier(width:height:)`, which a test checks).
+    static func allows(_ tier: LabelTier, width w: CGFloat, height h: CGFloat) -> Bool {
+        let area = w * h
+        switch tier {
+        case .xl: return area > 60_000 && h > 130 && w > 150
+        case .l: return area > 18_000 && h > 84 && w > 100
+        case .m: return area > 6_000 && h > 48 && w > 72
+        case .s: return w > 110 && h > 22
+        case .xs: return w > 46 && h > 30
+        case .none: return true
+        }
     }
 
     /// The label padding: 16 / 18 (14 / 14 below 150 pt wide) on large
@@ -116,14 +135,38 @@ enum MapLabelLayout {
 
     /// Lay out a label for `rect`. `scale` is the backing scale, for
     /// snapping baselines to device pixels.
+    ///
+    /// Lines break only between words (§28, no truncation inside blocks).
+    /// When a word is wider than the content at the block's tier, the label
+    /// drops to the next tier the block allows instead of splitting it; the
+    /// S tier's single line is taken only if it fits whole (its truncation
+    /// would cut the size), so the drop ends at the size alone (XS) at worst.
     static func layout(name: String, context: String?, sizeText: String, percentText: String?,
                        subText: String?, rect: CGRect, locked: Bool, scale: CGFloat) -> BlockLabel {
         let w = rect.width, h = rect.height
-        let tier = tier(width: w, height: h)
+        var tier = tier(width: w, height: h)
+        while true {
+            let (label, splitWord) = layout(tier: tier, name: name, context: context, sizeText: sizeText,
+                                            percentText: percentText, subText: subText, rect: rect, locked: locked,
+                                            scale: scale)
+            let dropped = tier != self.tier(width: w, height: h)
+            let accepted = !splitWord && !(dropped && tier == .s && label.clipped)
+            guard !accepted, let index = tiers.firstIndex(of: tier),
+                  let next = tiers[(index + 1)...].first(where: { allows($0, width: w, height: h) })
+            else { return label }
+            tier = next
+        }
+    }
+
+    /// The label at `tier`, and whether a line broke inside a word.
+    private static func layout(tier: LabelTier, name: String, context: String?, sizeText: String,
+                               percentText: String?, subText: String?, rect: CGRect, locked: Bool,
+                               scale: CGFloat) -> (BlockLabel, splitWord: Bool) {
+        let w = rect.width, h = rect.height
         let pad = padding(width: w, height: h)
         guard tier != .none else {
-            return BlockLabel(tier: .none, lines: [], arrow: nil, padding: pad, clipped: false,
-                              overlapsArrow: false, lock: nil)
+            return (BlockLabel(tier: .none, lines: [], arrow: nil, padding: pad, clipped: false,
+                               overlapsArrow: false, lock: nil), false)
         }
         let content = CGRect(x: rect.minX + pad.left, y: rect.minY + pad.top,
                              width: max(0, w - pad.left - pad.right), height: max(0, h - pad.top - pad.bottom))
@@ -157,9 +200,9 @@ enum MapLabelLayout {
         }
         let outside = b.lines.contains { !content.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) }
         let overlaps = arrow.map { a in b.lines.contains { $0.glyphBounds.contains { $0.intersects(a) } } } ?? false
-        return BlockLabel(tier: tier, lines: b.lines, arrow: arrow, padding: pad,
-                          clipped: b.overflowed || outside, overlapsArrow: overlaps, lock: b.lock,
-                          lockPoints: b.lockPoints)
+        return (BlockLabel(tier: tier, lines: b.lines, arrow: arrow, padding: pad,
+                           clipped: b.overflowed || outside, overlapsArrow: overlaps, lock: b.lock,
+                           lockPoints: b.lockPoints), b.splitWord)
     }
 }
 
@@ -173,6 +216,8 @@ private struct Stack {
     var lines: [LabelLine] = []
     /// A text needed more lines than allowed.
     var overflowed = false
+    /// A shown line ended inside a word: a word is wider than the content.
+    var splitWord = false
     var lock: CGRect?
     var lockPoints: CGFloat = 0
 
@@ -280,6 +325,12 @@ private struct Stack {
             ranges.append(CFRange(location: start, length: count))
             start += count
         }
+        // The breaks between shown lines; past the limit, the last shown
+        // line runs to the end, truncated.
+        let shown = min(ranges.count, maxLines)
+        if ranges.prefix(max(shown - 1, 0)).contains(where: { WordBreaks.splits(s.string, at: $0.location + $0.length) }) {
+            splitWord = true
+        }
         var out: [CTLine]
         if ranges.count <= maxLines {
             out = ranges.map { CTTypesetterCreateLine(typesetter, $0) }
@@ -344,6 +395,49 @@ private struct Stack {
 
 private extension CFRange {
     func contains(_ i: Int) -> Bool { i >= location && i < location + length }
+}
+
+/// Where a line may end. CoreText breaks at word boundaries, but when one
+/// word is wider than the line it falls back to breaking between any two
+/// characters ("Develop" / "er").
+enum WordBreaks {
+    /// Whether a line break before UTF-16 offset `i` of `text` splits a
+    /// word: a letter or digit on both sides, inside one word (as
+    /// `NSString` segments words, so Thai's dictionary breaks count as
+    /// boundaries), and not between two CJK characters, which may break
+    /// anywhere. A break at a space or next to punctuation ("com.apple." /
+    /// "Safari", "node_" / "modules") doesn't split one.
+    static func splits(_ text: String, at i: Int) -> Bool {
+        let s = text as NSString
+        guard i > 0, i < s.length else { return false }
+        let before = s.rangeOfComposedCharacterSequence(at: i - 1)
+        let after = s.rangeOfComposedCharacterSequence(at: i)
+        guard before.location + before.length == i, after.location == i,
+              let b = s.substring(with: before).unicodeScalars.first,
+              let a = s.substring(with: after).unicodeScalars.first,
+              wordy(b), wordy(a), !(breaksAnywhere(b) && breaksAnywhere(a))
+        else { return false }
+        var inside = false
+        s.enumerateSubstrings(in: NSRange(location: 0, length: s.length), options: [.byWords, .substringNotRequired]) {
+            _, word, _, stop in
+            if word.location < i && i < word.location + word.length {
+                inside = true
+                stop.pointee = true
+            } else if word.location >= i {
+                stop.pointee = true
+            }
+        }
+        return inside
+    }
+
+    private static func wordy(_ c: Unicode.Scalar) -> Bool {
+        c.properties.isAlphabetic || c.properties.numericType != nil
+    }
+
+    /// Ideographs and kana: lines may break between any two of them.
+    private static func breaksAnywhere(_ c: Unicode.Scalar) -> Bool {
+        c.properties.isIdeographic || (0x3040...0x30FF).contains(c.value)
+    }
 }
 
 // MARK: - fonts

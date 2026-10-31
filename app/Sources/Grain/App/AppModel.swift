@@ -103,6 +103,22 @@ final class AppModel {
         }
     }
 
+    /// Reveal in Finder: select `node` (named `name`) in a Finder window.
+    /// Its path comes from the index (`Engine.nodePath`, read-only); when
+    /// the ref is stale, the node is gone or nothing is at the path any
+    /// more, a toast says so instead.
+    func reveal(_ node: NodeRef, name: String,
+                select: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }) async {
+        guard let engine else { return }
+        let url = try? await URL(filePath: engine.nodePath(node: node))
+        guard let url, FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else {
+            showInfo("Couldn't find \(name). It may have changed since the scan.")
+            return
+        }
+        select([url])
+        showInfo("Revealed \(name) in Finder")
+    }
+
     /// "Last scanned 2 days ago", once the index is more than an hour old.
     func snapshotAgeLine(now: Date) -> String? {
         guard phase == .ready, let lastScanned else { return nil }

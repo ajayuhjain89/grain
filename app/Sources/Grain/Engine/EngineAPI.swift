@@ -38,6 +38,8 @@ protocol EngineAPI: Sendable {
     func moreContains(more: UInt64, view: UInt64) async throws -> Bool
     /// The levels from the Type root down to the one that lists `node`.
     func pathTo(node: NodeRef) async throws -> [UInt64]
+    /// `node`'s real path, from the index (read-only; Reveal in Finder).
+    func nodePath(node: NodeRef) async throws -> String
     /// Heap bytes the current generation holds.
     func memoryReport() async throws -> MemoryReport
     /// Search names (and categories) for `query`.

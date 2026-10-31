@@ -304,3 +304,19 @@ What needs a person at the screen:
    the map keeps its full width.
 8. A protected item (the fixture's Photos library): lock icon, "protected" tag, no "Modified".
 9. Dark mode and a theme switch with the panel open: every colour follows (Task 40 audits this).
+
+## Fix batch 1
+
+By eye, with the app launched as in Task 28 step 1 (fixture) or on the real disk, light and dark:
+
+1. Free and "Scanning… not yet read" labels are `ink2` now (darker than before in light, a little
+   lighter in dark) and read clearly over the hatching. Renders: `build.noindex/renders/map-mockup-*.png`,
+   `scan-*-*.png`.
+2. Narrow blocks never split a word across lines ("Develop" / "er"). A block too narrow for its name
+   shows a smaller tier, down to the size alone (`scan-1-grow-*.png`: the 74 pt Developer block shows
+   "19 GB"); the name is in the inspector and the VoiceOver label.
+3. Reveal in Finder still selects the item; after deleting the item in Finder, Reveal shows "Couldn't
+   find {name}. It may have changed since the scan." (it now reads the path from the index with
+   `Engine.nodePath` and checks the item exists).
+4. `make dmg`: the DMG is built with `diskutil image create from` on macOS 26+ (APFS, UDZO); it mounts
+   with Grain.app and the Applications link (checked by script; drag-install by hand).

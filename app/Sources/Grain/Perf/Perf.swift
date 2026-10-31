@@ -16,9 +16,11 @@ enum Perf {
     }
 
     /// The best of up to `attempts` p95 measurements, `pause` apart,
-    /// stopping at the first under `budget`. Under `make test`, other
-    /// suites' scans take every core for a second or two; a budget only
-    /// fails when every attempt misses it.
+    /// stopping at the first under `budget`: a budget fails only when every
+    /// attempt misses it. The budget tests run alone and optimized
+    /// (`PerfBudgetTests`, `make perf`), so no other test competes; the few
+    /// attempts ride out a moment's hiccup of the machine (Spotlight, a
+    /// backup).
     static func p95(runs: Int, attempts: Int, pause: Duration = .milliseconds(300), budget: Duration? = nil,
                     _ body: () throws -> Void) rethrows -> Duration {
         precondition(attempts > 0, "p95 needs at least one attempt")

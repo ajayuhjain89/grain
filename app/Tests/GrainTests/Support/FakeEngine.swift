@@ -33,6 +33,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var inspectHandler: ((UInt64) throws -> Detail)?
     var inspectNodeHandler: ((NodeRef) throws -> Detail)?
     var verifyTargetHandler: ((NodeRef) throws -> VerifiedTarget)?
+    var nodePathHandler: ((NodeRef) throws -> String)?
     var loadSnapshotHandler: (() throws -> LoadInfo?)?
     /// Without it, `startScan` throws; a scripted scan usually returns
     /// `ScanTask(noPointer: .init())` and drives the listener itself.
@@ -119,5 +120,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         record()
         guard let verifyTargetHandler else { throw unscripted() }
         return try verifyTargetHandler(node)
+    }
+
+    func nodePath(node: NodeRef) throws -> String {
+        record()
+        guard let nodePathHandler else { throw unscripted() }
+        return try nodePathHandler(node)
     }
 }

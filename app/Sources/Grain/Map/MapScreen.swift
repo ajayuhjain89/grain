@@ -170,19 +170,10 @@ struct MapArea: View {
         Task { await map.zoom(into: block) }
     }
 
-    /// The detail's Reveal in Finder. The engine checks the item on disk
-    /// first (read-only) and hands back its real path.
+    /// The detail's Reveal in Finder (`AppModel.reveal`).
     private func reveal(_ header: DetailHeader) {
-        guard let node = header.node, let engine = model.engine else { return }
-        Task {
-            do {
-                let target = try await engine.verifyTarget(node: node)
-                NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: target.path)])
-                model.showInfo("Revealed \(header.name) in Finder")
-            } catch {
-                model.showInfo("Couldn't find \(header.name). It may have changed since the scan.")
-            }
-        }
+        guard let node = header.node else { return }
+        Task { await model.reveal(node, name: header.name) }
     }
 }
 

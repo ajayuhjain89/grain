@@ -108,6 +108,10 @@ pub(crate) struct PrefetchQueue {
 
 /// How many levels' entries [`Caches::lists`] keeps.
 const LISTS_CACHED: usize = 24;
+/// The heap bytes [`Caches::lists`] keeps at most: an entry is 144 bytes plus
+/// its name, so a level of a 200,000-child folder is about 32 MB and 24 of
+/// them would be 780 MB. The newest level stays even when it alone is larger.
+const LISTS_BUDGET: usize = 64 << 20;
 /// How many sorted lists [`Caches::sorted`] keeps (each can be 200,000
 /// entries).
 const SORTED_CACHED: usize = 4;
@@ -144,8 +148,13 @@ pub(crate) struct Caches {
 
 impl Caches {
     fn new() -> Caches {
+        Caches::with_lists_budget(LISTS_BUDGET)
+    }
+
+    /// [`Caches::new`] with `budget` heap bytes for the levels' entries.
+    fn with_lists_budget(budget: usize) -> Caches {
         Caches {
-            lists: Mutex::new(Lru::new(LISTS_CACHED)),
+            lists: Mutex::new(Lru::with_budget(LISTS_CACHED, budget)),
             sorted: Mutex::new(Lru::new(SORTED_CACHED)),
             details: Mutex::new(Lru::new(DETAILS_CACHED)),
         }
@@ -157,31 +166,66 @@ impl Caches {
         lock(&self.details).clear();
     }
 
-    /// Heap bytes of the sorted lists (the large ones).
+    /// Heap bytes of the levels' entries and the sorted lists (the large
+    /// ones).
     pub(crate) fn heap_bytes(&self) -> usize {
-        lock(&self.sorted)
+        let sorted: usize = lock(&self.sorted)
             .values()
             .map(|v| v.capacity() * std::mem::size_of::<Entry>())
-            .sum()
+            .sum();
+        lock(&self.lists).weight() + sorted
+    }
+
+    /// Put `children`, the entries of `key`, weighed by their heap bytes.
+    pub(crate) fn put_entries(&self, key: (u64, View), children: Arc<Children>) {
+        let bytes = children_bytes(&children);
+        lock(&self.lists).put_weighted(key, children, bytes);
     }
 }
 
-/// A small least-recently-used map: most recent first, linear lookups.
+/// About how many heap bytes `c` holds: its entries and their strings.
+fn children_bytes(c: &Children) -> usize {
+    let strings: usize = c
+        .entries
+        .iter()
+        .map(|e| {
+            let more = match &e.view {
+                Some(View::More(views)) => views.capacity() * std::mem::size_of::<View>(),
+                _ => 0,
+            };
+            e.name.capacity() + e.context.as_ref().map_or(0, String::capacity) + more
+        })
+        .sum();
+    c.entries.capacity() * std::mem::size_of::<Entry>() + strings
+}
+
+/// A small least-recently-used map: most recent first, linear lookups. It
+/// keeps at most `cap` items and, past the newest, `budget` in weight.
 pub(crate) struct Lru<K, V> {
     cap: usize,
-    items: Vec<(K, V)>,
+    budget: usize,
+    weight: usize,
+    items: Vec<(K, V, usize)>,
 }
 
 impl<K: PartialEq, V: Clone> Lru<K, V> {
     pub(crate) fn new(cap: usize) -> Self {
+        Lru::with_budget(cap, usize::MAX)
+    }
+
+    /// At most `cap` items, and the oldest ones go while the total weight
+    /// is over `budget` (the newest stays, whatever it weighs).
+    pub(crate) fn with_budget(cap: usize, budget: usize) -> Self {
         Lru {
             cap,
+            budget,
+            weight: 0,
             items: Vec::new(),
         }
     }
 
     pub(crate) fn get(&mut self, key: &K) -> Option<V> {
-        let at = self.items.iter().position(|(k, _)| k == key)?;
+        let at = self.items.iter().position(|(k, _, _)| k == key)?;
         let hit = self.items.remove(at);
         let value = hit.1.clone();
         self.items.insert(0, hit);
@@ -189,17 +233,40 @@ impl<K: PartialEq, V: Clone> Lru<K, V> {
     }
 
     pub(crate) fn put(&mut self, key: K, value: V) {
-        self.items.retain(|(k, _)| *k != key);
-        self.items.insert(0, (key, value));
-        self.items.truncate(self.cap);
+        self.put_weighted(key, value, 0);
+    }
+
+    pub(crate) fn put_weighted(&mut self, key: K, value: V, weight: usize) {
+        if let Some(at) = self.items.iter().position(|(k, _, _)| *k == key) {
+            let (_, _, w) = self.items.remove(at);
+            self.weight -= w;
+        }
+        self.items.insert(0, (key, value, weight));
+        self.weight += weight;
+        while self.items.len() > self.cap || (self.weight > self.budget && self.items.len() > 1) {
+            if let Some((_, _, w)) = self.items.pop() {
+                self.weight -= w;
+            }
+        }
     }
 
     pub(crate) fn clear(&mut self) {
         self.items.clear();
+        self.weight = 0;
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {
-        self.items.iter().map(|(_, v)| v)
+        self.items.iter().map(|(_, v, _)| v)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The total weight of the items kept.
+    pub(crate) fn weight(&self) -> usize {
+        self.weight
     }
 }
 
@@ -233,7 +300,7 @@ impl Loaded {
             return hit;
         }
         let children = Arc::new(grain_core::lens::children(ctx, view));
-        lock(&self.caches.lists).put(key, Arc::clone(&children));
+        self.caches.put_entries(key, Arc::clone(&children));
         children
     }
 }
@@ -775,6 +842,84 @@ mod tests {
     use super::*;
     use grain_core::index::NodeId;
     use grain_core::lens::Scope;
+
+    /// A level of `n` entries named like a big folder's files.
+    fn level(n: usize) -> Arc<Children> {
+        Arc::new(Children {
+            entries: (0..n)
+                .map(|i| Entry {
+                    view: None,
+                    node: Some(NodeId(i as u32)),
+                    bytes: 1,
+                    name: format!("file-{i:06}.dat"),
+                    context: None,
+                })
+                .collect(),
+            opens_files: true,
+        })
+    }
+
+    fn folder(id: u32) -> View {
+        View::Folder {
+            node: NodeId(id),
+            scope: Scope::all(),
+        }
+    }
+
+    #[test]
+    fn lru_evicts_the_oldest_past_its_budget_but_keeps_the_newest() {
+        let mut lru = Lru::with_budget(24, 100);
+        lru.put_weighted(1, 'a', 40);
+        lru.put_weighted(2, 'b', 40);
+        assert_eq!((lru.len(), lru.weight()), (2, 80));
+        // 120 > 100: the oldest (1) goes.
+        lru.put_weighted(3, 'c', 40);
+        assert_eq!((lru.len(), lru.weight()), (2, 80));
+        assert_eq!(lru.get(&1), None);
+        // A get makes 2 the newest, so 3 goes next.
+        assert_eq!(lru.get(&2), Some('b'));
+        lru.put_weighted(4, 'd', 30);
+        assert_eq!(lru.get(&3), None);
+        assert_eq!(lru.weight(), 70);
+        // Putting a key again replaces its weight.
+        lru.put_weighted(4, 'e', 10);
+        assert_eq!((lru.len(), lru.weight()), (2, 50));
+        // One item over the whole budget stays alone.
+        lru.put_weighted(5, 'f', 500);
+        assert_eq!((lru.len(), lru.weight()), (1, 500));
+        assert_eq!(lru.get(&5), Some('f'));
+        lru.clear();
+        assert_eq!((lru.len(), lru.weight()), (0, 0));
+        // The count cap still holds without weights.
+        let mut counted = Lru::new(3);
+        for i in 0..10 {
+            counted.put(i, i);
+        }
+        assert_eq!(counted.len(), 3);
+    }
+
+    #[test]
+    fn entries_cache_is_bounded_and_counted_in_heap_bytes() {
+        let one = children_bytes(&level(50_000));
+        assert!(one > 50_000 * std::mem::size_of::<Entry>(), "{one}");
+        let caches = Caches::with_lists_budget(3 * one);
+        assert_eq!(caches.heap_bytes(), 0);
+        caches.put_entries((1, folder(1)), level(50_000));
+        assert_eq!(caches.heap_bytes(), one);
+        // Ten huge levels: the cache keeps three, not all ten (or 24).
+        for id in 2..=10 {
+            caches.put_entries((1, folder(id)), level(50_000));
+        }
+        let lists = lock(&caches.lists);
+        assert_eq!(lists.len(), 3);
+        assert_eq!(lists.weight(), 3 * one);
+        drop(lists);
+        assert_eq!(caches.heap_bytes(), 3 * one);
+        caches.clear();
+        assert_eq!(caches.heap_bytes(), 0);
+        // The real budget holds a few 200,000-entry levels, not 24.
+        assert!(LISTS_BUDGET < 24 * children_bytes(&level(200_000)));
+    }
 
     #[test]
     fn registry_ids_are_fixed_reused_and_never_recycled() {

@@ -109,7 +109,14 @@ if [ "$MAKE_DMG" = "true" ]; then
   mkdir -p "$DMG_STAGING"
   cp -R "$APP_BUNDLE" "$DMG_STAGING/"
   ln -s /Applications "$DMG_STAGING/Applications"
-  hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
+  # `hdiutil create` is deprecated on macOS 27 (it prints a warning naming
+  # `diskutil image create`); older systems have no `diskutil image`.
+  if diskutil image create from --help >/dev/null 2>&1; then
+    rm -f "$DMG_PATH"
+    diskutil image create from --format UDZO --volumeName "$APP_NAME" "$DMG_STAGING" "$DMG_PATH"
+  else
+    hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
+  fi
   rm -rf "$DMG_STAGING"
 fi
 
