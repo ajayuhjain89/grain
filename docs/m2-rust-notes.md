@@ -75,6 +75,18 @@ needs "save with rules_version 0 via a test hook" — a `#[cfg(test)]` save vari
 `snapshot.rs`. Task 18's `stale_generation_ref_is_refused` calls `checked::resolve`
 from an integration test, so the engine exposes it under the `test-hooks` feature.
 
+## Commits (controller)
+
+| Task | Commit | Tests added | Suite after (gate) |
+|---|---|---|---|
+| ledger | 642901f | – | 222 / 5 ignored (baseline) |
+| 2 | 7f48351 | 6 | 228 / 5 ignored |
+| 3 | 6333f84 | 8 | 236 / 5 ignored |
+| 4 | a28ea3a | 3 | 239 / 5 ignored |
+
+Controller rulings during execution:
+- Ruling: commit messages end with the `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` line only, without the session's `Claude-Session:` trailer — the user's instruction says every message *ends with* that line, and user instructions take precedence over the harness default — cost if wrong: session links missing from commit messages.
+
 ## Per-task status
 
 
