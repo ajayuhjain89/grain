@@ -17,9 +17,10 @@
 //!    the best-scoring pass is kept.
 //! 8. Inset every rect by half the gutter.
 //!
-//! Scoring and fitting run on the rects before the gutter, so a block that
-//! passes needs 100 x 58 pt there, which leaves 92 x 50 pt after an 8 pt
-//! gutter. Items with a zero value get no block.
+//! A label needs 90 x 56 pt after the gutter (design plan §26). Scoring and
+//! fitting run on the rects before the gutter, so a block passes there with
+//! 90 x 56 pt plus the gutter: 98 x 64 pt with the app's 8 pt gutter. Items
+//! with a zero value get no block.
 
 use std::cmp::Reverse;
 
@@ -32,10 +33,10 @@ const MIN_BLOCK_AREA: f64 = 7000.0;
 const KEEP_ITEMS: usize = 3;
 /// A `More` block is only made from at least this many items.
 const MIN_MERGE_COUNT: usize = 3;
-/// A block narrower than this fails the readability test.
-const MIN_BLOCK_W: f64 = 100.0;
-/// A block shorter than this fails the readability test.
-const MIN_BLOCK_H: f64 = 58.0;
+/// A block narrower than this after the gutter fails the readability test.
+const MIN_LABEL_W: f64 = 90.0;
+/// A block shorter than this after the gutter fails the readability test.
+const MIN_LABEL_H: f64 = 56.0;
 /// A block with a longer aspect ratio than this fails the fitting test.
 const MAX_FIT_ASPECT: f64 = 3.6;
 /// Aspect ratios up to this cost nothing in the score.
@@ -127,14 +128,32 @@ impl R {
         }
     }
 
-    /// Too small to carry a label.
-    fn is_small(&self) -> bool {
-        self.w < MIN_BLOCK_W || self.h < MIN_BLOCK_H
+    /// Too small to carry a label once inset by the gutter.
+    fn is_small(&self, min: MinSize) -> bool {
+        self.w < min.w || self.h < min.h
     }
 
     /// Fails the fitting test and so gets enlarged.
-    fn fails_fit(&self) -> bool {
-        self.is_small() || self.aspect() > MAX_FIT_ASPECT
+    fn fails_fit(&self, min: MinSize) -> bool {
+        self.is_small(min) || self.aspect() > MAX_FIT_ASPECT
+    }
+}
+
+/// The smallest readable rect before the gutter.
+#[derive(Debug, Clone, Copy)]
+struct MinSize {
+    w: f64,
+    h: f64,
+}
+
+impl MinSize {
+    /// [`MIN_LABEL_W`] x [`MIN_LABEL_H`] plus `gutter` (the full gap: half
+    /// of it comes off each side).
+    fn with_gutter(gutter: f64) -> MinSize {
+        MinSize {
+            w: MIN_LABEL_W + gutter,
+            h: MIN_LABEL_H + gutter,
+        }
     }
 }
 
@@ -180,7 +199,7 @@ fn layout_inner(items: &[Item], o: &LayoutOptions) -> (Vec<Block>, usize) {
     } else {
         Vec::new()
     };
-    let (rects, passes) = fit(&entries, item_w, h);
+    let (rects, passes) = fit(&entries, item_w, h, MinSize::with_gutter(2.0 * half_gutter));
 
     let mut blocks: Vec<Block> = entries
         .into_iter()
@@ -283,7 +302,7 @@ fn floored_values(entries: &[Entry], w: f64, h: f64) -> Vec<f64> {
 /// scoring layout over passes 0 to 8 is returned (the earlier pass on a tie),
 /// and the passes stop early once every block fits. Returns the pre-gutter
 /// rects (one per entry) and the number of passes that ran.
-fn fit(entries: &[Entry], w: f64, h: f64) -> (Vec<R>, usize) {
+fn fit(entries: &[Entry], w: f64, h: f64, min: MinSize) -> (Vec<R>, usize) {
     if entries.is_empty() {
         return (Vec::new(), 0);
     }
@@ -295,13 +314,13 @@ fn fit(entries: &[Entry], w: f64, h: f64) -> (Vec<R>, usize) {
     };
     let mut values = floored_values(entries, w, h);
 
-    let mut rects = best_layout(&values, bounds);
-    let mut best = (score(&rects), rects.clone());
+    let mut rects = best_layout(&values, bounds, min);
+    let mut best = (score(&rects, min), rects.clone());
     let mut passes = 0;
     while passes < FIT_PASSES {
         let mut any = false;
         for (v, r) in values.iter_mut().zip(&rects) {
-            if r.fails_fit() {
+            if r.fails_fit(min) {
                 *v *= FIT_GROWTH;
                 any = true;
             }
@@ -309,9 +328,9 @@ fn fit(entries: &[Entry], w: f64, h: f64) -> (Vec<R>, usize) {
         if !any {
             break;
         }
-        rects = best_layout(&values, bounds);
+        rects = best_layout(&values, bounds, min);
         passes += 1;
-        let s = score(&rects);
+        let s = score(&rects, min);
         if s < best.0 {
             best = (s, rects.clone());
         }
@@ -321,13 +340,13 @@ fn fit(entries: &[Entry], w: f64, h: f64) -> (Vec<R>, usize) {
 
 /// Steps 5 and 6: both candidates for `values`, the lower score wins
 /// (the squarified one on a tie).
-fn best_layout(values: &[f64], bounds: R) -> Vec<R> {
+fn best_layout(values: &[f64], bounds: R, min: MinSize) -> Vec<R> {
     let sum: f64 = values.iter().sum();
     let scale = bounds.w * bounds.h / sum;
     let areas: Vec<f64> = values.iter().map(|v| v * scale).collect();
     let squarified = squarify(&areas, bounds);
     let split = binary_split(&areas, bounds);
-    if score(&split) < score(&squarified) {
+    if score(&split, min) < score(&squarified, min) {
         split
     } else {
         squarified
@@ -336,11 +355,11 @@ fn best_layout(values: &[f64], bounds: R) -> Vec<R> {
 
 /// Readability score, lower is better: 10 per block below the minimum size,
 /// plus how far each aspect ratio exceeds 2.5.
-fn score(rects: &[R]) -> f64 {
+fn score(rects: &[R], min: MinSize) -> f64 {
     rects
         .iter()
         .map(|r| {
-            let small = if r.is_small() { SMALL_PENALTY } else { 0.0 };
+            let small = if r.is_small(min) { SMALL_PENALTY } else { 0.0 };
             small + (r.aspect() - FREE_SCORE_ASPECT).max(0.0)
         })
         .sum()
@@ -523,6 +542,12 @@ fn inset(r: R, half: f64) -> Rect {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// The minimum with the app's 8 pt gutter: 98 x 64 pt before it.
+    const APP: MinSize = MinSize {
+        w: MIN_LABEL_W + 8.0,
+        h: MIN_LABEL_H + 8.0,
+    };
 
     fn opts(w: f32, h: f32) -> LayoutOptions {
         LayoutOptions {
@@ -727,8 +752,8 @@ mod tests {
         );
         assert_eq!(non_free.len(), 13, "12 items plus one More");
         for b in &non_free {
-            assert!(b.rect.w >= 92.0, "{:?}", b);
-            assert!(b.rect.h >= 50.0, "{:?}", b);
+            assert!(b.rect.w >= 90.0, "{:?}", b);
+            assert!(b.rect.h >= 56.0, "{:?}", b);
             let aspect = (b.rect.w / b.rect.h).max(b.rect.h / b.rect.w);
             assert!(aspect <= 3.6, "aspect {aspect}: {:?}", b);
         }
@@ -743,6 +768,46 @@ mod tests {
         // The free strip is the 112 wide minimum (inset by half the gutter).
         let free = blocks.iter().find(|b| is_free(b)).unwrap();
         assert_eq!(free.rect.w, 112.0 - 8.0);
+    }
+
+    #[test]
+    fn readable_minimum_follows_the_gutter() {
+        let o = LayoutOptions {
+            gutter: 0.0,
+            ..mockup_options()
+        };
+        let (blocks, passes) = layout_inner(&mockup_categories(), &o);
+        let min_w = blocks.iter().map(|b| b.rect.w).fold(f32::MAX, f32::min);
+        let min_h = blocks.iter().map(|b| b.rect.h).fold(f32::MAX, f32::min);
+        eprintln!("no gutter: min w {min_w:.2}, min h {min_h:.2}, {passes} fitting passes");
+        for b in &blocks {
+            assert!(b.rect.w >= 90.0, "{:?}", b);
+            assert!(b.rect.h >= 56.0, "{:?}", b);
+        }
+    }
+
+    #[test]
+    fn readable_minimum_holds_on_every_canvas_size() {
+        // With 100 x 58 pt before the gutter, 49 of these canvases left a
+        // block 50 to 55 pt tall (or under 90 pt wide) after an 8 pt gutter.
+        for gutter in [8.0, 0.0] {
+            for w in (400..=900).step_by(16) {
+                for h in (300..=800).step_by(20) {
+                    let o = LayoutOptions {
+                        w: w as f32,
+                        h: h as f32,
+                        gutter,
+                        ..mockup_options()
+                    };
+                    for b in layout(&mockup_categories(), &o) {
+                        assert!(
+                            b.rect.w >= 90.0 && b.rect.h >= 56.0,
+                            "{w}x{h}, gutter {gutter}: {b:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1082,13 +1147,13 @@ mod tests {
         let areas = scaled_areas(&values, bounds);
         let (sq, split) = (squarify(&areas, bounds), binary_split(&areas, bounds));
         assert!(
-            score(&split) < score(&sq),
+            score(&split, APP) < score(&sq, APP),
             "{} vs {}",
-            score(&split),
-            score(&sq)
+            score(&split, APP),
+            score(&sq, APP)
         );
-        let best = best_layout(&values, bounds);
-        assert_eq!(score(&best), score(&split));
+        let best = best_layout(&values, bounds, APP);
+        assert_eq!(score(&best, APP), score(&split, APP));
         let same = best
             .iter()
             .zip(&split)
@@ -1104,7 +1169,7 @@ mod tests {
             w: 400.0,
             h: 400.0,
         };
-        let best = best_layout(&[1.0], bounds);
+        let best = best_layout(&[1.0], bounds, APP);
         assert_eq!(best.len(), 1);
         assert_eq!(best[0].w, 400.0);
     }
@@ -1122,18 +1187,18 @@ mod tests {
             w,
             h,
         };
-        let pass_zero = best_layout(&floored_values(&entries, w, h), bounds);
+        let pass_zero = best_layout(&floored_values(&entries, w, h), bounds, APP);
         assert!(
-            pass_zero.iter().any(R::fails_fit),
+            pass_zero.iter().any(|r| r.fails_fit(APP)),
             "pass 0 should have failures"
         );
-        let (rects, passes) = fit(&entries, w, h);
+        let (rects, passes) = fit(&entries, w, h, APP);
         assert!(passes > 0, "fitting should run");
         assert!(
-            score(&rects) <= score(&pass_zero),
+            score(&rects, APP) <= score(&pass_zero, APP),
             "{} vs pass 0 {}",
-            score(&rects),
-            score(&pass_zero)
+            score(&rects, APP),
+            score(&pass_zero, APP)
         );
     }
 
@@ -1148,9 +1213,9 @@ mod tests {
             w,
             h,
         };
-        let pass_zero = best_layout(&floored_values(&entries, w, h), bounds);
-        let (rects, _) = fit(&entries, w, h);
-        assert!(score(&rects) <= score(&pass_zero));
+        let pass_zero = best_layout(&floored_values(&entries, w, h), bounds, APP);
+        let (rects, _) = fit(&entries, w, h, APP);
+        assert!(score(&rects, APP) <= score(&pass_zero, APP));
     }
 
     #[test]

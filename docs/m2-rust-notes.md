@@ -173,3 +173,11 @@ Controller rulings during execution:
 - Ruling: the error's `path` is the program (`/usr/sbin/diskutil`, `/usr/bin/tmutil`); the timeout message prints N with `as_secs_f64` (`10 s`, `0.3 s`); a spawn failure stays `Io` with the OS error, as M1 did — cost if wrong: message wording.
 - Ruling: `DISKUTIL_TIMEOUT` sits in `accounting/mod.rs` and `TMUTIL_TIMEOUT` in `snapshots.rs`, next to the program each covers; both private — cost if wrong: none.
 - Deferred: the real `diskutil`/`tmutil` paths are Mac-only: `docs/m2-unverified.md` § Task 9.
+
+### Task 10: Layout minimum 90 × 56 pt after the gutter
+- Status: done. Tests: 2 new (`readable_minimum_follows_the_gutter`, `readable_minimum_holds_on_every_canvas_size`), `no_block_below_readable_minimum` updated to 90 × 56; internal tests (`score`, `best_layout`, `fit`) take the app's minimum (`APP` = 98 × 64 before an 8 pt gutter); suite 267 passed / 5 ignored (gate).
+- RED: the brief's two tests pass on the old code (the 704 × 700 mockup's smallest block is 97.7 × 100.5 after the gutter), so they are pins; the sweep (mockup categories, widths 400–900 step 16 × heights 300–800 step 20, gutters 8 and 0) fails on the old code: 49 of 832 canvases at gutter 8 leave a block 50–55 pt tall or under 90 pt wide (first: 400 × 440, h 51.7). GREEN: 0 of 832 fail at either gutter; layout 33 passed / 1 ignored.
+- Ruling: added `readable_minimum_holds_on_every_canvas_size` — the brief's tests can't go red with its numbers, and "heights of 50–55 pass today" is true only on other canvases — cost if wrong: a 1,664-layout test (≈0.1 s debug).
+- Ruling: the minimum travels as a private `MinSize { w, h }` = `MIN_LABEL_W/H + gutter` into `fit`, `best_layout`, `score`, `is_small`, `fails_fit`; the gutter is the sanitized one (`2 × half_gutter`: NaN, infinite or negative → 0); a huge gutter makes every block "small", which only raises scores (`bad_gutters_are_ignored_or_clamped` still passes) — cost if wrong: none.
+- Ruling: `MIN_BLOCK_AREA` (7,000 pt²) is unchanged — the brief names only the two side minimums, and 98 × 64 = 6,272 pt² sits under it — cost if wrong: one constant.
+- Measured: `layout_2000_blocks_under_4ms` (release, Linux container), best of 20 over 3 runs: 5000 × 4000 → 1,934 blocks, 8 passes, 0.78–1.20 ms; 5000 × 4400 → 2,000 blocks, 8 passes, 0.83–1.25 ms.
