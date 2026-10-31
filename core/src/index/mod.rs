@@ -280,7 +280,9 @@ impl IndexBuilder {
     /// Roll folder totals up and return the finished index.
     ///
     /// A folder's `allocated`, `logical` and `private` become the sums over
-    /// its children; [`flags::HARDLINK_DUP`] children contribute nothing.
+    /// its children; [`flags::HARDLINK_DUP`] children contribute nothing, and
+    /// [`flags::HARDLINKED`] files nothing to `private`: trashing one link
+    /// frees nothing while another remains.
     pub fn finish(mut self) -> Index {
         for n in &mut self.nodes {
             if n.kind == KIND_DIR {
@@ -298,8 +300,12 @@ impl IndexBuilder {
                     n.parent as usize,
                     n.allocated,
                     n.logical,
-                    n.private,
-                    n.flags & flags::HARDLINK_DUP != 0,
+                    if n.has(flags::HARDLINKED) {
+                        0
+                    } else {
+                        n.private
+                    },
+                    n.has(flags::HARDLINK_DUP),
                 )
             };
             if dup {
@@ -590,6 +596,9 @@ impl Index {
         let (parent, next) = (node.parent, node.next_sibling);
         let sizes = if node.has(flags::HARDLINK_DUP) {
             (0, 0, 0)
+        } else if node.has(flags::HARDLINKED) {
+            // Never in the folders' private sizes (see `finish`).
+            (node.allocated, node.logical, 0)
         } else {
             (node.allocated, node.logical, node.private)
         };
@@ -833,6 +842,29 @@ mod tests {
         let c = b.add(bd, &file(b"c", 5), 0);
         let d = b.add(bd, &file(b"d", 7), 0);
         (b.finish(), [a, bd, c, d])
+    }
+
+    #[test]
+    fn hardlinked_files_stay_out_of_folder_private() {
+        let mut b = IndexBuilder::new(Path::new("/root"));
+        let root = b.root();
+        let d = b.add(root, &dir(b"d"), 0);
+        let linked = b.add(d, &file(b"l", 100), flags::HARDLINKED);
+        b.add(d, &file(b"p", 30), 0);
+        let mut ix = b.finish();
+        let sizes = |ix: &Index, id| {
+            let n = ix.node(id);
+            (n.allocated, n.logical, n.private)
+        };
+        // Allocated and logical count it; private (what trashing frees) not.
+        assert_eq!(sizes(&ix, d), (130, 130, 30));
+        assert_eq!(sizes(&ix, root), (130, 130, 30));
+        assert_eq!(ix.node(linked).private, 100);
+
+        // Detaching it leaves private alone, since it was never in it.
+        assert_eq!(ix.detach(linked).unwrap(), 100);
+        assert_eq!(sizes(&ix, d), (30, 30, 30));
+        assert_eq!(sizes(&ix, root), (30, 30, 30));
     }
 
     #[test]

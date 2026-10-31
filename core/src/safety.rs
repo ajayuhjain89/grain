@@ -37,10 +37,13 @@ use crate::scan::attrs::ObjType;
 use nix::errno::Errno;
 use nix::fcntl::{open, openat, AtFlags, OFlag, AT_FDCWD};
 use nix::sys::stat::{fstatat, FileStat, Mode};
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// How safe it is to remove a node. The discriminant is stored in
@@ -121,6 +124,16 @@ struct Env<'a> {
     app: Option<&'a [u8]>,
 }
 
+impl<'a> Env<'a> {
+    /// The running app when it is a `*.app` bundle. A bundle protects the
+    /// folders above it too, since it can't be carried away inside one; a
+    /// bare executable outside a bundle protects only itself (a running
+    /// binary can be moved, and the folders it sits in are often build output).
+    fn app_bundle(&self) -> Option<&'a [u8]> {
+        self.app.filter(|app| ends_with_ci(app, b".app"))
+    }
+}
+
 /// Run `f` with the environment of this process.
 fn with_env<R>(f: impl FnOnce(&Env) -> R) -> R {
     let home = home_from_env();
@@ -184,10 +197,16 @@ pub fn is_protected(display_path: &str) -> bool {
 
 fn is_protected_in(path: &[u8], env: &Env) -> bool {
     let path = trim_slashes(path);
-    if env.app.is_some_and(|app| matches_prefix(path, app)) {
-        return true;
-    }
-    if path == b"/" || in_photos_library(path) {
+    env.app.is_some_and(|app| matches_prefix(path, app))
+        || in_photos_library(path)
+        || is_protected_place(path, env)
+}
+
+/// [`is_protected_in`] without the running app and the photo libraries: `/`,
+/// the fixed prefixes, `/usr` but not `/usr/local`, the three home entries
+/// and Grain's data directory. `path` has no trailing slash.
+fn is_protected_place(path: &[u8], env: &Env) -> bool {
+    if path == b"/" {
         return true;
     }
     if PROTECTED_PREFIXES.iter().any(|p| matches_prefix(path, p)) {
@@ -360,7 +379,8 @@ pub struct Plan {
 
 /// Paths that are protected as a whole and so must not be carried away inside
 /// a bigger folder: the fixed prefixes, `$HOME` and its two protected folders,
-/// Grain's data directory and the running app.
+/// Grain's data directory and the running app if it is a bundle (see
+/// [`Env::app_bundle`]).
 fn protected_roots(env: &Env) -> Vec<Vec<u8>> {
     let mut roots: Vec<Vec<u8>> = PROTECTED_PREFIXES.iter().map(|p| p.to_vec()).collect();
     roots.push(b"/usr".to_vec());
@@ -374,7 +394,7 @@ fn protected_roots(env: &Env) -> Vec<Vec<u8>> {
             roots.push(root);
         }
     }
-    roots.extend(env.app.map(<[u8]>::to_vec));
+    roots.extend(env.app_bundle().map(<[u8]>::to_vec));
     roots
 }
 
@@ -390,32 +410,105 @@ fn is_ancestor_of_any(path: &[u8], roots: &[Vec<u8>]) -> bool {
     })
 }
 
-/// Some node below `id` (whose display path is `base`) is protected by path
-/// or belongs to another account or to macOS. Nodes inside a package are not
-/// looked at: a folder holding a `Foo.app` may go as a whole. One pre-order
-/// pass with incremental display paths, like [`apply`].
-fn contains_protected(index: &Index, id: NodeId, base: &[u8], env: &Env) -> bool {
-    let mut path = base.to_vec();
-    // `lens[d]` is the length of `path` for the ancestor at depth `d`.
-    let mut lens = vec![path.len()];
-    let mut stack: Vec<(NodeId, usize)> = index.children(id).map(|c| (c, 1)).collect();
-    while let Some((id, depth)) = stack.pop() {
-        path.truncate(lens.get(depth - 1).copied().unwrap_or(0));
-        if path.last() != Some(&b'/') {
-            path.push(b'/');
-        }
-        path.extend_from_slice(index.name(id));
-        lens.truncate(depth);
-        lens.push(path.len());
+/// Per plan, for every node the descendant walk has finished with: whether
+/// it, or something below it that the walk looks at, is protected (see
+/// [`walk_protects`]). Shared by all targets of one plan, so the walk stops at
+/// any node it has seen and every node is walked at most once.
+type Memo = HashMap<NodeId, bool>;
 
-        let node = index.node(id);
-        if node.flags & flags::IN_PACKAGE != 0 {
+#[cfg(test)]
+thread_local! {
+    /// Nodes entered by the descendant walk on this thread. Per thread, so
+    /// tests running in parallel don't add to each other's count.
+    static PLAN_VISITS: AtomicU64 = const { AtomicU64::new(0) };
+}
+
+/// Count one node entered by the descendant walk (tests only).
+fn count_visit() {
+    #[cfg(test)]
+    PLAN_VISITS.with(|v| v.fetch_add(1, Ordering::Relaxed));
+}
+
+/// Whether the descendant walk counts `id`, at display path `path`, as
+/// protected: [`flags::PROTECTED`], another account or macOS, a
+/// `*.photoslibrary` by its own name, the running app bundle, or a protected
+/// place ([`is_protected_place`]). What is inside a library needs no check of
+/// its own: the walk meets the library first. A bare running executable
+/// does not count (see [`Env::app_bundle`]).
+fn walk_protects(index: &Index, id: NodeId, path: &[u8], env: &Env) -> bool {
+    let node = index.node(id);
+    let path = trim_slashes(path);
+    node.flags & flags::PROTECTED != 0
+        || is_other_account_or_macos(node.category)
+        || ends_with_ci(index.name(id), b".photoslibrary")
+        || env
+            .app_bundle()
+            .is_some_and(|app| matches_prefix(path, app))
+        || is_protected_place(path, env)
+}
+
+/// A folder on the walk's stack: its id, the length of `path` for it, and its
+/// children not looked at yet.
+struct Frame<I> {
+    id: NodeId,
+    len: usize,
+    children: I,
+}
+
+/// Some node below `id` (whose display path is `base`) is protected (see
+/// [`walk_protects`]). Nodes inside a package are not looked at: a folder
+/// holding a `Foo.app` may go as a whole. A depth-first walk with incremental
+/// display paths that skips every node already in `memo` and records each
+/// node it finishes; on the first protected node it records the folders on
+/// its stack as protected and stops.
+fn contains_protected(index: &Index, id: NodeId, base: &[u8], env: &Env, memo: &mut Memo) -> bool {
+    if let Some(&known) = memo.get(&id) {
+        return known;
+    }
+    count_visit();
+    let mut path = base.to_vec();
+    let mut stack = vec![Frame {
+        id,
+        len: path.len(),
+        children: index.children(id),
+    }];
+    while let Some(top) = stack.last_mut() {
+        let Some(child) = top.children.next() else {
+            memo.insert(top.id, false);
+            stack.pop();
             continue;
-        }
-        if is_other_account_or_macos(node.category) || is_protected_in(&path, env) {
+        };
+        let protected = match memo.get(&child) {
+            Some(&known) => known,
+            None if index.node(child).flags & flags::IN_PACKAGE != 0 => {
+                count_visit();
+                memo.insert(child, false);
+                false
+            }
+            None => {
+                count_visit();
+                path.truncate(top.len);
+                push_component(&mut path, index.name(child));
+                let protected = walk_protects(index, child, &path, env);
+                if protected {
+                    memo.insert(child, true);
+                } else {
+                    stack.push(Frame {
+                        id: child,
+                        len: path.len(),
+                        children: index.children(child),
+                    });
+                }
+                protected
+            }
+        };
+        if protected {
+            // Every folder on the stack holds `child`.
+            for frame in &stack {
+                memo.insert(frame.id, true);
+            }
             return true;
         }
-        stack.extend(index.children(id).map(|c| (c, depth + 1)));
     }
     false
 }
@@ -431,7 +524,13 @@ fn is_other_account_or_macos(category: u8) -> bool {
 /// here again from the path and the flags, not read from `Node.safety` alone,
 /// and covers what the target contains. A Managed target, stored or derived
 /// from its group, is refused as well: macOS frees that space itself.
-fn refusal(index: &Index, id: NodeId, env: &Env, roots: &[Vec<u8>]) -> Option<GrainError> {
+fn refusal(
+    index: &Index,
+    id: NodeId,
+    env: &Env,
+    roots: &[Vec<u8>],
+    memo: &mut Memo,
+) -> Option<GrainError> {
     let node = index.node(id);
     let display = index.display_path(id);
     let protected = node.flags & (flags::IN_PACKAGE | flags::PROTECTED) != 0
@@ -443,12 +542,22 @@ fn refusal(index: &Index, id: NodeId, env: &Env, roots: &[Vec<u8>]) -> Option<Gr
         || is_other_account_or_macos(node.category)
         || is_protected_in(display.as_bytes(), env)
         || is_ancestor_of_any(display.as_bytes(), roots)
-        || contains_protected(index, id, display.as_bytes(), env);
+        || contains_protected(index, id, display.as_bytes(), env, memo);
     protected.then(|| GrainError::Protected(index.path(id)))
 }
 
-/// Some proper ancestor of `id` is in `set`.
-fn has_ancestor_in(index: &Index, id: NodeId, set: &HashSet<NodeId>) -> bool {
+/// Some proper ancestor of `id` is in `set`. `memo` remembers the answer for
+/// every folder walked through (whether a proper ancestor of it is in `set`;
+/// such a folder is not in `set` itself), so over one plan each folder is
+/// walked through once.
+fn has_ancestor_in(
+    index: &Index,
+    id: NodeId,
+    set: &HashSet<NodeId>,
+    memo: &mut HashMap<NodeId, bool>,
+) -> bool {
+    let mut walked = Vec::new();
+    let mut found = false;
     let mut cur = index.node(id).parent;
     // A valid index has no cycles; the bound keeps a corrupt one finite.
     for _ in 0..index.len() {
@@ -457,27 +566,45 @@ fn has_ancestor_in(index: &Index, id: NodeId, set: &HashSet<NodeId>) -> bool {
         }
         let parent = NodeId(cur);
         if set.contains(&parent) {
-            return true;
+            found = true;
+            break;
         }
+        if let Some(&known) = memo.get(&parent) {
+            found = known;
+            break;
+        }
+        walked.push(parent);
         cur = index.node(parent).parent;
     }
-    false
+    for folder in walked {
+        memo.insert(folder, found);
+    }
+    found
 }
 
 /// Plan removing `targets`. A target is refused with
 /// [`GrainError::Protected`] when it is protected (see [`is_protected`]), is
 /// Managed (by its stored level or by its group), is inside a package,
 /// belongs to another account or macOS, is an ancestor of a protected path
-/// (`/Users`, `~/Library/Application Support`) or contains a node that is
-/// protected by path or belongs to another account or macOS (a
-/// `.photoslibrary` inside `~/Pictures`). Packages inside a target do not
-/// block it. Ids that are not [`Index::is_live`] (outside the index, or
-/// removed) are refused with [`GrainError::NotFound`] and an empty path.
+/// (`/Users`, `~/Library/Application Support`, a folder holding the running
+/// app bundle) or contains a node that is protected by path, carries
+/// [`flags::PROTECTED`], belongs to another account or macOS, or is a
+/// `*.photoslibrary` (inside `~/Pictures`, say). Packages inside a target do
+/// not block it. A running executable outside a `*.app` bundle is protected
+/// itself but does not protect the folders holding it. Ids that are not
+/// [`Index::is_live`] (outside the index, or removed) are refused with
+/// [`GrainError::NotFound`] and an empty path.
 ///
 /// A symlink is planned as the link itself, never its target. A hard-link
-/// duplicate adds no bytes, as in the folder rollups. Duplicate targets and
-/// targets inside another accepted target are dropped, from `refused` too:
-/// the accepted ancestor already carries them.
+/// duplicate adds no bytes, as in the folder rollups. A file with another
+/// hard link ([`flags::HARDLINKED`]) adds its bytes but nothing to
+/// `reclaimable`, since the other link keeps the data; a folder's private
+/// size already leaves such files out. Duplicate targets and targets inside
+/// another accepted target are dropped, from `refused` too: the accepted
+/// ancestor already carries them.
+///
+/// Linear in the size of the index: targets are decided descendants first,
+/// and the walk below each target stops at nodes an earlier target covered.
 ///
 /// The plan only describes; run [`recheck`] on each target right before
 /// acting on it.
@@ -488,27 +615,37 @@ pub fn plan_cleanup(index: &Index, targets: &[NodeId]) -> Plan {
 fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
     let roots = protected_roots(env);
     let mut seen = HashSet::new();
-    // The verdict for every distinct target, in the caller's order.
-    let mut verdicts: Vec<(NodeId, Option<GrainError>)> = Vec::new();
-    for &id in targets {
-        if !seen.insert(id) {
-            continue;
-        }
-        let verdict = if !index.is_live(id) {
+    // Every distinct target, in the caller's order.
+    let distinct: Vec<NodeId> = targets
+        .iter()
+        .copied()
+        .filter(|&id| seen.insert(id))
+        .collect();
+    // A parent's id is always below its children's (the builder adds parents
+    // first; `validate` checks it), so descending ids decide every target
+    // after all the targets below it, whose walks are then in the memo.
+    let mut order: Vec<usize> = (0..distinct.len()).collect();
+    order.sort_unstable_by_key(|&i| Reverse(distinct[i]));
+    let mut verdicts: Vec<Option<GrainError>> = distinct.iter().map(|_| None).collect();
+    let mut memo = Memo::new();
+    for i in order {
+        let id = distinct[i];
+        verdicts[i] = if !index.is_live(id) {
             Some(GrainError::NotFound(PathBuf::new()))
         } else {
-            refusal(index, id, env, &roots)
+            refusal(index, id, env, &roots, &mut memo)
         };
-        verdicts.push((id, verdict));
     }
-    let accepted: HashSet<NodeId> = verdicts
+    let accepted: HashSet<NodeId> = distinct
         .iter()
-        .filter(|(id, verdict)| verdict.is_none() && id.index() < index.len())
-        .map(|&(id, _)| id)
+        .zip(&verdicts)
+        .filter(|(_, verdict)| verdict.is_none())
+        .map(|(&id, _)| id)
         .collect();
+    let mut covered = HashMap::new();
     let mut plan = Plan::default();
-    for (id, verdict) in verdicts {
-        if id.index() < index.len() && has_ancestor_in(index, id, &accepted) {
+    for (id, verdict) in distinct.into_iter().zip(verdicts) {
+        if id.index() < index.len() && has_ancestor_in(index, id, &accepted, &mut covered) {
             continue;
         }
         match verdict {
@@ -517,7 +654,9 @@ fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
                 let node = index.node(id);
                 if node.flags & flags::HARDLINK_DUP == 0 {
                     plan.bytes = plan.bytes.saturating_add(node.allocated);
-                    plan.reclaimable = plan.reclaimable.saturating_add(node.private);
+                    if node.flags & flags::HARDLINKED == 0 {
+                        plan.reclaimable = plan.reclaimable.saturating_add(node.private);
+                    }
                 }
                 plan.targets.push(id);
             }
@@ -656,6 +795,7 @@ mod tests {
     use std::fs::{self, File};
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     const ME: &str = "/Users/me";
@@ -2036,5 +2176,179 @@ mod tests {
             level(&index, "/Users/me/work/node_modules/x/y.js"),
             Safety::Safe
         );
+    }
+
+    // Task 8: linear plans and the four findings; hard-link reclaimable.
+
+    #[test]
+    fn plan_visits_each_node_at_most_once() {
+        let dir = |name: &[u8]| entry(name, ObjType::Dir, 0);
+        let mut b = IndexBuilder::new(Path::new("/System/Volumes/Data"));
+        let root = b.root();
+        let users = b.add(root, &dir(b"Users"), 0);
+        let me = b.add(users, &dir(b"me"), 0);
+        let mut cur = b.add(me, &dir(b"chain"), 0);
+        let mut chain = vec![cur];
+        for _ in 1..2000 {
+            cur = b.add(cur, &dir(b"d"), 0);
+            chain.push(cur);
+        }
+        b.add(cur, &entry(b"leaf.bin", ObjType::File, 10), 0);
+        let index = b.finish();
+        let visits = || PLAN_VISITS.with(|v| v.load(Ordering::Relaxed));
+
+        for targets in [chain.clone(), chain.iter().rev().copied().collect()] {
+            let before = visits();
+            let plan = plan_cleanup_in(&index, &targets, &env());
+            let walked = visits() - before;
+
+            assert_eq!(plan.targets, vec![chain[0]]);
+            assert!(plan.refused.is_empty());
+            assert!(
+                walked <= 2 * index.len() as u64,
+                "{walked} visits for {} nodes",
+                index.len()
+            );
+        }
+    }
+
+    #[test]
+    fn protected_flag_below_a_target_refuses_it() {
+        let mut t = Tree::new();
+        let loose = t.file("Users/me/stuff/a.bin", 10);
+        t.file_flags("Users/me/stuff/sub/locked", 10, flags::PROTECTED);
+        let (stuff, sub) = (t.id("Users/me/stuff"), t.id("Users/me/stuff/sub"));
+        let index = t.builder.finish();
+
+        let plan = plan_cleanup_in(&index, &[stuff, sub, loose], &env());
+
+        assert_eq!(refused_ids(&plan), vec![stuff, sub]);
+        for (id, err) in &plan.refused {
+            assert!(
+                matches!(err, GrainError::Protected(p) if p == &index.path(*id)),
+                "{err:?}"
+            );
+        }
+        assert_eq!(plan.targets, vec![loose]);
+    }
+
+    #[test]
+    fn photos_library_inside_a_folder_still_refuses_it() {
+        let mut t = Tree::new();
+        t.dir("Users/me/Archive/2019/Old.PhotosLibrary", flags::PACKAGE);
+        t.file_flags(
+            "Users/me/Archive/2019/Old.PhotosLibrary/originals/a.heic",
+            10,
+            flags::IN_PACKAGE,
+        );
+        t.file("Users/me/Archive/notes.txt", 10);
+        t.file("Users/me/Archive/2020/x.bin", 10);
+        let (archive, y2019, y2020) = (
+            t.id("Users/me/Archive"),
+            t.id("Users/me/Archive/2019"),
+            t.id("Users/me/Archive/2020"),
+        );
+        let index = t.builder.finish();
+
+        let plan = plan_cleanup_in(&index, &[archive, y2019, y2020], &env());
+
+        assert_eq!(refused_ids(&plan), vec![archive, y2019]);
+        assert!(plan
+            .refused
+            .iter()
+            .all(|(_, e)| matches!(e, GrainError::Protected(_))));
+        assert_eq!(plan.targets, vec![y2020]);
+        // On its own, too.
+        let plan = plan_cleanup_in(&index, &[archive], &env());
+        assert_eq!(refused_ids(&plan), vec![archive]);
+    }
+
+    #[test]
+    fn non_bundled_exe_protects_only_itself() {
+        let e = Env {
+            home: Some(ME),
+            app: Some(b"/Users/me/grain/target/debug/grain"),
+        };
+        let mut t = Tree::new();
+        let exe = t.file("Users/me/grain/target/debug/grain", 10);
+        t.file("Users/me/grain/target/debug/deps/x.rlib", 10);
+        let (target, debug) = (
+            t.id("Users/me/grain/target"),
+            t.id("Users/me/grain/target/debug"),
+        );
+        let index = t.finish();
+
+        for folder in [target, debug] {
+            let plan = plan_cleanup_in(&index, &[folder], &e);
+            assert_eq!(plan.targets, vec![folder]);
+            assert!(plan.refused.is_empty(), "{:?}", plan.refused);
+        }
+        let plan = plan_cleanup_in(&index, &[exe], &e);
+        assert!(plan.targets.is_empty());
+        assert!(matches!(&plan.refused[..], [(id, GrainError::Protected(_))] if *id == exe));
+    }
+
+    #[test]
+    fn bundled_app_still_protects_its_ancestors() {
+        let e = Env {
+            home: Some(ME),
+            app: Some(b"/Applications/Grain.app"),
+        };
+        let mut t = Tree::new();
+        t.dir("Applications/Grain.app", flags::PACKAGE);
+        t.file_flags(
+            "Applications/Grain.app/Contents/MacOS/grain",
+            10,
+            flags::IN_PACKAGE,
+        );
+        t.file("Applications/Notes.txt", 10);
+        let apps = t.id("Applications");
+        let index = t.finish();
+
+        let plan = plan_cleanup_in(&index, &[apps], &e);
+
+        assert!(plan.targets.is_empty());
+        assert!(matches!(&plan.refused[..], [(id, GrainError::Protected(_))] if *id == apps));
+    }
+
+    #[test]
+    fn hardlinked_files_reclaim_nothing() {
+        let outside = tempfile::tempdir().expect("temp dir");
+        let mut f = Fixture::new_in(outside.path());
+        f.file("f/linked.bin", 1_000_000)
+            .file("f/plain.bin", 2_000_000);
+        // The second link is outside the scan: one sighting, HARDLINKED but
+        // not a duplicate, so the folder's bytes include it.
+        fs::hard_link(
+            f.root().join("f/linked.bin"),
+            outside.path().join("other-link.bin"),
+        )
+        .expect("hard link");
+        let index = scanned(&f);
+        let (folder, linked, plain) = (
+            at(&index, "f"),
+            at(&index, "f/linked.bin"),
+            at(&index, "f/plain.bin"),
+        );
+        let has = |id: NodeId, bit: u16| index.node(id).flags & bit != 0;
+        assert!(has(linked, flags::HARDLINKED) && !has(linked, flags::HARDLINK_DUP));
+        assert!(!has(plain, flags::HARDLINKED));
+        let near = |got: u64, want: u64| got.abs_diff(want) <= 8 * 1024;
+
+        let plan = plan_cleanup(&index, &[folder]);
+
+        assert_eq!(plan.targets, vec![folder]);
+        assert!(near(plan.bytes, 3_000_000), "bytes {}", plan.bytes);
+        assert!(
+            near(plan.reclaimable, 2_000_000),
+            "reclaimable {}",
+            plan.reclaimable
+        );
+        assert_eq!(index.node(folder).private, index.node(plain).private);
+        // The linked file alone takes its bytes along and frees nothing.
+        let plan = plan_cleanup(&index, &[linked]);
+        assert_eq!(plan.targets, vec![linked]);
+        assert!(near(plan.bytes, 1_000_000), "bytes {}", plan.bytes);
+        assert_eq!(plan.reclaimable, 0);
     }
 }
