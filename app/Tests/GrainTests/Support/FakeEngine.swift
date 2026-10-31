@@ -1,0 +1,81 @@
+import Foundation
+@preconcurrency import GrainFFI
+@testable import Grain
+
+/// A stand-in for the Rust `Engine`, wrapped by a real `EngineClient`
+/// (`EngineClient(engine: FakeEngine())`). It records every call with the
+/// thread it ran on. Scripted results come from its handlers; a method with
+/// no handler throws `FfiError.NotFound(path: "FakeEngine.<method>")`.
+final class FakeEngine: EngineProtocol, @unchecked Sendable {
+    struct Call: Equatable, Sendable {
+        var method: String
+        var onMain: Bool
+    }
+
+    private let lock = NSLock()
+    private var _calls: [Call] = []
+
+    /// Every call so far, in order.
+    var calls: [Call] { lock.withLock { _calls } }
+
+    // Scripted results. Set them before handing the fake to a client.
+    var childrenHandler: ((ChildrenRequest) throws -> ChildPage)?
+    var searchHandler: ((String) throws -> SearchResults)?
+    var refreshFolderHandler: ((String) throws -> Void)?
+    var rootViewHandler: ((Lens) throws -> UInt64)?
+
+    private func record(_ method: String = #function) {
+        let call = Call(method: String(method.prefix { $0 != "(" }), onMain: Thread.isMainThread)
+        lock.withLock { _calls.append(call) }
+    }
+
+    private func unscripted(_ method: String = #function) -> FfiError {
+        .NotFound(path: "FakeEngine.\(method.prefix { $0 != "(" })")
+    }
+
+    func children(req: ChildrenRequest) throws -> ChildPage {
+        record()
+        guard let childrenHandler else { throw unscripted() }
+        return try childrenHandler(req)
+    }
+
+    func disk() throws -> DiskInfo { record(); throw unscripted() }
+    func freedSince() throws -> UInt64 { record(); return 0 }
+    func history() throws -> [HistoryEntry] { record(); return [] }
+    func inspect(view: UInt64) throws -> Detail { record(); throw unscripted() }
+    func inspectNode(node: NodeRef) throws -> Detail { record(); throw unscripted() }
+    func layout(req: LayoutRequest) throws -> [MapBlock] { record(); return [] }
+
+    func liveLayout(categoryBytes: [UInt64], capacity: UInt64, w: Float, h: Float) throws -> [MapBlock] {
+        record()
+        return []
+    }
+
+    func loadSnapshot() throws -> LoadInfo? { record(); return nil }
+    func memoryReport() throws -> MemoryReport { record(); throw unscripted() }
+    func moreContains(more: UInt64, view: UInt64) throws -> Bool { record(); return false }
+    func pathTo(node: NodeRef) throws -> [UInt64] { record(); return [] }
+    func planTrash(nodes: [NodeRef]) throws -> TrashPlan { record(); throw unscripted() }
+    func recordPutBack(ids: [String]) throws { record() }
+    func recordTrashed(items: [TrashedItem]) throws -> [HistoryEntry] { record(); return [] }
+
+    func refreshFolder(path: String) throws {
+        record()
+        try refreshFolderHandler?(path)
+    }
+
+    func rootView(lens: Lens) throws -> UInt64 {
+        record()
+        guard let rootViewHandler else { throw unscripted() }
+        return try rootViewHandler(lens)
+    }
+
+    func search(query: String, limit: UInt32, within: UInt64?) throws -> SearchResults {
+        record()
+        guard let searchHandler else { throw unscripted() }
+        return try searchHandler(query)
+    }
+
+    func startScan(req: ScanRequest, listener: ScanListener) throws -> ScanTask { record(); throw unscripted() }
+    func verifyTarget(node: NodeRef) throws -> VerifiedTarget { record(); throw unscripted() }
+}

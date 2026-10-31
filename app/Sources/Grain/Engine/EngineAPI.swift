@@ -1,8 +1,17 @@
 import GrainFFI
 
+/// What `refreshFolder` did.
+enum RefreshOutcome: Sendable, Equatable {
+    /// The folder was read again.
+    case refreshed
+    /// The index has grown too much since the scan (Rust's
+    /// `Io(RESCAN_NEEDED)`): start a full rescan instead.
+    case rescanNeeded
+}
+
 /// Every method of the Rust `Engine`, as `async throws`: the app calls the
 /// engine off the main thread through a conforming client (`EngineClient`),
-/// and the tests through `FakeEngine`.
+/// and the tests through an `EngineClient` over `FakeEngine`.
 protocol EngineAPI: Sendable {
     /// Load the snapshot as the next generation; `nil` when there is none.
     func loadSnapshot() async throws -> LoadInfo?
@@ -18,6 +27,9 @@ protocol EngineAPI: Sendable {
     func layout(req: LayoutRequest) async throws -> [MapBlock]
     /// A page of a level as a sorted, filtered list.
     func children(req: ChildrenRequest) async throws -> ChildPage
+    /// The same, synchronously: the one call allowed on the main thread, a
+    /// page of at most 500 rows of an already sorted, cached list.
+    func pageSync(_ req: ChildrenRequest) throws -> ChildPage
     /// The inspector's detail of a level.
     func inspect(view: UInt64) async throws -> Detail
     /// The inspector's detail of an item.
@@ -40,8 +52,9 @@ protocol EngineAPI: Sendable {
     func history() async throws -> [HistoryEntry]
     /// Record that the trashes `ids` were put back.
     func recordPutBack(ids: [String]) async throws
-    /// Read the nearest folder of the index at or above `path` again.
-    func refreshFolder(path: String) async throws
+    /// Read the nearest folder of the index at or above `path` again;
+    /// `.rescanNeeded` when only a full rescan will do.
+    func refreshFolder(path: String) async throws -> RefreshOutcome
     /// The bytes trashed and not put back, over the whole log.
     func freedSince() async throws -> UInt64
 }

@@ -1,0 +1,180 @@
+import Foundation
+@preconcurrency import GrainFFI
+import Testing
+@testable import Grain
+
+/// Collects a ScanBridge's events on the main actor.
+@MainActor
+private final class EventLog {
+    var progress: [UInt64] = []
+    var finished = 0
+    var failed: [FfiError] = []
+    var eventsAfterEnd = 0
+}
+
+private func progress(files: UInt64) -> ScanProgressInfo {
+    ScanProgressInfo(files: files, bytes: files * 4096, current: "/fixture", categoryBytes: Array(repeating: 0, count: 17),
+                     topLevelDone: 0, topLevelTotal: 1, elapsedMs: files)
+}
+
+private func summary() -> ScanSummary {
+    ScanSummary(generation: 1, files: 1000, skipped: 0, elapsedMs: 10, snapshotSaved: false,
+                disk: DiskInfo(name: "Fixture", capacity: 1 << 30, free: 1 << 29, purgeable: nil, used: 1 << 29,
+                               unattributed: 0, macos: 0, systemData: 0, everythingElse: 0,
+                               categoryBytes: Array(repeating: 0, count: 17), files: 1000))
+}
+
+/// A bridge whose closures capture `log` weakly, as the app's model does.
+@MainActor
+private func bridge(_ log: EventLog, onEnd: @escaping @MainActor () -> Void = {}) -> ScanBridge {
+    ScanBridge(
+        onProgress: { [weak log] p in
+            guard let log else { return }
+            if log.finished > 0 || !log.failed.isEmpty { log.eventsAfterEnd += 1 }
+            log.progress.append(p.files)
+        },
+        onFinished: { [weak log] _ in
+            log?.finished += 1
+            onEnd()
+        },
+        onFailed: { [weak log] e in
+            log?.failed.append(e)
+            onEnd()
+        })
+}
+
+/// Runs `body` on a thread of its own, as the Rust scan thread does.
+private func onScanThread(_ body: @escaping @Sendable () -> Void) {
+    let thread = Thread(block: body)
+    thread.name = "fake-scan"
+    thread.start()
+}
+
+@Test @MainActor func callbacksArriveOnMainInOrder() async {
+    let log = EventLog()
+    await confirmation("finished arrives") { finished in
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let b = bridge(log) {
+                #expect(Thread.isMainThread)
+                finished()
+                done.resume()
+            }
+            onScanThread {
+                #expect(!Thread.isMainThread)
+                for i in 0..<1000 { b.onProgress(p: progress(files: UInt64(i))) }
+                b.onFinished(s: summary())
+            }
+        }
+    }
+    #expect(log.progress == Array(0..<1000))
+    #expect(log.finished == 1)
+    #expect(log.eventsAfterEnd == 0)
+}
+
+@Test @MainActor func eventsAfterFinishedAreDropped() async {
+    for endWithFailure in [false, true] {
+        let log = EventLog()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let b = bridge(log) { done.resume() }
+            onScanThread {
+                b.onProgress(p: progress(files: 1))
+                if endWithFailure { b.onFailed(e: .Cancelled) } else { b.onFinished(s: summary()) }
+                // Everything after the end is dropped, including a second end.
+                b.onProgress(p: progress(files: 2))
+                b.onFinished(s: summary())
+                b.onFailed(e: .Cancelled)
+            }
+        }
+        // Let anything that was (wrongly) queued after the end run.
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        #expect(log.progress == [1])
+        #expect(log.finished == (endWithFailure ? 0 : 1))
+        #expect(log.failed == (endWithFailure ? [.Cancelled] : []))
+    }
+}
+
+@Test @MainActor func aReleasedModelIsNotKeptAlive() async {
+    var log: EventLog? = EventLog()
+    weak let weakLog = log
+    let b = bridge(log!)
+    log = nil
+    #expect(weakLog == nil)
+    b.onProgress(p: progress(files: 1))
+    await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+}
+
+@Test func engineCallsRunOffMain() async throws {
+    let fake = FakeEngine()
+    fake.childrenHandler = { _ in ChildPage(total: 0, rows: [], opensFiles: false) }
+    fake.searchHandler = { _ in SearchResults(ready: true, hits: [], elapsedUs: 1) }
+    fake.rootViewHandler = { _ in 7 }
+    let client = EngineClient(engine: fake)
+
+    _ = try await client.loadSnapshot()
+    _ = try await client.layout(req: layoutRequest())
+    _ = try await client.children(req: childrenRequest(limit: 50))
+    _ = try await client.search(query: "mov", limit: 40, within: nil)
+    #expect(try await client.rootView(lens: .type) == 7)
+    _ = try await client.pathTo(node: NodeRef(generation: 1, id: 1))
+    _ = try await client.history()
+    _ = try await client.freedSince()
+    #expect(try await client.refreshFolder(path: "/fixture") == .refreshed)
+    await #expect(throws: FfiError.self) { try await client.disk() }
+
+    let calls = fake.calls
+    #expect(calls.map(\.method) == ["loadSnapshot", "layout", "children", "search", "rootView", "pathTo",
+                                    "history", "freedSince", "refreshFolder", "disk"])
+    #expect(calls.allSatisfy { !$0.onMain })
+}
+
+@Test @MainActor func engineCallsFromTheMainActorStillRunOffMain() async throws {
+    let fake = FakeEngine()
+    let client = EngineClient(engine: fake)
+    _ = try await client.layout(req: layoutRequest())
+    _ = try? await client.inspect(view: 1)
+    #expect(fake.calls.map(\.method) == ["layout", "inspect"])
+    #expect(fake.calls.allSatisfy { !$0.onMain })
+}
+
+@Test @MainActor func pageSyncIsTheOneMainThreadCall() throws {
+    let fake = FakeEngine()
+    fake.childrenHandler = { req in ChildPage(total: 200_000, rows: [], opensFiles: req.limit == 500) }
+    let client = EngineClient(engine: fake)
+    let page = try client.pageSync(childrenRequest(limit: 500))
+    #expect(page.total == 200_000)
+    #expect(page.opensFiles)
+    #expect(fake.calls == [FakeEngine.Call(method: "children", onMain: true)])
+}
+
+@Test func refreshThatNeedsARescanSaysSo() async throws {
+    let fake = FakeEngine()
+    let client = EngineClient(engine: fake)
+    fake.refreshFolderHandler = { path in
+        throw FfiError.Io(path: path, message: "the index is full: a full rescan is needed")
+    }
+    #expect(try await client.refreshFolder(path: "/fixture/a") == .rescanNeeded)
+    // Any other error still throws.
+    fake.refreshFolderHandler = { path in throw FfiError.NotFound(path: path) }
+    await #expect(throws: FfiError.NotFound(path: "/fixture/a")) {
+        try await client.refreshFolder(path: "/fixture/a")
+    }
+}
+
+@Test func theRealEngineWorksThroughTheClient() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let client = try EngineClient(config: EngineConfig(dataDir: dir.path, fixtureRoot: nil))
+    #expect(try await client.loadSnapshot() == nil)
+    #expect(try await client.history().isEmpty)
+}
+
+private func filter() -> FilterSpec {
+    FilterSpec(minBytes: 0, notModifiedMonths: 0, safetyMask: 0xFF, categoryMask: .max, hideProtected: false)
+}
+
+private func layoutRequest() -> LayoutRequest {
+    LayoutRequest(view: 1, w: 800, h: 600, showFree: false, filter: filter())
+}
+
+private func childrenRequest(limit: UInt32) -> ChildrenRequest {
+    ChildrenRequest(view: 1, sort: .size, descending: true, filter: filter(), offset: 0, limit: limit)
+}

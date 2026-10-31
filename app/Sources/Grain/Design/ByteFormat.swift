@@ -1,0 +1,28 @@
+/// Sizes as text, like Finder: whole MB below 1 GB, GB with one decimal
+/// below 10 GB, whole GB above. The unit is chosen after rounding.
+enum ByteFormat {
+    /// `bytes` as text. Decimal (1 GB = 10⁹ bytes) follows
+    /// `grain_core::units::fmt_bytes` exactly; `binary` uses the same rules
+    /// with 2²⁰ and 2³⁰ and the labels "MiB" and "GiB".
+    static func string(_ bytes: UInt64, binary: Bool = false) -> String {
+        let (mega, giga): (UInt64, UInt64) = binary ? (1 << 20, 1 << 30) : (1_000_000, 1_000_000_000)
+        let (mb, gb) = binary ? ("MiB", "GiB") : ("MB", "GB")
+        let megabytes = rounded(bytes, times: 1, over: mega)
+        if megabytes < 1000 {
+            return "\(megabytes) \(mb)"
+        }
+        let tenths = rounded(bytes, times: 10, over: giga)
+        if tenths < 100 {
+            return "\(tenths / 10).\(tenths % 10) \(gb)"
+        }
+        return "\(rounded(bytes, times: 1, over: giga)) \(gb)"
+    }
+
+    /// `bytes × times / over`, rounded half up, with Rust's saturation:
+    /// `fmt_bytes` computes `bytes.saturating_add(unit / 2) / unit`.
+    private static func rounded(_ bytes: UInt64, times: UInt64, over unit: UInt64) -> UInt64 {
+        let scaled = UInt128(bytes) * UInt128(times) + UInt128(unit / 2)
+        let cap = UInt128(UInt64.max) * UInt128(times)
+        return UInt64(min(scaled, cap) / UInt128(unit))
+    }
+}

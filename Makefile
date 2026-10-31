@@ -65,4 +65,4 @@ dmg:
 
 # FILTER=SmokeTests runs one suite or test.
 test-swift:
-	scripts/swift-test.sh --package-path app $(if $(FILTER),--filter $(FILTER))
+	scripts/swift-test.sh --package-path app $(if $(FILTER),--filter '$(FILTER)')

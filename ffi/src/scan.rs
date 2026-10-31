@@ -23,6 +23,7 @@ use grain_core::{safety, store};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "test-hooks")]
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,8 @@ pub trait ScanListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct ScanTask {
     cancel: CancelToken,
+    /// The scan's thread, for `debug_finished`; otherwise it runs detached.
+    #[cfg(feature = "test-hooks")]
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -83,6 +86,8 @@ fn notify(f: impl FnOnce()) {
 struct Forwarder<'a> {
     listener: &'a dyn ScanListener,
     started: Instant,
+    /// Ends `hold` early.
+    #[cfg(feature = "test-hooks")]
     cancel: &'a CancelToken,
     throttle: Mutex<Throttle>,
     #[cfg(feature = "test-hooks")]
@@ -178,8 +183,11 @@ fn start_scan(
     let (worker, token) = (Arc::clone(shared), cancel.clone());
     let thread = spawn_named("grain-scan", move || run(&worker, walk, &*listener, &token))?;
     *running = Some(cancel.clone());
+    #[cfg(not(feature = "test-hooks"))]
+    drop(thread);
     Ok(Arc::new(ScanTask {
         cancel,
+        #[cfg(feature = "test-hooks")]
         thread: Mutex::new(Some(thread)),
     }))
 }
@@ -206,6 +214,7 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
     let sink = Forwarder {
         listener,
         started,
+        #[cfg(feature = "test-hooks")]
         cancel,
         throttle: Mutex::new(Throttle::default()),
         #[cfg(feature = "test-hooks")]

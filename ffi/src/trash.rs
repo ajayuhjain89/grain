@@ -40,7 +40,8 @@ const NOT_DOWNLOADED: &str = "Not downloaded";
 const UNNAMEABLE: &str = "Its name can't be handed over exactly";
 
 /// What `refresh_folder` answers when the index has to be read again from
-/// scratch: the app starts a full rescan.
+/// scratch: the app starts a full rescan. The app matches this text
+/// (`EngineClient.rescanNeededMessage`): change both together.
 pub(crate) const RESCAN_NEEDED: &str = "the index is full: a full rescan is needed";
 
 /// A refresh is refused (a full rescan is needed) once removed nodes are
