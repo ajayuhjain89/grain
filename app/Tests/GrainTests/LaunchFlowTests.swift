@@ -283,28 +283,12 @@ private final class Locked<Value>: @unchecked Sendable {
     func mutate(_ body: (inout Value) -> Void) { lock.withLock { body(&_value) } }
 }
 
-/// Draw `view` offscreen at `size` in `appearance`, as AppKit would on screen.
-@MainActor
-private func render<V: View>(_ view: V, size: CGSize, appearance: NSAppearance.Name) -> NSBitmapImageRep? {
-    let host = NSHostingView(rootView: view)
-    host.frame = CGRect(origin: .zero, size: size)
-    host.appearance = NSAppearance(named: appearance)
-    host.layoutSubtreeIfNeeded()
-    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
-    host.cacheDisplay(in: host.bounds, to: rep)
-    return rep
-}
-
 @Test @MainActor func onboardingRendersInBothThemes() throws {
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: FakeEngine()),
                          probe: FakeProbe(granted: false))
-    let out = TestDirs.buildDir.appending(path: "renders", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
     for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-        let rep = try #require(render(OnboardingView(model: model), size: CGSize(width: 1052, height: 800),
-                                      appearance: appearance))
-        try #require(rep.representation(using: .png, properties: [:]))
-            .write(to: out.appending(path: "onboarding-\(name).png"))
+        let rep = try Offscreen.render(OnboardingView(model: model), size: CGSize(width: 1052, height: 800),
+                                       appearance: appearance, savingAs: "onboarding-\(name)")
         // The outline, the buttons and the note draw something besides the
         // sheet colour.
         let sheet = rep.colorAt(x: 4, y: 4)

@@ -16,10 +16,16 @@ struct GrainApp: App {
 /// The main window: the sidebar and the detail (filled by later tasks).
 struct MainWindow: View {
     let model: AppModel
+    @State private var sidebar: SidebarModel
+
+    init(model: AppModel) {
+        self.model = model
+        _sidebar = State(initialValue: SidebarModel(app: model))
+    }
 
     var body: some View {
         NavigationSplitView {
-            List {}
+            SidebarView(model: sidebar)
                 .navigationSplitViewColumnWidth(228)
         } detail: {
             switch model.phase {

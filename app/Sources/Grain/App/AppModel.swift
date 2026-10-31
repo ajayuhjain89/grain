@@ -40,6 +40,10 @@ final class AppModel {
     private(set) var lastScanned: Date?
     /// Why the last scan or launch failed, shown inline.
     private(set) var scanError: String?
+    /// The disk as known when the running scan started: the previous
+    /// index's, or before the first scan the container's own numbers. The
+    /// scan's percentage and the sidebar's live bar are measured against it.
+    private(set) var scanEstimate: DiskInfo?
 
     @ObservationIgnored private var scanTask: ScanTask?
     @ObservationIgnored private var accessPoll: Task<Void, Never>?
@@ -61,6 +65,16 @@ final class AppModel {
     /// Show "Some folders couldn't be read" above the map.
     var showsPartialAccessBanner: Bool {
         skipped > 0 && phase == .ready
+    }
+
+    /// How far the running scan is, 0…0.99 (1 only once it has finished):
+    /// bytes read over the space in use outside the macOS volumes. `nil`
+    /// before the first progress or without an estimate.
+    var scanFraction: Double? {
+        guard case .scanning = phase, let progress, let estimate = scanEstimate else { return nil }
+        let expected = estimate.used.saturatingSubtract(estimate.macos)
+        guard expected > 0 else { return nil }
+        return min(0.99, Double(progress.bytes) / Double(expected))
     }
 
     /// "Last scanned 2 days ago", once the index is more than an hour old.
@@ -137,14 +151,22 @@ final class AppModel {
         phase = .scanning(firstScan: !hasIndex)
         progress = nil
         scanError = nil
+        scanEstimate = disk
         let bridge = ScanBridge(
-            onProgress: { [weak self] p in self?.progress = p },
+            onProgress: { [weak self] p in self?.scanProgressed(p) },
             onFinished: { [weak self] s in self?.scanFinished(s) },
             onFailed: { [weak self] e in self?.scanFailed(e) })
         do {
             let task = try await engine.startScan(req: ScanRequest(root: nil, excluded: []), listener: bridge)
             // The scan may already have ended while this call returned.
-            if case .scanning = phase { scanTask = task }
+            guard case .scanning = phase else { return }
+            scanTask = task
+            if scanEstimate == nil {
+                // Nothing loaded: the engine answers with the container's
+                // numbers (in fixture mode, a quick walk of the fixture).
+                let estimate = try? await engine.disk()
+                if case .scanning = phase, scanEstimate == nil { scanEstimate = estimate }
+            }
         } catch let error as FfiError {
             scanFailed(error)
         } catch {
@@ -153,10 +175,17 @@ final class AppModel {
         }
     }
 
+    /// The scan read more.
+    func scanProgressed(_ p: ScanProgressInfo) {
+        guard case .scanning = phase else { return }
+        progress = p
+    }
+
     /// The scan finished and its index is loaded.
     func scanFinished(_ summary: ScanSummary) {
         scanTask = nil
         progress = nil
+        scanEstimate = nil
         disk = summary.disk
         skipped = summary.skipped
         lastScanned = Date()
@@ -168,6 +197,7 @@ final class AppModel {
     func scanFailed(_ error: FfiError) {
         scanTask = nil
         progress = nil
+        scanEstimate = nil
         if case .Cancelled = error {
             scanError = nil
         } else {
@@ -230,6 +260,13 @@ final class AppModel {
             FileHandle.standardError.write(Data("Grain: couldn't write the smoke marker: \(error)\n".utf8))
         }
         NSApplication.shared.terminate(nil)
+    }
+}
+
+extension UInt64 {
+    /// `self − other`, or 0 below zero.
+    func saturatingSubtract(_ other: UInt64) -> UInt64 {
+        self > other ? self - other : 0
     }
 }
 

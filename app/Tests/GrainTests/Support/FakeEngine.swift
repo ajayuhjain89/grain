@@ -23,6 +23,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var searchHandler: ((String) throws -> SearchResults)?
     var refreshFolderHandler: ((String) throws -> Void)?
     var rootViewHandler: ((Lens) throws -> UInt64)?
+    var diskHandler: (() throws -> DiskInfo)?
     var loadSnapshotHandler: (() throws -> LoadInfo?)?
     /// Without it, `startScan` throws; a scripted scan usually returns
     /// `ScanTask(noPointer: .init())` and drives the listener itself.
@@ -43,7 +44,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return try childrenHandler(req)
     }
 
-    func disk() throws -> DiskInfo { record(); throw unscripted() }
+    func disk() throws -> DiskInfo {
+        record()
+        guard let diskHandler else { throw unscripted() }
+        return try diskHandler()
+    }
     func freedSince() throws -> UInt64 { record(); return 0 }
     func history() throws -> [HistoryEntry] { record(); return [] }
     func inspect(view: UInt64) throws -> Detail { record(); throw unscripted() }

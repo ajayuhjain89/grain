@@ -1,0 +1,142 @@
+import SwiftUI
+
+/// The sidebar (mockup `.side`): Storage › the disk card, Over time ›
+/// Cleanup history, and the footer with Rescan and Settings.
+struct SidebarView: View {
+    let model: SidebarModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "Storage", top: 2)
+            DiskCard(model: model)
+            SectionHeader(title: "Over time")
+            SidebarRow(title: "Cleanup history", symbol: "clock.arrow.circlepath", item: .history, model: model)
+            Spacer(minLength: 12)
+            HStack(spacing: 2) {
+                FooterButton(symbol: "arrow.clockwise", label: "Rescan", help: model.rescanHelp) { model.rescan() }
+                    .disabled(!model.canRescan)
+                Spacer()
+                SettingsLink {
+                    FooterIcon(symbol: "gear")
+                }
+                .buttonStyle(FooterButtonStyle())
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings")
+            }
+            .padding(.top, 4)
+            .padding(.leading, 4)
+        }
+        .padding(.top, 52)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .frame(width: 228)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(edges: .top)
+    }
+}
+
+/// "Storage", "Over time": 11 pt semibold `ink3`.
+private struct SectionHeader: View {
+    let title: String
+    var top: CGFloat = 20
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Tokens.ink3)
+            .padding(.top, top)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A 30 pt row: symbol and title; `active` when selected, `hover` under the
+/// pointer, the symbol in the accent colour when selected.
+struct SidebarRow: View {
+    let title: String
+    let symbol: String
+    let item: SidebarItem
+    let model: SidebarModel
+    @State private var hovered = false
+
+    private var selected: Bool { model.selection == item }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 16))
+                .foregroundStyle(selected ? Tokens.accent : Tokens.ink2)
+                .frame(width: 18)
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background {
+            RoundedRectangle(cornerRadius: 7)
+                .fill(selected ? Tokens.active : hovered ? Tokens.hover : .clear)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 7))
+        .onHover { hovered = $0 }
+        .onTapGesture { model.selection = item }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// A 28 pt icon button of the footer.
+private struct FooterButton: View {
+    let symbol: String
+    let label: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { FooterIcon(symbol: symbol) }
+            .buttonStyle(FooterButtonStyle())
+            .help(help)
+            .accessibilityLabel(label)
+    }
+}
+
+private struct FooterIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .symbolRenderingMode(.hierarchical)
+            .font(.system(size: 15))
+            .padding(.horizontal, 7)
+            .frame(minWidth: 30, minHeight: 28)
+            .contentShape(Rectangle())
+    }
+}
+
+/// `ink2`, a `hover` background under the pointer, dimmed when disabled.
+private struct FooterButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        FooterButtonBody(configuration: configuration)
+    }
+}
+
+private struct FooterButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(Tokens.ink2)
+            .background {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(hovered || configuration.isPressed ? Tokens.hover : .clear)
+            }
+            .opacity(isEnabled ? 1 : 0.3)
+            .onHover { hovered = $0 }
+    }
+}

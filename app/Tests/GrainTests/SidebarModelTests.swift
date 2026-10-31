@@ -1,0 +1,127 @@
+import AppKit
+import Foundation
+import SwiftUI
+@preconcurrency import GrainFFI
+import Testing
+@testable import Grain
+
+private func disk(categoryBytes: [UInt64] = Array(repeating: 0, count: 17), files: UInt64 = 2_275_343,
+                  capacity: UInt64 = 994_000_000_000, free: UInt64 = 103_000_000_000, macos: UInt64 = 0) -> DiskInfo {
+    DiskInfo(name: "Macintosh HD", capacity: capacity, free: free, purgeable: nil, used: capacity - free,
+             unattributed: 0, macos: macos, systemData: 0, everythingElse: 0, categoryBytes: categoryBytes,
+             files: files)
+}
+
+private func progress(bytes: UInt64, categoryBytes: [UInt64] = Array(repeating: 0, count: 17)) -> ScanProgressInfo {
+    ScanProgressInfo(files: 10, bytes: bytes, current: "/Users", categoryBytes: categoryBytes,
+                     topLevelDone: 0, topLevelTotal: 4, elapsedMs: 100)
+}
+
+private func summary(_ disk: DiskInfo) -> ScanSummary {
+    ScanSummary(generation: 1, files: disk.files, skipped: 0, elapsedMs: 9_000, snapshotSaved: true, disk: disk)
+}
+
+/// The categories' bytes with `bytes` at each category's discriminant.
+private func categories(_ bytes: [GrainCategory: UInt64]) -> [UInt64] {
+    (1...17).map { bytes[GrainCategory(rawValue: UInt8($0))!] ?? 0 }
+}
+
+/// An app model whose scans go to a fake engine that reports `estimate`
+/// as the disk before the first scan.
+@MainActor
+private func scanningModel(estimate: DiskInfo) async -> AppModel {
+    let fake = FakeEngine()
+    fake.startScanHandler = { _, _ in ScanTask(noPointer: .init()) }
+    fake.diskHandler = { estimate }
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
+                         probe: FullDiskAccess())
+    await model.scanTapped()
+    return model
+}
+
+@Test @MainActor func subtitleScanningThenFree() async {
+    // A Data volume of 1,000 bytes in use, none of it macOS's.
+    let model = await scanningModel(estimate: disk(capacity: 2_000, free: 1_000))
+    let sidebar = SidebarModel(app: model)
+    #expect(sidebar.diskSubtitle == "Scanning…")
+    model.scanProgressed(progress(bytes: 420))
+    #expect(sidebar.diskSubtitle == "Scanning · 42%")
+    model.scanFinished(summary(disk()))
+    #expect(sidebar.diskSubtitle == "103 GB free of 994 GB")
+}
+
+@Test @MainActor func scanPercentLeavesOutMacOSAndNeverReads100Early() async {
+    let model = await scanningModel(estimate: disk(capacity: 3_000, free: 1_000, macos: 1_000))
+    let sidebar = SidebarModel(app: model)
+    model.scanProgressed(progress(bytes: 500))
+    #expect(sidebar.diskSubtitle == "Scanning · 50%")
+    model.scanProgressed(progress(bytes: 1_200))
+    #expect(sidebar.diskSubtitle == "Scanning · 99%")
+}
+
+@Test @MainActor func rescanHelpText() {
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
+                         probe: FullDiskAccess())
+    let start = Date()
+    var now = start
+    let sidebar = SidebarModel(app: model, now: { now })
+    #expect(sidebar.rescanHelp == "Scan")
+    model.scanFinished(summary(disk(files: 2_275_343)))
+    #expect(sidebar.rescanHelp == "Rescan · 2.3M files, scanned just now")
+    now = start + 2 * 86_400 + 5
+    #expect(sidebar.rescanHelp == "Rescan · 2.3M files, scanned 2 days ago")
+    #expect(SidebarModel.fileCount(999) == "999")
+    #expect(SidebarModel.fileCount(48_400) == "48K")
+    #expect(SidebarModel.fileCount(1_000_000) == "1.0M")
+}
+
+@Test @MainActor func barSegmentsAreSharesOfCapacity() async {
+    let bytes = categories([.videos: 100_000_000_000, .photos: 248_500_000_000, .other: 9_940_000_000])
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
+                         probe: FullDiskAccess())
+    let sidebar = SidebarModel(app: model)
+    #expect(sidebar.barSegments.isEmpty)
+    model.scanFinished(summary(disk(categoryBytes: bytes)))
+    let segments = sidebar.barSegments
+    // Largest first, zero categories left out, each its share of capacity.
+    #expect(segments.map(\.0) == [.photos, .videos, .other])
+    let shares = segments.map(\.1)
+    #expect(abs(shares[0] - 0.25) < 1e-9)
+    #expect(abs(shares[1] - 100.0 / 994) < 1e-9)
+    #expect(abs(shares[2] - 0.01) < 1e-9)
+
+    // While scanning, the bar fills with the bytes read so far.
+    let scanning = await scanningModel(estimate: disk(capacity: 1_000, free: 500))
+    let live = SidebarModel(app: scanning)
+    scanning.scanProgressed(progress(bytes: 300, categoryBytes: categories([.audio: 200, .documents: 100])))
+    #expect(live.barSegments.map(\.0) == [.audio, .documents])
+    #expect(live.barSegments.map(\.1) == [0.2, 0.1])
+}
+
+@Test func onlyM2RowsExist() {
+    #expect(SidebarItem.allCases == [.disk, .history])
+}
+
+@Test @MainActor func selectionStartsOnTheDisk() {
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
+                         probe: FullDiskAccess())
+    let sidebar = SidebarModel(app: model)
+    #expect(sidebar.selection == .disk)
+    sidebar.selection = .history
+    #expect(sidebar.selection == .history)
+}
+
+@Test @MainActor func sidebarRendersInBothThemes() throws {
+    let bytes = categories([.videos: 160_000_000_000, .developer: 190_000_000_000, .photos: 110_000_000_000,
+                            .systemInternals: 80_000_000_000, .projects: 60_000_000_000, .other: 9_000_000_000])
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
+                         probe: FullDiskAccess())
+    model.scanFinished(summary(disk(categoryBytes: bytes)))
+    let sidebar = SidebarModel(app: model)
+    for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+        let rep = try Offscreen.render(SidebarView(model: sidebar).frame(height: 700).background(Tokens.glass),
+                                       size: CGSize(width: 228, height: 700), appearance: appearance,
+                                       savingAs: "sidebar-\(name)")
+        #expect(rep.pixelsWide >= 228)
+    }
+}
