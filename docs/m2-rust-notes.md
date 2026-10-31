@@ -83,8 +83,11 @@ from an integration test, so the engine exposes it under the `test-hooks` featur
 | 2 | 7f48351 | 6 | 228 / 5 ignored |
 | 3 | 6333f84 | 8 | 236 / 5 ignored |
 | 4 | a28ea3a | 3 | 239 / 5 ignored |
+| 5 | d000e9b | 6 | 245 / 5 ignored |
+| 6 | 050df38 | 6 | 251 / 5 ignored |
 
 Controller rulings during execution:
+- Note: the container restarted while Tasks 5–6 ran; both commits had landed and been pushed, the report file was lost; the controller re-ran the gate (251 passed) and the macOS check (clean) on 050df38.
 - Ruling: commit messages end with the `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` line only, without the session's `Claude-Session:` trailer — the user's instruction says every message *ends with* that line, and user instructions take precedence over the harness default — cost if wrong: session links missing from commit messages.
 
 ## Per-task status
