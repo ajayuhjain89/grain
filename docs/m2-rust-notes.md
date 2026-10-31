@@ -90,8 +90,11 @@ from an integration test, so the engine exposes it under the `test-hooks` featur
 | 9 | 5a5bc31 | 4 | 265 / 5 ignored |
 | 10 | 7c696f6 | 2 (+1 updated) | 267 / 5 ignored |
 | 11 | 6e1a9f3 | 2 | 269 / 5 ignored |
+| 12 | b54f00f | 5 (net +4) | 273 / 5 ignored |
+| 13 | 7877cd2 | 8 | 281 / 5 ignored |
 
 Controller rulings during execution:
+- Ruling (user, 2026-10-31): stop after Task 13 (cloud credits); Tasks 14–20 run locally on the Mac. The final review covers Tasks 2–13 (`origin/main..HEAD`) — cost if wrong: none; 14–20 get their own review locally.
 - Note: the container restarted while Tasks 5–6 ran; both commits had landed and been pushed, the report file was lost; the controller re-ran the gate (251 passed) and the macOS check (clean) on 050df38.
 - Ruling: commit messages end with the `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` line only, without the session's `Claude-Session:` trailer — the user's instruction says every message *ends with* that line, and user instructions take precedence over the harness default — cost if wrong: session links missing from commit messages.
 
