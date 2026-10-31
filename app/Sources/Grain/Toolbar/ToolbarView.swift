@@ -9,17 +9,32 @@ struct ToolbarView: View {
     let map: MapViewModel
     /// The root crumb.
     var diskName = "Macintosh HD"
+    /// Whether the inspector shows; `nil` hides its toggle (the inspector
+    /// has nothing to show, §29).
+    var inspectorShown: Binding<Bool>?
+    /// Esc asks this first (the inspector's lock); `true` means it was used.
+    var escape: (() -> Bool)?
+    /// Esc has something to do even at the root (a lock to release).
+    var escapeEnabled = false
 
     var body: some View {
         ZStack {
             HStack(spacing: 6) {
-                BackButton(enabled: map.canGoBack) { Task { await map.back() } }
+                BackButton(enabled: map.canGoBack, escapeEnabled: map.canGoBack || escapeEnabled,
+                           action: { Task { await map.back() } },
+                           escape: {
+                               if escape?() == true { return }
+                               Task { await map.back() }
+                           })
                 Breadcrumbs(titles: Breadcrumbs.titles(root: diskName, path: map.path)) { i in
                     Task { await map.go(toCrumb: i) }
                 }
                 .layoutPriority(-1)
                 Spacer(minLength: 12)
                 ArrangeMenu(map: map)
+                if let inspectorShown {
+                    InspectorToggle(isOn: inspectorShown)
+                }
             }
             if map.isAtRoot {
                 LensControl(selected: map.lens) { lens in Task { await map.setLens(lens) } }
@@ -60,7 +75,9 @@ struct ScanProgressLine: View {
 /// `chevron.left`: up a level (⌘[, Esc); disabled at the root.
 private struct BackButton: View {
     let enabled: Bool
+    let escapeEnabled: Bool
     let action: () -> Void
+    let escape: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -75,10 +92,11 @@ private struct BackButton: View {
         .help("Back")
         .accessibilityLabel("Back")
         .background {
-            // Esc goes back too (Task 36 routes Esc through layers first).
-            Button("", action: action)
+            // Esc releases the inspector's lock first, then goes back
+            // (Task 36 routes Esc through every layer).
+            Button("", action: escape)
                 .keyboardShortcut(.cancelAction)
-                .disabled(!enabled)
+                .disabled(!escapeEnabled)
                 .opacity(0)
                 .accessibilityHidden(true)
         }

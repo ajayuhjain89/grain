@@ -17,6 +17,8 @@ struct GrainApp: App {
 struct MainWindow: View {
     let model: AppModel
     @State private var sidebar: SidebarModel
+    /// The window's width: the inspector's breakpoints (design §3).
+    @State private var width: CGFloat = 1280
 
     init(model: AppModel) {
         self.model = model
@@ -34,10 +36,11 @@ struct MainWindow: View {
             case .onboarding:
                 OnboardingView(model: model)
             case .scanning, .ready:
-                MapArea(model: model)
+                MapArea(model: model, windowWidth: width)
             }
         }
         .frame(minWidth: 960, minHeight: 620)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onAppear { model.windowAppeared() }
         .task { await model.launch() }
     }

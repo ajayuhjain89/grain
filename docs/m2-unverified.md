@@ -272,3 +272,35 @@ person at the screen (the feel of the motion):
 8. Reduce Motion (System Settings › Accessibility › Display, or `--args -GrainReduceMotion YES`): the
    blocks take their new rects at once each tick (new ones crossfade in 150 ms), no settle pulse, no
    bottom line, numbers jump to their values, the ring's arcs don't spring.
+
+## Task 30
+
+Tested headlessly: `InspectorModelTests` covers the disk summary's rows and bar, the synchronous
+header with the detail filling in from the engine (off the main thread, cached, prefetched one at a
+time), the protected detail without "Modified", the empty state hiding the panel and toggle, the width
+breakpoints and the click lock with Esc. `rendersTheInspector` writes
+`build.noindex/renders/inspector-{summary,detail,header,protected}-{light,dark}.png`, looked at by eye.
+What needs a person at the screen:
+
+1. `make app && open -n build.noindex/Grain.app --args -GrainFixture "$(mktemp -d)/fx" -GrainDataDir
+   "$(mktemp -d)"`. During the scan the right panel shows the ring; when it finishes, the disk summary
+   slides in from the right: "{disk} · whole disk", the used size, "used of … · … free", the bar with
+   free space hatched, "Every byte accounted for · … unattributed" with a green check, and "How System
+   Settings sees it" (macOS, System Data, Your files and apps).
+2. Move the pointer over blocks: the panel switches at once to each block's name, icon tile, size and
+   "{pct}% of disk"; within a moment the items count, safety tag and line, "What's inside", "Biggest
+   items" and "Modified" fill in without the panel jumping about. Crossing the gaps between blocks
+   keeps the last block; leaving the map shows the disk summary (or, inside a level, that level).
+3. Zoom into Videos: the panel shows Videos at rest, and its children on hover. Open (on a hovered
+   child's detail) zooms into it.
+4. A file block (inside a folder of files): a click locks the panel to it (hovering others doesn't
+   change it); Esc releases it (and only a second Esc goes back up); clicking it again releases it.
+5. Reveal in Finder on an item opens a Finder window with it selected, and a toast says "Revealed
+   {name} in Finder". Categories have no Reveal (they aren't one folder).
+6. The toolbar's inspector button (⌥⌘I, right end, accent-tinted while shown) hides and shows the
+   panel with a short spring; the map re-lays out to the new width.
+7. Window widths: drag the window to about 1600 pt wide (panel 340 pt), 1280 (300 pt), then under
+   1100: the panel floats over the map's right edge on the popover background with a soft shadow, and
+   the map keeps its full width.
+8. A protected item (the fixture's Photos library): lock icon, "protected" tag, no "Modified".
+9. Dark mode and a theme switch with the panel open: every colour follows (Task 40 audits this).

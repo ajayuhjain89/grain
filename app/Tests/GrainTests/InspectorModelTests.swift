@@ -1,0 +1,255 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@preconcurrency import GrainFFI
+@testable import Grain
+
+private func disk() -> DiskInfo {
+    var bytes = [UInt64](repeating: 0, count: 17)
+    bytes[0] = 151_000_000_000 // Videos
+    bytes[1] = 217_400_000_000 // Developer
+    bytes[2] = 106_700_000_000 // Photos
+    bytes[9] = 22_600_000_000 // macOS
+    bytes[16] = 1_200_000_000 // Unattributed
+    return DiskInfo(name: "Macintosh HD", capacity: 994_000_000_000, free: 104_000_000_000, purgeable: 21_000_000_000,
+                    used: 890_000_000_000, unattributed: 1_200_000_000, macos: 22_600_000_000,
+                    systemData: 98_400_000_000, everythingElse: 769_000_000_000, categoryBytes: bytes, files: 2_275_343)
+}
+
+private func detail(view: UInt64 = 100, node: NodeRef? = nil, title: String = "Videos", bytes: UInt64 = 151_000_000_000,
+                    reclaimable: UInt64 = 151_000_000_000, safety: UInt8 = 2, showAge: Bool = true,
+                    inside: Int = 3, biggest: Int = 4) -> Detail {
+    Detail(view: view, node: node, title: title, path: "Category", bytes: bytes, reclaimable: reclaimable,
+           percentOfDisk: Double(bytes) / 994e9 * 100, items: 4_812, category: 1, safety: safety,
+           safetyLine: "Look before removing",
+           inside: (0..<inside).map { Part(view: UInt64(200 + $0), node: nil, name: "Part \($0)", context: "Movies",
+                                           bytes: UInt64(20 - $0) * 1_000_000_000, category: 1, tone: UInt8($0 % 3)) },
+           biggest: (0..<biggest).map { Part(view: 0, node: NodeRef(generation: 1, id: UInt32($0)), name: "File \($0).mov",
+                                             context: "Camera footage", bytes: 3_000_000_000, category: 1, tone: 2) },
+           ageHistogram: [1, 2, 3, 4, 5].map { UInt64($0) * 1_000_000_000 }, showAge: showAge, canTrash: true,
+           trashBlock: nil)
+}
+
+private let file = NodeRef(generation: 1, id: 77)
+
+private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, free: MapBlock) {
+    (mapBlock(1001, view: 100, 0, 0, 500, 400, name: "Videos", bytes: 151_000_000_000, category: 1),
+     mapBlock(1003, view: 102, 0, 400, 500, 300, name: "Photos", bytes: 106_700_000_000, category: 3),
+     MapBlock(key: (1 << 40) + 77, view: 0, node: file, kind: .item, x: 500, y: 0, w: 300, h: 700,
+              bytes: 4_000_000_000, name: "Clip.mov", context: nil, category: 1, tone: 0, ageBucket: 0, safety: 1,
+              matches: true, locked: false, opensFiles: false),
+     mapBlock(1, view: 1, 800, 0, 200, 700, name: "Free", kind: .free, category: 0))
+}
+
+@Test func diskSummaryRowsComeFromDiskInfo() {
+    let s = DiskSummary(disk: disk())
+    #expect(s.title == "Macintosh HD · whole disk")
+    #expect(s.used == "890 GB")
+    #expect(s.usedLine == "used of 994 GB · 104 GB free")
+    #expect(s.accountedLine == "Every byte accounted for · 1.2 GB unattributed")
+    #expect(s.rows.map(\.name) == ["macOS", "System Data", "Your files and apps"])
+    #expect(s.rows.map(\.bytes) == [22_600_000_000, 98_400_000_000, 769_000_000_000])
+    #expect(s.rows.map(\.swatch) == [.ramp(.gray), .ramp(.stone), .line2])
+    // The bar: categories largest first, Unattributed left out, free last.
+    #expect(s.bar.map(\.category) == [.developer, .videos, .photos, .macOS])
+    #expect(s.bar.map(\.bytes) == [217_400_000_000, 151_000_000_000, 106_700_000_000, 22_600_000_000])
+    #expect(s.free == 104_000_000_000)
+}
+
+@Test @MainActor func headerIsSynchronousAndDetailFillsIn() async {
+    let fake = FakeEngine()
+    let gate = DispatchSemaphore(value: 0)
+    fake.inspectHandler = { view in
+        gate.wait()
+        return detail(view: view)
+    }
+    let inspector = InspectorModel(engine: EngineClient(engine: fake))
+    inspector.disk = disk()
+    guard case .diskSummary = inspector.content else {
+        Issue.record("expected the disk summary at rest")
+        return
+    }
+    let b = blocks()
+    inspector.hover(b.videos)
+    // At once: the header from the block, no detail yet.
+    guard case let .detail(header, nil) = inspector.content else {
+        Issue.record("expected a header without detail, got \(inspector.content)")
+        return
+    }
+    #expect(header.name == "Videos" && header.bytes == 151_000_000_000)
+    #expect(abs(header.percent - 15.19) < 0.01)
+    #expect(header.path == "Category" && header.opens)
+    gate.signal()
+    await inspector.idle()
+    guard case let .detail(_, filled?) = inspector.content else {
+        Issue.record("expected the detail to fill in")
+        return
+    }
+    #expect(filled.view == 100)
+    // Cached: hovering away and back doesn't ask again.
+    inspector.hover(b.free)
+    guard case .diskSummary = inspector.content else {
+        Issue.record("Free shows the summary")
+        return
+    }
+    gate.signal()
+    inspector.hover(b.videos)
+    await inspector.idle()
+    #expect(fake.calls.filter { $0.method == "inspect" }.count == 1)
+    #expect(fake.calls.allSatisfy { !$0.onMain })
+    // Leaving the map at the root: the summary.
+    inspector.leaveMap()
+    guard case .diskSummary = inspector.content else {
+        Issue.record("expected the summary after leaving the map")
+        return
+    }
+    // Prefetch fills the level's blocks ahead, one at a time.
+    for _ in 0..<4 { gate.signal() }
+    inspector.prefetch([b.videos, b.photos, b.free])
+    await inspector.idle()
+    #expect(inspector.details[.view(102)] != nil)
+    #expect(fake.calls.filter { $0.method == "inspect" }.count == 2)
+}
+
+@Test func protectedDetailHasNoModifiedSection() {
+    var b = blocks().videos
+    b.safety = 4
+    let header = DetailHeader(block: b, capacity: 994_000_000_000, path: "Category")
+    let open = DetailLayout(header: header, detail: detail(safety: 2))
+    #expect(open.sections == [.title, .size, .safety, .inside, .biggest, .modified, .actions])
+    let shut = DetailLayout(header: header, detail: detail(safety: 4, showAge: false))
+    #expect(!shut.sections.contains(.modified))
+    #expect(shut.icon == "lock")
+    #expect(shut.tag == "protected")
+    // Before the detail: what the header knows.
+    let bare = DetailLayout(header: header, detail: nil)
+    #expect(bare.sections == [.title, .size, .safety, .actions])
+    #expect(bare.percentLine == "15% of disk")
+    // One decimal below 1 %; items once known; the frees line only when
+    // less than the size.
+    let small = DetailLayout(header: header, detail: detail(bytes: 4_000_000_000, reclaimable: 1_000_000_000))
+    #expect(small.percentLine == "0.4% of disk · 5K items")
+    #expect(small.freesLine == "Frees 1.0 GB if removed")
+    #expect(open.freesLine == nil)
+    // At most 4 rows inside and 3 biggest beside them (4 when nothing is
+    // inside).
+    let many = DetailLayout(header: header, detail: detail(inside: 12, biggest: 4))
+    #expect(many.insideRows.count == 4 && many.insideBar.count == 12 && many.biggestRows.count == 3)
+    #expect(DetailLayout(header: header, detail: detail(inside: 0)).biggestRows.count == 4)
+    // The icon: the category's, a clock in the Age lens.
+    let videos = DetailHeader(block: blocks().videos, capacity: 994_000_000_000, path: "Category")
+    #expect(DetailLayout(header: videos, detail: nil).icon == "film")
+    var age = videos
+    age.ageGroup = true
+    #expect(DetailLayout(header: age, detail: nil).icon == "clock")
+    // Open for levels, Reveal for items with a node, Add to selection never
+    // (until the gallery's selection exists).
+    #expect(DetailLayout(header: videos, detail: nil).showsOpen)
+    #expect(!DetailLayout(header: videos, detail: nil).showsReveal)
+    let clip = DetailHeader(block: blocks().clip, capacity: 994_000_000_000, path: "Videos")
+    #expect(!DetailLayout(header: clip, detail: nil).showsOpen)
+    #expect(DetailLayout(header: clip, detail: nil).showsReveal)
+}
+
+@Test func emptyContentHidesThePanelAndTheToggle() {
+    let empty = InspectorContent.empty
+    #expect(empty.isEmpty)
+    #expect(!empty.showsToggle)
+    #expect(!empty.showsPanel(userHidden: false))
+    let summary = InspectorContent.diskSummary(disk())
+    #expect(summary.showsToggle)
+    #expect(summary.showsPanel(userHidden: false))
+    #expect(!summary.showsPanel(userHidden: true))
+    #expect(InspectorContent.scanning.showsToggle)
+}
+
+@Test func widthBreakpoints() {
+    #expect(InspectorPlacement(windowWidth: 1000) == .overlay(width: 300))
+    #expect(InspectorPlacement(windowWidth: 1099) == .overlay(width: 300))
+    #expect(InspectorPlacement(windowWidth: 1100) == .docked(width: 300))
+    #expect(InspectorPlacement(windowWidth: 1280) == .docked(width: 300))
+    #expect(InspectorPlacement(windowWidth: 1500) == .docked(width: 300))
+    #expect(InspectorPlacement(windowWidth: 1600) == .docked(width: 340))
+}
+
+@Test @MainActor func clickLocksUntilEscape() async {
+    let fake = FakeEngine()
+    fake.inspectHandler = { detail(view: $0) }
+    fake.inspectNodeHandler = { detail(view: 0, node: $0, title: "Clip.mov", bytes: 4_000_000_000) }
+    let inspector = InspectorModel(engine: EngineClient(engine: fake))
+    inspector.disk = disk()
+    let b = blocks()
+    inspector.hover(b.clip)
+    // A file doesn't zoom: the click locks the inspector to it.
+    #expect(inspector.click(b.clip))
+    #expect(inspector.isLocked)
+    inspector.hover(b.videos)
+    inspector.leaveMap()
+    guard case let .detail(locked, _) = inspector.content else {
+        Issue.record("expected the locked detail")
+        return
+    }
+    #expect(locked.name == "Clip.mov" && locked.isFile)
+    // Esc releases it, and goes no further.
+    #expect(inspector.escape())
+    #expect(!inspector.isLocked)
+    guard case .diskSummary = inspector.content else {
+        Issue.record("expected the summary once unlocked off the map")
+        return
+    }
+    #expect(!inspector.escape())
+    // The next click releases it too: on the same block, or on one that
+    // zooms (which the map then opens).
+    inspector.click(b.clip)
+    #expect(!inspector.click(b.videos))
+    #expect(!inspector.isLocked)
+    inspector.click(b.clip)
+    #expect(inspector.click(b.clip))
+    #expect(!inspector.isLocked)
+    // A new level releases it as well, and shows the level at rest.
+    inspector.click(b.clip)
+    inspector.setLevel(path: [Crumb(view: 100, key: 1001, name: "Videos", context: nil, rect: .zero,
+                                    block: b.videos)], lens: .type)
+    #expect(!inspector.isLocked)
+    guard case let .detail(level, _) = inspector.content else {
+        Issue.record("expected the level's detail")
+        return
+    }
+    #expect(level.name == "Videos" && level.path == "Category")
+    await inspector.idle()
+    // During a scan the root shows the ring, inside a level the level.
+    inspector.scanning = true
+    #expect(!inspector.content.isScanning)
+    inspector.setLevel(path: [], lens: .type)
+    #expect(inspector.content.isScanning)
+}
+
+/// Visual check: the disk summary and a detail (with and without its
+/// detail, protected), light and dark, at the inspector's width.
+@Test @MainActor func rendersTheInspector() throws {
+    let header = DetailHeader(block: blocks().videos, capacity: 994_000_000_000, path: "Category")
+    var protectedBlock = blocks().photos
+    protectedBlock.safety = 4
+    protectedBlock.name = "Photos Library.photoslibrary"
+    let protectedHeader = DetailHeader(block: protectedBlock, capacity: 994_000_000_000, path: "Photos")
+    let full = detail(inside: 6, biggest: 4)
+    let shut = detail(view: 102, title: "Photos Library.photoslibrary", bytes: 98_000_000_000,
+                      reclaimable: 0, safety: 4, showAge: false, inside: 0, biggest: 4)
+    let size = CGSize(width: 300, height: 900)
+    for theme in ThemeID.allCases {
+        let appearance: NSAppearance.Name = theme == .light ? .aqua : .darkAqua
+        func panel<V: View>(_ v: V) -> some View {
+            ScrollView { v.padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26)) }
+                .frame(width: size.width, height: size.height).background(Tokens.sheet)
+        }
+        _ = try Offscreen.render(panel(DiskSummaryView(summary: DiskSummary(disk: disk()))), size: size,
+                                 appearance: appearance, savingAs: "inspector-summary-\(theme)")
+        _ = try Offscreen.render(panel(DetailView(layout: DetailLayout(header: header, detail: full))), size: size,
+                                 appearance: appearance, savingAs: "inspector-detail-\(theme)")
+        _ = try Offscreen.render(panel(DetailView(layout: DetailLayout(header: header, detail: nil))), size: size,
+                                 appearance: appearance, savingAs: "inspector-header-\(theme)")
+        _ = try Offscreen.render(panel(DetailView(layout: DetailLayout(header: protectedHeader, detail: shut))),
+                                 size: size, appearance: appearance, savingAs: "inspector-protected-\(theme)")
+    }
+}

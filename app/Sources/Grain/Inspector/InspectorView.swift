@@ -1,0 +1,84 @@
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// The inspector panel's content (design §8): the scan ring, the disk
+/// summary or a detail, scrolling, padded 26 / 26 / 30. When a scan ends,
+/// the summary slides in.
+struct InspectorView: View {
+    let inspector: InspectorModel
+    /// The running scan, for the ring.
+    let scan: ScanAnimationModel?
+    var binary = false
+    var onOpen: (DetailHeader) -> Void = { _ in }
+    var onReveal: (DetailHeader) -> Void = { _ in }
+
+    var body: some View {
+        let content = inspector.content
+        ScrollView {
+            Group {
+                switch content {
+                case .scanning:
+                    if let scan { ScanInspectorView(scan: scan) }
+                case let .diskSummary(disk):
+                    DiskSummaryView(summary: DiskSummary(disk: disk, binary: binary))
+                case let .detail(header, detail):
+                    DetailView(layout: DetailLayout(header: header, detail: detail,
+                                                    isLevel: header == inspector.level, binary: binary),
+                               onOpen: { onOpen(header) }, onReveal: { onReveal(header) })
+                case .history, .historyItem, .empty:
+                    // Cleanup history's panel arrives with its screen (Task 38).
+                    EmptyView()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
+            .id(content.isScanning)
+            .transition(.asymmetric(insertion: .offset(x: 24).combined(with: .opacity), removal: .opacity))
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.35), value: content.isScanning)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Inspector")
+    }
+}
+
+/// The inspector beside the map (a 0.5 pt `line` left border) or, in a
+/// narrow window, over it (`pop`, a shadow).
+struct InspectorPanel<Content: View>: View {
+    let placement: InspectorPlacement
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let overlay: Bool = if case .overlay = placement { true } else { false }
+        content()
+            .frame(width: placement.width)
+            .frame(maxHeight: .infinity)
+            .background(overlay ? Tokens.pop : Tokens.sheet)
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Tokens.line).frame(width: 0.5)
+            }
+            .shadow(color: .black.opacity(overlay ? 0.18 : 0), radius: overlay ? 20 : 0, y: overlay ? 16 : 0)
+    }
+}
+
+/// The toolbar's inspector toggle (⌥⌘I): accent-tinted while the panel
+/// shows (mockup `.ib.on`).
+struct InspectorToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            Image(systemName: "sidebar.right")
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 16))
+                .foregroundStyle(isOn ? Tokens.accent : Tokens.ink2)
+                .frame(minWidth: 30, minHeight: 28)
+                .background(isOn ? Tokens.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("i", modifiers: [.option, .command])
+        .help("Inspector (⌥⌘I)")
+        .accessibilityLabel("Inspector")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}

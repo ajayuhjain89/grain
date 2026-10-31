@@ -1,85 +1,117 @@
+import AppKit
 import SwiftUI
 @preconcurrency import GrainFFI
 
 /// The map screen: the toolbar with the scan's progress line, the context
 /// line (the snapshot's age, a rescan's "Showing the last scan…", the
-/// partial-access banner), the map, and the inspector on the right. During
-/// the very first scan the map is the live scan animation.
+/// partial-access banner), then the map with the inspector beside it (or
+/// over it in a narrow window). During the very first scan the map is the
+/// live scan animation and the inspector its ring.
 struct MapArea: View {
     let model: AppModel
+    /// The window's width, for the inspector's placement.
+    var windowWidth: CGFloat = 1280
     @State private var map: MapViewModel?
+    @State private var inspector: InspectorModel?
+    @State private var inspectorHidden = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                toolbar
-                VStack(alignment: .leading, spacing: 10) {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        if let line = model.snapshotAgeLine(now: context.date) {
-                            SnapshotAgeLine(text: line) { Task { await model.scanTapped() } }
+        let content = inspector?.content ?? .empty
+        let placement = InspectorPlacement(windowWidth: windowWidth)
+        let showsPanel = content.showsPanel(userHidden: inspectorHidden)
+        VStack(alignment: .leading, spacing: 0) {
+            toolbar(showsToggle: content.showsToggle)
+            VStack(alignment: .leading, spacing: 10) {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    if let line = model.snapshotAgeLine(now: context.date) {
+                        SnapshotAgeLine(text: line) { Task { await model.scanTapped() } }
+                    }
+                }
+                if let line = model.scanContextLine {
+                    Text(line)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                }
+                if model.showsPartialAccessBanner {
+                    PartialAccessBanner()
+                }
+            }
+            .padding(.horizontal, 30)
+            HStack(spacing: 0) {
+                canvas
+                    .overlay(alignment: .trailing) {
+                        if showsPanel, case .overlay = placement {
+                            panel(placement)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }
-                    if let line = model.scanContextLine {
-                        Text(line)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Tokens.ink3)
-                    }
-                    if model.showsPartialAccessBanner {
-                        PartialAccessBanner()
-                    }
-                }
-                .padding(.horizontal, 30)
-                ZStack {
-                    if let map {
-                        MapView(map: map, capacity: model.disk?.capacity ?? 0)
-                    } else if let scan = model.scanAnimation, scan.showsLiveMap {
-                        ScanMapView(scan: scan)
-                    } else {
-                        Color.clear
-                    }
-                    if let scan = model.scanAnimation, scan.showsLiveMap {
-                        ScanCounter(scan: scan)
-                    }
+                if showsPanel, case .docked = placement {
+                    panel(placement)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
-            .overlay(alignment: .bottom) {
-                if let toast = model.toast {
-                    InfoToastView(text: toast.text)
-                        .padding(.bottom, 24)
-                        .transition(.opacity.combined(with: .offset(y: 14)))
-                        .id(toast.id)
-                }
-            }
-            .animation(Motion.snap, value: model.toast)
-            if let scan = model.scanAnimation {
-                ScrollView {
-                    ScanInspectorView(scan: scan)
-                        .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
-                }
-                .frame(width: 300)
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(Tokens.line).frame(width: 0.5)
-                }
+            .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: showsPanel)
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = model.toast {
+                InfoToastView(text: toast.text)
+                    .padding(.bottom, 24)
+                    .transition(.opacity.combined(with: .offset(y: 14)))
+                    .id(toast.id)
             }
         }
+        .animation(Motion.snap, value: model.toast)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
+        .onChange(of: model.phase, initial: true) { syncInspector() }
+        .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
+    }
+
+    /// The map, or during the first scan the live scan and its counter.
+    private var canvas: some View {
+        ZStack {
+            if let map {
+                MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector)
+            } else if let scan = model.scanAnimation, scan.showsLiveMap {
+                ScanMapView(scan: scan)
+            } else {
+                Color.clear
+            }
+            if let scan = model.scanAnimation, scan.showsLiveMap {
+                ScanCounter(scan: scan)
+            }
+        }
+    }
+
+    private func panel(_ placement: InspectorPlacement) -> some View {
+        InspectorPanel(placement: placement) {
+            if let inspector {
+                InspectorView(inspector: inspector, scan: model.scanAnimation, binary: map?.binary ?? false,
+                              onOpen: open, onReveal: reveal)
+            }
+        }
     }
 
     /// The toolbar, or during the first scan just the disk's crumb; the
     /// progress line runs along its bottom edge either way, so it can fade
     /// out after the scan whichever toolbar is showing.
-    private var toolbar: some View {
-        ZStack {
+    private func toolbar(showsToggle: Bool) -> some View {
+        let shown = Binding(get: { !inspectorHidden }, set: { inspectorHidden = !$0 })
+        return ZStack {
             if let map {
-                ToolbarView(map: map, diskName: model.disk?.name ?? "Macintosh HD")
+                ToolbarView(map: map, diskName: model.disk?.name ?? "Macintosh HD",
+                            inspectorShown: showsToggle ? shown : nil,
+                            escape: { inspector?.escape() ?? false }, escapeEnabled: inspector?.isLocked ?? false)
             } else if case .scanning = model.phase {
                 HStack(spacing: 6) {
                     // Where the back button sits once there is a map.
                     Color.clear.frame(width: 30, height: 28)
                     Breadcrumbs(titles: [model.scanEstimate?.name ?? "Macintosh HD"]) { _ in }
                     Spacer(minLength: 0)
+                    if showsToggle {
+                        InspectorToggle(isOn: shown)
+                    }
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 16)
@@ -91,17 +123,39 @@ struct MapArea: View {
         }
     }
 
+    /// The inspector follows the app: a scan, the loaded disk.
+    private func syncInspector() {
+        if inspector == nil, let engine = model.engine {
+            inspector = InspectorModel(engine: engine)
+        }
+        guard let inspector else { return }
+        if case .scanning = model.phase {
+            inspector.scanning = true
+        } else {
+            inspector.scanning = false
+        }
+        inspector.disk = model.disk
+    }
+
     /// Make the map once an index is loaded, and start it over on every
     /// new one. After the first scan the map starts from the live map's
     /// last frame and morphs into the real root.
     private func loadMap() async {
+        syncInspector()
         guard model.hasIndex, let engine = model.engine else { return }
+        inspector?.reset()
         if let map {
             map.disk = model.disk
             await map.reload()
         } else {
             let made = MapViewModel(engine: engine, reduceMotion: Motion.reduceMotion)
             made.disk = model.disk
+            let inspector = inspector
+            made.onShow = { [weak made, weak inspector] blocks in
+                guard let made, let inspector else { return }
+                inspector.setLevel(path: made.path, lens: made.lens)
+                inspector.prefetch(blocks)
+            }
             if let scan = model.scanAnimation, scan.showsLiveMap, scan.finished, scan.canvasSize != .zero {
                 made.seed(fromScan: scan.blocks)
                 await made.setCanvasSize(scan.canvasSize)
@@ -109,13 +163,36 @@ struct MapArea: View {
             map = made
         }
     }
+
+    /// The detail's Open: zoom into the block.
+    private func open(_ header: DetailHeader) {
+        guard let map, let block = map.blocks.first(where: { $0.key == header.key }) else { return }
+        Task { await map.zoom(into: block) }
+    }
+
+    /// The detail's Reveal in Finder. The engine checks the item on disk
+    /// first (read-only) and hands back its real path.
+    private func reveal(_ header: DetailHeader) {
+        guard let node = header.node, let engine = model.engine else { return }
+        Task {
+            do {
+                let target = try await engine.verifyTarget(node: node)
+                NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: target.path)])
+                model.showInfo("Revealed \(header.name) in Finder")
+            } catch {
+                model.showInfo("Couldn't find \(header.name). It may have changed since the scan.")
+            }
+        }
+    }
 }
 
 /// The interactive map: drawn every frame while the animator moves, idle
-/// otherwise; hover, click and VoiceOver go to the model.
+/// otherwise; hover, click and VoiceOver go to the model, and hover and
+/// click to the inspector too.
 struct MapView: View {
     let map: MapViewModel
     let capacity: UInt64
+    var inspector: InspectorModel?
 
     var body: some View {
         GeometryReader { geo in
@@ -125,11 +202,20 @@ struct MapView: View {
             .contentShape(Rectangle())
             .onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
-                case let .active(p): map.hover(at: p)
-                case .ended: map.endHover()
+                case let .active(p):
+                    map.hover(at: p)
+                    // Between blocks the inspector keeps the last one.
+                    if let b = map.hoveredBlock { inspector?.hover(b) }
+                case .ended:
+                    map.endHover()
+                    inspector?.leaveMap()
                 }
             }
-            .gesture(SpatialTapGesture().onEnded { tap in Task { await map.click(at: tap.location) } })
+            .gesture(SpatialTapGesture().onEnded { tap in
+                // A block that doesn't zoom locks the inspector instead.
+                if let b = map.block(at: tap.location), inspector?.click(b) == true { return }
+                Task { await map.click(at: tap.location) }
+            })
             .mapAccessibility(map.accessibilityElements(capacity: capacity)) { key in
                 Task { await map.activate(key: key) }
             }

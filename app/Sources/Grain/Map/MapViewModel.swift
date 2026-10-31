@@ -49,6 +49,8 @@ struct Crumb: Equatable, Sendable {
     var context: String?
     /// The block's canvas rect in its parent level, where zooming out ends.
     var rect: CGRect
+    /// The block itself (the inspector's header for the level).
+    var block: MapBlock?
 }
 
 /// A layout the map model keeps: one level at one canvas size and filter.
@@ -114,6 +116,9 @@ final class MapViewModel {
     @ObservationIgnored private var hitGrid = HitGrid(rects: [])
     @ObservationIgnored private var rects: [CGRect] = []
     @ObservationIgnored private var zooming = false
+    /// Called with each level's blocks as they are shown (the inspector
+    /// follows the level and fetches ahead).
+    @ObservationIgnored var onShow: (([MapBlock]) -> Void)?
     /// How the next layout arrives instead of the usual (`seed`).
     @ObservationIgnored private var pendingTransition: MapAnimator.Transition?
     /// The level's bytes: the percentages' base.
@@ -259,6 +264,7 @@ final class MapViewModel {
         focused = nil
         error = nil
         animator.target(new, style: reduceMotion ? .crossfade : style)
+        onShow?(new)
     }
 
     // MARK: - pointer
@@ -267,6 +273,11 @@ final class MapViewModel {
     func hover(at p: CGPoint) {
         let hit = hitGrid.block(at: p)
         if hit != hovered { hovered = hit }
+    }
+
+    /// The block at canvas point `p`, if any.
+    func block(at p: CGPoint) -> MapBlock? {
+        hitGrid.block(at: p).map { blocks[$0] }
     }
 
     /// The pointer left the canvas.
@@ -288,7 +299,8 @@ final class MapViewModel {
         zooming = true
         defer { zooming = false }
         let from = canvasRect(block)
-        let crumb = Crumb(view: block.view, key: block.key, name: block.name, context: block.context, rect: from)
+        let crumb = Crumb(view: block.view, key: block.key, name: block.name, context: block.context, rect: from,
+                          block: block)
         if !reduceMotion { animator.lift(key: block.key) }
         let key = layoutKey(view: block.view, root: false)
         let children: [MapBlock]

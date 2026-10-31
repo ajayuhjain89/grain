@@ -89,7 +89,7 @@ final class SidebarModel {
     }
 
     /// A file count as the mockup's `fnum`: "999", "48K", "2.3M".
-    static func fileCount(_ n: UInt64) -> String {
+    nonisolated static func fileCount(_ n: UInt64) -> String {
         switch n {
         case 1_000_000...: String(format: "%.1fM", Double(n) / 1e6)
         case 1_000...: "\(Int((Double(n) / 1e3).rounded()))K"
