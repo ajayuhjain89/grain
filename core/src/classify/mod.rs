@@ -206,7 +206,7 @@ fn user_home_dir(user: &str) -> Option<String> {
 
 /// The home to classify with: the sudo user's (looked up with `home_of`;
 /// `None` if that fails, never root's `$HOME`) when there is one, else `home`.
-fn select_home(
+pub(crate) fn select_home(
     sudo_user: Option<String>,
     home: Option<String>,
     home_of: impl FnOnce(&str) -> Option<String>,

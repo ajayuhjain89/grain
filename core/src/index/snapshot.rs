@@ -79,6 +79,22 @@ fn invalid(path: &Path, msg: impl Into<String>) -> GrainError {
 /// fails, this save's temp file is removed and an existing snapshot at `path`
 /// is left as it was; a failed directory sync is an error after the rename.
 pub fn save(index: &Index, fsevents_id: u64, path: &Path) -> Result<()> {
+    save_stamped(index, fsevents_id, path, RULES_VERSION)
+}
+
+/// [`save`], stamped with another rules version, so tests can make a
+/// snapshot that reads as classified by older rules.
+#[cfg(test)]
+pub(crate) fn save_with_rules_version(
+    index: &Index,
+    fsevents_id: u64,
+    path: &Path,
+    rules_version: u32,
+) -> Result<()> {
+    save_stamped(index, fsevents_id, path, rules_version)
+}
+
+fn save_stamped(index: &Index, fsevents_id: u64, path: &Path, rules_version: u32) -> Result<()> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -95,7 +111,7 @@ pub fn save(index: &Index, fsevents_id: u64, path: &Path) -> Result<()> {
         .create_new(true)
         .open(&tmp)
         .map_err(|e| io_error(&tmp, e))?;
-    let result = write_file(file, index, fsevents_id)
+    let result = write_file(file, index, fsevents_id, rules_version)
         .map_err(|e| io_error(&tmp, e))
         .and_then(|()| fs::rename(&tmp, path).map_err(|e| io_error(path, e)));
     if result.is_err() {
@@ -125,7 +141,12 @@ fn unique_nanos() -> u64 {
     }
 }
 
-fn write_file(mut file: File, index: &Index, fsevents_id: u64) -> io::Result<()> {
+fn write_file(
+    mut file: File,
+    index: &Index,
+    fsevents_id: u64,
+    rules_version: u32,
+) -> io::Result<()> {
     file.write_all(MAGIC)?;
     file.write_all(&VERSION.to_le_bytes())?;
     let mut enc = zstd::Encoder::new(BufWriter::new(file), ZSTD_LEVEL)?;
@@ -136,7 +157,7 @@ fn write_file(mut file: File, index: &Index, fsevents_id: u64) -> io::Result<()>
         let mut body = BufWriter::with_capacity(1 << 20, &mut enc);
         let payload = PayloadRef {
             fsevents_id,
-            rules_version: RULES_VERSION,
+            rules_version,
             index,
         };
         bincode::serialize_into(&mut body, &payload).map_err(|e| match *e {
@@ -203,30 +224,6 @@ pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
         fsevents_id: payload.fsevents_id,
         rules_version: payload.rules_version,
     })
-}
-
-/// Where the snapshot of the volume with `volume_uuid` lives:
-/// `~/Library/Application Support/Grain/snapshots/<uuid>.bin`.
-///
-/// The home directory is `$HOME`, else the user database entry
-/// (`std::env::home_dir`), else the current directory (a relative path).
-/// Characters in `volume_uuid` other than ASCII letters, digits, `-` and `_`
-/// become `_`, so the name cannot point outside the snapshots directory.
-pub fn snapshot_path(volume_uuid: &str) -> PathBuf {
-    let name: String = volume_uuid
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let mut path = std::env::home_dir().unwrap_or_default();
-    path.push("Library/Application Support/Grain/snapshots");
-    path.push(format!("{name}.bin"));
-    path
 }
 
 #[cfg(test)]
@@ -576,15 +573,5 @@ mod tests {
         // Untouched index still loads.
         save(&base, 1, &path).unwrap();
         assert!(load(&path).is_ok());
-    }
-
-    #[test]
-    fn snapshot_path_is_under_application_support() {
-        let p = snapshot_path("ABCD-1234");
-        assert!(p.ends_with("Library/Application Support/Grain/snapshots/ABCD-1234.bin"));
-        // A uuid cannot escape the snapshots directory.
-        let p = snapshot_path("../../etc/passwd");
-        assert_eq!(p.parent(), snapshot_path("x").parent());
-        assert!(p.file_name().unwrap().to_str().unwrap().ends_with(".bin"));
     }
 }

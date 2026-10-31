@@ -13,18 +13,18 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use grain_core::accounting::{self, Container};
 use grain_core::classify::{self, Category};
 use grain_core::index::fsevents::current_fsevents_id;
-use grain_core::index::snapshot;
 use grain_core::index::{flags, Index};
 use grain_core::scan::{
     self, default_root, CancelToken, NoProgress, ProgressSink, ScanOptions, ScanProgress,
     ScanResult,
 };
+use grain_core::store::{self, SaveOutcome};
 use grain_core::units::fmt_bytes;
 use grain_core::{safety, GrainError};
 use serde::Serialize;
@@ -330,36 +330,16 @@ fn is_data_volume_root(path: &Path) -> bool {
 }
 
 /// Where the snapshot of the Data volume in `container` lives. `None`, with
-/// a warning, when there is no Data volume or no home directory (the path
-/// would be relative to the current directory).
-fn snapshot_file(container: &Container) -> Option<PathBuf> {
-    let Some(data) = container.data_volume() else {
-        warn("the APFS container has no Data volume; no snapshot is used");
-        return None;
-    };
-    let path = snapshot::snapshot_path(&data.uuid);
-    if !path.is_absolute() {
-        warn("no home directory; no snapshot is used");
-        return None;
-    }
-    Some(path)
-}
-
-/// Save a whole-volume `index` to `path`; a failure is only a warning.
-///
-/// Under `sudo` nothing is saved: the file would be owned by root inside the
-/// user's Library, where the user's own `grain` couldn't replace it.
-fn save_snapshot(index: &Index, fsevents_id: u64, path: &Path) -> Option<PathBuf> {
-    if let Some(user) = classify::sudo_user() {
-        warn(&format!(
-            "running as root under sudo; the snapshot is not saved (it would be owned by root). Run `grain scan` as {user} to save one."
-        ));
-        return None;
-    }
-    match snapshot::save(index, fsevents_id, path) {
-        Ok(()) => Some(path.to_path_buf()),
-        Err(e) => {
-            warn(&format!("couldn't save the snapshot: {e}"));
+/// a warning, when there is no Data volume or no home directory.
+fn snapshot_or_warn(container: &Container) -> Option<PathBuf> {
+    match store::snapshot_file(container) {
+        Ok(path) => Some(path),
+        Err(_) if container.data_volume().is_none() => {
+            warn("the APFS container has no Data volume; no snapshot is used");
+            None
+        }
+        Err(_) => {
+            warn("no home directory; no snapshot is used");
             None
         }
     }
@@ -373,32 +353,41 @@ fn scan_volume(
     // Taken before the walk, so replaying events from it misses nothing.
     let fsevents_id = current_fsevents_id();
     let result = scan_tree(ctx, &default_root())?;
-    let saved = save_to.and_then(|p| save_snapshot(&result.index, fsevents_id, p));
+    // A failed save is only a warning.
+    let saved = save_to.and_then(
+        |p| match store::save_snapshot(&result.index, fsevents_id, p) {
+            Ok(SaveOutcome::Saved) => Some(p.to_path_buf()),
+            Ok(SaveOutcome::SkippedUnderSudo { user }) => {
+                warn(&format!(
+                    "running as root under sudo; the snapshot is not saved (it would be owned by root). Run `grain scan` as {user} to save one."
+                ));
+                None
+            }
+            Err(e) => {
+                warn(&format!("couldn't save the snapshot: {e}"));
+                None
+            }
+        },
+    );
     Ok((result, saved))
 }
 
 /// The classified index of the whole Data volume: the latest snapshot, or a
 /// fresh scan (saved as the snapshot) when there is none or it can't be read.
 fn volume_index(ctx: &Ctx, container: Option<&Container>) -> Result<Index, Failure> {
-    let path = container.and_then(snapshot_file);
+    let path = container.and_then(snapshot_or_warn);
     if let Some(p) = path.as_deref().filter(|p| p.exists()) {
-        match snapshot::load(p) {
-            Ok((mut index, _)) => {
+        // Classified again only when saved with other rules.
+        match store::load_classified(p) {
+            Ok(loaded) => {
                 ctx.check()?;
-                // Classify again, so a snapshot saved by an older binary never
-                // shows stale categories or safety levels. Costs about 1 s at
-                // 2.5M nodes.
-                classify::apply(&mut index);
-                safety::apply(&mut index);
-                let age = std::fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| SystemTime::now().duration_since(t).ok());
-                let age = age.map_or_else(String::new, |a| format!(" from {}", fmt_age(a)));
+                let age = loaded
+                    .age
+                    .map_or_else(String::new, |a| format!(" from {}", fmt_age(a)));
                 ctx.note(&format!(
                     "Using the snapshot{age}. Run `grain scan` to refresh it."
                 ));
-                return Ok(index);
+                return Ok(loaded.index);
             }
             Err(e) => warn(&format!("couldn't read the snapshot ({e}); scanning again")),
         }
@@ -461,7 +450,7 @@ fn cmd_scan(ctx: &Ctx, path: Option<PathBuf>, no_snapshot: bool) -> Result<(), F
             None
         } else {
             match accounting::read_container() {
-                Ok(c) => snapshot_file(&c),
+                Ok(c) => snapshot_or_warn(&c),
                 Err(e) => {
                     warn(&format!(
                         "couldn't read the APFS container ({e}); the snapshot is not saved"
