@@ -405,9 +405,21 @@ impl Index {
     }
 
     /// The node for `id`. `id` must come from this index: an out-of-range id
-    /// panics like slice indexing.
+    /// panics like slice indexing. Panics on a foreign id; code reachable
+    /// from the FFI uses the `try_` variants.
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.index()]
+    }
+
+    /// The node for `id`, or `None` when `id` is out of range.
+    pub fn try_node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(id.index())
+    }
+
+    /// Whether `id` names a node of this index: in range. (Nodes removed
+    /// later in the index's life are not live either.)
+    pub fn is_live(&self, id: NodeId) -> bool {
+        self.try_node(id).is_some()
     }
 
     /// Mutable access, for later passes that fill `category`, `safety`,
@@ -422,12 +434,20 @@ impl Index {
     }
 
     /// The raw name bytes of `id`. For the root: the last component of the
-    /// scan root, or `/`. Same validity rule as [`Index::node`].
+    /// scan root, or `/`. Same validity rule as [`Index::node`]. Panics on a
+    /// foreign id; code reachable from the FFI uses the `try_` variants.
     pub fn name(&self, id: NodeId) -> &[u8] {
         self.names.get(self.node(id).name)
     }
 
+    /// [`Index::name`], or `None` when `id` is out of range.
+    pub fn try_name(&self, id: NodeId) -> Option<&[u8]> {
+        self.try_node(id).map(|n| self.names.get(n.name))
+    }
+
     /// The real path of `id` (root path joined with the names down to it).
+    /// Panics on a foreign id; code reachable from the FFI uses the `try_`
+    /// variants.
     pub fn path(&self, id: NodeId) -> PathBuf {
         let mut parts = Vec::new();
         let mut cur = id;
@@ -442,9 +462,15 @@ impl Index {
         path
     }
 
+    /// [`Index::path`], or `None` when `id` is out of range.
+    pub fn try_path(&self, id: NodeId) -> Option<PathBuf> {
+        self.is_live(id).then(|| self.path(id))
+    }
+
     /// The path as Finder shows it: a leading `/System/Volumes/Data` is
     /// removed (the Data volume root becomes `/`). Non-UTF-8 bytes are
-    /// replaced, so this is for display only.
+    /// replaced, so this is for display only. Panics on a foreign id; code
+    /// reachable from the FFI uses the `try_` variants.
     pub fn display_path(&self, id: NodeId) -> String {
         let path = self.path(id);
         let bytes = path.as_os_str().as_bytes();
@@ -455,6 +481,11 @@ impl Index {
             _ => bytes,
         };
         String::from_utf8_lossy(shown).into_owned()
+    }
+
+    /// [`Index::display_path`], or `None` when `id` is out of range.
+    pub fn try_display_path(&self, id: NodeId) -> Option<String> {
+        self.is_live(id).then(|| self.display_path(id))
     }
 
     /// The children of `id` in insertion order.
@@ -571,6 +602,38 @@ mod tests {
 
     fn dir(name: &[u8]) -> RawEntry {
         entry(name, ObjType::Dir, 0)
+    }
+
+    /// `/root` with a folder `d` holding `f`, and `g` beside it.
+    fn small_index() -> Index {
+        let mut b = IndexBuilder::new(Path::new("/root"));
+        let root = b.root();
+        let d = b.add(root, &dir(b"d"), 0);
+        b.add(d, &file(b"f", 10), 0);
+        b.add(root, &file(b"g", 5), 0);
+        b.finish()
+    }
+
+    #[test]
+    fn try_accessors_are_none_out_of_range() {
+        let ix = small_index();
+        let bad = NodeId(ix.len() as u32);
+        assert!(
+            ix.try_node(bad).is_none()
+                && ix.try_name(bad).is_none()
+                && ix.try_path(bad).is_none()
+                && ix.try_display_path(bad).is_none()
+                && !ix.is_live(bad)
+        );
+        assert!(!ix.is_live(NodeId(u32::MAX)));
+        assert_eq!(ix.try_path(ix.root()), Some(ix.root_path()));
+        for id in ix.ids() {
+            assert!(ix.is_live(id));
+            assert_eq!(ix.try_name(id), Some(ix.name(id)));
+            assert_eq!(ix.try_path(id), Some(ix.path(id)));
+            assert_eq!(ix.try_display_path(id), Some(ix.display_path(id)));
+            assert_eq!(ix.try_node(id).map(|n| n.name), Some(ix.node(id).name));
+        }
     }
 
     #[test]

@@ -690,7 +690,9 @@ struct Filters<'a> {
 impl Filters<'_> {
     /// The filters, checked on the node itself.
     fn node_ok(&self, index: &Index, id: u32, buf: &mut Vec<u8>) -> bool {
-        let node = index.node(NodeId(id));
+        let Some(node) = index.try_node(NodeId(id)) else {
+            return false;
+        };
         if node.has(flags::HARDLINK_DUP)
             || node.allocated < self.min_bytes
             || self.cutoff.is_some_and(|c| node.mtime >= c)
@@ -699,7 +701,9 @@ impl Filters<'_> {
             return false;
         }
         match self.ext {
-            Some((want, _)) => name_ext_is(index.name(NodeId(id)), want, buf),
+            Some((want, _)) => index
+                .try_name(NodeId(id))
+                .is_some_and(|name| name_ext_is(name, want, buf)),
             None => true,
         }
     }
@@ -807,7 +811,9 @@ struct PathQuery<'a> {
 
 impl PathQuery<'_> {
     fn starts(&self, id: u32, buf: &mut Vec<u8>) -> bool {
-        name_starts(self.index.name(NodeId(id)), self.tail, buf)
+        self.index
+            .try_name(NodeId(id))
+            .is_some_and(|name| name_starts(name, self.tail, buf))
     }
 }
 
@@ -1244,9 +1250,12 @@ impl SearchIndex {
     /// the filters; a query with neither text nor a filter matches nothing.
     ///
     /// The order follows the sizes seen by [`SearchIndex::build`], and
-    /// `kind:` candidates come from the categories seen then. `index` must be
-    /// the index this was built from; for any other index of a different size
-    /// the result is empty.
+    /// `kind:` candidates come from the categories seen then. `index` should
+    /// be the index this was built from, but any index works without a
+    /// panic: one with fewer nodes gives an empty result, and in one that
+    /// grew since (or another index of at least that size) every candidate
+    /// is looked up with [`Index::try_node`] and checked against it. Only
+    /// [`Index::is_live`] ids are returned.
     pub fn search(&self, index: &Index, q: &Query, limit: usize) -> Vec<NodeId> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1259,7 +1268,7 @@ impl SearchIndex {
         let text = q.text.to_lowercase();
         let has_filter =
             q.min_bytes > 0 || q.older_than_months > 0 || q.category.is_some() || q.ext.is_some();
-        if limit == 0 || self.node_count != index.len() || (text.is_empty() && !has_filter) {
+        if limit == 0 || index.len() < self.node_count || (text.is_empty() && !has_filter) {
             return Vec::new();
         }
         let ext = q.ext.as_deref().map(str::to_lowercase);
@@ -1290,7 +1299,10 @@ impl SearchIndex {
         } else {
             self.search_name(index, &f, text.as_bytes(), limit)
         };
-        ids.into_iter().map(NodeId).collect()
+        ids.into_iter()
+            .map(NodeId)
+            .filter(|&id| index.is_live(id))
+            .collect()
     }
 
     /// Text without `/`: a prefix (one or two bytes) or substring match on
@@ -1298,7 +1310,9 @@ impl SearchIndex {
     /// rarer than the text, by that column.
     fn search_name(&self, index: &Index, f: &Filters, needle: &[u8], limit: usize) -> Vec<u32> {
         let matches = |id: u32, s: &mut Scratch| {
-            let name = index.name(NodeId(id));
+            let Some(name) = index.try_name(NodeId(id)) else {
+                return false;
+            };
             if needle.len() <= 2 {
                 return name_starts(name, needle, &mut s.buf);
             }
@@ -1357,7 +1371,11 @@ impl SearchIndex {
     /// The ranks that can pass `min_bytes`: sizes fall along each of the two
     /// runs (directories, then the rest), so each keeps a prefix.
     fn allowed(&self, index: &Index, min_bytes: u64) -> [Range<u32>; 2] {
-        let reaches = |&id: &u32| index.node(NodeId(id)).allocated >= min_bytes;
+        let reaches = |&id: &u32| {
+            index
+                .try_node(NodeId(id))
+                .is_some_and(|n| n.allocated >= min_bytes)
+        };
         let (dirs, files) = self
             .by_rank
             .split_at(self.dir_count.min(self.by_rank.len()));
@@ -1684,14 +1702,19 @@ impl SearchIndex {
                 };
                 let mut cur = d;
                 for j in (0..k - 1).rev() {
-                    let p = index.node(NodeId(cur)).parent;
+                    let Some(p) = index.try_node(NodeId(cur)).map(|n| n.parent) else {
+                        return false;
+                    };
                     if p == NO_PARENT {
                         return false;
                     }
                     if p == 0 {
                         return head.get(..ends[j]).is_some_and(|h| root.ends_with(h));
                     }
-                    lower_into(index.name(NodeId(p)), buf);
+                    let Some(name) = index.try_name(NodeId(p)) else {
+                        return false;
+                    };
+                    lower_into(name, buf);
                     if j == 0 {
                         return buf.ends_with(segs[0].as_bytes());
                     }
@@ -1731,7 +1754,10 @@ impl SearchIndex {
     /// ([`SearchIndex::cover`]); they rank first. The files after them are
     /// the children of some of those folders ([`SearchIndex::path_files`]).
     fn search_path(&self, index: &Index, f: &Filters, text: &str, limit: usize) -> Vec<u32> {
-        let root = index.display_path(index.root()).to_lowercase();
+        let root = index
+            .try_display_path(index.root())
+            .unwrap_or_default()
+            .to_lowercase();
         if root.contains(text) {
             return self.collect(index, f, limit, || self.scan(f), |_, _| true);
         }
@@ -1771,7 +1797,10 @@ impl SearchIndex {
         let some = self.path_files(index, f, &cover.some, cover.some_children, Some(&q), need);
         let mut top = TopK::new(need);
         for id in all.into_iter().chain(some) {
-            let key = (true, Reverse(index.node(NodeId(id)).allocated), id);
+            let Some(node) = index.try_node(NodeId(id)) else {
+                continue;
+            };
+            let key = (true, Reverse(node.allocated), id);
             if top.beats(&key) {
                 top.push(key);
             }
@@ -1953,7 +1982,11 @@ impl SearchIndex {
                 set_bit(&mut bits, id);
             }
         }
-        let parent_in = |id: u32| bit(&bits, index.node(NodeId(id)).parent);
+        let parent_in = |id: u32| {
+            index
+                .try_node(NodeId(id))
+                .is_some_and(|n| bit(&bits, n.parent))
+        };
         if let (true, Some(q)) = (by_names, tail) {
             let exact = q.tail.len() <= 2 && !q.tail.contains(&0);
             let make = || self.start_src(q.tail);
@@ -1998,7 +2031,10 @@ impl SearchIndex {
                 continue;
             };
             // Nothing in a folder is larger than the folder.
-            if index.node(NodeId(id)).allocated < f.min_bytes {
+            if index
+                .try_node(NodeId(id))
+                .is_none_or(|n| n.allocated < f.min_bytes)
+            {
                 continue;
             }
             let (first, count) = if r == u32::MAX {
@@ -2021,7 +2057,9 @@ impl SearchIndex {
             }
         }
         let offer = |top: &mut TopK, buf: &mut Vec<u8>, c: u32| {
-            let n = index.node(NodeId(c));
+            let Some(n) = index.try_node(NodeId(c)) else {
+                return;
+            };
             let key = (true, Reverse(n.allocated), c);
             if !n.is_dir()
                 && top.beats(&key)
@@ -2040,7 +2078,7 @@ impl SearchIndex {
                         for c in at..at + len {
                             offer(&mut top, &mut buf, c);
                         }
-                    } else {
+                    } else if index.is_live(NodeId(at)) {
                         for c in index.children(NodeId(at)) {
                             offer(&mut top, &mut buf, c.0);
                         }
@@ -2537,6 +2575,123 @@ mod tests {
         file(&mut b, root, "dock", 1);
         let other = b.finish();
         assert!(s.search(&other, &parse_query("dock"), 10).is_empty());
+    }
+
+    /// A random tree of `n` nodes (the root included) named from `words`,
+    /// then `extra` files `zzqq-extra-<i>` added under the root.
+    fn word_tree(n: usize, seed: u64, words: &[&str], extra: usize) -> Index {
+        let mut rng = Lcg(seed);
+        let mut b = IndexBuilder::new(Path::new("/System/Volumes/Data"));
+        let mut dirs = vec![b.root()];
+        let mut cats = vec![0u8];
+        for i in 1..n {
+            let parent = dirs[rng.next(dirs.len())];
+            let name = format!("{}{}", words[rng.next(words.len())], i % 7);
+            let mtime = NOW - rng.next(3650) as i64 * 86_400;
+            let id = if rng.next(4) == 0 {
+                let id = b.add(parent, &entry(name.as_bytes(), ObjType::Dir, 0, mtime), 0);
+                dirs.push(id);
+                id
+            } else {
+                let name = format!("{name}{}", [".raw", ".txt", ""][rng.next(3)]);
+                let size = rng.next(5_000) as u64 * 1_000;
+                b.add(
+                    parent,
+                    &entry(name.as_bytes(), ObjType::File, size, mtime),
+                    0,
+                )
+            };
+            if rng.next(13) == 0 {
+                b.add_flags(id, flags::HARDLINK_DUP);
+            }
+            cats.push(Category::ALL[rng.next(4)] as u8);
+        }
+        let root = b.root();
+        for i in 0..extra {
+            let name = format!("zzqq-extra-{i}");
+            b.add(root, &entry(name.as_bytes(), ObjType::File, 1, NOW), 0);
+            cats.push(Category::Other as u8);
+        }
+        let mut idx = b.finish();
+        for (i, &c) in cats.iter().enumerate() {
+            idx.node_mut(NodeId(i as u32)).category = c;
+        }
+        idx
+    }
+
+    /// 50 queries of every kind: prefixes, substrings, paths, filters.
+    fn mixed_queries(words: &[&str]) -> Vec<Query> {
+        let mut out = Vec::new();
+        for (i, w) in words.iter().cycle().take(10).enumerate() {
+            let lw = w.to_lowercase();
+            let two: String = lw.chars().take(2).collect();
+            let one: String = lw.chars().take(1).collect();
+            out.extend(
+                [
+                    one,
+                    two,
+                    lw.clone(),
+                    format!("{lw}/"),
+                    match i % 5 {
+                        0 => format!("/{lw}"),
+                        1 => format!("{lw}{i}/{}", words[(i + 1) % words.len()]),
+                        2 => format!(">1mb {lw}"),
+                        3 => "kind:vid older:1y".to_string(),
+                        _ => format!("ext:raw {lw}"),
+                    },
+                ]
+                .map(|q| parse_query(&q)),
+            );
+        }
+        assert_eq!(out.len(), 50);
+        out
+    }
+
+    #[test]
+    fn search_never_panics_on_a_foreign_index() {
+        const A: [&str; 6] = ["Cache", "docker", "Report", "img", "node_modules", "ab"];
+        const B: [&str; 5] = ["zeta", "Photos", "lib", "x", "Movies"];
+        let a = word_tree(1_000, 3, &A, 0);
+        let s = SearchIndex::build(&a);
+        let b = word_tree(3_000, 11, &B, 0);
+        let c = word_tree(10, 5, &B, 0);
+        // A must answer its own queries, or the test proves little.
+        let queries: Vec<Query> = mixed_queries(&A)
+            .into_iter()
+            .chain(mixed_queries(&B))
+            .collect();
+        assert!(queries.iter().any(|q| !s.search(&a, q, 50).is_empty()));
+        let mut hits = 0;
+        for other in [&b, &c] {
+            for q in &queries {
+                for limit in [1, 50] {
+                    let found = s.search(other, q, limit);
+                    hits += usize::from(other.len() == b.len() && !found.is_empty());
+                    for id in found {
+                        assert!(id.index() < other.len(), "{q:?}: {id:?}");
+                    }
+                }
+            }
+        }
+        // B is large enough to be searched (C is too small), so the lookups
+        // into it really ran.
+        assert!(hits > 0);
+    }
+
+    #[test]
+    fn search_on_a_grown_index_still_answers() {
+        const A: [&str; 6] = ["Cache", "docker", "Report", "img", "node_modules", "ab"];
+        let a = word_tree(1_000, 3, &A, 0);
+        let grown = word_tree(1_000, 3, &A, 5);
+        assert_eq!(grown.len(), a.len() + 5);
+        let s = SearchIndex::build(&a);
+        let mut answered = 0;
+        for q in mixed_queries(&A) {
+            let before = s.search(&a, &q, 50);
+            answered += usize::from(!before.is_empty());
+            assert_eq!(s.search(&grown, &q, 50), before, "{q:?}");
+        }
+        assert!(answered > 10, "{answered}");
     }
 
     #[test]
