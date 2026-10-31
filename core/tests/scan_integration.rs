@@ -394,3 +394,78 @@ fn per_entry_errors_reach_skipped() {
     }
     assert_eq!(r.index.node(r.index.root()).logical, 10);
 }
+
+/// Keeps every progress call.
+#[derive(Default)]
+struct Recorder(std::sync::Mutex<Vec<grain_core::scan::ScanProgress>>);
+
+impl grain_core::scan::ProgressSink for Recorder {
+    fn progress(&self, p: &grain_core::scan::ScanProgress) {
+        self.0.lock().unwrap().push(p.clone());
+    }
+}
+
+impl Recorder {
+    fn last(&self) -> Option<grain_core::scan::ScanProgress> {
+        self.0.lock().unwrap().last().cloned()
+    }
+}
+
+/// A fixture outside the system temp dir: below `/private/var/folders` every
+/// file falls under the "Temporary files" folder rule.
+fn fixture_outside_tmp() -> Fixture {
+    Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")))
+}
+
+fn scan_recorded(f: &Fixture) -> (ScanResult, Recorder) {
+    let rec = Recorder::default();
+    let r = scan(&ScanOptions::new(f.root()), &rec, &CancelToken::new()).expect("scan");
+    (r, rec)
+}
+
+#[test]
+fn final_progress_has_category_bytes() {
+    use grain_core::classify::Category;
+    let mut f = fixture_outside_tmp();
+    f.file("a.mov", 1_000_000).file("docs/b.pdf", 2_000_000);
+    let (r, rec) = scan_recorded(&f);
+    let last = rec.last().expect("a final progress call");
+    let videos = last.category_bytes[Category::Videos.index()];
+    let documents = last.category_bytes[Category::Documents.index()];
+    assert!(videos.abs_diff(1_000_000) <= 8_192, "Videos {videos}");
+    assert!(
+        documents.abs_diff(2_000_000) <= 8_192,
+        "Documents {documents}"
+    );
+    // Every counted byte has a category.
+    assert_eq!(last.category_bytes.iter().sum::<u64>(), last.bytes);
+    assert_eq!(last.bytes, r.index.node(r.index.root()).allocated);
+}
+
+#[test]
+fn final_progress_files_equal_the_result() {
+    let mut f = fixture_outside_tmp();
+    f.file("top.bin", 10_000)
+        .file("a/one.mov", 50_000)
+        .file("a/b/two.pdf", 70_000)
+        .file("a/b/c/three.zip", 5_000)
+        .file("d/four.txt", 1);
+    for i in 0..40 {
+        f.file(&format!("many/f{i:02}.bin"), 4_096);
+    }
+    f.symlink("top.bin", "link")
+        .hardlink("top.bin", "d/top-again.bin");
+    let (r, rec) = scan_recorded(&f);
+    let last = rec.last().expect("a final progress call");
+    let files = r
+        .index
+        .ids()
+        .filter(|&id| !r.index.node(id).is_dir())
+        .count() as u64;
+    assert_eq!(last.files, files);
+    assert_eq!(last.bytes, r.index.node(r.index.root()).allocated);
+    assert_eq!(last.category_bytes.iter().sum::<u64>(), last.bytes);
+    assert_eq!(last.top_level_done, last.top_level_total);
+    assert_eq!(last.top_level_total, 3);
+    assert!(!last.current.is_empty());
+}

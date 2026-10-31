@@ -93,10 +93,18 @@ pub struct ScanProgress {
     pub top_level_done: u32,
     /// Number of top-level folders; 0 until the root has been read.
     pub top_level_total: u32,
+    /// [`ScanProgress::bytes`] by category, indexed by
+    /// [`crate::classify::Category::index`]. Approximate: each folder's path
+    /// rule ([`crate::classify::classify_path`]) is applied to the files it
+    /// lists, else the file's extension ([`crate::classify::classify_ext`]);
+    /// projects, packages and other accounts are not recognised.
+    /// [`crate::classify::apply`] after the scan is authoritative.
+    pub category_bytes: [u64; 17],
 }
 
 /// Receives progress while a scan runs, at most every 100 ms, from a thread
-/// other than the caller's.
+/// other than the caller's. A scan that walks the tree and isn't cancelled
+/// ends with one more call carrying the final totals.
 pub trait ProgressSink: Send + Sync {
     fn progress(&self, p: &ScanProgress);
 }

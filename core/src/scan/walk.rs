@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 use super::attrs::{is_dataless, read_dir_detailed, DirListing, ObjType, RawEntry};
 use super::PACKAGE_EXTS;
 use super::{default_root, CancelToken, ProgressSink, ScanOptions, ScanProgress, ScanResult};
+use crate::classify::{self, Category};
 use crate::index::{flags, Index, IndexBuilder, NodeId};
 use crate::{GrainError, Result};
 
@@ -373,6 +374,10 @@ struct Collector<'a> {
     dataless_dirs: u64,
     progress: ScanProgress,
     last_progress: Instant,
+    /// The directory handled last, for the final progress call.
+    last_dir: PathBuf,
+    /// `$HOME` for the live category bytes, read once.
+    home: Option<String>,
     sink: &'a dyn ProgressSink,
     counts: &'a TopLevelCounts,
 }
@@ -396,6 +401,8 @@ impl<'a> Collector<'a> {
             dataless_dirs: 0,
             progress: ScanProgress::default(),
             last_progress: Instant::now(),
+            last_dir: root.to_path_buf(),
+            home: classify::home_from_env(),
             sink,
             counts,
         }
@@ -453,17 +460,33 @@ impl<'a> Collector<'a> {
                     ..
                 } => {
                     self.skipped.extend(errored);
+                    let rule = self.folder_category(&path);
                     for child in children {
-                        self.add(parent, &path, child, &mut work);
+                        self.add(parent, &path, child, rule, &mut work);
                     }
                     self.report(&path);
+                    self.last_dir = path;
                 }
             }
         }
     }
 
-    /// Add one entry of the directory at `dir` (node `parent`).
-    fn add(&mut self, parent: NodeId, dir: &Path, child: Child, work: &mut Vec<Msg>) {
+    /// The category of the path rule that claims the directory at `dir`, for
+    /// the live per-category bytes; see [`ScanProgress::category_bytes`].
+    fn folder_category(&self, dir: &Path) -> Option<Category> {
+        folder_category(&display(dir), self.home.as_deref())
+    }
+
+    /// Add one entry of the directory at `dir` (node `parent`); `rule` is
+    /// [`Collector::folder_category`] of `dir`.
+    fn add(
+        &mut self,
+        parent: NodeId,
+        dir: &Path,
+        child: Child,
+        rule: Option<Category>,
+        work: &mut Vec<Msg>,
+    ) {
         let e = &child.entry;
         let linked = e.kind == ObjType::File && e.link_count > 1;
         let node_flags = if linked {
@@ -487,6 +510,8 @@ impl<'a> Collector<'a> {
             }
             if counted {
                 self.progress.bytes += e.allocated;
+                let c = file_category(rule, &e.name);
+                self.progress.category_bytes[c.index()] += e.allocated;
             }
         }
         if child.token != NO_TOKEN {
@@ -504,6 +529,14 @@ impl<'a> Collector<'a> {
         self.progress.top_level_total = self.counts.total.load(Ordering::Relaxed);
         self.sink.progress(&self.progress);
         self.last_progress = Instant::now();
+    }
+
+    /// The last progress call: the totals of the whole walk.
+    fn report_final(&mut self) {
+        self.progress.current = display(&self.last_dir);
+        self.progress.top_level_done = self.counts.done.load(Ordering::Relaxed);
+        self.progress.top_level_total = self.counts.total.load(Ordering::Relaxed);
+        self.sink.progress(&self.progress);
     }
 
     fn finish(mut self) -> (Index, Vec<PathBuf>, u64) {
@@ -637,13 +670,26 @@ pub(super) fn run(
         source: io::Error::other(format!("{what} panicked")),
     };
     walked.map_err(|_| internal("scan worker"))?;
-    let collector = collected.map_err(|_| internal("index builder thread"))?;
+    let mut collector = collected.map_err(|_| internal("index builder thread"))?;
 
     if cancel.is_cancelled() {
         return Err(GrainError::Cancelled);
     }
+    collector.report_final();
     let (index, skipped, dataless_dirs) = collector.finish();
     Ok(finished(index, skipped, dataless_dirs))
+}
+
+/// The category of the path rule claiming the folder at display path `dir`
+/// for the user whose home is `home`; `None` when no rule does.
+fn folder_category(dir: &str, home: Option<&str>) -> Option<Category> {
+    classify::classify_path_with_home(dir, true, false, classify::normalize_home(home))
+        .map(|c| c.category)
+}
+
+/// A listed file's live category: its folder's rule, else its extension.
+fn file_category(rule: Option<Category>, name: &[u8]) -> Category {
+    rule.unwrap_or_else(|| classify::classify_ext(name))
 }
 
 /// An empty builder for `root`, which is on device `root_dev`.
@@ -771,6 +817,24 @@ mod tests {
         assert_eq!(
             with_data_volume_aliases(&p("/System/Volumes/DataX"), vec![p("/a")]),
             vec![p("/a")]
+        );
+    }
+
+    #[test]
+    fn live_categories_follow_the_folder_rule_then_the_extension() {
+        let me = Some("/Users/me");
+        let caches = folder_category("/Users/me/Library/Caches/com.example/x", me);
+        assert_eq!(caches, Some(Category::CachesTemp));
+        assert_eq!(file_category(caches, b"a.mov"), Category::CachesTemp);
+        let movies = folder_category("/Users/me/Movies", me);
+        assert_eq!(movies, None);
+        assert_eq!(file_category(movies, b"a.mov"), Category::Videos);
+        assert_eq!(file_category(movies, b"notes"), Category::Other);
+        let library = folder_category("/Users/me/Pictures/P.photoslibrary/originals", me);
+        assert_eq!(library, Some(Category::Photos));
+        assert_eq!(
+            folder_category("/private/var/vm", me),
+            Some(Category::SystemInternals)
         );
     }
 

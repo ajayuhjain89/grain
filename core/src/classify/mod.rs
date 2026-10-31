@@ -380,7 +380,7 @@ pub fn classify_path(
     )
 }
 
-fn classify_path_with_home(
+pub(crate) fn classify_path_with_home(
     display_path: &str,
     is_dir: bool,
     has_project_marker: bool,
