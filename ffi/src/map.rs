@@ -96,6 +96,20 @@ impl<'a> Cx<'a> {
         checked::resolve(self.loaded.generation, &self.content.index, r)
     }
 
+    /// The level `id` names, `NotFound` when it is a folder that is gone
+    /// (trashed, or replaced by a refresh).
+    pub(crate) fn level(&self, id: u64) -> Result<View, FfiError> {
+        let view = self.loaded.view(id)?;
+        match &view {
+            View::Folder { node, .. } | View::Owner(Owner::App(node))
+                if !self.content.index.is_live(*node) =>
+            {
+                Err(FfiError::gone())
+            }
+            _ => Ok(view),
+        }
+    }
+
     /// The id of `view`, registered in this generation.
     pub(crate) fn view_id(&self, view: &View) -> u64 {
         self.loaded.view_id(view, &self.shared.next_view)
@@ -360,7 +374,7 @@ fn layout(shared: &Arc<Shared>, req: LayoutRequest) -> Result<Vec<MapBlock>, Ffi
 }
 
 fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
-    let view = cx.loaded.view(req.view)?;
+    let view = cx.level(req.view)?;
     let level = cx.loaded.entries(&cx.ctx, cx.content.version, &view);
     let entries = &level.entries;
     let filter = Filter::from(req.filter);
@@ -573,7 +587,7 @@ fn prefetch_loop(shared: &Shared, loaded: &Loaded) {
 
 fn children(shared: &Shared, req: ChildrenRequest) -> Result<ChildPage, FfiError> {
     with_cx(shared, |cx| {
-        let view = cx.loaded.view(req.view)?;
+        let view = cx.level(req.view)?;
         let filter = Filter::from(req.filter);
         let by = pages::SortBy::from(req.sort);
         let key = (cx.content.version, req.view, by, req.descending, filter);
@@ -649,7 +663,7 @@ impl Engine {
     pub fn inspect(&self, view: u64) -> Result<Detail, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             with_cx(&self.shared, |cx| {
-                let v = cx.loaded.view(view)?;
+                let v = cx.level(view)?;
                 Ok(cx.detail(view, &v))
             })
         }))

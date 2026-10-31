@@ -860,3 +860,334 @@ fn dropped_listener_owner_does_not_crash() {
         other => panic!("expected Failed(Cancelled), got {other:?}"),
     }
 }
+
+// ---- Task 20: trash, history, Put back ------------------------------------
+
+use grain_ffi::{RefusalCode, TrashedItem};
+
+/// The ref of the node named `name` (searched, so search must be ready).
+fn node_named(engine: &Engine, name: &str) -> NodeRef {
+    let hits = engine.search(name.into(), 20, None).unwrap();
+    hits.hits
+        .iter()
+        .find(|h| h.name == name)
+        .unwrap_or_else(|| panic!("no hit {name} in {hits:?}"))
+        .node
+        .unwrap()
+}
+
+/// A stand-in for the Swift trash: plan, verify, rename into `trash`, record.
+fn trash_one(engine: &Engine, node: NodeRef, trash: &Path) -> grain_ffi::HistoryEntry {
+    let plan = engine.plan_trash(vec![node]).unwrap();
+    assert!(plan.refused.is_empty(), "{plan:?}");
+    assert_eq!(plan.items.len(), 1);
+    let item = &plan.items[0];
+    let verified = engine.verify_target(node).unwrap();
+    assert_eq!(verified.path, item.path);
+    let to = trash.join(&item.name);
+    std::fs::rename(&verified.path, &to).unwrap();
+    let recorded = engine
+        .record_trashed(vec![TrashedItem {
+            node,
+            original_path: verified.path.clone(),
+            trash_path: to.to_string_lossy().into_owned(),
+            bytes: item.bytes,
+            reclaimable: item.reclaimable,
+            dev: verified.dev,
+            inode: verified.inode,
+            source: "Map".into(),
+        }])
+        .unwrap();
+    assert_eq!(recorded.len(), 1);
+    recorded.into_iter().next().unwrap()
+}
+
+/// A trash folder on the fixture's volume (a rename can't cross volumes).
+fn trash_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
+/// Names in the layout of `view`.
+fn block_names(engine: &Engine, view: u64) -> Vec<String> {
+    layout_of(engine, view)
+        .into_iter()
+        .map(|b| b.name)
+        .collect()
+}
+
+#[test]
+fn plan_trash_refuses_protected_stale_and_removed() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let trash = trash_dir();
+    let gone = node_named(&engine, "old.zip");
+    trash_one(&engine, gone, trash.path());
+    let library = node_named(&engine, "Library.photoslibrary");
+    let readme = node_named(&engine, "readme.txt");
+    let report = node_named(&engine, "report.pdf");
+    let stale = NodeRef {
+        generation: readme.generation + 1,
+        id: readme.id,
+    };
+    let plan = engine
+        .plan_trash(vec![library, readme, stale, gone, report, readme])
+        .unwrap();
+    let names: Vec<&str> = plan.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["readme.txt", "report.pdf"]);
+    assert_eq!(plan.bytes, plan.items.iter().map(|i| i.bytes).sum::<u64>());
+    assert_eq!(
+        plan.reclaimable,
+        plan.items.iter().map(|i| i.reclaimable).sum::<u64>()
+    );
+    let readme_item = &plan.items[0];
+    assert!(readme_item.path.ends_with("/Plain/readme.txt"));
+    assert!(readme_item.display_path.ends_with("/Plain/readme.txt"));
+    assert!(readme_item.bytes > 0);
+    let codes: Vec<(String, RefusalCode)> = plan
+        .refused
+        .iter()
+        .map(|r| (r.name.clone(), r.code))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("Library.photoslibrary".to_string(), RefusalCode::Protected),
+            (String::new(), RefusalCode::Changed),
+            ("old.zip".to_string(), RefusalCode::NotFound),
+        ]
+    );
+    for r in &plan.refused {
+        assert!(!r.message.is_empty());
+    }
+    assert_eq!(plan.refused[1].message, "Changed since the scan");
+}
+
+#[test]
+fn verify_target_reports_changed_after_an_edit() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let readme = node_named(&engine, "readme.txt");
+    let v = engine.verify_target(readme).unwrap();
+    let meta = std::fs::symlink_metadata(&v.path).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!((v.dev, v.inode), (meta.dev() as i64, meta.ino()));
+    std::fs::write(&v.path, b"edited since the scan").unwrap();
+    assert!(matches!(
+        engine.verify_target(readme),
+        Err(FfiError::Changed { .. })
+    ));
+    std::fs::remove_file(&v.path).unwrap();
+    assert!(matches!(
+        engine.verify_target(readme),
+        Err(FfiError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn record_trashed_detaches_and_appends_history() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let media = folder_view_of(&engine, g, "clip.mov");
+    assert!(block_names(&engine, media).contains(&"clip.mov".to_string()));
+    let videos_before = engine.disk().unwrap().category_bytes[0];
+    assert!(videos_before > 0);
+    let trash = trash_dir();
+    let clip = node_named(&engine, "clip.mov");
+    let entry = trash_one(&engine, clip, trash.path());
+    assert!(!block_names(&engine, media).contains(&"clip.mov".to_string()));
+    assert!(matches!(
+        engine.inspect_node(clip),
+        Err(FfiError::NotFound { .. })
+    ));
+    assert_eq!(engine.disk().unwrap().category_bytes[0], 0);
+    let history = engine.history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0], entry);
+    assert!(history[0].original_path.ends_with("/Media/clip.mov"));
+    assert_eq!(history[0].source, "Map");
+    assert_eq!(history[0].put_back_at, None);
+    assert!(data.path().join("history.jsonl").exists());
+    assert_eq!(engine.freed_since().unwrap(), entry.bytes);
+    // The search never offers it again.
+    let hits = engine.search("clip".into(), 10, None).unwrap();
+    assert!(hits.hits.iter().all(|h| h.name != "clip.mov"), "{hits:?}");
+}
+
+#[test]
+fn put_back_then_refresh_folder_restores_the_node() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let before = engine.disk().unwrap();
+    let trash = trash_dir();
+    let clip = node_named(&engine, "clip.mov");
+    let entry = trash_one(&engine, clip, trash.path());
+    assert_eq!(engine.disk().unwrap().files, before.files - 1);
+    // Put back: the Swift side moves it home, then tells the engine.
+    std::fs::rename(&entry.trash_path, &entry.original_path).unwrap();
+    engine.record_put_back(vec![entry.id.clone()]).unwrap();
+    let parent = Path::new(&entry.original_path).parent().unwrap();
+    engine
+        .refresh_folder(entry.original_path.clone())
+        .expect("refresh from the item's own path");
+    let after = engine.disk().unwrap();
+    assert_eq!(after.files, before.files);
+    assert_eq!(after.category_bytes, before.category_bytes);
+    let history = engine.history().unwrap();
+    assert!(history[0].put_back_at.is_some());
+    assert_eq!(engine.freed_since().unwrap(), 0);
+    // The name index is rebuilt in the background: the file is found again.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        let hits = engine.search("clip.mov".into(), 5, None).unwrap();
+        if let Some(h) = hits.hits.iter().find(|h| h.name == "clip.mov") {
+            break h.node.unwrap();
+        }
+        assert!(Instant::now() < deadline, "clip.mov never came back");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_ne!(found, clip, "a refresh appends new nodes");
+    assert!(engine.path_to(found).is_ok());
+    assert!(engine.inspect_node(found).is_ok());
+    // A folder that isn't in the index refreshes its nearest live ancestor.
+    engine
+        .refresh_folder(parent.join("not/there").to_string_lossy().into_owned())
+        .unwrap();
+    assert!(matches!(
+        engine.refresh_folder("/nowhere/at/all".into()),
+        Err(FfiError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn refs_to_untouched_nodes_survive_trash_and_refresh() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let readme = node_named(&engine, "readme.txt");
+    let docs_view = folder_view_of(&engine, g, "report.pdf");
+    let still = node_named(&engine, "still.png");
+    let trash = trash_dir();
+    let entry = trash_one(&engine, node_named(&engine, "clip.mov"), trash.path());
+    std::fs::rename(&entry.trash_path, &entry.original_path).unwrap();
+    engine.record_put_back(vec![entry.id]).unwrap();
+    let media = Path::new(&entry.original_path).parent().unwrap();
+    engine
+        .refresh_folder(media.to_string_lossy().into_owned())
+        .unwrap();
+    // Same generation: refs outside the refreshed folder still work.
+    assert_eq!(engine.debug_generation().unwrap(), g);
+    assert_eq!(engine.inspect_node(readme).unwrap().title, "readme.txt");
+    assert!(engine.path_to(readme).is_ok());
+    assert!(engine.verify_target(readme).is_ok());
+    assert!(block_names(&engine, docs_view).contains(&"report.pdf".to_string()));
+    // Inside it, the old nodes were replaced: their refs read as gone.
+    assert!(matches!(
+        engine.inspect_node(still),
+        Err(FfiError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn a_trash_recorded_across_a_rescan_still_leaves_the_index() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g1 = scan(&engine).generation;
+    wait_for_search(&engine);
+    let notes_view = folder_view_of(&engine, g1, "plan.pdf");
+    let notes = node_named(&engine, "notes");
+    let v = engine.verify_target(notes).unwrap();
+    // A rescan finishes between the check and the record.
+    let g2 = scan(&engine).generation;
+    assert_eq!(g2, g1 + 1);
+    let trash = trash_dir();
+    let to = trash.path().join("notes");
+    std::fs::rename(&v.path, &to).unwrap();
+    engine
+        .record_trashed(vec![TrashedItem {
+            node: notes,
+            original_path: v.path.clone(),
+            trash_path: to.to_string_lossy().into_owned(),
+            bytes: 30_000,
+            reclaimable: 30_000,
+            dev: v.dev,
+            inode: v.inode,
+            source: "List".into(),
+        }])
+        .unwrap();
+    // Found in the new generation by its path and inode, and detached.
+    wait_for_search(&engine);
+    let hits = engine.search("plan.pdf".into(), 5, None).unwrap();
+    assert!(hits.hits.is_empty(), "{hits:?}");
+    // The old generation's view is stale; the new one of the gone folder is
+    // NotFound, never an empty level.
+    assert!(matches!(
+        engine.layout(LayoutRequest {
+            view: notes_view,
+            w: 400.0,
+            h: 300.0,
+            show_free: false,
+            filter: FilterSpec::default(),
+        }),
+        Err(FfiError::Changed { .. })
+    ));
+    let docs = engine.search("Docs".into(), 5, None).unwrap();
+    let docs = docs.hits.iter().find(|h| h.name == "Docs").unwrap();
+    assert_eq!(block_names(&engine, docs.view), ["report.pdf"]);
+}
+
+#[test]
+fn trashed_folder_views_read_as_gone() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let code = engine.search("Code".into(), 5, None).unwrap();
+    let code = code.hits.iter().find(|h| h.name == "Code").unwrap().clone();
+    let src_view = folder_view_of(&engine, g, "main.rs");
+    assert!(engine.inspect(src_view).is_ok());
+    let trash = trash_dir();
+    trash_one(&engine, code.node.unwrap(), trash.path());
+    for result in [
+        engine
+            .layout(LayoutRequest {
+                view: code.view,
+                w: 400.0,
+                h: 300.0,
+                show_free: false,
+                filter: FilterSpec::default(),
+            })
+            .map(drop),
+        engine.inspect(src_view).map(drop),
+        engine
+            .children(ChildrenRequest {
+                view: src_view,
+                sort: SortBy::Size,
+                descending: true,
+                filter: FilterSpec::default(),
+                offset: 0,
+                limit: 10,
+            })
+            .map(drop),
+    ] {
+        assert!(
+            matches!(result, Err(FfiError::NotFound { .. })),
+            "{result:?}"
+        );
+    }
+}

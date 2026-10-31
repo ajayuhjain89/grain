@@ -437,6 +437,39 @@ mod tests {
     }
 
     #[test]
+    fn round_trip_keeps_detached_nodes_out_of_the_tree() {
+        // A snapshot saved after a trash (the app's debounced save).
+        let mut f = Fixture::new();
+        f.file("a/x.bin", 10_000)
+            .file("a/y.bin", 20_000)
+            .file("b/z.bin", 5_000);
+        let mut idx = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        let root = idx.root_path();
+        let x = idx.find(&root.join("a/x.bin")).unwrap();
+        let b = idx.find(&root.join("b")).unwrap();
+        idx.detach_all(&[x, b]);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.bin");
+        save(&idx, 1, &path).unwrap();
+        let back = load_with_meta(&path).unwrap().index;
+        assert!(back.validate().is_ok());
+        assert_eq!(debug_nodes(&back), debug_nodes(&idx));
+        assert!(!back.is_live(x) && !back.is_live(b));
+        assert_eq!(
+            back.node(back.root()).allocated,
+            idx.node(idx.root()).allocated
+        );
+        assert!(back.find(&root.join("a/y.bin")).is_some());
+        assert!(back.find(&root.join("a/x.bin")).is_none());
+    }
+
+    #[test]
     fn round_trip_keeps_root_dev_flags_and_rules_version() {
         let mut f = Fixture::new();
         f.file("a/x.bin", 10_000).hardlink("a/x.bin", "b/y.bin");

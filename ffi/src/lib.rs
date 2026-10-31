@@ -19,6 +19,7 @@ mod engine;
 mod map;
 mod scan;
 mod search;
+mod trash;
 mod types;
 
 pub use engine::Engine;

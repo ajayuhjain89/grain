@@ -343,3 +343,86 @@ pub struct MemoryReport {
     /// Lens projections and the cached lists.
     pub projection_bytes: u64,
 }
+
+/// An item a trash would move, as planned.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct TrashItem {
+    pub node: NodeRef,
+    /// The real path, for `FileManager.trashItem`.
+    pub path: String,
+    /// As Finder shows it.
+    pub display_path: String,
+    pub name: String,
+    pub bytes: u64,
+    /// What moving it frees (0 for a file with another hard link).
+    pub reclaimable: u64,
+}
+
+/// Why an item was left out of a trash.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalCode {
+    /// Protected or managed by macOS, or cloud-only: Grain never trashes it.
+    Protected,
+    /// From an older scan, or different on disk now.
+    Changed,
+    /// No longer there.
+    NotFound,
+}
+
+/// An item left out of a trash.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub node: NodeRef,
+    /// Its name; "" for a ref from an older scan.
+    pub name: String,
+    pub code: RefusalCode,
+    /// The reason, as the UI shows it.
+    pub message: String,
+}
+
+/// What a trash would do. Items inside another item are left out: they go
+/// with it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct TrashPlan {
+    pub items: Vec<TrashItem>,
+    pub bytes: u64,
+    pub reclaimable: u64,
+    pub refused: Vec<Refusal>,
+}
+
+/// An item as checked on disk right before it is trashed.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedTarget {
+    pub path: String,
+    pub dev: i64,
+    pub inode: u64,
+}
+
+/// An item the app moved to the Trash.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct TrashedItem {
+    pub node: NodeRef,
+    pub original_path: String,
+    pub trash_path: String,
+    pub bytes: u64,
+    pub reclaimable: u64,
+    pub dev: i64,
+    pub inode: u64,
+    /// Where it was trashed from ("Map", "List", …).
+    pub source: String,
+}
+
+/// One trash in Cleanup history.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub id: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    pub source: String,
+    pub original_path: String,
+    pub trash_path: String,
+    pub bytes: u64,
+    pub reclaimable: u64,
+    /// When it was put back, if it was.
+    pub put_back_at: Option<i64>,
+}

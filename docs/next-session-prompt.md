@@ -13,11 +13,11 @@ STATE (last updated: 2026-10-31, during M2 Tasks 18–20)
 - Milestone 2 (App v1: the map) is in progress on branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
   - Tasks 2–13: DONE (cloud session) incl. its final review + fixes; verified on this Mac (295 tests pass, real-disk scan OK: macOS 34 GB / System Data 98 GB). Notes: docs/m2-rust-notes.md, docs/m2-rust-review.md, docs/m2-unverified.md.
   - Tasks 14–17: DONE locally (200e163..23fa7a2; 327 tests). Rulings: .superpowers/sdd/2026-10-31-m2-app-map/task-14-17-report.md (git-ignored) — key ones copied into docs/m2-rust-notes.md by the FFI step.
-  - Tasks 18–20 (grain-ffi): IN PROGRESS locally.
+  - Tasks 18–20 (grain-ffi): DONE locally (6c1cd13, then Task 19 and Task 20 commits; carry-ins done). Report: .superpowers/sdd/2026-10-31-m2-app-map/task-19-20-report.md (git-ignored); rulings in docs/m2-rust-notes.md.
   - Task 1 (Mac toolchain check / `make doctor`) was skipped by the cloud — do it when Task 21/22 starts.
 
 NEXT
-1. Finish Tasks 18–20 if not all committed (check git log). Carry-ins: cache per-category projection; time inspect() on big folders; fix category chip so a plain folder like ~/Documents is not hidden by a Documents chip.
+1. Tasks 18–20 are committed (check git log); their local review is still due with the final review.
 2. (was) Tasks 18–20: `grain-ffi` UniFFI crate (Engine, refs, errors, panic guard; scan/map/search; trash/history/Put back). UniFFI pinned =0.28.3.
 3. Task 21: `make ffi` — universal static lib (lipo arm64+x86_64), Swift bindings, C module `grain_ffiFFI` for SwiftPM.
 4. Tasks 22–42: the SwiftPM app in `app/` (no Xcode — built like ~/lucid-macos: Package.swift + build.sh + codesign; Swift Testing). Then UI audit (offscreen render, both themes), perf checks, acceptance (scan → explore → trash → Undo → Put back).

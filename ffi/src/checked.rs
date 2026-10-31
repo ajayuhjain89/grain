@@ -7,7 +7,7 @@
 #![deny(unsafe_code)]
 
 use crate::{FfiError, NodeRef};
-use grain_core::index::{Index, NodeId};
+use grain_core::index::{flags, Index, NodeId};
 use grain_core::safety::Safety;
 
 /// The node `r` names in `index`, the index of generation `generation`.
@@ -144,4 +144,75 @@ pub(crate) fn reclaimable(index: &Index, id: NodeId) -> u64 {
         return 0;
     }
     index.try_node(id).map_or(0, grain_core::lens::reclaimable)
+}
+
+/// What a trash plan reads about one live node.
+#[derive(Debug, Clone)]
+pub(crate) struct TrashFacts {
+    /// The real path, `None` when it isn't valid UTF-8 (it couldn't be
+    /// handed to Swift exactly).
+    pub(crate) path: Option<String>,
+    pub(crate) display_path: String,
+    pub(crate) name: String,
+    /// As `safety::plan_cleanup` counts them.
+    pub(crate) bytes: u64,
+    pub(crate) reclaimable: u64,
+    pub(crate) managed: bool,
+    /// Cloud-only: `safety::recheck` always refuses it.
+    pub(crate) dataless: bool,
+}
+
+/// [`TrashFacts`] of `id`, `None` unless it is live.
+pub(crate) fn trash_facts(index: &Index, id: NodeId) -> Option<TrashFacts> {
+    if !index.is_live(id) {
+        return None;
+    }
+    let node = index.try_node(id)?;
+    let path = index.try_path(id)?;
+    let (bytes, reclaimable) = if node.has(flags::HARDLINK_DUP) {
+        (0, 0)
+    } else if node.has(flags::HARDLINKED) {
+        (node.allocated, 0)
+    } else {
+        (node.allocated, node.private)
+    };
+    Some(TrashFacts {
+        path: path.to_str().map(str::to_string),
+        display_path: index.try_display_path(id).unwrap_or_default(),
+        name: name(index, id),
+        bytes,
+        reclaimable,
+        managed: node.safety == Safety::Managed as u8,
+        dataless: node.has(flags::DATALESS),
+    })
+}
+
+/// The live node at `path` (the real path or the shown one) whose inode is
+/// `inode`.
+pub(crate) fn find_live(index: &Index, path: &std::path::Path, inode: u64) -> Option<NodeId> {
+    let id = index.find(path)?;
+    let node = index.try_node(id)?;
+    (index.is_live(id) && node.inode == inode).then_some(id)
+}
+
+/// The nearest live folder at or above `path`, and its real path.
+pub(crate) fn nearest_live_folder(
+    index: &Index,
+    path: &std::path::Path,
+) -> Option<(NodeId, std::path::PathBuf)> {
+    path.ancestors().find_map(|p| {
+        let id = index.find(p)?;
+        is_dir(index, id)
+            .then(|| index.try_path(id))
+            .flatten()
+            .map(|real| (id, real))
+    })
+}
+
+/// How many nodes of the arena are removed.
+pub(crate) fn removed_count(index: &Index) -> usize {
+    index
+        .ids()
+        .filter(|&id| index.try_node(id).is_some_and(|n| n.has(flags::REMOVED)))
+        .count()
 }

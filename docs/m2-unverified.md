@@ -139,3 +139,22 @@ The bounded build's peak and its 5M time were measured on the 4-thread Linux con
 - `sync_data` is `F_FULLFSYNC` on macOS, so `two_writers_never_interleave` does 1,000 full syncs: time
   it in the same run (`cargo test -p grain-core two_writers -- --nocapture`); it should finish in seconds,
   not minutes.
+
+## Task 19
+
+- Real snapshot timings (this Mac's `grain scan` snapshot, copied, never touched):
+  `cargo test --release -p grain-ffi --features test-hooks --test real_disk -- --ignored --nocapture`.
+  Recorded 2026-10-31 in `docs/m2-rust-notes.md` § Task 19; re-run after any lens change.
+- A whole-volume scan through the FFI (`start_scan` with `root: None` outside fixture mode) saves the
+  snapshot after `on_finished`; it is only exercised by the app (Task 24 onward). Expect
+  `ScanSummary.snapshot_saved == true` and a fresh file in `~/Library/Application Support/Grain/snapshots`.
+
+## Task 20
+
+- `refresh_folder` on the Data volume: the scan root is the index's own path form
+  (`/System/Volumes/Data/Users/…`), which `replace_children` compares byte for byte with the scan's
+  canonicalized root. Only the fixture (no firmlinks) is tested. In the app, trash a file under `~`, Put it
+  back, and expect the refresh to succeed (not `Changed`) and the file to reappear in the map.
+- The debounced (10 s) snapshot save after a trash or a refresh runs only outside fixture mode: trash a
+  file in the app, wait 10 s, and expect the snapshot's mtime to move; relaunch and expect the file gone
+  from the map.

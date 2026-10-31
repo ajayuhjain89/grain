@@ -16,6 +16,7 @@
 
 use crate::{checked, guard_ffi, DiskInfo, EngineConfig, FfiError, LoadInfo};
 use grain_core::accounting::{self, Accounting, Container};
+use grain_core::actions::History;
 use grain_core::classify::Category;
 use grain_core::index::derived::Derived;
 use grain_core::index::{Index, IndexBuilder};
@@ -60,6 +61,8 @@ pub(crate) struct Shared {
     pub(crate) home: Option<String>,
     /// The running scan's cancel token; `None` when no scan runs.
     pub(crate) scan: Mutex<Option<CancelToken>>,
+    /// The debounced snapshot save after a trash or a refresh.
+    pub(crate) saver: Arc<crate::trash::Debounce>,
     /// Test hook: progress blocks until the scan is cancelled.
     #[cfg(feature = "test-hooks")]
     pub(crate) hold_scan: AtomicBool,
@@ -148,7 +151,6 @@ impl Caches {
         }
     }
 
-    #[allow(dead_code)] // Cleared by trash and refresh (Task 20).
     pub(crate) fn clear(&self) {
         lock(&self.lists).clear();
         lock(&self.sorted).clear();
@@ -241,8 +243,7 @@ impl Loaded {
 pub(crate) struct Source {
     /// The FSEvents id from just before the walk.
     pub(crate) fsevents_id: u64,
-    /// The folders the scan left out.
-    #[allow(dead_code)] // Folder refreshes leave them out too (Task 20).
+    /// The folders the scan left out; a folder refresh leaves them out too.
     pub(crate) excluded: Vec<PathBuf>,
     /// Where this index is saved as the snapshot: a whole-volume scan outside
     /// fixture mode, not under `sudo`; `None` otherwise.
@@ -255,7 +256,6 @@ pub(crate) struct Content {
     pub(crate) index: Index,
     pub(crate) derived: Derived,
     pub(crate) disk: DiskTotals,
-    #[allow(dead_code)] // Accounted again after a trash (Task 20).
     pub(crate) accounting: Accounting,
     pub(crate) source: Source,
     /// Bumped by every change to `index` within the generation.
@@ -281,6 +281,27 @@ impl Content {
             now: now_secs(),
             info,
         }
+    }
+}
+
+impl Content {
+    /// After `index` changed in place (a trash, a folder refresh): derive
+    /// the folder facts and the disk totals again and bump the version. The
+    /// container isn't read again: until the next scan the space a trash
+    /// moved to the Trash (still on the disk) reads as Unattributed, so the
+    /// map keeps adding up to the used space.
+    pub(crate) fn changed(&mut self) {
+        self.derived = Derived::build(&self.index);
+        self.disk = DiskTotals::from_accounting(&self.accounting, &self.index);
+        let name = std::mem::take(&mut self.info.name);
+        self.info = disk_info(
+            &self.index,
+            &self.derived,
+            &self.disk,
+            &self.accounting,
+            name,
+        );
+        self.version += 1;
     }
 }
 
@@ -454,6 +475,16 @@ impl Shared {
             return None;
         }
         self.snapshot_path(Some(container))
+    }
+
+    /// The action log: `<data dir>/history.jsonl`, else
+    /// [`store::history_file`].
+    pub(crate) fn history(&self) -> Result<History, FfiError> {
+        let path = match &self.config.data_dir {
+            Some(d) => d.join("history.jsonl"),
+            None => store::history_file()?,
+        };
+        Ok(History::open(path))
     }
 
     /// The snapshot file, given the container (for the Data volume's uuid).
@@ -649,6 +680,7 @@ impl Engine {
                     next_view: AtomicU64::new(FIRST_VIEW),
                     home: classify::home_from_env(),
                     scan: Mutex::new(None),
+                    saver: Arc::default(),
                     #[cfg(feature = "test-hooks")]
                     hold_scan: AtomicBool::new(false),
                     #[cfg(feature = "test-hooks")]

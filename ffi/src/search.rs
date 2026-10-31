@@ -19,8 +19,9 @@ use std::time::Instant;
 const WITHIN_OVERFETCH: usize = 10;
 
 /// Build `loaded`'s name index on a thread of its own, unless a newer
-/// generation replaces it first. The build holds the content's read lock
-/// (about 1–2 s on a whole disk).
+/// generation replaces it first; also after a folder refresh, to take in
+/// its new nodes (the index in place keeps answering meanwhile). The build
+/// holds the content's read lock (about 1–2 s on a whole disk).
 pub(crate) fn start_build(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
     let (shared, loaded) = (Arc::clone(shared), Arc::clone(loaded));
     let _ = spawn_named("grain-search", move || {
@@ -36,11 +37,13 @@ pub(crate) fn start_build(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
             if current != Some(loaded.generation) {
                 return Ok(());
             }
-            let built = {
-                let content = read(&loaded.content);
-                SearchIndex::build(&content.index)
-            };
+            // Stored while the content is still read-locked, so the name
+            // index in place always matches the content (a later change
+            // waits, then builds again).
+            let content = read(&loaded.content);
+            let built = SearchIndex::build(&content.index);
             *write(&loaded.search) = Some(Arc::new(built));
+            drop(content);
             Ok(())
         }));
     });
@@ -73,7 +76,7 @@ fn search(
     with_cx(shared, |cx| {
         let q = parse_query(query);
         let mut hits = Vec::new();
-        let within = within.map(|v| cx.loaded.view(v)).transpose()?;
+        let within = within.map(|v| cx.level(v)).transpose()?;
         let ancestor = within.as_ref().and_then(view_node);
         if within.is_none() && !q.text.is_empty() {
             let text = q.text.to_lowercase();

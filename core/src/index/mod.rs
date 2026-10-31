@@ -620,6 +620,60 @@ impl Index {
         Ok(sizes.0)
     }
 
+    /// [`Index::detach`] for many nodes at once: each parent's child list is
+    /// rewritten once, so trashing k siblings costs O(k) plus the parent's
+    /// list, not O(k²). Ids that are not live (out of range, removed, or
+    /// below another id of the batch) and the root are skipped. Returns the
+    /// ids detached, in ascending order, and the allocated bytes taken off
+    /// the root.
+    pub fn detach_all(&mut self, ids: &[NodeId]) -> (Vec<NodeId>, u64) {
+        let mut ids: Vec<NodeId> = ids.to_vec();
+        // Ancestors first (a parent's id is below its children's): a node
+        // below one detached earlier is no longer live and is skipped.
+        ids.sort_unstable();
+        ids.dedup();
+        let mut done = Vec::new();
+        let mut freed = 0u64;
+        let mut parents = Vec::new();
+        for id in ids {
+            if id == self.root() || !self.is_live(id) {
+                continue;
+            }
+            let node = self.node(id);
+            let sizes = if node.has(flags::HARDLINK_DUP) {
+                (0, 0, 0)
+            } else if node.has(flags::HARDLINKED) {
+                (node.allocated, node.logical, 0)
+            } else {
+                (node.allocated, node.logical, node.private)
+            };
+            parents.push(NodeId(node.parent));
+            self.adjust_ancestors(id, sizes, false);
+            self.mark_removed(id);
+            freed = freed.saturating_add(sizes.0);
+            done.push(id);
+        }
+        parents.sort_unstable();
+        parents.dedup();
+        for parent in parents {
+            // Relink the parent's remaining children, in their order.
+            let kept: Vec<NodeId> = self
+                .links(parent)
+                .filter(|&c| !self.node(c).has(flags::REMOVED))
+                .collect();
+            let mut next = NONE;
+            for &c in kept.iter().rev() {
+                self.nodes[c.index()].next_sibling = next;
+                next = c.0;
+            }
+            self.nodes[parent.index()].first_child = next;
+        }
+        for &id in &done {
+            self.nodes[id.index()].next_sibling = NONE;
+        }
+        (done, freed)
+    }
+
     /// Replace the children of the folder `parent` with those of `fresh`, a
     /// scan rooted at `parent`'s own path (a rescanned folder).
     ///
@@ -933,6 +987,64 @@ mod tests {
         let bad = NodeId(ix.len() as u32);
         assert!(matches!(ix.detach(bad), Err(GrainError::NotFound(_))));
         assert_eq!(ix.node(root).allocated, 0);
+    }
+
+    #[test]
+    fn detach_all_matches_detaching_one_by_one() {
+        // Root files a0..a49, folder b with files b0..b49 and folder b/c.
+        let build = || {
+            let mut bld = IndexBuilder::new(Path::new("/root"));
+            let root = bld.root();
+            let mut ids = Vec::new();
+            for i in 0..50u64 {
+                ids.push(bld.add(root, &file(format!("a{i}").as_bytes(), i + 1), 0));
+            }
+            let b = bld.add(root, &dir(b"b"), 0);
+            for i in 0..50u64 {
+                ids.push(bld.add(b, &file(format!("b{i}").as_bytes(), 100 + i), 0));
+            }
+            let c = bld.add(b, &dir(b"c"), 0);
+            let cf = bld.add(c, &file(b"cf", 1000), 0);
+            (bld.finish(), ids, b, c, cf)
+        };
+        let (mut one, ids, _b, c, cf) = build();
+        // Every third file, the folder c and (below it, so skipped) its file,
+        // a duplicate, and an id out of range.
+        let mut picks: Vec<NodeId> = ids.iter().copied().step_by(3).collect();
+        picks.extend([cf, c, ids[0], NodeId(one.len() as u32 + 5)]);
+        let mut freed = 0;
+        let mut expect: Vec<NodeId> = Vec::new();
+        for &id in &picks {
+            if let Ok(bytes) = one.detach(id) {
+                freed += bytes;
+                expect.push(id);
+            }
+        }
+        let (mut all, ..) = build();
+        let (done, all_freed) = all.detach_all(&picks);
+        // `cf` is detached by itself one by one (before `c`), but skipped in
+        // the batch (below `c`); the bytes come off the root either way.
+        expect.retain(|&id| id != cf);
+        expect.sort();
+        assert_eq!(done, expect);
+        assert_eq!(all_freed, freed);
+        for id in all.ids() {
+            assert_eq!(all.is_live(id), one.is_live(id), "{id:?}");
+            // Removed nodes keep whatever sizes they had; live ones agree.
+            if all.is_live(id) {
+                let (x, y) = (all.node(id), one.node(id));
+                assert_eq!(
+                    (x.allocated, x.logical, x.private),
+                    (y.allocated, y.logical, y.private)
+                );
+                assert_eq!(
+                    all.children(id).collect::<Vec<_>>(),
+                    one.children(id).collect::<Vec<_>>()
+                );
+            }
+        }
+        assert!(all.validate().is_ok());
+        assert_eq!(all.detach_all(&[all.root()]), (Vec::new(), 0));
     }
 
     fn scan_of(path: &Path) -> Index {
