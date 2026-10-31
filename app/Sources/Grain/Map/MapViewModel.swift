@@ -1,0 +1,388 @@
+import Foundation
+import Observation
+@preconcurrency import GrainFFI
+
+/// What the map's blocks are coloured by (the Arrange menu, design §29).
+enum ColorMode: Sendable, CaseIterable, Hashable {
+    case type, age, safety
+
+    var title: String {
+        switch self {
+        case .type: "Type"
+        case .age: "Age"
+        case .safety: "Safety"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .type: "What the files are"
+        case .age: "Darker means untouched longer"
+        case .safety: "Safe, review, managed or protected"
+        }
+    }
+}
+
+/// A block's paint for a colour mode.
+enum MapPaint {
+    /// Free and Unscanned are hatched; the Age lens's root always shows
+    /// age colours; otherwise Type uses the category tone, Age the age
+    /// bucket and Safety the safety level.
+    static func paint(for b: MapBlock, mode: ColorMode, ageRoot: Bool) -> BlockPaint {
+        guard b.kind.opens else { return .hatched }
+        if ageRoot { return .age(Int(b.ageBucket)) }
+        switch mode {
+        case .type: return .category(GrainCategory(rawValue: b.category), tone: Int(b.tone))
+        case .age: return .age(Int(b.ageBucket))
+        case .safety: return .safety(GrainSafety(rawValue: b.safety))
+        }
+    }
+}
+
+/// A level the map zoomed into: one breadcrumb.
+struct Crumb: Equatable, Sendable {
+    var view: UInt64
+    /// The block's key in its parent level (to find it again on the way out).
+    var key: UInt64
+    var name: String
+    /// Rust's context for the block ("~/Library/Developer"), if it has one.
+    var context: String?
+    /// The block's canvas rect in its parent level, where zooming out ends.
+    var rect: CGRect
+}
+
+/// A layout the map model keeps: one level at one canvas size and filter.
+struct LayoutKey: Hashable, Sendable {
+    var view: UInt64
+    var width: Int
+    var height: Int
+    var showFree: Bool
+    var filter: FilterSpec
+}
+
+/// The map's keys (Task 36 routes the real key events here).
+enum MapKey: Sendable {
+    /// The arrows: → and ↓ go to the next block in reading order, ← and ↑
+    /// to the previous one.
+    case left, right, up, down
+    /// Return: zoom into the focused block.
+    case open
+    /// Esc or ⌘[: up a level.
+    case back
+}
+
+/// The map: its level, layout, hover and focus, and the moves between
+/// levels (design §5, §9). Every engine call goes through `EngineClient`,
+/// off the main thread; hover is synchronous.
+@MainActor
+@Observable
+final class MapViewModel {
+    let engine: any EngineAPI
+    let animator = MapAnimator()
+
+    private(set) var path: [Crumb] = []
+    private(set) var lens: Lens = .type
+    private(set) var colorMode: ColorMode = .type
+    /// The current level's blocks, in Rust's order (layout coordinates).
+    private(set) var blocks: [MapBlock] = []
+    /// Index into `blocks` of the block under the pointer.
+    private(set) var hovered: Int?
+    /// Index into `blocks` of the keyboard focus.
+    private(set) var focused: Int?
+    /// Layouts by level and canvas size; cleared when the index changes.
+    @ObservationIgnored var layoutCache: [LayoutKey: [MapBlock]] = [:]
+
+    /// Every spatial move becomes a 150 ms crossfade.
+    var reduceMotion: Bool
+    /// GiB instead of GB.
+    var binary = false {
+        didSet { animator.restyle() }
+    }
+    /// The disk, for Free's purgeable line.
+    var disk: DiskInfo? {
+        didSet { animator.restyle() }
+    }
+    /// The filter the map dims by (Task 31 sets it).
+    private(set) var filter = FilterSpec(minBytes: 0, notModifiedMonths: 0, safetyMask: 0, categoryMask: 0,
+                                         hideProtected: false)
+    /// The whole canvas, margins included.
+    private(set) var canvasSize: CGSize = .zero
+    /// Why the last move failed, for the inspector (design §10: inline).
+    private(set) var error: String?
+
+    @ObservationIgnored private var rootViews: [Lens: UInt64] = [:]
+    @ObservationIgnored private var hitGrid = HitGrid(rects: [])
+    @ObservationIgnored private var rects: [CGRect] = []
+    @ObservationIgnored private var zooming = false
+    /// The level's bytes: the percentages' base.
+    @ObservationIgnored private var levelTotal: UInt64 = 0
+
+    /// How many layouts the cache holds before it starts again.
+    static let cachedLayouts = 128
+
+    init(engine: any EngineAPI, reduceMotion: Bool) {
+        self.engine = engine
+        self.reduceMotion = reduceMotion
+        animator.decorate = { [weak self] b in
+            self?.decorate(b) ?? RenderBlock(b, paint: .hatched, total: 0, parent: nil, purgeable: nil, binary: false)
+        }
+    }
+
+    // MARK: - state
+
+    var canGoBack: Bool { !path.isEmpty }
+    var isAtRoot: Bool { path.isEmpty }
+    var hoveredBlock: MapBlock? { hovered.map { blocks[$0] } }
+    var focusedBlock: MapBlock? { focused.map { blocks[$0] } }
+
+    /// The level shown: the last crumb, or the lens root.
+    var currentView: UInt64? { path.last?.view ?? rootViews[lens] }
+
+    /// The key a level's layout is cached under at the current size.
+    func layoutKey(view: UInt64, root: Bool) -> LayoutKey {
+        let size = MapGeometry.layoutSize(canvas: canvasSize)
+        return LayoutKey(view: view, width: Int(size.width.rounded()), height: Int(size.height.rounded()),
+                         showFree: root, filter: filter)
+    }
+
+    /// What to draw at `t`, with the hover and focus marked.
+    func renderBlocks(at t: TimeInterval) -> [RenderBlock] {
+        var frame = animator.frame(at: t)
+        let hoverKey = hoveredBlock?.key, focusKey = focusedBlock?.key
+        if hoverKey != nil || focusKey != nil {
+            for i in frame.indices where frame[i].showsLabel {
+                frame[i].hovered = frame[i].key == hoverKey
+                frame[i].focused = frame[i].key == focusKey
+            }
+        }
+        return frame
+    }
+
+    /// One accessibility element per block of the level, at its rect.
+    func accessibilityElements(capacity: UInt64) -> [MapAccessibility.Element] {
+        var out: [MapAccessibility.Element] = []
+        out.reserveCapacity(blocks.count)
+        for (b, r) in zip(blocks, rects) {
+            let label = MapAccessibility.label(name: b.name, bytes: b.bytes, kind: b.kind, capacity: capacity,
+                                               binary: binary)
+            out.append(MapAccessibility.Element(key: b.key, rect: r, label: label, isButton: b.kind.opens))
+        }
+        return out
+    }
+
+    /// Zoom into the block with `key` (VoiceOver's press).
+    func activate(key: UInt64) async {
+        guard let b = blocks.first(where: { $0.key == key }) else { return }
+        await zoom(into: b)
+    }
+
+    // MARK: - loading
+
+    /// The canvas changed size: lay the current level out again (from the
+    /// cache when it has been this size before). The first call loads the
+    /// lens root.
+    func setCanvasSize(_ size: CGSize) async {
+        guard size.width > 0, size.height > 0, size != canvasSize else { return }
+        canvasSize = size
+        animator.canvas = CGRect(origin: MapGeometry.origin, size: MapGeometry.layoutSize(canvas: size))
+        await relayout(style: blocks.isEmpty ? .crossfade : .move)
+    }
+
+    /// The index changed (a scan finished): forget every layout and view id
+    /// and show the current lens's root.
+    func reload() async {
+        layoutCache.removeAll()
+        rootViews.removeAll()
+        path.removeAll()
+        hovered = nil
+        focused = nil
+        await relayout(style: .crossfade)
+    }
+
+    private func relayout(style: MapAnimator.Transition) async {
+        guard canvasSize != .zero else { return }
+        do {
+            let view = try await currentViewID()
+            let fetched = try await layout(view: view, root: path.isEmpty)
+            show(fetched, style: style)
+        } catch {
+            fail("couldn't lay out the map", error)
+        }
+    }
+
+    private func currentViewID() async throws -> UInt64 {
+        if let last = path.last { return last.view }
+        return try await rootView(lens)
+    }
+
+    private func rootView(_ lens: Lens) async throws -> UInt64 {
+        if let id = rootViews[lens] { return id }
+        let id = try await engine.rootView(lens: lens)
+        rootViews[lens] = id
+        return id
+    }
+
+    /// The layout of `view`, cached or from the engine.
+    private func layout(view: UInt64, root: Bool) async throws -> [MapBlock] {
+        let key = layoutKey(view: view, root: root)
+        if let hit = layoutCache[key] { return hit }
+        let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: root, filter: filter)
+        let blocks = try await engine.layout(req: req)
+        // Every window size leaves an entry: keep the cache bounded.
+        if layoutCache.count >= Self.cachedLayouts { layoutCache.removeAll(keepingCapacity: true) }
+        layoutCache[key] = blocks
+        return blocks
+    }
+
+    /// Make `new` the level's blocks and animate to them.
+    private func show(_ new: [MapBlock], style: MapAnimator.Transition) {
+        blocks = new
+        levelTotal = new.reduce(UInt64(0)) { $0 &+ $1.bytes }
+        rects = new.map(canvasRect)
+        hitGrid = HitGrid(rects: rects)
+        hovered = nil
+        focused = nil
+        error = nil
+        animator.target(new, style: reduceMotion ? .crossfade : style)
+    }
+
+    // MARK: - pointer
+
+    /// The pointer moved over the canvas: highlight the block under it.
+    func hover(at p: CGPoint) {
+        let hit = hitGrid.block(at: p)
+        if hit != hovered { hovered = hit }
+    }
+
+    /// The pointer left the canvas.
+    func endHover() {
+        if hovered != nil { hovered = nil }
+    }
+
+    /// A click on the canvas: zoom into the block under it.
+    func click(at p: CGPoint) async {
+        guard let i = hitGrid.block(at: p) else { return }
+        await zoom(into: blocks[i])
+    }
+
+    /// Zoom into `block`. The lift starts at once; the layout comes from
+    /// the cache for this canvas size, or from the engine while the lift
+    /// runs.
+    func zoom(into block: MapBlock) async {
+        guard block.kind.opens, block.view != 0, !zooming, canvasSize != .zero else { return }
+        zooming = true
+        defer { zooming = false }
+        let from = canvasRect(block)
+        let crumb = Crumb(view: block.view, key: block.key, name: block.name, context: block.context, rect: from)
+        if !reduceMotion { animator.lift(key: block.key) }
+        let key = layoutKey(view: block.view, root: false)
+        let children: [MapBlock]
+        if let hit = layoutCache[key] {
+            children = hit
+        } else {
+            do {
+                children = try await layout(view: block.view, root: false)
+            } catch {
+                fail("couldn't open \(block.name)", error)
+                // Settle the lift back.
+                animator.target(blocks, style: .move)
+                return
+            }
+        }
+        path.append(crumb)
+        show(children, style: .zoomIn(from: from))
+    }
+
+    /// Up one level.
+    func back() async {
+        guard !path.isEmpty else { return }
+        await go(toCrumb: path.count - 1)
+    }
+
+    /// Back to breadcrumb `index`: 0 is the disk, n the n-th level.
+    func go(toCrumb index: Int) async {
+        guard index >= 0, index < path.count, !zooming else { return }
+        zooming = true
+        defer { zooming = false }
+        let leaving = path[index]
+        let kept = Array(path.prefix(index))
+        do {
+            let view: UInt64
+            if let last = kept.last {
+                view = last.view
+            } else {
+                view = try await rootView(lens)
+            }
+            let parent = try await layout(view: view, root: kept.isEmpty)
+            path = kept
+            let to = parent.first { $0.key == leaving.key }.map(canvasRect) ?? leaving.rect
+            show(parent, style: .zoomOut(to: to))
+        } catch {
+            fail("couldn't go back", error)
+        }
+    }
+
+    /// Group the disk by another lens (only at the root). Shared blocks
+    /// morph; the colour mode goes back to Type.
+    func setLens(_ new: Lens) async {
+        guard path.isEmpty, new != lens else { return }
+        do {
+            let view = try await rootView(new)
+            let root = try await layout(view: view, root: true)
+            lens = new
+            colorMode = .type
+            show(root, style: .move)
+        } catch {
+            fail("couldn't switch the lens", error)
+        }
+    }
+
+    /// Colour the blocks by `mode`, in place.
+    func setColorMode(_ mode: ColorMode) {
+        guard mode != colorMode else { return }
+        colorMode = mode
+        animator.restyle()
+    }
+
+    /// The map's keys: arrows move the focus in reading order (Free is
+    /// skipped), Return zooms, Esc goes back.
+    func handleKey(_ key: MapKey) async {
+        switch key {
+        case .left, .up, .right, .down:
+            let order = blocks.indices.filter { blocks[$0].kind.opens }.sorted {
+                let a = rects[$0], b = rects[$1]
+                return a.minY != b.minY ? a.minY < b.minY : a.minX < b.minX
+            }
+            guard !order.isEmpty else { return }
+            let forward = key == .right || key == .down
+            if let f = focused, let at = order.firstIndex(of: f) {
+                focused = order[forward ? min(at + 1, order.count - 1) : max(at - 1, 0)]
+            } else {
+                focused = order[0]
+            }
+        case .open:
+            if let f = focusedBlock { await zoom(into: f) }
+        case .back:
+            await back()
+        }
+    }
+
+    // MARK: - helpers
+
+    private func canvasRect(_ b: MapBlock) -> CGRect {
+        CGRect(x: MapGeometry.origin.x + CGFloat(b.x), y: MapGeometry.origin.y + CGFloat(b.y), width: CGFloat(b.w),
+               height: CGFloat(b.h))
+    }
+
+    /// How a block of the current level looks.
+    private func decorate(_ b: MapBlock) -> RenderBlock {
+        let paint = MapPaint.paint(for: b, mode: colorMode, ageRoot: lens == .age && path.isEmpty)
+        return RenderBlock(b, paint: paint, total: levelTotal, parent: path.last?.name, purgeable: disk?.purgeable,
+                           binary: binary)
+    }
+
+    private func fail(_ what: String, _ error: any Error) {
+        self.error = "Grain \(what)."
+        FileHandle.standardError.write(Data("Grain: \(what): \(error)\n".utf8))
+    }
+}

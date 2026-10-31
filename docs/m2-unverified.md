@@ -203,3 +203,35 @@ see stray edge pixels when it runs beside another test that draws.
 - To confirm on a release OS: `make test-swift FILTER=concurrentDrawsDoNotMixColours` with the
   `drawLock` lines in `MapRenderer.draw` commented out. Expect it to fail on the beta; if it
   passes on a release macOS, the lock can stay (it is free on the main thread) but the note can go.
+
+## Task 28
+
+Tested headlessly: `MapViewModelTests`/`MapAnimatorTests` drive the model against `FakeEngine` and the
+real engine, and evaluate the animator at chosen times. `rendersTheToolbarAndAZoom` writes
+`build.noindex/renders/toolbar-{root,level}-{light,dark}.png`, `arrange-menu-{light,dark}.png` and five
+frames of a real zoom into the fixture's Videos (`zoom-{0..4}-{ms}ms.png`: lift, growth, reveal,
+settled), all looked at by eye. `make app` builds; the bundle launched with `-GrainFixture` ran with no
+errors. What needs a person at the screen:
+
+1. `make app && open -n build.noindex/Grain.app --args -GrainFixture "$(mktemp -d)/fx" -GrainDataDir "$(mktemp -d)"`.
+   After the fixture scan, expect the Type root map under a toolbar with "Macintosh HD", the centred
+   "Type · App · Age" control and "Colour: Type ⌄". Blocks look sharp on a Retina screen.
+2. Move the pointer over the blocks: the block under it brightens slightly and an ↗ appears bottom-right
+   on large blocks, with no lag. Free shows no arrow.
+3. Click Videos: it lifts (a slight rise and shadow), grows to fill the canvas while the others fade and
+   drift away, then the children fade and scale in, one after another. It should feel smooth (60 fps on
+   ProMotion: 120) with no flicker, and the crumb becomes "Macintosh HD › Videos".
+4. ⌘[ (or Esc, or the back button, or clicking "Macintosh HD"): the canvas shrinks back into the Videos
+   block at exactly its old place while the root fades in. Back is dimmed at the root.
+5. Switch Type → App → Age: Free (the only block shared between lenses) slides; the others crossfade.
+   The colour menu goes back to Type. The lens control disappears inside a level.
+6. "Colour: Type ⌄": the menu lists Type / Age / Safety with their one-line explanations and the
+   footer; choosing Age or Safety recolours the blocks in place. In the Age lens the root is always in
+   age colours.
+7. Resize the window: the map re-lays out once the resize pauses (blocks spring to their new rects).
+8. System Settings › Accessibility › Display › Reduce motion on (or `--args -GrainReduceMotion YES`):
+   zooming, back and lens changes become a short crossfade with no movement or scaling.
+9. VoiceOver (⌘F5): moving into the map reads each block as "Videos, … gigabytes, … percent of disk,
+   button"; Free reads "Free space, …". VO-Space on a block zooms into it.
+10. During a rescan (⌘R is Task 36; use the sidebar's Rescan), the toolbar's bottom edge shows a thin
+    grey progress line that grows.

@@ -23,6 +23,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var searchHandler: ((String) throws -> SearchResults)?
     var refreshFolderHandler: ((String) throws -> Void)?
     var rootViewHandler: ((Lens) throws -> UInt64)?
+    /// Without it, `layout` returns no blocks.
+    var layoutHandler: ((LayoutRequest) throws -> [MapBlock])?
     var diskHandler: (() throws -> DiskInfo)?
     var loadSnapshotHandler: (() throws -> LoadInfo?)?
     /// Without it, `startScan` throws; a scripted scan usually returns
@@ -53,7 +55,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     func history() throws -> [HistoryEntry] { record(); return [] }
     func inspect(view: UInt64) throws -> Detail { record(); throw unscripted() }
     func inspectNode(node: NodeRef) throws -> Detail { record(); throw unscripted() }
-    func layout(req: LayoutRequest) throws -> [MapBlock] { record(); return [] }
+    func layout(req: LayoutRequest) throws -> [MapBlock] {
+        record()
+        return try layoutHandler?(req) ?? []
+    }
 
     func liveLayout(categoryBytes: [UInt64], capacity: UInt64, w: Float, h: Float) throws -> [MapBlock] {
         record()

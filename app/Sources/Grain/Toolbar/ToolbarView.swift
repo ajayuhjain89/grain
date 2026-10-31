@@ -1,0 +1,138 @@
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// The toolbar above the map (mockup `toolbar()`, design §4, §29): back,
+/// the breadcrumbs, the lens control at the disk root, and on the right the
+/// controls whose features exist. 56 pt tall, with the scan's progress line
+/// along its bottom.
+struct ToolbarView: View {
+    let map: MapViewModel
+    /// The root crumb.
+    var diskName = "Macintosh HD"
+    /// The running scan's fraction; `nil` hides the progress line.
+    var progress: Double?
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 6) {
+                BackButton(enabled: map.canGoBack) { Task { await map.back() } }
+                Breadcrumbs(titles: Breadcrumbs.titles(root: diskName, path: map.path)) { i in
+                    Task { await map.go(toCrumb: i) }
+                }
+                .layoutPriority(-1)
+                Spacer(minLength: 12)
+                ArrangeMenu(map: map)
+            }
+            if map.isAtRoot {
+                LensControl(selected: map.lens) { lens in Task { await map.setLens(lens) } }
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
+        .frame(height: 56)
+        .overlay(alignment: .bottomLeading) {
+            if let progress {
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(Tokens.ink3.opacity(0.55))
+                        .frame(width: geo.size.width * min(max(progress, 0), 1), height: 1.5)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .frame(height: 1.5)
+                .accessibilityLabel("Scan progress")
+                .accessibilityValue("\(Int(progress * 100)) percent")
+            }
+        }
+    }
+}
+
+/// `chevron.left`: up a level (⌘[, Esc); disabled at the root.
+private struct BackButton: View {
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 17))
+                .frame(minWidth: 30, minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ToolbarButtonStyle())
+        .keyboardShortcut("[", modifiers: .command)
+        .disabled(!enabled)
+        .help("Back")
+        .accessibilityLabel("Back")
+        .background {
+            // Esc goes back too (Task 36 routes Esc through layers first).
+            Button("", action: action)
+                .keyboardShortcut(.cancelAction)
+                .disabled(!enabled)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// "Type · App · Age", centred, at the disk root only.
+private struct LensControl: View {
+    let selected: Lens
+    let choose: (Lens) -> Void
+
+    private static let lenses: [(Lens, String)] = [(.type, "Type"), (.app, "App"), (.age, "Age")]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Self.lenses, id: \.1) { lens, title in
+                let on = lens == selected
+                Button { choose(lens) } label: {
+                    Text(title)
+                        .font(.system(size: 12, weight: on ? .medium : .regular))
+                        .foregroundStyle(on ? Tokens.ink : Tokens.ink2)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 12)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .fill(Tokens.sheet)
+                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Tokens.line2, lineWidth: 0.5))
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Group by \(title.lowercased())")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tokens.line, lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Group by")
+    }
+}
+
+/// The toolbar's icon buttons (mockup `.ib`): `ink2`, a `hover` fill on
+/// hover, 30 % when disabled.
+struct ToolbarButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Styled(configuration: configuration)
+    }
+
+    private struct Styled: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(Tokens.ink2)
+                .background(hovering || configuration.isPressed ? Tokens.hover : .clear,
+                            in: RoundedRectangle(cornerRadius: 7))
+                .opacity(enabled ? 1 : 0.3)
+                .onHover { hovering = $0 }
+        }
+    }
+}

@@ -1,0 +1,324 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@preconcurrency import GrainFFI
+@testable import Grain
+
+/// A canvas whose layout area is 1000 × 700 pt.
+private let canvasSize = CGSize(width: 1000 + MapGeometry.inset.left + MapGeometry.inset.right,
+                                height: 700 + MapGeometry.inset.top + MapGeometry.inset.bottom)
+
+private let typeRoot: [MapBlock] = [
+    mapBlock(1001, view: 100, 0, 0, 500, 400, name: "Videos", category: 1),
+    mapBlock(1002, view: 101, 500, 0, 380, 400, name: "Developer", category: 2),
+    mapBlock(1003, view: 102, 0, 400, 880, 300, name: "Photos", category: 3),
+    mapBlock(1, view: 1, 880, 0, 120, 700, name: "Free", kind: .free, category: 0),
+]
+private let appRoot: [MapBlock] = [
+    mapBlock(300, view: 300, 0, 0, 700, 700, name: "You", category: 1),
+    mapBlock(1, view: 1, 700, 0, 300, 700, name: "Free", kind: .free, category: 0),
+]
+private let videos: [MapBlock] = [
+    mapBlock(500, view: 500, 0, 0, 600, 700, name: "Screen recordings", category: 1, tone: 0),
+    mapBlock(501, view: 501, 600, 0, 400, 700, name: "Camera footage", category: 1, tone: 1),
+]
+
+/// Hands out layouts per view; `gate`, when set, holds every layout call
+/// until signalled.
+private final class Script: @unchecked Sendable {
+    var layouts: [UInt64: [MapBlock]] = [10: typeRoot, 11: appRoot, 100: videos]
+    var gate: DispatchSemaphore?
+}
+
+@MainActor
+private func model(reduceMotion: Bool = false, script: Script = Script()) async -> (MapViewModel, FakeEngine) {
+    let fake = FakeEngine()
+    fake.rootViewHandler = { lens in
+        switch lens {
+        case .type: 10
+        case .app: 11
+        case .age: 12
+        }
+    }
+    fake.layoutHandler = { req in
+        script.gate?.wait()
+        return script.layouts[req.view] ?? []
+    }
+    let vm = MapViewModel(engine: EngineClient(engine: fake), reduceMotion: reduceMotion)
+    await vm.setCanvasSize(canvasSize)
+    return (vm, fake)
+}
+
+private func layoutCalls(_ fake: FakeEngine) -> Int {
+    fake.calls.filter { $0.method == "layout" }.count
+}
+
+/// The canvas point at layout point (x, y).
+private func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+    CGPoint(x: x + MapGeometry.inset.left, y: y + MapGeometry.inset.top)
+}
+
+private func canvasRect(_ b: MapBlock) -> CGRect {
+    CGRect(x: CGFloat(b.x) + MapGeometry.inset.left, y: CGFloat(b.y) + MapGeometry.inset.top,
+           width: CGFloat(b.w), height: CGFloat(b.h))
+}
+
+@Test @MainActor func modelLoadsTheTypeRoot() async {
+    let (vm, fake) = await model()
+    #expect(vm.blocks.map(\.key) == typeRoot.map(\.key))
+    #expect(vm.lens == .type && vm.path.isEmpty)
+    let req = fake.calls.filter { $0.method == "layout" }
+    #expect(req.count == 1)
+    #expect(!req[0].onMain)
+}
+
+@Test @MainActor func clickStartsLiftSynchronouslyWithACachedLayout() async {
+    let (vm, fake) = await model()
+    vm.layoutCache[vm.layoutKey(view: 100, root: false)] = videos
+    let before = layoutCalls(fake)
+    let click = Task { @MainActor in await vm.click(at: point(100, 100)) }
+    #expect(vm.animator.lastTransition == .crossfade)
+    // One turn of the main actor: the click runs up to its first suspension.
+    await Task.yield()
+    #expect(vm.animator.lastTransition == .zoomIn(from: canvasRect(typeRoot[0])))
+    #expect(vm.path.map(\.name) == ["Videos"])
+    #expect(vm.blocks.map(\.key) == videos.map(\.key))
+    await click.value
+    #expect(layoutCalls(fake) == before)
+}
+
+@Test @MainActor func clickWithACacheMissStillLiftsThenLoads() async {
+    let script = Script()
+    let (vm, fake) = await model(script: script)
+    script.gate = DispatchSemaphore(value: 0)
+    let click = Task { @MainActor in await vm.click(at: point(100, 100)) }
+    await Task.yield()
+    // The lift has started; the layout is still being fetched.
+    #expect(vm.animator.liftedKey == 1001)
+    #expect(vm.animator.lastTransition == .crossfade)
+    #expect(vm.path.isEmpty)
+    script.gate?.signal()
+    await click.value
+    #expect(vm.animator.lastTransition == .zoomIn(from: canvasRect(typeRoot[0])))
+    #expect(vm.path.map(\.view) == [100])
+    #expect(layoutCalls(fake) == 2)
+    // Cached now: going back and in again doesn't call the engine.
+    script.gate = nil
+    await vm.back()
+    await vm.click(at: point(100, 100))
+    #expect(layoutCalls(fake) == 2)
+}
+
+@Test @MainActor func zoomOutReturnsTheBlockToItsOriginalRect() async {
+    let (vm, _) = await model()
+    let before = vm.renderBlocks(at: MapAnimator.now() + 10).first { $0.key == 1001 }!.rect
+    await vm.zoom(into: typeRoot[0])
+    #expect(vm.path.count == 1)
+    await vm.back()
+    #expect(vm.path.isEmpty)
+    #expect(vm.animator.lastTransition == .zoomOut(to: before))
+    let settled = vm.renderBlocks(at: MapAnimator.now() + 10)
+    #expect(settled.first { $0.key == 1001 }!.rect == before)
+    #expect(settled.count == typeRoot.count)
+    #expect(settled.allSatisfy { $0.isAtRest })
+}
+
+@Test @MainActor func reduceMotionCrossfadesIn150ms() async {
+    let (vm, _) = await model(reduceMotion: true)
+    let t0 = MapAnimator.now()
+    await vm.zoom(into: typeRoot[0])
+    #expect(vm.animator.lastTransition == .crossfade)
+    let mid = vm.renderBlocks(at: t0 + 0.075)
+    // Opacity only: every block sits at its own rect, unscaled.
+    let incoming = mid.filter { b in videos.contains { $0.key == b.key } }
+    #expect(incoming.count == 2)
+    #expect(incoming.allSatisfy { $0.opacity > 0 && $0.opacity < 1 && $0.scale == 1 })
+    for b in incoming {
+        #expect(b.rect == canvasRect(videos.first { $0.key == b.key }!))
+    }
+    let end = MapAnimator.now() + 0.16
+    #expect(vm.animator.isSettled(at: end))
+    #expect(Set(vm.renderBlocks(at: end).map(\.key)) == Set(videos.map(\.key)))
+}
+
+@Test @MainActor func lensSwitchMorphsSharedKeys() async {
+    let (vm, _) = await model()
+    vm.setColorMode(.age)
+    let t0 = MapAnimator.now()
+    await vm.setLens(.app)
+    #expect(vm.lens == .app)
+    #expect(vm.colorMode == .type)
+    #expect(vm.animator.lastTransition == .move)
+    let mid = vm.renderBlocks(at: t0 + 0.1)
+    // Free (key 1) is in both: it moves from its Type rect to its App rect.
+    let free = mid.last { $0.key == 1 }!.rect
+    #expect(free.minX < canvasRect(typeRoot[3]).minX && free.minX > canvasRect(appRoot[1]).minX)
+    // The rest crossfade in place.
+    let you = mid.last { $0.key == 300 }!
+    #expect(you.rect == canvasRect(appRoot[0]) && you.opacity > 0 && you.opacity < 1)
+    let gone = mid.last { $0.key == 1001 }!
+    #expect(gone.opacity < 1)
+    // Not inside a level.
+    await vm.zoom(into: appRoot[0])
+    let path = vm.path
+    await vm.setLens(.type)
+    #expect(vm.lens == .app && vm.path == path)
+}
+
+@Test func breadcrumbDisambiguatesSameNames() {
+    let crumbs = [
+        Crumb(view: 101, key: 101, name: "Developer", context: nil, rect: .zero),
+        Crumb(view: 200, key: 200, name: "Xcode", context: "~/Library", rect: .zero),
+        Crumb(view: 201, key: 201, name: "Xcode", context: "~/Library/Developer", rect: .zero),
+        Crumb(view: 202, key: 202, name: "2026", context: nil, rect: .zero),
+        Crumb(view: 203, key: 203, name: "2026", context: nil, rect: .zero),
+    ]
+    #expect(Breadcrumbs.titles(root: "Macintosh HD", path: crumbs)
+        == ["Macintosh HD", "Developer", "Xcode", "Xcode · Developer", "2026", "2026"])
+    #expect(Breadcrumbs.titles(root: "Macintosh HD", path: []) == ["Macintosh HD"])
+    let root = [Crumb(view: 1, key: 1, name: "Macintosh HD", context: "/Volumes", rect: .zero)]
+    #expect(Breadcrumbs.titles(root: "Macintosh HD", path: root) == ["Macintosh HD", "Macintosh HD · Volumes"])
+}
+
+@Test func colorModeMapsAgeAndSafety() {
+    let b = mapBlock(7, 0, 0, 200, 200, category: 3, tone: 1, age: 4, safety: 2)
+    #expect(MapPaint.paint(for: b, mode: .type, ageRoot: false) == .category(.photos, tone: 1))
+    #expect(MapPaint.paint(for: b, mode: .age, ageRoot: false) == .age(4))
+    #expect(MapPaint.paint(for: b, mode: .safety, ageRoot: false) == .safety(.review))
+    // The Age lens's root always shows age colours.
+    #expect(MapPaint.paint(for: b, mode: .type, ageRoot: true) == .age(4))
+    #expect(MapPaint.paint(for: b, mode: .safety, ageRoot: true) == .age(4))
+    // Free stays hatched in every mode.
+    let free = mapBlock(1, 0, 0, 100, 100, kind: .free, category: 0)
+    for mode in ColorMode.allCases {
+        #expect(MapPaint.paint(for: free, mode: mode, ageRoot: false) == .hatched)
+    }
+    // The fills are the palette's.
+    for theme in ThemeID.allCases {
+        func fill(_ p: BlockPaint) -> RGBA {
+            MapRenderer.style(for: RenderBlock(key: 1, rect: .zero, name: "", sizeText: "", paint: p), theme: theme).fill
+        }
+        #expect(fill(.age(4)) == Palette.age(4, theme: theme).fill)
+        #expect(fill(.safety(.review)) == Palette.safety(.review, theme: theme).fill)
+        #expect(fill(.category(.photos, tone: 1)) == Palette.fill(.photos, tone: 1, theme: theme))
+    }
+    #expect(ColorMode.allCases.map(\.title) == ["Type", "Age", "Safety"])
+    #expect(ColorMode.allCases.map(\.subtitle)
+        == ["What the files are", "Darker means untouched longer", "Safe, review, managed or protected"])
+}
+
+@Test @MainActor func colorModeRepaintsWithoutMoving() async {
+    let (vm, _) = await model()
+    vm.setColorMode(.safety)
+    let f = vm.renderBlocks(at: MapAnimator.now() + 5)
+    #expect(f.first { $0.key == 1001 }!.paint == .safety(nil))
+    #expect(f.first { $0.key == 1001 }!.rect == canvasRect(typeRoot[0]))
+}
+
+@Test @MainActor func backIsDisabledAtTheRoot() async {
+    let (vm, _) = await model()
+    #expect(!vm.canGoBack)
+    await vm.back()
+    #expect(vm.path.isEmpty)
+    await vm.zoom(into: typeRoot[0])
+    #expect(vm.canGoBack)
+    await vm.go(toCrumb: 0)
+    #expect(!vm.canGoBack)
+    // Free doesn't zoom.
+    await vm.click(at: point(950, 300))
+    #expect(vm.path.isEmpty)
+}
+
+@Test @MainActor func hoverHighlightsTheBlockUnderThePointer() async {
+    let (vm, _) = await model()
+    vm.hover(at: point(100, 100))
+    #expect(vm.hoveredBlock?.key == 1001)
+    let f = vm.renderBlocks(at: MapAnimator.now() + 5)
+    #expect(f.first { $0.key == 1001 }!.hovered)
+    #expect(!f.first { $0.key == 1002 }!.hovered)
+    vm.hover(at: CGPoint(x: -50, y: -50))
+    #expect(vm.hovered == nil)
+    vm.hover(at: point(600, 100))
+    vm.endHover()
+    #expect(vm.hovered == nil)
+}
+
+@Test @MainActor func arrowKeysFocusInReadingOrder() async {
+    let (vm, _) = await model()
+    await vm.handleKey(.right)
+    #expect(vm.focusedBlock?.key == 1001)
+    await vm.handleKey(.right)
+    #expect(vm.focusedBlock?.key == 1002)
+    await vm.handleKey(.down)
+    #expect(vm.focusedBlock?.key == 1003)
+    // Free is skipped; the last stays.
+    await vm.handleKey(.right)
+    #expect(vm.focusedBlock?.key == 1003)
+    await vm.handleKey(.left)
+    #expect(vm.focusedBlock?.key == 1002)
+    #expect(vm.renderBlocks(at: MapAnimator.now() + 5).first { $0.key == 1002 }!.focused)
+    await vm.handleKey(.open)
+    #expect(vm.path.map(\.view) == [101])
+    await vm.handleKey(.back)
+    #expect(vm.path.isEmpty)
+}
+
+@Test @MainActor func hoverHandlerUnder1msWith2000Blocks() async {
+    let script = Script()
+    let many = MapFixtures.blocks2000(size: CGSize(width: 1000, height: 700)).enumerated().map { i, r in
+        mapBlock(UInt64(10_000 + i), Float(r.rect.minX - 4), Float(r.rect.minY - 4), Float(r.rect.width + 8),
+                 Float(r.rect.height + 8))
+    }
+    script.layouts[10] = many
+    let (vm, _) = await model(script: script)
+    #expect(vm.blocks.count == 2_000)
+    var rng = SplitMix64(state: 28)
+    func randomPoint() -> CGPoint { point(.random(in: 0..<1000, using: &rng), .random(in: 0..<700, using: &rng)) }
+    let p95 = Perf.p95(runs: 200, attempts: 5, budget: .milliseconds(1)) { vm.hover(at: randomPoint()) }
+    print("hover p95: \(p95)")
+    #expect(p95 < .milliseconds(1))
+}
+
+/// Visual check: the toolbar at the root and inside a level, the Arrange
+/// menu, and frames of a zoom on the fixture's real map, light and dark.
+@Test @MainActor func rendersTheToolbarAndAZoom() async throws {
+    let root = TestDirs.fixture(), data = TestDirs.temp()
+    defer {
+        TestDirs.remove(root)
+        TestDirs.remove(data)
+    }
+    let (client, disk) = try await MapFixtures.scanFixture(root: root, data: data)
+    let vm = MapViewModel(engine: client, reduceMotion: false)
+    vm.disk = disk
+    await vm.setCanvasSize(canvasSize)
+    #expect(vm.blocks.contains { $0.name == "Videos" })
+    for theme in ThemeID.allCases {
+        let appearance: NSAppearance.Name = theme == .light ? .aqua : .darkAqua
+        _ = try Offscreen.render(ToolbarView(map: vm, progress: 0.42).frame(width: 1000).background(Tokens.sheet),
+                                 size: CGSize(width: 1000, height: 56), appearance: appearance,
+                                 savingAs: "toolbar-root-\(theme)")
+        _ = try Offscreen.render(ArrangeMenuContent(selected: .age) { _ in }.background(Tokens.pop),
+                                 size: CGSize(width: 260, height: 210), appearance: appearance,
+                                 savingAs: "arrange-menu-\(theme)")
+    }
+    let videos = try #require(vm.blocks.first { $0.name == "Videos" })
+    let t0 = MapAnimator.now()
+    await vm.zoom(into: videos)
+    #expect(vm.path.map(\.name) == ["Videos"])
+    let full = CGSize(width: canvasSize.width, height: canvasSize.height)
+    for (i, dt) in [0.04, 0.2, 0.45, 0.6, 2.0].enumerated() {
+        let ctx = MapFixtures.bitmap(full, scale: 1)
+        ctx.setFillColor(Tokens.rgba(.sheet, theme: .light).cgColor)
+        ctx.fill(CGRect(origin: .zero, size: full))
+        MapRenderer.draw(vm.renderBlocks(at: t0 + dt), in: ctx, theme: .light, size: full, scale: 1)
+        let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+        let out = TestDirs.buildDir.appending(path: "renders/zoom-\(i)-\(Int(dt * 1000))ms.png")
+        try rep.representation(using: .png, properties: [:])?.write(to: out)
+    }
+    for theme in ThemeID.allCases {
+        _ = try Offscreen.render(ToolbarView(map: vm).frame(width: 1000).background(Tokens.sheet),
+                                 size: CGSize(width: 1000, height: 56),
+                                 appearance: theme == .light ? .aqua : .darkAqua, savingAs: "toolbar-level-\(theme)")
+    }
+}

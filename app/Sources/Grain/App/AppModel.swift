@@ -38,6 +38,9 @@ final class AppModel {
     private(set) var skipped: UInt32 = 0
     /// When the loaded index was scanned.
     private(set) var lastScanned: Date?
+    /// Bumped whenever a new index is loaded (a snapshot or a finished
+    /// scan): the map forgets its layouts and view ids.
+    private(set) var indexVersion = 0
     /// Why the last scan or launch failed, shown inline.
     private(set) var scanError: String?
     /// The disk as known when the running scan started: the previous
@@ -101,6 +104,7 @@ final class AppModel {
             if let info = try await engine.loadSnapshot() {
                 disk = info.disk
                 lastScanned = Date(timeIntervalSinceNow: -Double(info.ageSecs))
+                indexVersion += 1
                 phase = .ready
             } else {
                 phase = .onboarding
@@ -189,6 +193,7 @@ final class AppModel {
         disk = summary.disk
         skipped = summary.skipped
         lastScanned = Date()
+        indexVersion += 1
         scanError = nil
         phase = .ready
     }
