@@ -181,3 +181,25 @@ TCC grant was not exercised.
    whose "Open Settings" button opens the same pane.
 7. Snapshot age: with a snapshot older than an hour (scan, quit, wait over an hour, or relaunch the
    next day), expect "Last scanned {n} hours/days ago" with a "Rescan" link at the top of the map area.
+
+## Task 27
+
+The renderer is tested offscreen: `MapRendererTests` draws the mockup's root (laid out by the real
+`Engine.liveLayout`) and the fixture's real root (FixtureBuilder, real engine scan) into flipped
+bitmaps, and the mockup through the SwiftUI `MapCanvas` in an `NSHostingView`, light and dark, to
+`build.noindex/renders/map-{mockup,fixture,canvas}-{light,dark}.png`. Those were looked at by eye:
+no overlapping or clipped labels, legible ink in both themes, 8 pt gutters, Free hatched, the hover
+arrow and focus ring where expected. The map isn't in the window until Task 28; its by-eye checks
+(sharpness on a Retina screen, VoiceOver) are listed there.
+
+Finding: CoreGraphics on this macOS (27 beta) mixes antialiasing coverage between bitmap contexts
+that rasterize at the same time on different threads: plain AA fills on one thread tint the edges
+of plain fills or strokes on another (11–15k off-colour pixels in 60 frames; none with AA off on
+the other thread). `MapRenderer.draw` therefore takes a process-wide lock
+(`concurrentDrawsDoNotMixColours` pins it). Other offscreen renders in the test process (SwiftUI
+views via `NSHostingView`) are not covered by that lock; a pixel-exact check there (Task 40) may
+see stray edge pixels when it runs beside another test that draws.
+
+- To confirm on a release OS: `make test-swift FILTER=concurrentDrawsDoNotMixColours` with the
+  `drawLock` lines in `MapRenderer.draw` commented out. Expect it to fail on the beta; if it
+  passes on a release macOS, the lock can stay (it is free on the main thread) but the note can go.

@@ -29,14 +29,26 @@ import GrainFFI
 }
 
 @Test func p95IsTheNearestRankOfTheSortedRuns() {
-    var run = 0
-    // Runs 1…20 sleep 1…20 ms in reverse order; the 19th smallest is 19 ms.
-    let p95 = Perf.p95(runs: 20) {
-        run += 1
-        Thread.sleep(forTimeInterval: Double(21 - run) / 1000)
-    }
-    #expect(p95 >= .milliseconds(19))
-    #expect(p95 < .milliseconds(20) + .milliseconds(15))
+    // Fixed samples, not timings: 1…20 ms in reverse order; the nearest rank
+    // of the 95th percentile of 20 is the 19th smallest.
+    let reversed = (1...20).reversed().map { Duration.milliseconds($0) }
+    #expect(Perf.p95(of: reversed) == .milliseconds(19))
+    #expect(Perf.p95(of: [.milliseconds(7)]) == .milliseconds(7))
+    // 100 samples: the 95th; 50 samples: rank ⌈47.5⌉ = 48.
+    #expect(Perf.p95(of: (1...100).map { Duration.microseconds($0) }.shuffled()) == .microseconds(95))
+    #expect(Perf.p95(of: (1...50).map { Duration.seconds($0) }) == .seconds(48))
+    // The timing entry point runs the body `runs` times.
+    var calls = 0
+    _ = Perf.p95(runs: 20) { calls += 1 }
+    #expect(calls == 20)
+    // The retrying form runs every attempt and keeps the best.
+    calls = 0
+    _ = Perf.p95(runs: 10, attempts: 3, pause: .zero) { calls += 1 }
+    #expect(calls == 30)
+    // …stopping at the first attempt under the budget.
+    calls = 0
+    _ = Perf.p95(runs: 10, attempts: 3, pause: .zero, budget: .seconds(60)) { calls += 1 }
+    #expect(calls == 10)
 }
 
 extension LaunchArgs {

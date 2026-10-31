@@ -1,0 +1,26 @@
+import SwiftUI
+
+/// The map, drawn by `MapRenderer` into a SwiftUI `Canvas`. The view is
+/// keyed on the colour scheme, so a theme change always redraws every
+/// block in the new theme's colours.
+struct MapCanvas: View {
+    let blocks: [RenderBlock]
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+
+    /// What the last draw put on screen, for the UI audit (Task 40).
+    @MainActor static var lastFrame: FrameRecord?
+
+    var body: some View {
+        let theme: ThemeID = colorScheme == .dark ? .dark : .light
+        let scale = displayScale
+        let blocks = blocks
+        Canvas { context, size in
+            context.withCGContext { cg in
+                MapCanvas.lastFrame = MapRenderer.draw(blocks, in: cg, theme: theme, size: size, scale: scale)
+            }
+        }
+        .id(theme)
+    }
+}
