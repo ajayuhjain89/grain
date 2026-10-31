@@ -10,8 +10,8 @@
 //! True app sizes (containers, support data, caches) are milestone 3.
 
 use super::{
-    entry_with, finish, frontier, node_name, projected, shown_path, virtual_entry, Children, Entry,
-    Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
+    entry_with, finish, finish_as, frontier, node_name, projected, shown_path, virtual_entry,
+    Children, Entry, Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
 };
 use crate::classify::{app_name_with_home, groups, normalize_home, Category};
 use crate::index::{flags, NodeId};
@@ -142,6 +142,11 @@ const SCOPED: [Owner; 11] = [
     Owner::You,
     Owner::EverythingElse,
 ];
+
+/// The owners [`owner_scope`] gives a scope, in table order.
+pub(crate) fn scoped_owners() -> &'static [Owner] {
+    &SCOPED
+}
 
 /// `/Applications` and `~/Applications`, those that are live folders.
 fn applications_folders(sums: &Sums) -> Vec<NodeId> {
@@ -313,7 +318,7 @@ fn other_apps(sums: &Sums, names: Names) -> Children {
         }
         let (name, context) = match names {
             Names::Resolve => (node_name(index, id), shown_path(ctx, parent)),
-            Names::Defer => (String::new(), String::new()),
+            Names::Defer | Names::Unsorted => (String::new(), String::new()),
         };
         entries.push(Entry {
             view: node.is_dir().then_some(View::Folder { node: id, scope }),
@@ -323,7 +328,7 @@ fn other_apps(sums: &Sums, names: Names) -> Children {
             context: Some(context),
         });
     }
-    finish(ctx, entries)
+    finish_as(ctx, entries, names)
 }
 
 #[cfg(test)]

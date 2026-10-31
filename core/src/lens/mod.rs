@@ -26,7 +26,9 @@
 //! up into its folders.
 
 pub mod filter;
+pub mod inspect;
 pub mod owners;
+pub mod pages;
 pub mod projection;
 
 pub use filter::{matches, Filter};
@@ -334,6 +336,9 @@ pub(crate) enum Names {
     /// Node entries get an empty name, frontier entries `Some("")` as their
     /// context; virtual entries are still named (there are few of them).
     Defer,
+    /// [`Names::Defer`], and lists of nodes are left unsorted, for a caller
+    /// that sorts them itself ([`pages::sorted`]).
+    Unsorted,
 }
 
 /// [`children`], optionally without the per-node strings.
@@ -373,13 +378,20 @@ pub(crate) fn list(ctx: &LensCtx, view: &View, names: Names) -> Children {
 }
 
 /// Sort `entries` (bytes descending, ties by name) and drop empty ones.
-pub(crate) fn finish(ctx: &LensCtx, mut entries: Vec<Entry>) -> Children {
+pub(crate) fn finish(ctx: &LensCtx, entries: Vec<Entry>) -> Children {
+    finish_as(ctx, entries, Names::Resolve)
+}
+
+/// [`finish`], without the sort for [`Names::Unsorted`].
+pub(crate) fn finish_as(ctx: &LensCtx, mut entries: Vec<Entry>, names: Names) -> Children {
     entries.retain(|e| e.bytes > 0);
-    entries.sort_by(|a, b| {
-        Reverse(a.bytes)
-            .cmp(&Reverse(b.bytes))
-            .then_with(|| name_key(ctx, a).cmp(name_key(ctx, b)))
-    });
+    if names != Names::Unsorted {
+        entries.sort_by(|a, b| {
+            Reverse(a.bytes)
+                .cmp(&Reverse(b.bytes))
+                .then_with(|| name_key(ctx, a).cmp(name_key(ctx, b)))
+        });
+    }
     let opens_files = !entries.is_empty() && entries.iter().all(|e| e.view.is_none());
     Children {
         entries,
@@ -419,6 +431,17 @@ pub(crate) fn all_bytes(node: &Node) -> u64 {
         0
     } else {
         node.allocated
+    }
+}
+
+/// What removing `node` frees: its rolled-up private bytes; 0 for a file
+/// with another hard link, which frees nothing while that link remains (as
+/// folders roll it up, Task 8).
+pub(crate) fn reclaimable(node: &Node) -> u64 {
+    if !node.is_dir() && node.has(flags::HARDLINKED) {
+        0
+    } else {
+        node.private
     }
 }
 
@@ -578,8 +601,24 @@ fn type_root(sums: &Sums) -> Vec<Entry> {
     entries
 }
 
+/// The only group of category `c` holding bytes, when it has exactly one
+/// and nothing else (System internals also holds the swap volume): its level
+/// is skipped.
+pub(crate) fn single_group(sums: &Sums, c: Category) -> Option<u8> {
+    let row = &sums.groups()[c.index()];
+    let mut filled = (0..GROUP_SLOTS as u8).filter(|&g| row[usize::from(g)] > 0);
+    let vm = c == Category::SystemInternals && sums.ctx.disk.vm > 0;
+    match (filled.next(), filled.next(), vm) {
+        (Some(g), None, false) => Some(g),
+        _ => None,
+    }
+}
+
 fn category_children(sums: &Sums, c: Category, names: Names) -> Children {
     let ctx = sums.ctx;
+    if let Some(g) = single_group(sums, c) {
+        return frontier(ctx, &Scope::group(c, g), names);
+    }
     let row = &sums.groups()[c.index()];
     let filled: Vec<u8> = (0..GROUP_SLOTS as u8)
         .filter(|&g| row[usize::from(g)] > 0)
@@ -589,9 +628,6 @@ fn category_children(sums: &Sums, c: Category, names: Names) -> Children {
     } else {
         0
     };
-    if let ([g], 0) = (filled.as_slice(), vm) {
-        return frontier(ctx, &Scope::group(c, *g), names);
-    }
     let mut entries: Vec<Entry> = filled
         .iter()
         .map(|&g| virtual_entry(View::Group(c, g), row[usize::from(g)], group_label(c, g)))
@@ -611,7 +647,7 @@ pub(crate) fn frontier(ctx: &LensCtx, scope: &Scope, names: Names) -> Children {
     let at = frontier_folder(ctx, &bytes);
     let context = match names {
         Names::Resolve => shown_path(ctx, at),
-        Names::Defer => String::new(),
+        Names::Defer | Names::Unsorted => String::new(),
     };
     node_entries(ctx, at, scope, bytes, Some(context), names)
 }
@@ -660,13 +696,13 @@ fn node_entries(
                 bytes: b,
                 name: match names {
                     Names::Resolve => node_name(index, c),
-                    Names::Defer => String::new(),
+                    Names::Defer | Names::Unsorted => String::new(),
                 },
                 context: context.clone(),
             })
         })
         .collect();
-    finish(ctx, entries)
+    finish_as(ctx, entries, names)
 }
 
 fn folder(ctx: &LensCtx, node: NodeId, scope: &Scope, names: Names) -> Children {
@@ -822,16 +858,22 @@ pub(crate) mod testing {
             mtime: i64,
             node_flags: u16,
         ) -> NodeId {
+            self.add_raw(path, entry(b"", kind, size, mtime), node_flags)
+        }
+
+        /// [`Tree::add`] with every field of the entry given; its name is
+        /// taken from `path`.
+        pub(crate) fn add_raw(&mut self, path: &str, e: RawEntry, node_flags: u16) -> NodeId {
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
             let parent_id = match self.ids.get(parent) {
                 Some(&id) => id,
-                None => self.add(parent, ObjType::Dir, 0, mtime, 0),
+                None => self.add(parent, ObjType::Dir, 0, e.mtime, 0),
             };
-            let id = self.builder.add(
-                parent_id,
-                &entry(name.as_bytes(), kind, size, mtime),
-                node_flags,
-            );
+            let e = RawEntry {
+                name: name.as_bytes().to_vec(),
+                ..e
+            };
+            let id = self.builder.add(parent_id, &e, node_flags);
             self.ids.insert(path.to_string(), id);
             id
         }
