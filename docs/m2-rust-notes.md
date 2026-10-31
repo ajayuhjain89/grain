@@ -85,6 +85,8 @@ from an integration test, so the engine exposes it under the `test-hooks` featur
 | 4 | a28ea3a | 3 | 239 / 5 ignored |
 | 5 | d000e9b | 6 | 245 / 5 ignored |
 | 6 | 050df38 | 6 | 251 / 5 ignored |
+| 7 | 4e46faa | 3 | 254 / 5 ignored |
+| 8 | 1a22678 | 7 | 261 / 5 ignored |
 
 Controller rulings during execution:
 - Note: the container restarted while Tasks 5–6 ran; both commits had landed and been pushed, the report file was lost; the controller re-ran the gate (251 passed) and the macOS check (clean) on 050df38.
