@@ -320,3 +320,17 @@ By eye, with the app launched as in Task 28 step 1 (fixture) or on the real disk
    `Engine.nodePath` and checks the item exists).
 4. `make dmg`: the DMG is built with `diskutil image create from` on macOS 26+ (APFS, UDZO); it mounts
    with Grain.app and the Applications link (checked by script; drag-install by hand).
+
+## Fix batch 2
+
+By eye, with the app launched as in Task 28 step 1 (fixture) or on the real disk, light and dark:
+
+1. Secondary block lines (a category's "{n}% of disk", a folder's context line, Free's "available ·
+   +21 GB purgeable") are still visibly lighter and smaller than the name and the size, but solid
+   enough to read (each ≥ 4.5:1, `secondaryLinesMeet4_5OnEveryFill`). Renders:
+   `build.noindex/renders/map-{mockup,states}-{light,dark}.png`.
+2. Muted text (sidebar section headers, the context line, inspector headings, "⌥⌘F clears") is a
+   little darker in light (`#6A6862`) and a touch lighter in dark (`#94918A`), and still reads as
+   muted next to `ink2` text.
+3. A short, wide block whose name doesn't fit beside its size ("Application Support  31 GB" in a
+   ~120 pt block) shows the size alone, never a cut-off size.

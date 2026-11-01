@@ -65,7 +65,11 @@ struct Tokens {
         case .pop: return light ? .rgba(252, 251, 249, 0.97) : .rgba(44, 43, 40, 0.97)
         case .ink: return light ? RGBA(hex: "#1D1D1B") : RGBA(hex: "#F2F0EC")
         case .ink2: return light ? RGBA(hex: "#5C5A55") : RGBA(hex: "#BCB9B1")
-        case .ink3: return light ? RGBA(hex: "#7F7C75") : RGBA(hex: "#8F8C85")
+        // Darker than the design's pinned #7F7C75 / #8F8C85 (4.16:1 on the
+        // light sheet, 4.23:1 on the dark popover): the nearest values on
+        // the ink3 → ink2 line that give 4.5:1 on the sheet, a popover and
+        // the sidebar (`PaletteTests.mutedTextMeets4_5OnEverySurface`).
+        case .ink3: return light ? RGBA(hex: "#6A6862") : RGBA(hex: "#94918A")
         case .line: return light ? .rgba(28, 25, 20, 0.08) : .rgba(255, 255, 255, 0.07)
         case .line2: return light ? .rgba(28, 25, 20, 0.14) : .rgba(255, 255, 255, 0.13)
         case .hover: return light ? .rgba(28, 25, 20, 0.045) : .rgba(255, 255, 255, 0.05)

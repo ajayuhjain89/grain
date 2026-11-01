@@ -78,8 +78,29 @@ private let themes: [ThemeID] = [.light, .dark]
 @Test func contrastIsWCAG() {
     #expect(abs(Contrast.ratio(RGBA(hex: "#000000"), RGBA(hex: "#FFFFFF")) - 21) < 0.001)
     #expect(Contrast.ratio(RGBA(hex: "#777777"), RGBA(hex: "#777777")) == 1)
-    // The design plan's muted-text figures (§28): the old light ink3 was 2.9:1.
-    #expect(Contrast.ratio(Tokens.rgba(.ink3, theme: .light), Tokens.rgba(.sheet, theme: .light)) >= 4.0)
+}
+
+/// Muted `ink3` text meets 4.5:1 (spec §UI tests) on every surface it is
+/// used on, in both themes: the sheet (map screen, toolbar, docked
+/// inspector), a popover or the overlaid inspector (`pop` over the sheet),
+/// and the sidebar. The sidebar is the system's translucent material; the
+/// mockup's `--win` drawn opaque stands in for it.
+@Test func mutedTextMeets4_5OnEverySurface() {
+    for theme in themes {
+        let sheet = Tokens.rgba(.sheet, theme: theme)
+        let sidebar = theme == .light
+            ? RGBA.rgba(234, 231, 225, 1)
+            : RGBA.rgba(30, 29, 27, 0.72).composited(over: RGBA(hex: "#000000"))
+        let surfaces = [("sheet", sheet), ("pop", Tokens.rgba(.pop, theme: theme).composited(over: sheet)),
+                        ("sidebar", sidebar)]
+        let ink3 = Tokens.rgba(.ink3, theme: theme)
+        for (name, surface) in surfaces {
+            let ratio = Contrast.ratio(ink3, surface)
+            #expect(ratio >= 4.5, "\(theme) \(name): \(ratio)")
+            // Still muted: weaker than the secondary ink2.
+            #expect(ratio < Contrast.ratio(Tokens.rgba(.ink2, theme: theme), surface), "\(theme) \(name)")
+        }
+    }
 }
 
 @Test func tokensResolvePerTheme() {

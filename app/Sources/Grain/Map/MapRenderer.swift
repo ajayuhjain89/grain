@@ -34,6 +34,11 @@ enum BlockPaint: Hashable, Sendable {
 struct BlockStyle: Equatable {
     var fill: RGBA
     var ink: RGBA
+    /// The secondary lines' ink (context, percentage, sub): `ink` mixed
+    /// into what the label sits on at the line's design opacity (60 %),
+    /// raised until it gives 4.5:1 there. Opaque, so what is measured is
+    /// what shows.
+    var secondaryInk: RGBA
     var hatched: Bool
     var dimmed: Bool
     var hovered: Bool
@@ -114,14 +119,24 @@ struct FrameRecord {
     /// its rect and the colours it was drawn in.
     var labels: [Entry]
 
-    typealias Entry = (label: BlockLabel, rect: CGRect, fill: RGBA, ink: RGBA, dimmed: Bool)
+    typealias Entry = (label: BlockLabel, rect: CGRect, fill: RGBA, ink: RGBA, secondaryInk: RGBA, dimmed: Bool)
+
+    /// The colour `line` of `entry` was drawn in.
+    static func ink(of line: LabelLine, in entry: Entry) -> RGBA {
+        line.alpha < 1 ? entry.secondaryInk : entry.ink
+    }
 
     /// What `entry`'s label sits on, as it shows on screen: its fill over
     /// the sheet; for a hatched block (Free, the unread area) the sheet
     /// itself and a hatch line over it. Every one must give the ink 4.5:1.
     func backgrounds(of entry: Entry) -> [RGBA] {
+        Self.backgrounds(fill: entry.fill, theme: theme)
+    }
+
+    /// What a label on `fill` sits on in `theme` (see `backgrounds(of:)`).
+    static func backgrounds(fill: RGBA, theme: ThemeID) -> [RGBA] {
         let sheet = Tokens.rgba(.sheet, theme: theme)
-        guard entry.fill.a == 0 else { return [entry.fill.composited(over: sheet)] }
+        guard fill.a == 0 else { return [fill.composited(over: sheet)] }
         return [sheet, Tokens.rgba(.line, theme: theme).composited(over: sheet)]
     }
 }
@@ -150,8 +165,9 @@ enum MapRenderer {
                 (fill, ink) = (Palette.fill(.gray, tone: 2, theme: theme), Palette.ink(.gray, theme: theme))
             }
         case .hatched:
-            // `ink2`, not the mockup's `ink3`: on the sheet `ink3` is 4.16:1
-            // in light, and on a hatch line 3.5:1 (light) and 3.8:1 (dark).
+            // `ink2`, not the mockup's `ink3`: the mockup's `ink3` was 4.16:1
+            // on the light sheet and 3.5:1 (light) / 3.8:1 (dark) on a hatch
+            // line; `ink2` keeps a margin on both.
             (fill, ink, hatched) = (RGBA(r: 0, g: 0, b: 0, a: 0), Tokens.rgba(.ink2, theme: theme), true)
         }
         if r.hovered && !hatched {
@@ -160,8 +176,30 @@ enum MapRenderer {
             let lit = fill.brightened(by: hoverBrightness)
             if Contrast.ratio(lit, ink) >= 4.5 { fill = lit }
         }
-        return BlockStyle(fill: fill, ink: ink, hatched: hatched, dimmed: r.dimmed, hovered: r.hovered,
-                          focused: r.focused)
+        let secondary = secondaryInk(ink, on: FrameRecord.backgrounds(fill: fill, theme: theme))
+        return BlockStyle(fill: fill, ink: ink, secondaryInk: secondary, hatched: hatched, dimmed: r.dimmed,
+                          hovered: r.hovered, focused: r.focused)
+    }
+
+    /// The secondary lines' design opacity (the mockup's 60–62 %).
+    static let secondaryOpacity = 0.6
+
+    /// `ink` mixed into `backgrounds[0]` at `secondaryOpacity`, or the
+    /// least stronger mix that gives at least 4.5:1 on every background
+    /// (spec: every block label line ≥ 4.5:1). Resolved once per style per
+    /// frame, so the search costs nothing per block.
+    static func secondaryInk(_ ink: RGBA, on backgrounds: [RGBA]) -> RGBA {
+        guard let base = backgrounds.first else { return ink }
+        func mix(_ a: Double) -> RGBA { ink.opacity(a).composited(over: base) }
+        func passes(_ c: RGBA) -> Bool { backgrounds.allSatisfy { Contrast.ratio(c, $0) >= 4.5 } }
+        if passes(mix(secondaryOpacity)) { return mix(secondaryOpacity) }
+        guard passes(ink) else { return ink }
+        var (low, high) = (secondaryOpacity, 1.0)
+        for _ in 0..<16 {
+            let mid = (low + high) / 2
+            if passes(mix(mid)) { high = mid } else { low = mid }
+        }
+        return mix(high)
     }
 
     /// `r`'s label, block-local, from the cache.
@@ -220,7 +258,7 @@ enum MapRenderer {
                 let style = styles[s].style
                 let rect = blocks[i].rect
                 let label = blocks[i].showsLabel ? label(for: blocks[i], scale: scale) : .empty
-                record.labels.append((label, rect, style.fill, style.ink, style.dimmed))
+                record.labels.append((label, rect, style.fill, style.ink, style.secondaryInk, style.dimmed))
                 guard blocks[i].opacity > 0.001, rect.width > 0, rect.height > 0, rect.intersects(visible) else {
                     continue
                 }
@@ -424,7 +462,7 @@ enum MapRenderer {
                                  scale: CGFloat) {
         let rect = r.rect
         for line in label.lines {
-            cg.setFillColor(style.ink.opacity(Double(line.alpha)).cgColor)
+            cg.setFillColor((line.alpha < 1 ? style.secondaryInk : style.ink).cgColor)
             // The text matrix flips CoreText's y-up runs into the canvas and
             // carries the line's origin.
             cg.textMatrix = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: rect.minX + line.origin.x,

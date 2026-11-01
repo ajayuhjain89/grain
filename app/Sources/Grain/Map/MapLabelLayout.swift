@@ -39,7 +39,10 @@ struct LabelLine: @unchecked Sendable {
     /// The size number, which never wraps.
     var isNumber: Bool
     var role: Role
-    /// The ink's opacity for this line (context 62 %, percentage 60 %).
+    /// The design's ink opacity for this line: 1 for the name and size;
+    /// below 1 (context 62 %, percentage and sub 60 %) marks a secondary
+    /// line, which the renderer draws in the style's opaque
+    /// `secondaryInk` (≥ 4.5:1 on its fill).
     var alpha: CGFloat
     /// The baseline origin to draw `line` at.
     var origin: CGPoint
@@ -138,9 +141,10 @@ enum MapLabelLayout {
     ///
     /// Lines break only between words (§28, no truncation inside blocks).
     /// When a word is wider than the content at the block's tier, the label
-    /// drops to the next tier the block allows instead of splitting it; the
-    /// S tier's single line is taken only if it fits whole (its truncation
-    /// would cut the size), so the drop ends at the size alone (XS) at worst.
+    /// drops to the next tier the block allows instead of splitting it.
+    /// The S tier's single line is taken only if it fits whole: otherwise
+    /// the name gives way and the size shows alone (the XS layout), even in
+    /// a block too short for the XS tier itself, so the size is never cut.
     static func layout(name: String, context: String?, sizeText: String, percentText: String?,
                        subText: String?, rect: CGRect, locked: Bool, scale: CGFloat) -> BlockLabel {
         let w = rect.width, h = rect.height
@@ -149,9 +153,8 @@ enum MapLabelLayout {
             let (label, splitWord) = layout(tier: tier, name: name, context: context, sizeText: sizeText,
                                             percentText: percentText, subText: subText, rect: rect, locked: locked,
                                             scale: scale)
-            let dropped = tier != self.tier(width: w, height: h)
-            let accepted = !splitWord && !(dropped && tier == .s && label.clipped)
-            guard !accepted, let index = tiers.firstIndex(of: tier),
+            if tier == .s, label.clipped || splitWord { tier = .xs; continue }
+            guard splitWord, let index = tiers.firstIndex(of: tier),
                   let next = tiers[(index + 1)...].first(where: { allows($0, width: w, height: h) })
             else { return label }
             tier = next
@@ -285,11 +288,9 @@ private struct Stack {
         }
         s.append(Fonts.string("\u{00A0}\u{00A0}", font: nameFont))
         s.append(Fonts.string(sizeText, font: numberFont, tracked: true))
-        var line = CTLineCreateWithAttributedString(s)
-        if lineWidth(line) > content.width + 0.5 {
-            overflowed = true
-            line = Fonts.truncated(line, width: content.width, font: nameFont)
-        }
+        // Too wide: marked overflowed, and `layout` shows the size alone.
+        let line = CTLineCreateWithAttributedString(s)
+        if lineWidth(line) > content.width + 0.5 { overflowed = true }
         y = content.midY - size * 1.2 / 2
         var placed = place(line, text: s.string, font: nameFont, size: size, lineHeight: 1.2,
                            role: .nameAndSize, alpha: 1, number: true)

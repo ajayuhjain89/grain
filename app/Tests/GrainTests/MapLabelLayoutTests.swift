@@ -34,7 +34,9 @@ private extension BlockLabel {
     ]
     for (w, h, tier) in cases {
         #expect(MapLabelLayout.tier(width: w, height: h) == tier, "\(w) × \(h)")
-        #expect(label(w, h).tier == tier, "\(w) × \(h)")
+        // A short name: at 111 pt "Videos  151 GB" doesn't fit S's line,
+        // so the name would give way (`longNameAtSTierKeepsTheSizeWhole`).
+        #expect(label(w, h, name: "A").tier == tier, "\(w) × \(h)")
     }
 }
 
@@ -239,4 +241,25 @@ private func isWholePiece(_ token: String, of word: String) -> Bool {
         if cuttable(start) && cuttable(start + piece.count) { return true }
     }
     return false
+}
+
+/// A name too long for the S tier's one line gives way: the size shows
+/// whole, never cut ("Application Su…" with no size), and nothing is
+/// clipped or ellipsized. This holds where the block allows XS (the size
+/// alone) and where it is too short for XS (h ≤ 30) but still S.
+@Test func longNameAtSTierKeepsTheSizeWhole() {
+    let name = "Application Support for a Very Long Name"
+    for (w, h) in [(CGFloat(200), CGFloat(40)), (180, 26), (111, 23), (150, 48)] {
+        #expect(MapLabelLayout.tier(width: w, height: h) == .s, "\(w) × \(h)")
+        let l = label(w, h, name: name, size: "31.4 GB", percent: nil)
+        #expect(!l.clipped, "\(w) × \(h)")
+        #expect(l.lines.count == 1, "\(w) × \(h)")
+        #expect(l.lines.first?.text == "31.4 GB", "\(w) × \(h): \(l.lines.map(\.text))")
+        #expect(!l.lines.contains { $0.text.contains("…") })
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        #expect(l.lines.allSatisfy { bounds.contains($0.frame) }, "\(w) × \(h)")
+    }
+    // A name that fits keeps the S line.
+    let fits = label(200, 40, name: "Archives", size: "31 GB", percent: nil)
+    #expect(fits.tier == .s && fits.lines.first?.role == .nameAndSize)
 }

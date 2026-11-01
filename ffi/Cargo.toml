@@ -29,3 +29,17 @@ nix = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 grain-core = { path = "../core", features = ["testkit"] }
 tempfile = { workspace = true }
+
+# Both test files call the `test-hooks` exports, so they build only with it:
+# `cargo test --workspace --all-features` (and `make test`'s
+# `--features test-hooks`) runs them, and a plain
+# `cargo clippy --workspace --all-targets` skips them instead of failing.
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "real_disk"
+path = "tests/real_disk.rs"
+required-features = ["test-hooks"]

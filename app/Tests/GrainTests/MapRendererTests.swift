@@ -80,9 +80,14 @@ extension PerfBudgetTests {
         #expect(record.theme == theme)
         #expect(record.labels.count == blocks.count)
         for entry in record.labels where !entry.dimmed {
-            for background in record.backgrounds(of: entry) {
-                #expect(Contrast.ratio(background, entry.ink) >= 4.5,
-                        "\(theme) \(entry.label.lines.first?.text ?? "") \(background) \(entry.ink)")
+            // Every line, the secondary ones (context, percentage) in the
+            // colour they were drawn in.
+            for line in entry.label.lines {
+                let ink = FrameRecord.ink(of: line, in: entry)
+                for background in record.backgrounds(of: entry) {
+                    #expect(Contrast.ratio(background, ink) >= 4.5,
+                            "\(theme) \(line.text) \(background) \(ink)")
+                }
             }
         }
     }
@@ -109,15 +114,48 @@ extension PerfBudgetTests {
             #expect(record.labels.count == 2)
             for entry in record.labels {
                 #expect(entry.fill.a == 0 && !entry.label.lines.isEmpty)
+                #expect(entry.label.lines.contains { $0.role == .sub })
                 let backgrounds = record.backgrounds(of: entry)
                 #expect(backgrounds.count == 2)
-                for background in backgrounds {
-                    let ratio = Contrast.ratio(background, entry.ink)
-                    #expect(ratio >= 4.5, "\(theme) hovered \(hovered) \(entry.label.lines[0].text): \(ratio)")
+                for line in entry.label.lines {
+                    let ink = FrameRecord.ink(of: line, in: entry)
+                    for background in backgrounds {
+                        let ratio = Contrast.ratio(background, ink)
+                        #expect(ratio >= 4.5, "\(theme) hovered \(hovered) \(line.text): \(ratio)")
+                    }
                 }
             }
         }
     }
+}
+
+/// The secondary lines (context, percentage, sub) meet 4.5:1 on every fill
+/// a block can have, in both themes, hovered or not, and stay secondary:
+/// never stronger than the primary ink.
+@Test func secondaryLinesMeet4_5OnEveryFill() {
+    var paints: [BlockPaint] = [.hatched, .safety(nil), .category(nil, tone: 0)]
+    for c in GrainCategory.allCases { for tone in 0..<3 { paints.append(.category(c, tone: tone)) } }
+    for bucket in 0..<5 { paints.append(.age(bucket)) }
+    for s in GrainSafety.allCases { paints.append(.safety(s)) }
+    var weakest = Double.infinity
+    for theme in ThemeID.allCases {
+        for paint in paints {
+            for hovered in [false, true] {
+                var r = RenderBlock(key: 1, rect: CGRect(x: 0, y: 0, width: 300, height: 300), name: "A",
+                                    sizeText: "1 GB", paint: paint)
+                r.hovered = hovered
+                let style = MapRenderer.style(for: r, theme: theme)
+                #expect(style.secondaryInk.a == 1)
+                for background in FrameRecord.backgrounds(fill: style.fill, theme: theme) {
+                    let secondary = Contrast.ratio(style.secondaryInk, background)
+                    weakest = min(weakest, secondary)
+                    #expect(secondary >= 4.5, "\(theme) \(paint) hovered \(hovered): \(secondary)")
+                    #expect(secondary <= Contrast.ratio(style.ink, background) + 0.001)
+                }
+            }
+        }
+    }
+    #expect(weakest < 5, "the search should land near 4.5:1 somewhere, not just use the full ink")
 }
 
 @Test func hoverBrightensUnlessThatLosesContrast() {

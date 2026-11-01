@@ -474,7 +474,7 @@ These tools get space back without deleting anything. Each one shows a preview f
 - **Label ink is chosen by measured brightness:** dark ink on light fills and light ink on dark fills, so every block label meets 4.5:1 contrast. This was checked automatically in both themes.
 - **Age scale:** light `#FAEEDA → #FAC775 → #EF9F27 → #9A5E0D → #633806`; dark `#3A3631 → #633806 → #854F0B → #C98522 → #EF9F27`.
 - **Safety colours** stay consistent across the map, legend, tags and Settings. "Worth reviewing" is `#F6DDB0` in light and `#7A5A1F` in dark.
-- **Muted text** (`--ink3`) is `#7F7C75` in light and `#8F8C85` in dark. Both are readable at 11pt; the old light value was only 2.9:1.
+- **Muted text** (`--ink3`) is `#6A6862` in light and `#94918A` in dark. Both are readable at 11pt; the old light value was only 2.9:1. (App, M2 fix batch 2: darkened from the mockup's `#7F7C75` / `#8F8C85`, which measured 4.16:1 on the light sheet and 4.23:1 on the dark popover, so muted text meets the spec's 4.5:1 on the sheet, popovers and the sidebar.)
 - **Lists** use one consistent mid-tone per category. Alternating tones are only for neighbouring map blocks.
 - **Gallery thumbnails** sit on the category's lightest tint (a quiet surface); real QuickLook thumbnails replace them in the app.
 - **One primary button per view.** On For you that's "Clean N safe items"; card actions are secondary.
