@@ -330,12 +330,21 @@ fn safety_line(level: Option<Safety>, bytes: u64) -> String {
     }
 }
 
-/// Why a locked item is locked.
-fn lock_reason(index: &grain_core::index::Index, id: NodeId) -> String {
-    if checked::is_photos_library(index, id) {
-        "This is a Photos library. Manage it in Photos; Grain never removes items inside it.".into()
-    } else {
-        "Protected by macOS. Grain never touches it.".into()
+/// Why Grain won't remove `id`: a Photos library or anything inside one,
+/// anything else protected, and what macOS manages (the list's lock
+/// tooltip, the gallery's one-line reason). `None` when it may be removed.
+fn lock_reason(index: &grain_core::index::Index, id: NodeId) -> Option<String> {
+    let node = index.try_node(id)?;
+    match Safety::from_u8(node.safety) {
+        Some(Safety::Protected) if checked::in_photos_library(index, id) => Some(
+            "This is a Photos library. Manage it in Photos; Grain never removes items inside it.".into(),
+        ),
+        Some(Safety::Protected) => Some("Protected by macOS. Grain never touches it.".into()),
+        Some(Safety::Managed) => Some(
+            "macOS manages this and frees it on its own when it needs the space. Grain never removes it."
+                .into(),
+        ),
+        _ => None,
     }
 }
 
@@ -635,7 +644,7 @@ fn row(cx: &Cx, e: &Entry) -> ChildRow {
             (None, None) => false,
         },
         locked,
-        lock_reason: e.node.filter(|_| locked).map(|id| lock_reason(index, id)),
+        lock_reason: e.node.and_then(|id| lock_reason(index, id)),
     }
 }
 

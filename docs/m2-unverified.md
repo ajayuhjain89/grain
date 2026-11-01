@@ -376,3 +376,32 @@ launched as in Task 28):
    scrolls without stalls.
 7. Turn on a filter nothing passes: "Nothing matches these filters." in the middle.
 8. Space (Quick Look) is Task 34's.
+
+## Task 33
+
+Tested headlessly: `SelectionModelTests` (click, ⌘-click, ⇧-click ranges, the selection rectangle, the
+bar's text from the real plan's reclaimable, protected cards refusing selection and showing why, the
+inspector's "Add to selection", the default grid for Videos/Photos/Messages, the gallery's cap and
+grouping), `ThumbnailCacheTests` (key, limits, cost, cache hit, cancellation) and the Rust
+`lock_reasons_cover_protected_items_inside_a_photos_library`. Renders, looked at by eye:
+`build.noindex/renders/gallery-{light,dark}.png` (the fixture's 2,000 screenshots, three selected, the
+bar) and `gallery-protected-{light,dark}.png` (the Photos library's file and its reason). What needs a
+person at the screen (app launched as in Task 28):
+
+1. Zoom into Photos › Screenshots › 2025 (or any Videos/Photos/Messages folder of files): the gallery
+   shows ("2,000 items in 2025 · showing the 1,000 largest"), with real Quick Look thumbnails filling in
+   as you scroll; scrolling fast doesn't stall, and cards scrolled past stop loading. ⌘2 shows the list,
+   ⌘1 the grid again (remembered for that folder). A Documents folder of files opens as a list.
+2. Click a card: the check pops in and the bar rises from the bottom: "1 selected · frees {size}". Click
+   again: it clears and the bar sinks away. ⌘-click adds; ⇧-click selects the range from the last
+   clicked card; drag on the background between cards: a blue rectangle selects what it crosses (⌘ or
+   ⇧ held adds to the selection). A click on the background clears it.
+3. Hover a card: it tints, and the Reveal button (magnifying glass) on the thumbnail opens Finder at the
+   file. (Quick Look's button and Space are Task 34's; "Move to Trash" in the bar is Task 37's and stays
+   hidden until then.)
+4. Inside the fixture's Photos Library › originals: the card shows a lock; clicking it selects nothing
+   and shows "This is a Photos library. Manage it in Photos; Grain never removes items inside it."
+5. Hover a card, then in the inspector click "Add to selection": the card gets its check; the button
+   now reads "Remove from selection".
+6. "Group: Type" and "Group: Year" split the grid under small headers; "Sort: Name" reorders with a
+   short move; a filter that hides cards fades them out.

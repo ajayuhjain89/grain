@@ -11,6 +11,9 @@ struct InspectorView: View {
     var binary = false
     var onOpen: (DetailHeader) -> Void = { _ in }
     var onReveal: (DetailHeader) -> Void = { _ in }
+    /// The gallery's selection at a level of files: a file's detail offers
+    /// "Add to selection".
+    var selection: SelectionModel?
 
     var body: some View {
         let content = inspector.content
@@ -22,9 +25,13 @@ struct InspectorView: View {
                 case let .diskSummary(disk):
                     DiskSummaryView(summary: DiskSummary(disk: disk, binary: binary))
                 case let .detail(header, detail):
+                    let node = header.isFile ? header.node : nil
                     DetailView(layout: DetailLayout(header: header, detail: detail,
-                                                    isLevel: header == inspector.level, binary: binary),
-                               onOpen: { onOpen(header) }, onReveal: { onReveal(header) })
+                                                    isLevel: header == inspector.level, binary: binary,
+                                                    selectable: node.map { selection?.canSelect($0) == true } ?? false,
+                                                    selected: node.map { selection?.isSelected($0) == true } ?? false),
+                               onOpen: { onOpen(header) }, onReveal: { onReveal(header) },
+                               onAddToSelection: { if let node { selection?.toggle(node) } })
                 case .history, .historyItem, .empty:
                     // Cleanup history's panel arrives with its screen (Task 38).
                     EmptyView()

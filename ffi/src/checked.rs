@@ -103,6 +103,23 @@ pub(crate) fn is_photos_library(index: &Index, id: NodeId) -> bool {
         .is_some_and(|n| n.to_ascii_lowercase().ends_with(b".photoslibrary"))
 }
 
+/// Whether `id` is a Photos library or inside one (an ancestor's name says
+/// so).
+pub(crate) fn in_photos_library(index: &Index, id: NodeId) -> bool {
+    let mut at = id;
+    // Paths are far shallower than this; it only bounds a corrupt chain.
+    for _ in 0..4096 {
+        if is_photos_library(index, at) {
+            return true;
+        }
+        match index.try_node(at) {
+            Some(n) if n.parent != u32::MAX && n.parent != at.0 => at = NodeId(n.parent),
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Whether live folder `id` has a live child folder holding bytes:
 /// `bytes` gives a node's bytes in the level's scope (a projection), or
 /// `None` for every byte.

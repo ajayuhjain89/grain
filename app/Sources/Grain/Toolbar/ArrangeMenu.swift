@@ -6,8 +6,8 @@ import SwiftUI
 /// used). In the list, "Sort: Size ⌄": the sort key and direction.
 struct ArrangeMenu: View {
     let map: MapViewModel
-    /// The list, when it is showing: the control sorts it.
-    var list: ChildListModel?
+    /// The list or the gallery, when one is showing: the control sorts it.
+    var list: (any SortableLevel)?
     @State private var open = false
 
     var body: some View {

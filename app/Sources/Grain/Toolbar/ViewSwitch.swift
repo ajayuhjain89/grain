@@ -1,4 +1,5 @@
 import SwiftUI
+@preconcurrency import GrainFFI
 
 /// How a level is shown (design §15, "View"): the map or the list, and at a
 /// level of files the grid or the list.
@@ -18,6 +19,17 @@ enum ContentStyle: String, Sendable, Hashable, CaseIterable {
         case .map: "rectangle.split.2x2"
         case .list: "list.bullet"
         case .grid: "square.grid.2x2"
+        }
+    }
+}
+
+extension ContentStyle {
+    /// How a level of files first shows (mockup `gview`): the grid for
+    /// Videos, Photos and Messages, the list otherwise.
+    static func forFiles(of block: MapBlock?) -> ContentStyle {
+        switch block.flatMap({ GrainCategory(rawValue: $0.category) }) {
+        case .videos, .photos, .messages: .grid
+        default: .list
         }
     }
 }

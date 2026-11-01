@@ -21,8 +21,8 @@ struct ToolbarView: View {
     var styles: [ContentStyle] = []
     var style: ContentStyle = .map
     var chooseStyle: ((ContentStyle) -> Void)?
-    /// The list, while it shows: Arrange sorts it.
-    var list: ChildListModel?
+    /// The list or the gallery, while one shows: Arrange sorts it.
+    var list: (any SortableLevel)?
 
     var body: some View {
         ZStack {

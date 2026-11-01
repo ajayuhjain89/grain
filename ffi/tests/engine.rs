@@ -1236,3 +1236,29 @@ fn node_path_is_the_real_path_and_generation_checked() {
         Err(FfiError::NotFound { .. })
     ));
 }
+
+#[test]
+fn lock_reasons_cover_protected_items_inside_a_photos_library() {
+    // The library row is locked (its parent isn't protected); the file in
+    // it isn't locked (the lock shows on the library only) but still says
+    // why Grain won't remove it, for the gallery. A plain file has none.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let photos =
+        "This is a Photos library. Manage it in Photos; Grain never removes items inside it.";
+    let originals = folder_view_of(&engine, g, "a.heic");
+    let rows = page(&engine, originals, 0, 10).rows;
+    let heic = rows.iter().find(|r| r.name == "a.heic").expect("a.heic");
+    assert!(!heic.locked, "{heic:?}");
+    assert_eq!(heic.lock_reason.as_deref(), Some(photos));
+    let root = folder_view_of(&engine, g, "readme.txt");
+    let plain = page(&engine, root, 0, 10).rows;
+    let readme = plain
+        .iter()
+        .find(|r| r.name == "readme.txt")
+        .expect("readme");
+    assert_eq!(readme.lock_reason, None);
+}

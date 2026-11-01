@@ -27,11 +27,19 @@ struct DetailLayout {
     let isLevel: Bool
     let binary: Bool
 
-    init(header: DetailHeader, detail: Detail?, isLevel: Bool = false, binary: Bool = false) {
+    /// The file can join the gallery's selection (it is one of the cards
+    /// at this level and not protected), and whether it already has.
+    let selectable: Bool
+    let selected: Bool
+
+    init(header: DetailHeader, detail: Detail?, isLevel: Bool = false, binary: Bool = false,
+         selectable: Bool = false, selected: Bool = false) {
         self.header = header
         self.detail = detail
         self.isLevel = isLevel
         self.binary = binary
+        self.selectable = selectable
+        self.selected = selected
     }
 
     var title: String { detail?.title ?? header.name }
@@ -107,9 +115,9 @@ struct DetailLayout {
     var showsOpen: Bool { header.opens && !isLevel }
     /// Reveal needs a real item (a category or virtual group has none).
     var showsReveal: Bool { (detail?.node ?? header.node) != nil }
-    /// "Add to selection" belongs to a file leaf; it joins with the
-    /// gallery's selection (Task 33), never as a dead button.
-    var showsAddToSelection: Bool { false }
+    /// "Add to selection" (or "Remove from selection") for a file the
+    /// gallery's selection can take; never a dead button.
+    var showsAddToSelection: Bool { selectable && header.isFile && safety != .protected && safety != .managed }
 
     var sections: [Section] {
         var out: [Section] = [.title, .size]
@@ -117,7 +125,7 @@ struct DetailLayout {
         if !insideBar.isEmpty { out.append(.inside) }
         if !biggestRows.isEmpty { out.append(.biggest) }
         if histogram != nil { out.append(.modified) }
-        if showsOpen || showsReveal { out.append(.actions) }
+        if showsOpen || showsReveal || showsAddToSelection { out.append(.actions) }
         return out
     }
 }
@@ -127,6 +135,7 @@ struct DetailView: View {
     let layout: DetailLayout
     var onOpen: () -> Void = {}
     var onReveal: () -> Void = {}
+    var onAddToSelection: () -> Void = {}
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -274,6 +283,13 @@ struct DetailView: View {
             if layout.showsReveal {
                 Button(action: onReveal) { Label("Reveal in Finder", systemImage: "folder") }
                     .buttonStyle(InspectorButtonStyle())
+            }
+            if layout.showsAddToSelection {
+                Button(action: onAddToSelection) {
+                    Label(layout.selected ? "Remove from selection" : "Add to selection",
+                          systemImage: layout.selected ? "minus.circle" : "checkmark.circle")
+                }
+                .buttonStyle(InspectorButtonStyle())
             }
         }
         .padding(.top, 30)

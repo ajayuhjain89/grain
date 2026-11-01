@@ -33,6 +33,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var inspectHandler: ((UInt64) throws -> Detail)?
     var inspectNodeHandler: ((NodeRef) throws -> Detail)?
     var verifyTargetHandler: ((NodeRef) throws -> VerifiedTarget)?
+    /// Without it, `planTrash` throws.
+    var planTrashHandler: (([NodeRef]) throws -> TrashPlan)?
     var nodePathHandler: ((NodeRef) throws -> String)?
     var loadSnapshotHandler: (() throws -> LoadInfo?)?
     /// Without it, `startScan` throws; a scripted scan usually returns
@@ -90,7 +92,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     func memoryReport() throws -> MemoryReport { record(); throw unscripted() }
     func moreContains(more: UInt64, view: UInt64) throws -> Bool { record(); return false }
     func pathTo(node: NodeRef) throws -> [UInt64] { record(); return [] }
-    func planTrash(nodes: [NodeRef]) throws -> TrashPlan { record(); throw unscripted() }
+    func planTrash(nodes: [NodeRef]) throws -> TrashPlan {
+        record()
+        guard let planTrashHandler else { throw unscripted() }
+        return try planTrashHandler(nodes)
+    }
     func recordPutBack(ids: [String]) throws { record() }
     func recordTrashed(items: [TrashedItem]) throws -> [HistoryEntry] { record(); return [] }
 

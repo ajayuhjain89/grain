@@ -245,7 +245,10 @@ pub struct ChildRow {
     /// Opening it shows something.
     pub has_children: bool,
     pub locked: bool,
-    /// Why it is locked, for the tooltip.
+    /// Why Grain won't remove it, for anything protected or managed (not
+    /// only a locked row): a Photos library or an item inside one, other
+    /// protected items, what macOS manages. The list's lock tooltip and the
+    /// gallery's one-line reason.
     pub lock_reason: Option<String>,
 }
 

@@ -14,9 +14,13 @@ struct MapArea: View {
     @State private var map: MapViewModel?
     @State private var inspector: InspectorModel?
     @State private var inspectorHidden = false
-    /// Map or list (⌘1, ⌘2).
+    /// Map or list at levels of folders (⌘1, ⌘2).
     @State private var style: ContentStyle = .map
+    /// Grid or list at each level of files the user switched.
+    @State private var fileStyles: [UInt64: ContentStyle] = [:]
     @State private var list: ChildListModel?
+    @State private var gallery: GalleryModel?
+    @State private var selection = SelectionModel()
 
     var body: some View {
         let content = inspector?.content ?? .empty
@@ -41,7 +45,7 @@ struct MapArea: View {
             }
             .padding(.horizontal, 30)
             if let map {
-                FilterChips(model: map.filters, dimsInPlace: style == .map)
+                FilterChips(model: map.filters, dimsInPlace: shownStyle == .map)
                     .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
             }
             HStack(spacing: 0) {
@@ -78,6 +82,12 @@ struct MapArea: View {
             Task { await map?.applyFilters() }
         }
         .task(id: listKey) { await loadList() }
+        .task(id: galleryKey) { await loadGallery() }
+        .onChange(of: gallery?.generation) { syncSelection() }
+        .onChange(of: map?.currentView) { selection.clear() }
+        .task(id: selection.selected) {
+            if let engine = model.engine { await selection.refreshPlan(engine: engine) }
+        }
     }
 
     /// The map, or during the first scan the live scan and its counter.
@@ -87,10 +97,24 @@ struct MapArea: View {
         ZStack {
             if let map {
                 MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector)
-                    .opacity(style == .map ? 1 : 0)
-                    .allowsHitTesting(style == .map)
-                    .accessibilityHidden(style != .map)
-                if style == .list, let list {
+                    .opacity(shownStyle == .map ? 1 : 0)
+                    .allowsHitTesting(shownStyle == .map)
+                    .accessibilityHidden(shownStyle != .map)
+                if shownStyle == .grid, let gallery {
+                    GalleryView(model: gallery, selection: selection, name: map.path.last?.name ?? "",
+                                levelBytes: map.path.last?.block?.bytes ?? 0,
+                                category: map.path.last?.block.flatMap { GrainCategory(rawValue: $0.category) },
+                                binary: map.binary,
+                                path: { node in try? await map.engine.nodePath(node: node) },
+                                onReveal: { row in
+                                    if let node = row.node { Task { await model.reveal(node, name: row.name) } }
+                                },
+                                onHover: { row in
+                                    if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
+                                })
+                    .transition(.opacity)
+                }
+                if shownStyle == .list, let list {
                     ChildListView(model: list, open: { row in Task { await map.open(row: row) } },
                                   select: { row in
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
@@ -107,13 +131,19 @@ struct MapArea: View {
                 ScanCounter(scan: scan)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let map, map.levelKind == .files {
+                SelectionCapsule(text: selection.capsuleText(binary: map.binary))
+            }
+        }
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
         InspectorPanel(placement: placement) {
             if let inspector {
                 InspectorView(inspector: inspector, scan: model.scanAnimation, binary: map?.binary ?? false,
-                              onOpen: open, onReveal: reveal)
+                              onOpen: open, onReveal: reveal,
+                              selection: map?.levelKind == .files ? selection : nil)
             }
         }
     }
@@ -128,11 +158,17 @@ struct MapArea: View {
                 ToolbarView(map: map, diskName: model.disk?.name ?? "Macintosh HD",
                             inspectorShown: showsToggle ? shown : nil,
                             escape: { inspector?.escape() ?? false }, escapeEnabled: inspector?.isLocked ?? false,
-                            styles: [.map, .list], style: style,
+                            styles: map.levelKind == .files ? [.grid, .list] : [.map, .list], style: shownStyle,
                             chooseStyle: { new in
-                                withAnimation(Motion.reduceMotion ? Motion.reduced : Motion.snap) { style = new }
+                                withAnimation(Motion.reduceMotion ? Motion.reduced : Motion.snap) {
+                                    if map.levelKind == .files, let view = map.currentView {
+                                        fileStyles[view] = new
+                                    } else {
+                                        style = new
+                                    }
+                                }
                             },
-                            list: list)
+                            list: shownStyle == .grid ? gallery : shownStyle == .list ? list : nil)
             } else if case .scanning = model.phase {
                 HStack(spacing: 6) {
                     // Where the back button sits once there is a map.
@@ -163,12 +199,41 @@ struct MapArea: View {
     }
 
     private var listKey: ListKey {
-        ListKey(style: style, view: map?.hasLayout == true ? map?.currentView : nil, filter: map?.filter,
+        ListKey(style: shownStyle, view: map?.hasLayout == true ? map?.currentView : nil, filter: map?.filter,
                 version: model.indexVersion)
     }
 
+    /// How the current level shows: at a level of files, the grid or the
+    /// list (the user's choice there, else the grid for Videos, Photos and
+    /// Messages); elsewhere the map or the list.
+    private var shownStyle: ContentStyle {
+        guard let map, map.levelKind == .files, let view = map.currentView else { return style }
+        return fileStyles[view] ?? ContentStyle.forFiles(of: map.path.last?.block)
+    }
+
+    /// The gallery loads at every level of files, whichever style shows:
+    /// its cards are what the selection (and "Add to selection") work on.
+    private var galleryKey: ListKey {
+        let files = map?.levelKind == .files
+        return ListKey(style: .grid, view: files ? map?.currentView : nil, filter: map?.filter,
+                       version: model.indexVersion)
+    }
+
+    private func loadGallery() async {
+        guard let map, map.levelKind == .files, let view = map.currentView, let engine = model.engine else { return }
+        if gallery == nil { gallery = GalleryModel(engine: engine) }
+        await gallery?.load(view: view, filter: map.filter, version: model.indexVersion)
+    }
+
+    /// The selection follows the gallery's cards; protected and managed
+    /// files can't be selected and say why.
+    private func syncSelection() {
+        guard let gallery else { return }
+        selection.setItems(gallery.rows.map(\.cardID), locked: SelectionModel.lockedReasons(gallery.rows))
+    }
+
     private func loadList() async {
-        guard style == .list, let map, let view = map.currentView, let engine = model.engine else { return }
+        guard shownStyle == .list, let map, let view = map.currentView, let engine = model.engine else { return }
         if list == nil { list = ChildListModel(engine: engine) }
         await list?.load(view: view, filter: map.filter, version: model.indexVersion)
     }
