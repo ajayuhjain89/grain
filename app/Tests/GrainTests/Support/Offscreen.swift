@@ -23,9 +23,43 @@ enum Offscreen {
             host.cacheDisplay(in: host.bounds, to: rep)
             return rep
         }
+        try save(rep, name)
+        return rep
+    }
+
+    /// Views that build their content lazily (a `Table`'s rows, a lazy
+    /// grid) draw nothing until they are in a window and the run loop has
+    /// turned: this hosts `view` in an offscreen window, waits `settle`
+    /// for SwiftUI's updates, then draws it. The window stays alive until
+    /// the bitmap is taken.
+    static func renderInWindow<V: View>(_ view: V, size: CGSize, appearance: NSAppearance.Name,
+                                        settle: Duration = .milliseconds(250),
+                                        savingAs name: String) async throws -> NSBitmapImageRep {
+        let host = NSHostingView(rootView: view)
+        host.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = host
+        window.setFrameOrigin(CGPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: settle)
+        let rep = try RenderLock.run { () throws -> NSBitmapImageRep in
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw NoBitmap() }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            return rep
+        }
+        try save(rep, name)
+        return rep
+    }
+
+    private static func save(_ rep: NSBitmapImageRep, _ name: String) throws {
         let out = TestDirs.buildDir.appending(path: "renders", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         try rep.representation(using: .png, properties: [:])?.write(to: out.appending(path: "\(name).png"))
-        return rep
     }
 }

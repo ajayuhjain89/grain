@@ -352,3 +352,27 @@ in UserDefaults, the kind following zooms, and the real engine's map keeping eve
 4. Memory per level kind: set "Size ≥ 1 GB" at the root, zoom into Videos (no filter there), set
    "3 months", go back (the root's filter returns). Quit and relaunch: both are still set.
 5. Dark mode with the popover open: every colour follows.
+
+## Task 32
+
+Tested headlessly: `PagedChildrenTests` (pages fetched only when read, at most 8 resident, sort, filter
+and index changes making a new list, expansion with "Show all", the real engine's 2,000-file folder
+reaching its last row, and the real `Table` drawn in an offscreen window fetching only page 0).
+Renders, looked at by eye: `build.noindex/renders/list-{light,dark}.png` (200,000 synthetic rows),
+`list-fixture-{light,dark}.png` (the fixture's root with a category expanded, and the toolbar in list
+mode), `sort-menu-{light,dark}.png`, `list-empty-light.png`. What needs a person at the screen (app
+launched as in Task 28):
+
+1. ⌘2 (or the list icon in the view switch) shows the level as a list; ⌘1 goes back to the map at the
+   same level. The Arrange button reads "Sort: Size ⌄" in the list and "Colour: Type ⌄" on the map.
+2. Click the Size header: it reverses (smallest first); click Name: A to Z; click it again: Z to A.
+   The header arrow follows.
+3. Drag a column edge (resizes), drag a header (reorders), right-click the header row to hide a column;
+   quit and relaunch: the columns stay as set.
+4. Click the triangle of a folder (or select it and press →): its first 200 children appear below,
+   indented; a folder with more ends with "Show all {n} in {name}", which opens it. ← collapses.
+5. Double-click or Return on a folder opens it (the breadcrumbs follow; ⌘1 shows the map there).
+6. Scroll a huge folder (on the real disk, e.g. a `node_modules/.pnpm` or `~/Library/Caches`): it
+   scrolls without stalls.
+7. Turn on a filter nothing passes: "Nothing matches these filters." in the middle.
+8. Space (Quick Look) is Task 34's.

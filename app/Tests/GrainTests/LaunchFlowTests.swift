@@ -187,7 +187,8 @@ private func everything() -> FilterSpec {
         TestDirs.remove(root)
         TestDirs.remove(data)
     }
-    try FixtureBuilder.build(at: root)
+    // Off the main actor (see `MapFixtures.scanFixture`).
+    try await Task.detached { try FixtureBuilder.build(at: root) }.value
     let engine = try EngineClient(config: EngineConfig(dataDir: data.path, fixtureRoot: root.path))
     let model = AppModel(launchArgs: plainLaunch, engine: engine, probe: FakeProbe(granted: false))
     await model.launch()

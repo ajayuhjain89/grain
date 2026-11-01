@@ -14,6 +14,9 @@ struct MapArea: View {
     @State private var map: MapViewModel?
     @State private var inspector: InspectorModel?
     @State private var inspectorHidden = false
+    /// Map or list (⌘1, ⌘2).
+    @State private var style: ContentStyle = .map
+    @State private var list: ChildListModel?
 
     var body: some View {
         let content = inspector?.content ?? .empty
@@ -38,7 +41,7 @@ struct MapArea: View {
             }
             .padding(.horizontal, 30)
             if let map {
-                FilterChips(model: map.filters, dimsInPlace: true)
+                FilterChips(model: map.filters, dimsInPlace: style == .map)
                     .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
             }
             HStack(spacing: 0) {
@@ -74,13 +77,27 @@ struct MapArea: View {
             guard spec != nil else { return }
             Task { await map?.applyFilters() }
         }
+        .task(id: listKey) { await loadList() }
     }
 
     /// The map, or during the first scan the live scan and its counter.
+    /// The list sits over the map, which stays laid out underneath (its
+    /// canvas size and level follow the list's moves).
     private var canvas: some View {
         ZStack {
             if let map {
                 MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector)
+                    .opacity(style == .map ? 1 : 0)
+                    .allowsHitTesting(style == .map)
+                    .accessibilityHidden(style != .map)
+                if style == .list, let list {
+                    ChildListView(model: list, open: { row in Task { await map.open(row: row) } },
+                                  select: { row in
+                                      if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
+                                  }, binary: map.binary)
+                    .padding(.horizontal, 6)
+                    .transition(.opacity)
+                }
             } else if let scan = model.scanAnimation, scan.showsLiveMap {
                 ScanMapView(scan: scan)
             } else {
@@ -110,7 +127,12 @@ struct MapArea: View {
             if let map {
                 ToolbarView(map: map, diskName: model.disk?.name ?? "Macintosh HD",
                             inspectorShown: showsToggle ? shown : nil,
-                            escape: { inspector?.escape() ?? false }, escapeEnabled: inspector?.isLocked ?? false)
+                            escape: { inspector?.escape() ?? false }, escapeEnabled: inspector?.isLocked ?? false,
+                            styles: [.map, .list], style: style,
+                            chooseStyle: { new in
+                                withAnimation(Motion.reduceMotion ? Motion.reduced : Motion.snap) { style = new }
+                            },
+                            list: list)
             } else if case .scanning = model.phase {
                 HStack(spacing: 6) {
                     // Where the back button sits once there is a map.
@@ -129,6 +151,26 @@ struct MapArea: View {
         .overlay(alignment: .bottom) {
             ScanProgressLine(progress: model.scanFraction)
         }
+    }
+
+    /// What the list shows: reloaded when the level, its filter, the index
+    /// or the style changes.
+    private struct ListKey: Hashable {
+        var style: ContentStyle
+        var view: UInt64?
+        var filter: FilterSpec?
+        var version: Int
+    }
+
+    private var listKey: ListKey {
+        ListKey(style: style, view: map?.hasLayout == true ? map?.currentView : nil, filter: map?.filter,
+                version: model.indexVersion)
+    }
+
+    private func loadList() async {
+        guard style == .list, let map, let view = map.currentView, let engine = model.engine else { return }
+        if list == nil { list = ChildListModel(engine: engine) }
+        await list?.load(view: view, filter: map.filter, version: model.indexVersion)
     }
 
     /// The inspector follows the app: a scan, the loaded disk.

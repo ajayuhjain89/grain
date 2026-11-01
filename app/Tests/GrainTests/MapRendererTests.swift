@@ -216,11 +216,9 @@ extension PerfBudgetTests {
     hoveredMockup[1].focused = true
 
     // The fixture tree through the real engine.
-    let dir = TestDirs.fixture()
-    defer { TestDirs.remove(dir) }
     let data = TestDirs.temp()
     defer { TestDirs.remove(data) }
-    let (client, disk) = try await MapFixtures.scanFixture(root: dir, data: data)
+    let (client, disk) = try await MapFixtures.scanFixture(data: data)
     let root = try await client.rootView(lens: .type)
     let fixtureBlocks = try await client.layout(req: LayoutRequest(view: root, w: Float(canvas.width),
                                                                    h: Float(canvas.height), showFree: true,

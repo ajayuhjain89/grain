@@ -1,0 +1,253 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@preconcurrency import GrainFFI
+@testable import Grain
+
+/// A row of a synthetic level: row `i` of the sorted list.
+private func row(_ i: Int, view: UInt64 = 0) -> ChildRow {
+    ChildRow(view: view, node: NodeRef(generation: 1, id: UInt32(i)), name: "File \(i)", context: nil,
+             bytes: UInt64(1_000_000_000 - i), reclaimable: UInt64(1_000_000_000 - i), items: 1,
+             modified: 1_700_000_000, category: 1, safety: 1, isDir: false, hasChildren: false, locked: false,
+             lockReason: nil)
+}
+
+/// A fake engine whose level `view` lists `total` rows (folders below
+/// `folders`), recording each request.
+private func fakeLevel(total: Int, folders: Int = 0) -> (FakeEngine, Requests) {
+    let fake = FakeEngine()
+    let requests = Requests()
+    fake.childrenHandler = { [requests] req in
+        requests.add(req)
+        let n = req.view == 7 ? total : 350
+        let start = min(Int(req.offset), n), end = min(start + Int(req.limit), n)
+        let rows = (start..<end).map { i in
+            var r = row(i)
+            if req.view == 7 && i < folders {
+                r.view = UInt64(100 + i)
+                r.isDir = true
+                r.hasChildren = true
+                r.name = "Folder \(i)"
+            }
+            return r
+        }
+        return ChildPage(total: UInt32(n), rows: rows, opensFiles: folders == 0)
+    }
+    return (fake, requests)
+}
+
+private final class Requests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [ChildrenRequest] = []
+    func add(_ r: ChildrenRequest) { lock.withLock { all.append(r) } }
+    var list: [ChildrenRequest] { lock.withLock { all } }
+    var count: Int { lock.withLock { all.count } }
+}
+
+@Test func pagedRowsFetchOnlyVisiblePages() async throws {
+    let (fake, requests) = fakeLevel(total: 200_000)
+    let client = EngineClient(engine: fake)
+    let list = try await PagedChildren.load(engine: client, view: 7, sort: .size, descending: true,
+                                            filter: .unfiltered)
+    #expect(list.count == 200_000)
+    for i in 0...40 { #expect(list[i].name == "File \(i)") }
+    #expect(list[150_000].name == "File 150000")
+    #expect(requests.count == 2)
+    #expect(requests.list.map(\.offset) == [0, 150_000 / 500 * 500])
+    #expect(requests.list.allSatisfy { $0.limit == 500 })
+    // The first page came off the main thread; the later one through
+    // `pageSync` (at most 500 rows of the cached list).
+    #expect(list.syncFetches == 1)
+    #expect(list.residentPages == [0, 300])
+}
+
+@Test func pageCacheIsBounded() async throws {
+    let (fake, requests) = fakeLevel(total: 200_000)
+    let list = try await PagedChildren.load(engine: EngineClient(engine: fake), view: 7, sort: .size,
+                                            descending: true, filter: .unfiltered)
+    for page in 0..<20 { _ = list[page * 500 + 3] }
+    #expect(list.residentPages.count <= PagedChildren.maxPages)
+    // The most recent pages stay; the oldest went first.
+    #expect(list.residentPages == Set(12..<20))
+    #expect(requests.count == 20)
+    // A page touched again is resident and costs nothing.
+    _ = list[19 * 500]
+    #expect(requests.count == 20)
+    // Re-reading an evicted page fetches it again.
+    _ = list[0]
+    #expect(requests.count == 21)
+}
+
+@MainActor @Test func sortChangeInvalidates() async throws {
+    let (fake, requests) = fakeLevel(total: 1_200, folders: 3)
+    let model = ChildListModel(engine: EngineClient(engine: fake))
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    let first = model.generation
+    let ref = model.rows[0]
+    #expect(model.row(ref)?.name == "Folder 0")
+    #expect(model.sort == .size && model.descending)
+    #expect(model.largest == 1_000_000_000)
+    // The same level, sort and filter: nothing is fetched again.
+    let before = requests.count
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    #expect(requests.count == before)
+    // A header click: Name starts ascending, in a new list.
+    let oldList = model.list
+    await model.sort(by: .name)
+    #expect(model.sort == .name && !model.descending)
+    #expect(model.generation == first + 1)
+    #expect(model.list !== oldList, "a new list")
+    #expect(model.row(ref) != nil, "rows keep their identity by position")
+    #expect(requests.list.last { $0.offset == 0 && $0.limit == 500 }?.sort == .name)
+    // Clicking it again reverses; another key starts descending.
+    await model.sort(by: .name)
+    #expect(model.sort == .name && model.descending)
+    await model.sort(by: .modified)
+    #expect(model.sort == .modified && model.descending)
+    // A filter and a new index are new lists too.
+    let g = model.generation
+    var filter = FilterSpec.unfiltered
+    filter.minBytes = 5
+    await model.load(view: 7, filter: filter, version: 1)
+    #expect(model.generation == g + 1 && requests.list.last?.filter.minBytes == 5)
+    await model.load(view: 7, filter: filter, version: 2)
+    #expect(model.generation == g + 2)
+    // The paged list itself drops its pages on `invalidate`.
+    let list = try #require(model.list)
+    _ = list[700]
+    #expect(list.residentPages.count == 2)
+    list.invalidate()
+    #expect(list.residentPages.isEmpty)
+    #expect(!list.answers(view: 7, sort: .size, descending: true, filter: filter))
+    #expect(list.answers(view: 7, sort: .modified, descending: true, filter: filter))
+}
+
+/// Expanding a folder shows its first 200 children and "Show all"; the
+/// rows below shift, and collapsing restores them.
+@MainActor @Test func expandShowsFirst200AndShowAll() async throws {
+    let (fake, requests) = fakeLevel(total: 1_200, folders: 3)
+    let model = ChildListModel(engine: EngineClient(engine: fake))
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    #expect(model.rows.count == 1_200)
+    await model.expand(1)
+    let expanded = try #require(requests.list.last)
+    #expect(expanded.view == 101 && expanded.limit == 200)
+    // 350 children: 200 shown, then "Show all 350 in Folder 1".
+    #expect(model.rows.count == 1_200 + 201)
+    #expect(model.rows[1].kind == .row(1))
+    #expect(model.rows[2].kind == .child(parent: 1, index: 0))
+    #expect(model.rows[201].kind == .child(parent: 1, index: 199))
+    #expect(model.rows[202].kind == .showAll(parent: 1))
+    #expect(model.showAllText(model.rows[202]) == "Show all 350 in Folder 1")
+    #expect(model.showAllTarget(model.rows[202])?.view == 101)
+    #expect(model.rows[203].kind == .row(2))
+    #expect(model.row(model.rows[203])?.name == "Folder 2")
+    // A file doesn't expand.
+    await model.expand(5)
+    #expect(model.expansions.count == 1)
+    model.collapse(1)
+    #expect(model.rows.count == 1_200)
+    #expect(model.rows[2].kind == .row(2))
+}
+
+/// The fixture's 2,000-file folder through the real engine: Size,
+/// largest first (all the same size, so A to Z), reaches the last row.
+@MainActor @Test func realEngineListOf2000FilesReachesTheLastRow() async throws {
+    let data = TestDirs.temp()
+    defer { TestDirs.remove(data) }
+    let (client, _) = try await MapFixtures.scanFixture(data: data)
+    var folder: SearchHit?
+    for _ in 0..<200 {
+        let found = try await client.search(query: "2025", limit: 40, within: nil)
+        folder = found.hits.first { $0.group == .folder && $0.name == "2025" }
+        if found.ready { break }
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    let view = try #require(folder?.view)
+    let list = try await PagedChildren.load(engine: client, view: view, sort: .size, descending: true,
+                                            filter: .unfiltered)
+    #expect(list.count == FixtureBuilder.manyFilesCount)
+    #expect(list.opensFiles)
+    #expect(list[0].name == "Screenshot 0001.png")
+    #expect(list[1999].name == "Screenshot 2000.png")
+    #expect(list.residentPages == [0, 3])
+    // Reverse: the last becomes the first.
+    let reversed = try await PagedChildren.load(engine: client, view: view, sort: .name, descending: true,
+                                                filter: .unfiltered)
+    #expect(reversed[0].name == "Screenshot 2000.png")
+}
+
+/// Nothing passing the filter shows "Nothing matches these filters."; an
+/// unfiltered empty level doesn't.
+@MainActor @Test func emptyFilteredState() async throws {
+    let (fake, _) = fakeLevel(total: 0)
+    let model = ChildListModel(engine: EngineClient(engine: fake))
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    #expect(model.rows.isEmpty && !model.isEmptyFiltered)
+    var filter = FilterSpec.unfiltered
+    filter.hideProtected = true
+    await model.load(view: 7, filter: filter, version: 1)
+    #expect(model.isEmptyFiltered)
+}
+
+extension WindowRenderTests {
+    /// The real table drawn offscreen fetches only what it shows.
+    @MainActor @Test func listRendersOffscreenWithoutFetchingAllPages() async throws {
+        let (fake, requests) = fakeLevel(total: 200_000)
+        let model = ChildListModel(engine: EngineClient(engine: fake))
+        await model.load(view: 7, filter: .unfiltered, version: 1)
+        #expect(requests.count == 1)
+        for theme in ThemeID.allCases {
+            _ = try await Offscreen.renderInWindow(ChildListView(model: model, open: { _ in })
+                .frame(width: 1000, height: 700), size: CGSize(width: 1000, height: 700),
+                appearance: theme == .light ? .aqua : .darkAqua, savingAs: "list-\(theme)")
+        }
+        #expect(requests.count <= 2, "\(requests.list.map(\.offset))")
+        // It did draw rows: page 0 is resident and was read.
+        #expect(model.list?.residentPages == [0])
+        #expect(model.list?.residentPages.count ?? 0 <= 2)
+    }
+
+    /// Visual check: the fixture's root as a list with one category expanded,
+    /// and the toolbar in list mode (view switch, "Sort: Size"), light and dark.
+    @MainActor @Test func rendersTheFixtureList() async throws {
+        let data = TestDirs.temp()
+        defer { TestDirs.remove(data) }
+        let (client, disk) = try await MapFixtures.scanFixture(data: data)
+        let map = MapViewModel(engine: client, reduceMotion: true)
+        map.disk = disk
+        await map.setCanvasSize(CGSize(width: 1000, height: 600))
+        let model = ChildListModel(engine: client)
+        await model.load(view: try #require(map.currentView), filter: .unfiltered, version: 1)
+        #expect(model.rows.count >= 5)
+        let firstFolder = try #require((0..<model.rows.count).first { i in
+            model.row(model.rows[i]).map(ChildListModel.expands) == true
+        })
+        await model.expand(firstFolder)
+        #expect(model.expansions[firstFolder] != nil)
+        for theme in ThemeID.allCases {
+            let appearance: NSAppearance.Name = theme == .light ? .aqua : .darkAqua
+            _ = try await Offscreen.renderInWindow(VStack(spacing: 0) {
+                ToolbarView(map: map, styles: [.map, .list], style: .list, chooseStyle: { _ in }, list: model)
+                ChildListView(model: model, open: { _ in }).padding(.horizontal, 6)
+            }.frame(width: 1000, height: 520).background(Tokens.sheet), size: CGSize(width: 1000, height: 520),
+                appearance: appearance, savingAs: "list-fixture-\(theme)")
+            _ = try Offscreen.render(SortMenuContent(sort: .modified, descending: true) { _, _ in }
+                .background(Tokens.pop), size: CGSize(width: 230, height: 250), appearance: appearance,
+                savingAs: "sort-menu-\(theme)")
+        }
+    }
+
+    /// Visual check: the empty filtered state.
+    @MainActor @Test func rendersTheEmptyFilteredList() async throws {
+        let (fake, _) = fakeLevel(total: 0)
+        let model = ChildListModel(engine: EngineClient(engine: fake))
+        var filter = FilterSpec.unfiltered
+        filter.hideProtected = true
+        await model.load(view: 7, filter: filter, version: 1)
+        _ = try await Offscreen.renderInWindow(ChildListView(model: model, open: { _ in })
+            .frame(width: 600, height: 300), size: CGSize(width: 600, height: 300), appearance: .aqua,
+            savingAs: "list-empty-light")
+    }
+}

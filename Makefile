@@ -63,11 +63,14 @@ app:
 dmg:
 	$(MAKE) ffi && app/build.sh --dmg
 
-# Every Swift test: all but the timing budgets in parallel, then the budgets
-# alone (`make perf`). FILTER=SmokeTests runs one suite or test instead.
+# Every Swift test: all but the timing budgets and the window renders in
+# parallel, then the window renders alone (they hold the main thread for
+# seconds; see WindowRenderTests), then the budgets alone (`make perf`).
+# FILTER=SmokeTests runs one suite or test instead.
 test-swift:
 ifeq ($(FILTER),)
-	scripts/swift-test.sh --package-path app --skip PerfBudgetTests
+	scripts/swift-test.sh --package-path app --skip PerfBudgetTests --skip WindowRenderTests
+	scripts/swift-test.sh --package-path app --filter WindowRenderTests
 	$(MAKE) perf
 else
 	scripts/swift-test.sh --package-path app --filter '$(FILTER)'

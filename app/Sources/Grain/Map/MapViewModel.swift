@@ -349,6 +349,39 @@ final class MapViewModel {
         show(children, style: .zoomIn(from: from))
     }
 
+    /// The block of the current level a list row stands for, or one made
+    /// from the row (the inspector and Open take blocks).
+    func block(for row: ChildRow) -> MapBlock {
+        blocks.first { b in row.view != 0 ? b.view == row.view : (row.node != nil && b.node == row.node) }
+            ?? MapBlock(row: row)
+    }
+
+    /// Open a list row's level (the list's Return, double-click and "Show
+    /// all"): the map follows with a crossfade, as there is no block to
+    /// grow. Whether the level holds only files (the gallery) comes from
+    /// one row of it.
+    func open(row: ChildRow) async {
+        guard row.view != 0, row.hasChildren, !zooming else { return }
+        zooming = true
+        defer { zooming = false }
+        do {
+            let probe = try await engine.children(req: ChildrenRequest(view: row.view, sort: .size, descending: true,
+                                                                       filter: .unfiltered, offset: 0, limit: 1))
+            // The Type root's category blocks are keyed 1000 + category.
+            let key = path.isEmpty && lens == .type && row.node == nil ? 1000 + UInt64(row.category) : row.view
+            let block = MapBlock(row: row, key: key, opensFiles: probe.opensFiles)
+            let crumb = Crumb(view: row.view, key: key, name: row.name, context: row.context, rect: .zero,
+                              block: block)
+            let kind = Self.levelKind(path: path + [crumb])
+            let children = try await layout(view: row.view, root: false, filter: filters.spec(for: kind))
+            path.append(crumb)
+            filters.setLevelKind(kind)
+            show(children, style: .crossfade)
+        } catch {
+            fail("couldn't open \(row.name)", error)
+        }
+    }
+
     /// Up one level.
     func back() async {
         guard !path.isEmpty else { return }
@@ -374,7 +407,8 @@ final class MapViewModel {
             path = kept
             filters.setLevelKind(kind)
             let to = parent.first { $0.key == leaving.key }.map(canvasRect) ?? leaving.rect
-            show(parent, style: .zoomOut(to: to))
+            // A level opened from the list has no rect to shrink back into.
+            show(parent, style: to.isEmpty ? .crossfade : .zoomOut(to: to))
         } catch {
             fail("couldn't go back", error)
         }

@@ -118,8 +118,7 @@ struct FilterPopover: View {
             .padding(EdgeInsets(top: 8, leading: 10, bottom: 6, trailing: 10))
             HStack {
                 Button("Clear all", action: model.clear)
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(!model.isActive)
+                    .buttonStyle(InspectorButtonStyle())
                 Spacer()
                 Text("⌥⌘F clears")
                     .font(.system(size: 11))
@@ -176,33 +175,5 @@ struct OptionChip: View {
         .onHover { hovering = $0 }
         .animation(Motion.snap, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-/// The mockup's `.btn2`: 12 pt medium, padding 5 / 12, radius 8, a `line2`
-/// ring, `hover` under the pointer.
-struct SecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Styled(configuration: configuration)
-    }
-
-    private struct Styled: View {
-        let configuration: Configuration
-        @Environment(\.isEnabled) private var enabled
-        @State private var hovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Tokens.ink)
-                .padding(.vertical, 5)
-                .padding(.horizontal, 12)
-                .background(hovering || configuration.isPressed ? Tokens.hover : .clear,
-                            in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Tokens.line2, lineWidth: 0.5))
-                .opacity(enabled ? 1 : 0.4)
-                .contentShape(RoundedRectangle(cornerRadius: 8))
-                .onHover { hovering = $0 }
-        }
     }
 }

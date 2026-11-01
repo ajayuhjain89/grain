@@ -159,11 +159,9 @@ private final class Recorder: @unchecked Sendable {
 /// The real engine over the fixture: a filter keeps every rect and only
 /// changes which blocks match (and so which are drawn dimmed).
 @Test @MainActor func mapDimsButKeepsRects() async throws {
-    let dir = TestDirs.fixture()
-    defer { TestDirs.remove(dir) }
     let data = TestDirs.temp()
     defer { TestDirs.remove(data) }
-    let (client, _) = try await MapFixtures.scanFixture(root: dir, data: data)
+    let (client, _) = try await MapFixtures.scanFixture(data: data)
     let vm = MapViewModel(engine: client, reduceMotion: true)
     await vm.setCanvasSize(CGSize(width: 1000, height: 700))
     let before = vm.blocks
@@ -204,11 +202,9 @@ private final class Recorder: @unchecked Sendable {
 /// Visual check: the toolbar with an active filter (badge), the popover,
 /// the chips, and the fixture's map dimmed by the filter, light and dark.
 @Test @MainActor func rendersTheFilterUI() async throws {
-    let dir = TestDirs.fixture()
-    defer { TestDirs.remove(dir) }
     let data = TestDirs.temp()
     defer { TestDirs.remove(data) }
-    let (client, disk) = try await MapFixtures.scanFixture(root: dir, data: data)
+    let (client, disk) = try await MapFixtures.scanFixture(data: data)
     let canvas = CGSize(width: 1000, height: 640)
     let vm = MapViewModel(engine: client, reduceMotion: true)
     vm.disk = disk

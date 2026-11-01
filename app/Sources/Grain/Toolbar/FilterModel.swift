@@ -15,6 +15,12 @@ enum LevelKind: String, Sendable, CaseIterable, Codable {
     case files
 }
 
+extension FilterSpec {
+    /// No filter: everything matches.
+    static let unfiltered = FilterSpec(minBytes: 0, notModifiedMonths: 0, safetyMask: 0, categoryMask: 0,
+                                 hideProtected: false)
+}
+
 /// One removable chip under the toolbar.
 struct FilterChip: Identifiable, Hashable, Sendable {
     enum ID: Hashable, Sendable {

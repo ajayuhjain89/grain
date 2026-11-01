@@ -1,18 +1,22 @@
 import SwiftUI
+@preconcurrency import GrainFFI
 
-/// "Colour: Type ⌄" in the map's toolbar: what the blocks are coloured by
-/// (design §29). Block size always shows space used.
+/// The toolbar's Arrange control (design §15, §29). On the map, "Colour:
+/// Type ⌄": what the blocks are coloured by (block size always shows space
+/// used). In the list, "Sort: Size ⌄": the sort key and direction.
 struct ArrangeMenu: View {
     let map: MapViewModel
+    /// The list, when it is showing: the control sorts it.
+    var list: ChildListModel?
     @State private var open = false
 
     var body: some View {
         Button { open.toggle() } label: {
             HStack(spacing: 5) {
-                Image(systemName: "paintpalette")
-                    .font(.system(size: 15))
+                Image(systemName: list == nil ? "paintpalette" : "arrow.up.arrow.down")
+                    .font(.system(size: list == nil ? 15 : 13))
                     .symbolRenderingMode(.hierarchical)
-                Text("Colour: \(map.colorMode.title)")
+                Text(list?.sortTitle ?? "Colour: \(map.colorMode.title)")
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
             }
@@ -23,12 +27,72 @@ struct ArrangeMenu: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(ToolbarButtonStyle())
-        .help("Colour blocks by")
+        .help(list == nil ? "Colour blocks by" : "Sort by")
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            ArrangeMenuContent(selected: map.colorMode) { mode in
-                map.setColorMode(mode)
-                open = false
+            if let list {
+                SortMenuContent(sort: list.sort, descending: list.descending) { key, descending in
+                    Task { await list.setSort(key, descending: descending) }
+                    open = false
+                }
+            } else {
+                ArrangeMenuContent(selected: map.colorMode) { mode in
+                    map.setColorMode(mode)
+                    open = false
+                }
             }
+        }
+    }
+}
+
+/// The list's Arrange popover (mockup): "Sort by" Size, Name, Modified,
+/// Items, Reclaimable; then the direction.
+struct SortMenuContent: View {
+    let sort: SortBy
+    let descending: Bool
+    let choose: (SortBy, Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Sort by")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Tokens.ink3)
+                .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
+            ForEach(SortBy.all, id: \.self) { key in
+                MenuRow(title: key.title, selected: key == sort) { choose(key, key.startsDescending) }
+            }
+            Rectangle().fill(Tokens.line2).frame(height: 0.5).padding(.vertical, 4).padding(.horizontal, 8)
+            MenuRow(title: "Largest or newest first", selected: descending) { choose(sort, true) }
+            MenuRow(title: "Smallest or oldest first", selected: !descending) { choose(sort, false) }
+        }
+        .padding(6)
+        .frame(width: 230)
+    }
+
+    private struct MenuRow: View {
+        let title: String
+        let selected: Bool
+        let action: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .opacity(selected ? 1 : 0)
+                        .frame(width: 14)
+                    Text(title).font(.system(size: 13))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(hovering ? Color.white : Tokens.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(hovering ? Tokens.accentFill : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 }

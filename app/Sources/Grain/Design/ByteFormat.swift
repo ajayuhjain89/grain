@@ -1,3 +1,5 @@
+import Foundation
+
 /// Sizes as text, like Finder: whole MB below 1 GB, GB with one decimal
 /// below 10 GB, whole GB above. The unit is chosen after rounding.
 enum ByteFormat {
@@ -24,5 +26,18 @@ enum ByteFormat {
         let scaled = UInt128(bytes) * UInt128(times) + UInt128(unit / 2)
         let cap = UInt128(UInt64.max) * UInt128(times)
         return UInt64(min(scaled, cap) / UInt128(unit))
+    }
+}
+
+/// Ages as text (the mockup's `fage`, with "Modified" wording, constraint
+/// "Ages"): "this month", "3 mo ago", "2 yr ago".
+enum AgeFormat {
+    /// The age of `modified` (seconds since 1970) at `now`; "" for 0 (a
+    /// virtual level has no age of its own).
+    static func string(modified: Int64, now: Date = Date()) -> String {
+        guard modified > 0 else { return "" }
+        let months = Int((now.timeIntervalSince1970 - Double(modified)) / (30 * 86_400))
+        if months < 1 { return "this month" }
+        return months < 12 ? "\(months) mo ago" : "\(months / 12) yr ago"
     }
 }

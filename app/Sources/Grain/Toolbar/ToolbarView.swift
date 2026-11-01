@@ -16,6 +16,13 @@ struct ToolbarView: View {
     var escape: (() -> Bool)?
     /// Esc has something to do even at the root (a lock to release).
     var escapeEnabled = false
+    /// The view switch: the styles offered here, the one shown, and the
+    /// choice; `nil` hides it (during the first scan).
+    var styles: [ContentStyle] = []
+    var style: ContentStyle = .map
+    var chooseStyle: ((ContentStyle) -> Void)?
+    /// The list, while it shows: Arrange sorts it.
+    var list: ChildListModel?
 
     var body: some View {
         ZStack {
@@ -31,7 +38,10 @@ struct ToolbarView: View {
                 }
                 .layoutPriority(-1)
                 Spacer(minLength: 12)
-                ArrangeMenu(map: map)
+                if let chooseStyle, styles.count > 1 {
+                    ViewSwitchControl(options: styles, selected: style, choose: chooseStyle)
+                }
+                ArrangeMenu(map: map, list: style == .map ? nil : list)
                 FilterButton(model: map.filters, present: map.presentCategories)
                 if let inspectorShown {
                     InspectorToggle(isOn: inspectorShown)

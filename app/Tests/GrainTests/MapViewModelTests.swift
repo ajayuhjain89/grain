@@ -287,12 +287,9 @@ extension PerfBudgetTests {
 /// Visual check: the toolbar at the root and inside a level, the Arrange
 /// menu, and frames of a zoom on the fixture's real map, light and dark.
 @Test @MainActor func rendersTheToolbarAndAZoom() async throws {
-    let root = TestDirs.fixture(), data = TestDirs.temp()
-    defer {
-        TestDirs.remove(root)
-        TestDirs.remove(data)
-    }
-    let (client, disk) = try await MapFixtures.scanFixture(root: root, data: data)
+    let data = TestDirs.temp()
+    defer { TestDirs.remove(data) }
+    let (client, disk) = try await MapFixtures.scanFixture(data: data)
     let vm = MapViewModel(engine: client, reduceMotion: false)
     vm.disk = disk
     await vm.setCanvasSize(canvasSize)

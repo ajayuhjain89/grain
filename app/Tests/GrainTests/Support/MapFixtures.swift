@@ -102,10 +102,34 @@ enum MapFixtures {
     static let everything = FilterSpec(minBytes: 0, notModifiedMonths: 0, safetyMask: 0, categoryMask: 0,
                                        hideProtected: false)
 
-    /// Build the fixture tree at `root` and scan it with the real engine
-    /// (data in `data`); returns once the index is loaded.
-    @MainActor static func scanFixture(root: URL, data: URL) async throws -> (EngineClient, DiskInfo) {
+    /// The fixture tree, built once per test process (off the main actor)
+    /// and shared by every test that only reads it. One tree per test
+    /// meant several 2,000-file trees written and deleted at once, and the
+    /// deletes (and, before, the builds) ran on the main actor, holding up
+    /// every other @MainActor test for seconds. Earlier runs' trees are
+    /// removed on first use.
+    private static let sharedBuild = Task.detached(priority: .userInitiated) { () throws -> URL in
+        let base = TestDirs.buildDir.appending(path: "test-fixtures", directoryHint: .isDirectory)
+        let mine = "shared-\(ProcessInfo.processInfo.processIdentifier)"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
+            where name.hasPrefix("shared-") && name != mine {
+            TestDirs.remove(base.appending(path: name))
+        }
+        let root = base.appending(path: mine, directoryHint: .isDirectory)
         try FixtureBuilder.buildIfMissing(at: root)
+        return root
+    }
+
+    /// The shared fixture tree (see `sharedBuild`). Read-only: tests that
+    /// change files build their own.
+    static func sharedFixture() async throws -> URL {
+        try await sharedBuild.value
+    }
+
+    /// Scan the shared fixture tree with the real engine (data in `data`);
+    /// returns once the index is loaded.
+    @MainActor static func scanFixture(data: URL) async throws -> (EngineClient, DiskInfo) {
+        let root = try await sharedFixture()
         let client = try EngineClient(config: EngineConfig(dataDir: data.path, fixtureRoot: root.path))
         let done = AsyncStream<ScanSummary?>.makeStream()
         let bridge = ScanBridge(onProgress: { _ in }, onFinished: { done.continuation.yield($0) },
