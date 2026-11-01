@@ -13,10 +13,10 @@ STATE (last updated: 2026-11-01, after M2 Task 33; stopped for usage limit)
 - Milestone 2 (App v1: the map), branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
   - Tasks 1–33 DONE + fix batches 1 and 2. `main` is fast-forwarded to the branch at the user's request (main == m2-app-map at the handoff commit). README.md at the root.
   - Ledger with every ruling and carry-in: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports, briefs and app-dispatch-common.md beside it). READ IT FIRST.
-  - The Task 33 agent was stopped right after its commit (832cccf) while adding more tests. Verify Task 33's tests against its brief, and that the inspector's "Add to selection" carry-in is wired. task-31-33-report.md may be incomplete.
+  - Verified at 0e94b26 (2026-11-01): `make test` exit 0 — Rust 372, Swift 130 + 4 + 2 perf. Task 33 has all 6 brief tests plus the "Add to selection" carry-in test. (No task-31-33-report.md: the agent was stopped before writing it.)
 
 NEXT
-1. Run `make test` to confirm the state. Then dispatch ONE opus implementer for any missing Task 33 tests + the concerns in task-31-33-report.md, then Tasks 34–36 (Quick Look, ⌘K search, keyboard + right-click menu; Task 36 adds "Lock Inspector" for folders). Dispatch pattern: app-dispatch-common.md + brief paths + report path.
+1. Dispatch ONE opus implementer for Tasks 34–36 (Quick Look, ⌘K search, keyboard + right-click menu; Task 36 adds "Lock Inspector" for folders). Dispatch pattern: app-dispatch-common.md + brief paths + report path.
 2. Then Tasks 37–39 (Trash + Undo — replace AppModel.toast with ToastCenter; history + Put back; Settings), then 40–42 (UI audit — pixel checks through RenderLock; perf; acceptance).
 3. The user wants every concern an implementer reports fixed in a fix pass right after that batch.
 4. [GUI] steps that need a human are in docs/m2-unverified.md; show them to the user at Task 42.
