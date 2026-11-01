@@ -80,6 +80,26 @@ private let themes: [ThemeID] = [.light, .dark]
     #expect(Contrast.ratio(RGBA(hex: "#777777"), RGBA(hex: "#777777")) == 1)
 }
 
+/// Accent text and white text on an accent fill meet 4.5:1 in both themes
+/// (the system blue gives 4.0:1 either way), and stay accent-coloured.
+@Test func accentTextAndFillMeet4_5() {
+    for theme in themes {
+        let sheet = Tokens.rgba(.sheet, theme: theme)
+        let ink = Tokens.rgba(.accentInk, theme: theme)
+        for surface in [sheet, Tokens.rgba(.pop, theme: theme).composited(over: sheet),
+                        Tokens.rgba(.accentSoft, theme: theme).composited(over: sheet)] {
+            #expect(Contrast.ratio(ink, surface) >= 4.5, "\(theme) accentInk on \(surface)")
+        }
+        let fill = Tokens.rgba(.accentFill, theme: theme)
+        #expect(Contrast.ratio(fill, RGBA(r: 1, g: 1, b: 1)) >= 4.5, "\(theme) white on accentFill")
+        // Still the accent's hue: blue stays the strongest channel for the
+        // default accent (the tests run with whatever the Mac's accent is,
+        // so only check it moved little).
+        let accent = Tokens.rgba(.accent, theme: theme)
+        #expect(abs(fill.b - accent.b) < 0.35 && abs(ink.b - accent.b) < 0.5, "\(theme)")
+    }
+}
+
 /// Muted `ink3` text meets 4.5:1 (spec §UI tests) on every surface it is
 /// used on, in both themes: the sheet (map screen, toolbar, docked
 /// inspector), a popover or the overlaid inspector (`pop` over the sheet),

@@ -334,3 +334,21 @@ By eye, with the app launched as in Task 28 step 1 (fixture) or on the real disk
    muted next to `ink2` text.
 3. A short, wide block whose name doesn't fit beside its size ("Application Support  31 GB" in a
    ~120 pt block) shows the size alone, never a cut-off size.
+
+## Task 31
+
+Tested headlessly: `FilterModelTests` (choices to `FilterSpec`, chips and count, clear, per-kind memory
+in UserDefaults, the kind following zooms, and the real engine's map keeping every rect while only
+`matches` changes). `rendersTheFilterUI` writes `build.noindex/renders/filter-{toolbar,popover,map}-
+{light,dark}.png`, looked at by eye. What needs a person at the screen (app launched as in Task 28):
+
+1. The filter button (right of "Colour: Type") opens the popover under it. Picking "1 GB" dims every
+   smaller block to 18 % in place (nothing moves); the button turns accent-tinted with a count badge,
+   and a chip "Size ≥ 1 GB" appears under the toolbar with "Items that don't match are dimmed, not
+   moved".
+2. The chip's × removes that one condition; "Clear all" and ⌥⌘F clear everything (⌥⌘F also with the
+   popover closed).
+3. Type chips list only the categories at the current level; choosing one dims the others.
+4. Memory per level kind: set "Size ≥ 1 GB" at the root, zoom into Videos (no filter there), set
+   "3 months", go back (the root's filter returns). Quit and relaunch: both are still set.
+5. Dark mode with the popover open: every colour follows.

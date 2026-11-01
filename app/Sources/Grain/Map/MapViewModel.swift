@@ -104,9 +104,11 @@ final class MapViewModel {
     var disk: DiskInfo? {
         didSet { animator.restyle() }
     }
-    /// The filter the map dims by (Task 31 sets it).
-    private(set) var filter = FilterSpec(minBytes: 0, notModifiedMonths: 0, safetyMask: 0, categoryMask: 0,
-                                         hideProtected: false)
+    /// The filter popover's choices, remembered per level kind; the map
+    /// dims what doesn't match (`MapBlock.matches`), in place.
+    let filters: FilterModel
+    /// The current level's filter.
+    var filter: FilterSpec { filters.spec }
     /// The whole canvas, margins included.
     private(set) var canvasSize: CGSize = .zero
     /// Why the last move failed, for the inspector (design §10: inline).
@@ -127,9 +129,10 @@ final class MapViewModel {
     /// How many layouts the cache holds before it starts again.
     static let cachedLayouts = 128
 
-    init(engine: any EngineAPI, reduceMotion: Bool) {
+    init(engine: any EngineAPI, reduceMotion: Bool, filters: FilterModel = FilterModel()) {
         self.engine = engine
         self.reduceMotion = reduceMotion
+        self.filters = filters
         animator.decorate = { [weak self] b in
             self?.decorate(b) ?? RenderBlock(b, paint: .hatched, total: 0, parent: nil, purgeable: nil, binary: false)
         }
@@ -147,11 +150,30 @@ final class MapViewModel {
     /// The level shown: the last crumb, or the lens root.
     var currentView: UInt64? { path.last?.view ?? rootViews[lens] }
 
-    /// The key a level's layout is cached under at the current size.
-    func layoutKey(view: UInt64, root: Bool) -> LayoutKey {
+    /// The key a level's layout is cached under at the current size, with
+    /// `filter` (the current level's by default).
+    func layoutKey(view: UInt64, root: Bool, filter: FilterSpec? = nil) -> LayoutKey {
         let size = MapGeometry.layoutSize(canvas: canvasSize)
         return LayoutKey(view: view, width: Int(size.width.rounded()), height: Int(size.height.rounded()),
-                         showFree: root, filter: filter)
+                         showFree: root, filter: filter ?? self.filter)
+    }
+
+    /// The kind of the level `path` ends at, for the remembered filters:
+    /// the root, a level just below it, a level of files, or a folder.
+    nonisolated static func levelKind(path: [Crumb]) -> LevelKind {
+        guard let last = path.last else { return .root }
+        if last.block?.opensFiles == true { return .files }
+        return path.count == 1 ? .category : .folder
+    }
+
+    /// The current level's kind.
+    var levelKind: LevelKind { Self.levelKind(path: path) }
+
+    /// The categories the current level's blocks hold, in Rust's order:
+    /// the filter popover's Type chips.
+    var presentCategories: [GrainCategory] {
+        let present = Set(blocks.lazy.filter(\.kind.opens).compactMap { GrainCategory(rawValue: $0.category) })
+        return GrainCategory.allCases.filter(present.contains)
     }
 
     /// What to draw at `t`, with the hover and focus marked.
@@ -214,6 +236,7 @@ final class MapViewModel {
         layoutCache.removeAll()
         rootViews.removeAll()
         path.removeAll()
+        filters.setLevelKind(.root)
         hovered = nil
         focused = nil
         await relayout(style: .crossfade)
@@ -242,11 +265,13 @@ final class MapViewModel {
         return id
     }
 
-    /// The layout of `view`, cached or from the engine.
-    private func layout(view: UInt64, root: Bool) async throws -> [MapBlock] {
-        let key = layoutKey(view: view, root: root)
+    /// The layout of `view` with `filter` (the current level's by
+    /// default), cached or from the engine.
+    private func layout(view: UInt64, root: Bool, filter: FilterSpec? = nil) async throws -> [MapBlock] {
+        let key = layoutKey(view: view, root: root, filter: filter)
         if let hit = layoutCache[key] { return hit }
-        let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: root, filter: filter)
+        let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: root,
+                                filter: key.filter)
         let blocks = try await engine.layout(req: req)
         // Every window size leaves an entry: keep the cache bounded.
         if layoutCache.count >= Self.cachedLayouts { layoutCache.removeAll(keepingCapacity: true) }
@@ -302,13 +327,16 @@ final class MapViewModel {
         let crumb = Crumb(view: block.view, key: block.key, name: block.name, context: block.context, rect: from,
                           block: block)
         if !reduceMotion { animator.lift(key: block.key) }
-        let key = layoutKey(view: block.view, root: false)
+        // The level's own remembered filter.
+        let kind = Self.levelKind(path: path + [crumb])
+        let levelFilter = filters.spec(for: kind)
+        let key = layoutKey(view: block.view, root: false, filter: levelFilter)
         let children: [MapBlock]
         if let hit = layoutCache[key] {
             children = hit
         } else {
             do {
-                children = try await layout(view: block.view, root: false)
+                children = try await layout(view: block.view, root: false, filter: levelFilter)
             } catch {
                 fail("couldn't open \(block.name)", error)
                 // Settle the lift back.
@@ -317,6 +345,7 @@ final class MapViewModel {
             }
         }
         path.append(crumb)
+        filters.setLevelKind(kind)
         show(children, style: .zoomIn(from: from))
     }
 
@@ -340,8 +369,10 @@ final class MapViewModel {
             } else {
                 view = try await rootView(lens)
             }
-            let parent = try await layout(view: view, root: kept.isEmpty)
+            let kind = Self.levelKind(path: kept)
+            let parent = try await layout(view: view, root: kept.isEmpty, filter: filters.spec(for: kind))
             path = kept
+            filters.setLevelKind(kind)
             let to = parent.first { $0.key == leaving.key }.map(canvasRect) ?? leaving.rect
             show(parent, style: .zoomOut(to: to))
         } catch {
@@ -355,12 +386,38 @@ final class MapViewModel {
         guard path.isEmpty, new != lens else { return }
         do {
             let view = try await rootView(new)
-            let root = try await layout(view: view, root: true)
+            let root = try await layout(view: view, root: true, filter: filters.spec(for: .root))
             lens = new
             colorMode = .type
             show(root, style: .move)
         } catch {
             fail("couldn't switch the lens", error)
+        }
+    }
+
+    /// The filter changed: lay the level out again with it. The rects stay
+    /// (Rust lays out every entry whatever the filter); only `matches`
+    /// changes, so blocks that no longer match dim in place (design §9.5).
+    /// Hover and focus stay on their blocks.
+    func applyFilters() async {
+        guard canvasSize != .zero, !zooming else { return }
+        do {
+            let view = try await currentViewID()
+            let fetched = try await layout(view: view, root: path.isEmpty)
+            // Moving to another level kind already laid out with its filter.
+            guard fetched != blocks else { return }
+            let hoverKey = hoveredBlock?.key, focusKey = focusedBlock?.key
+            let sameRects = fetched.count == blocks.count && zip(fetched, blocks).allSatisfy { $0.key == $1.key }
+            guard sameRects else {
+                show(fetched, style: .move)
+                return
+            }
+            blocks = fetched
+            hovered = hoverKey.flatMap { k in fetched.firstIndex { $0.key == k } }
+            focused = focusKey.flatMap { k in fetched.firstIndex { $0.key == k } }
+            animator.target(fetched, style: .move)
+        } catch {
+            fail("couldn't apply the filter", error)
         }
     }
 

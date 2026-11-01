@@ -37,6 +37,10 @@ struct MapArea: View {
                 }
             }
             .padding(.horizontal, 30)
+            if let map {
+                FilterChips(model: map.filters, dimsInPlace: true)
+                    .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+            }
             HStack(spacing: 0) {
                 canvas
                     .overlay(alignment: .trailing) {
@@ -66,6 +70,10 @@ struct MapArea: View {
         .onChange(of: model.phase, initial: true) { syncInspector() }
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
+        .onChange(of: map?.filters.spec) { _, spec in
+            guard spec != nil else { return }
+            Task { await map?.applyFilters() }
+        }
     }
 
     /// The map, or during the first scan the live scan and its counter.
@@ -148,7 +156,8 @@ struct MapArea: View {
             map.disk = model.disk
             await map.reload()
         } else {
-            let made = MapViewModel(engine: engine, reduceMotion: Motion.reduceMotion)
+            let made = MapViewModel(engine: engine, reduceMotion: Motion.reduceMotion,
+                                    filters: FilterModel(store: .standard))
             made.disk = model.disk
             let inspector = inspector
             made.onShow = { [weak made, weak inspector] blocks in

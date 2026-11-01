@@ -19,7 +19,7 @@ struct ToolbarView: View {
 
     var body: some View {
         ZStack {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 BackButton(enabled: map.canGoBack, escapeEnabled: map.canGoBack || escapeEnabled,
                            action: { Task { await map.back() } },
                            escape: {
@@ -32,6 +32,7 @@ struct ToolbarView: View {
                 .layoutPriority(-1)
                 Spacer(minLength: 12)
                 ArrangeMenu(map: map)
+                FilterButton(model: map.filters, present: map.presentCategories)
                 if let inspectorShown {
                     InspectorToggle(isOn: inspectorShown)
                 }

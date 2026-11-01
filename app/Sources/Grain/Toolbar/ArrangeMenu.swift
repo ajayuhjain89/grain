@@ -82,7 +82,7 @@ struct ArrangeMenuContent: View {
                 .foregroundStyle(hovering ? Color.white : Tokens.ink)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(hovering ? Tokens.accent : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .background(hovering ? Tokens.accentFill : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
