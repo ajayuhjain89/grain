@@ -22,6 +22,9 @@ struct GalleryView: View {
     var onReveal: (ChildRow) -> Void = { _ in }
     /// Quick Look on a card (its hover button, a double-click).
     var onQuickLook: (ChildRow) -> Void = { _ in }
+    /// A right-click menu entry on a card.
+    var onMenu: (ContextAction, ChildRow) -> Void = { _, _ in }
+    var menuAvailable: (ContextAction) -> Bool = { _ in true }
     /// A fly-to's pulse: the gallery scrolls to its card and rings it.
     var pulse: MapViewModel.Pulse?
     /// The pointer is over a card (`nil`: none): the inspector follows.
@@ -166,6 +169,11 @@ struct GalleryView: View {
                            },
                            reveal: { onReveal(row) }, quickLook: { onQuickLook(row) },
                            hover: { onHover($0 ? row : nil) })
+            .contextMenu {
+                ContextMenuContent(items: ContextMenu.items(for: row, binary: binary), available: menuAvailable) {
+                    onMenu($0, row)
+                }
+            }
             .background {
                 GeometryReader { geo in
                     Color.clear.preference(key: CardFrames.self, value: [id: geo.frame(in: .named(Self.space))])

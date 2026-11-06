@@ -30,13 +30,6 @@ struct FilterButton: View {
         .popover(isPresented: $open, arrowEdge: .bottom) {
             FilterPopover(model: model, present: present)
         }
-        .background {
-            Button("", action: model.clear)
-                .keyboardShortcut("f", modifiers: [.command, .option])
-                .disabled(!active)
-                .opacity(0)
-                .accessibilityHidden(true)
-        }
     }
 }
 

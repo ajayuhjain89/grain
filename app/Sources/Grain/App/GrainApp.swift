@@ -10,6 +10,7 @@ struct GrainApp: App {
         }
         .defaultSize(width: 1280, height: 800)
         .windowStyle(.hiddenTitleBar)
+        .commands { AppCommands(router: model.commands) }
     }
 }
 

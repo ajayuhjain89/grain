@@ -16,6 +16,9 @@ struct ChildListView: View {
     var select: ((ChildRow?) -> Void)?
     /// A double-click or Return on a file: Quick Look on it.
     var quickLook: ((ChildRow) -> Void)?
+    /// A right-click menu entry on a row.
+    var menu: ((ContextAction, ChildRow) -> Void)?
+    var menuAvailable: (ContextAction) -> Bool = { _ in true }
     var binary = false
 
     @State private var selection: ListRowRef?
@@ -78,7 +81,13 @@ struct ChildListView: View {
         .environment(\.defaultMinListRowHeight, 32)
         .scrollContentBackground(.hidden)
         .background(Tokens.sheet)
-        .contextMenu(forSelectionType: ListRowRef.self, menu: { _ in }, primaryAction: { refs in
+        .contextMenu(forSelectionType: ListRowRef.self, menu: { refs in
+            if refs.count == 1, let ref = refs.first, let row = model.row(ref), let menu {
+                ContextMenuContent(items: ContextMenu.items(for: row, binary: binary), available: menuAvailable) {
+                    menu($0, row)
+                }
+            }
+        }, primaryAction: { refs in
             if let ref = refs.first { activate(ref) }
         })
         .onKeyPress(.rightArrow) { expandSelection() }

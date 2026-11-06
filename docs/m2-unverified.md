@@ -454,3 +454,41 @@ launched with `-GrainFixture` as in Task 28):
    on a hit crossfades once straight to the final level, then pulses.
 7. Right after a scan finishes, ⌘K shows "Preparing search…" for a moment, then the hits fill in without
    another keystroke.
+
+## Task 36
+
+Tested headlessly: `KeyboardTests` (reading-order focus with its bounds, Free skipped, the inspector
+following the focus, Return zooms, back goes up; the shortcut table has every action once and no key
+twice; the command router), `ContextMenuTests` (items for a safe folder, a file, protected, managed and
+virtual levels, the "{name} · {size}" header; Lock Inspector locks a folder; Exclude from scans adds the
+path to the settings and Undo removes it; excluded folders go into the next `ScanRequest`; Copy path).
+`make app` builds and the bundle passes the `-GrainSmoke` launch. Real key routing, focus rings and menu
+presentation need a person (this list feeds the Task 40 checklist; app launched with `-GrainFixture`):
+
+1. The menu bar has a "Go" menu: Search ⌘K, Search This Level ⌘F, Map or Grid ⌘1, List ⌘2, Settings…
+   ⌘, (greyed until Task 39), Inspector ⌥⌘I, Clear Filters ⌥⌘F, Rescan ⌘R, Quick Look (Space), Move to
+   Trash ⌘⌫ (greyed until Task 37), Back ⌘[, Close, Unlock or Back (Esc). Each enabled item works from
+   the menu and from its key.
+2. Click once on the map (or anywhere in the window outside a text field), then press →: an accent focus
+   ring appears on the first block in reading order (top-left), and the inspector shows it. → / ↓ move
+   on, ← / ↑ back; the ring stops at the first and last blocks and never lands on Free.
+3. Return zooms into the focused block; Esc goes back up; ⌘[ also goes back.
+4. Esc order: with the ⌘K palette open, Esc closes it; with the inspector locked (click a file block),
+   Esc unlocks it first, then a second Esc goes up a level; at the root with nothing locked, Esc does
+   nothing.
+5. ⌘1 / ⌘2 switch Map and List (Grid and List at a level of files); ⌥⌘I hides and shows the inspector;
+   ⌥⌘F clears the filters; ⌘R starts a rescan.
+6. In the List view, ↑↓ move the table's selection (the map's arrows don't take them); → expands a
+   folder, ← collapses it; Space opens Quick Look on the selected file.
+7. Right-click a folder block on the map: the menu starts with the greyed "{name} · {size}", then Open,
+   Show as list, Lock Inspector, —, Reveal in Finder, Copy path, Exclude from scans, —, Move to Trash
+   (greyed until Task 37). Right-click a category block at the root: only Open, Show as list and Lock
+   Inspector. Right-click the Photos Library: the last entry is the greyed "Protected"; a macOS-managed
+   item shows "Managed by macOS". Right-click Free: no menu.
+8. "Lock Inspector" on a folder: the inspector pins that folder's detail while you hover other blocks;
+   Esc releases it. "Show as list" zooms in and switches to the list. "Open" on a file opens it in its
+   app.
+9. "Copy path": the toast "Path copied", and the path pastes into TextEdit. "Exclude from scans" on a
+   folder: the toast "{name} won't be scanned again" with Undo (it stays 5 s); click Undo and the toast
+   goes; exclude it again and run ⌘R: the folder's bytes no longer show after the scan.
+10. The same menu on a list row and on a gallery card.

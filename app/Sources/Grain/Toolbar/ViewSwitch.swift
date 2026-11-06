@@ -63,7 +63,6 @@ struct ViewSwitchControl: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(i == 0 ? "1" : "2", modifiers: .command)
                 .help("\(style.title) (⌘\(i + 1))")
                 .accessibilityLabel(style.title)
                 .accessibilityAddTraits(on ? .isSelected : [])

@@ -12,10 +12,6 @@ struct ToolbarView: View {
     /// Whether the inspector shows; `nil` hides its toggle (the inspector
     /// has nothing to show, §29).
     var inspectorShown: Binding<Bool>?
-    /// Esc asks this first (the inspector's lock); `true` means it was used.
-    var escape: (() -> Bool)?
-    /// Esc has something to do even at the root (a lock to release).
-    var escapeEnabled = false
     /// The view switch: the styles offered here, the one shown, and the
     /// choice; `nil` hides it (during the first scan).
     var styles: [ContentStyle] = []
@@ -27,12 +23,7 @@ struct ToolbarView: View {
     var body: some View {
         ZStack {
             HStack(spacing: 4) {
-                BackButton(enabled: map.canGoBack, escapeEnabled: map.canGoBack || escapeEnabled,
-                           action: { Task { await map.back() } },
-                           escape: {
-                               if escape?() == true { return }
-                               Task { await map.back() }
-                           })
+                BackButton(enabled: map.canGoBack, action: { Task { await map.back() } })
                 Breadcrumbs(titles: Breadcrumbs.titles(root: diskName, path: map.path)) { i in
                     Task { await map.go(toCrumb: i) }
                 }
@@ -83,12 +74,11 @@ struct ScanProgressLine: View {
     }
 }
 
-/// `chevron.left`: up a level (⌘[, Esc); disabled at the root.
+/// `chevron.left`: up a level; disabled at the root. Its keys, ⌘[ and
+/// Esc, are the Go menu's (`AppCommands`).
 private struct BackButton: View {
     let enabled: Bool
-    let escapeEnabled: Bool
     let action: () -> Void
-    let escape: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -98,19 +88,9 @@ private struct BackButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ToolbarButtonStyle())
-        .keyboardShortcut("[", modifiers: .command)
         .disabled(!enabled)
-        .help("Back")
+        .help("Back (⌘[)")
         .accessibilityLabel("Back")
-        .background {
-            // Esc releases the inspector's lock first, then goes back
-            // (Task 36 routes Esc through every layer).
-            Button("", action: escape)
-                .keyboardShortcut(.cancelAction)
-                .disabled(!escapeEnabled)
-                .opacity(0)
-                .accessibilityHidden(true)
-        }
     }
 }
 

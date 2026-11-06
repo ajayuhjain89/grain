@@ -121,6 +121,9 @@ final class MapViewModel {
     /// Called with each level's blocks as they are shown (the inspector
     /// follows the level and fetches ahead).
     @ObservationIgnored var onShow: (([MapBlock]) -> Void)?
+    /// Called when the keyboard focus moves to a block (the inspector
+    /// follows it).
+    @ObservationIgnored var onFocus: ((MapBlock) -> Void)?
     /// How the next layout arrives instead of the usual (`seed`).
     @ObservationIgnored private var pendingTransition: MapAnimator.Transition?
     /// The level's bytes: the percentages' base.
@@ -543,6 +546,7 @@ final class MapViewModel {
             } else {
                 focused = order[0]
             }
+            if let b = focusedBlock { onFocus?(b) }
         case .open:
             if let f = focusedBlock { await zoom(into: f) }
         case .back:

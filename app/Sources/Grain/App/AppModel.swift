@@ -24,6 +24,10 @@ final class AppModel {
     /// Grain's folder: snapshots and the action log.
     let dataDir: URL
     let probe: any AccessProbe
+    /// The settings (so far the excluded folders; Task 39 adds the rest).
+    let settings: SettingsStore
+    /// The menu bar's commands, handled by the map screen.
+    let commands = CommandRouter()
     /// How often onboarding asks the probe whether access was granted.
     let accessPollInterval: Duration
 
@@ -60,10 +64,12 @@ final class AppModel {
     @ObservationIgnored private var smokeDone = false
 
     init(launchArgs: LaunchArgs = .current, engine: (any EngineAPI)? = nil,
-         probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2)) {
+         probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
+         settings: SettingsStore = SettingsStore()) {
         self.launchArgs = launchArgs
         self.engine = engine
         self.probe = probe
+        self.settings = settings
         self.accessPollInterval = accessPollInterval
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
@@ -93,14 +99,22 @@ final class AppModel {
         return "Showing the last scan until this one finishes"
     }
 
-    /// Show `text` as an info toast for 2.6 s (design §32).
-    func showInfo(_ text: String) {
-        let shown = InfoToast(text: text)
+    /// Show `text` as an info toast for 2.6 s (design §32); with `undo`,
+    /// an Undo button and 5 s.
+    func showInfo(_ text: String, undo: (@MainActor () -> Void)? = nil) {
+        let shown = InfoToast(text: text, undo: undo)
         toast = shown
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(InfoToast.duration))
+            try? await Task.sleep(for: .seconds(shown.duration))
             if let self, self.toast?.id == shown.id { self.toast = nil }
         }
+    }
+
+    /// The toast's Undo: run it and dismiss the toast.
+    func undoToast() {
+        guard let toast, let undo = toast.undo else { return }
+        self.toast = nil
+        undo()
     }
 
     /// Reveal in Finder: select `node` (named `name`) in a Finder window.
@@ -203,7 +217,8 @@ final class AppModel {
             onFinished: { [weak self] s in self?.scanFinished(s) },
             onFailed: { [weak self] e in self?.scanFailed(e) })
         do {
-            let task = try await engine.startScan(req: ScanRequest(root: nil, excluded: []), listener: bridge)
+            let task = try await engine.startScan(req: ScanRequest(root: nil, excluded: settings.excludedFolders),
+                                                  listener: bridge)
             // The scan may already have ended while this call returned.
             guard case .scanning = phase else { return }
             scanTask = task
@@ -328,13 +343,21 @@ final class AppModel {
     }
 }
 
-/// A short message at the bottom centre of the content area (design §32).
+/// A short message at the bottom centre of the content area (design §32),
+/// with Undo when the action can be undone.
 struct InfoToast: Equatable, Identifiable {
     let id = UUID()
     let text: String
+    var undo: (@MainActor () -> Void)?
 
     /// How long an info toast stays.
     static let duration: TimeInterval = 2.6
+    /// How long a toast with Undo stays.
+    static let undoDuration: TimeInterval = 5
+
+    var duration: TimeInterval { undo == nil ? Self.duration : Self.undoDuration }
+
+    static func == (a: InfoToast, b: InfoToast) -> Bool { a.id == b.id }
 }
 
 extension UInt64 {

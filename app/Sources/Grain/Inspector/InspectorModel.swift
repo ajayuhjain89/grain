@@ -241,6 +241,15 @@ final class InspectorModel {
         return true
     }
 
+    /// The right-click menu's "Lock Inspector": pin `block`'s detail, also
+    /// for a block that zooms (a click zooms those instead of locking).
+    func lock(_ block: MapBlock) {
+        guard block.kind.opens else { return }
+        let header = header(block)
+        locked = header
+        request(header.detailKey, urgent: true)
+    }
+
     /// Esc: release the lock. Returns true when there was one (so Esc goes
     /// no further).
     func escape() -> Bool {

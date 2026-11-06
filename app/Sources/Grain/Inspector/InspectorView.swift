@@ -83,7 +83,6 @@ struct InspectorToggle: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .keyboardShortcut("i", modifiers: [.option, .command])
         .help("Inspector (⌥⌘I)")
         .accessibilityLabel("Inspector")
         .accessibilityAddTraits(isOn ? .isSelected : [])

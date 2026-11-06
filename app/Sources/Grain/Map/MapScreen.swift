@@ -72,7 +72,7 @@ struct MapArea: View {
         }
         .overlay(alignment: .bottom) {
             if let toast = model.toast {
-                InfoToastView(text: toast.text)
+                InfoToastView(text: toast.text, undo: toast.undo == nil ? nil : { model.undoToast() })
                     .padding(.bottom, 24)
                     .transition(.opacity.combined(with: .offset(y: 14)))
                     .id(toast.id)
@@ -86,15 +86,8 @@ struct MapArea: View {
             }
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: search?.isOpen)
-        .background {
-            // ⌘K and ⌘F (Task 36 moves them into the menu bar's table).
-            Button("Search") { openSearch(scoped: false) }
-                .keyboardShortcut("k", modifiers: .command)
-                .hidden()
-            Button("Search this level") { openSearch(scoped: true) }
-                .keyboardShortcut("f", modifiers: .command)
-                .hidden()
-        }
+        .onAppear { model.commands.attach(perform) }
+        .onDisappear { model.commands.detach() }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
         .background(QuickLookHost(controller: quickLook, onKey: handleKey))
@@ -124,7 +117,13 @@ struct MapArea: View {
         ZStack {
             if let map {
                 MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector,
-                        quickLook: { node in quickLookFiles(on: node) })
+                        quickLook: { node in quickLookFiles(on: node) },
+                        menu: { block in
+                            ContextMenuContent(items: ContextMenu.items(for: block, binary: map.binary),
+                                               available: menuAvailable) { action in
+                                perform(action, on: block, row: nil)
+                            }
+                        })
                     .opacity(shownStyle == .map ? 1 : 0)
                     .allowsHitTesting(shownStyle == .map)
                     .accessibilityHidden(shownStyle != .map)
@@ -138,6 +137,8 @@ struct MapArea: View {
                                     if let node = row.node { Task { await model.reveal(node, name: row.name) } }
                                 },
                                 onQuickLook: { row in quickLookFiles(on: row.node) },
+                                onMenu: { action, row in perform(action, on: map.block(for: row), row: row) },
+                                menuAvailable: menuAvailable,
                                 pulse: map.pulse,
                                 onHover: { row in
                                     hoveredFile = row?.node
@@ -150,7 +151,9 @@ struct MapArea: View {
                                   select: { row in
                                       hoveredFile = row?.view == 0 ? row?.node : nil
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
-                                  }, quickLook: { row in quickLookFiles(on: row.node) }, binary: map.binary)
+                                  }, quickLook: { row in quickLookFiles(on: row.node) },
+                                  menu: { action, row in perform(action, on: map.block(for: row), row: row) },
+                                  menuAvailable: menuAvailable, binary: map.binary)
                     .padding(.horizontal, 6)
                     .transition(.opacity)
                 }
@@ -189,17 +192,7 @@ struct MapArea: View {
             if let map {
                 ToolbarView(map: map, diskName: model.disk?.name ?? "Macintosh HD",
                             inspectorShown: showsToggle ? shown : nil,
-                            escape: { inspector?.escape() ?? false }, escapeEnabled: inspector?.isLocked ?? false,
-                            styles: map.levelKind == .files ? [.grid, .list] : [.map, .list], style: shownStyle,
-                            chooseStyle: { new in
-                                withAnimation(Motion.reduceMotion ? Motion.reduced : Motion.snap) {
-                                    if map.levelKind == .files, let view = map.currentView {
-                                        fileStyles[view] = new
-                                    } else {
-                                        style = new
-                                    }
-                                }
-                            },
+                            styles: styles(map), style: shownStyle, chooseStyle: chooseStyle,
                             list: shownStyle == .grid ? gallery : shownStyle == .list ? list : nil)
             } else if case .scanning = model.phase {
                 HStack(spacing: 6) {
@@ -307,6 +300,8 @@ struct MapArea: View {
                 inspector.setLevel(path: made.path, lens: made.lens)
                 inspector.prefetch(blocks)
             }
+            // The inspector follows the keyboard focus.
+            made.onFocus = { [weak inspector] block in inspector?.hover(block) }
             if let scan = model.scanAnimation, scan.showsLiveMap, scan.finished, scan.canvasSize != .zero {
                 made.seed(fromScan: scan.blocks)
                 await made.setCanvasSize(scan.canvasSize)
@@ -353,16 +348,132 @@ struct MapArea: View {
     // MARK: - keys and Quick Look
 
     /// The window's unmodified keys (outside text fields): Space toggles
-    /// Quick Look. Returns whether the key was used.
+    /// Quick Look, Esc closes, unlocks or goes back, and on the map the
+    /// arrows move the focus and Return zooms (a list or gallery keeps its
+    /// own arrows). Returns whether the key was used.
     private func handleKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard mods.isEmpty, map != nil else { return false }
+        guard mods.isEmpty, let map else { return false }
+        typealias K = QuickLookController.KeyCode
+        let onMap = shownStyle == .map
         switch event.keyCode {
-        case QuickLookController.KeyCode.space:
+        case K.space:
             quickLookFiles(on: nil)
+            return true
+        case K.escape:
+            return escape()
+        case K.left, K.right, K.up, K.down:
+            guard onMap else { return false }
+            let key: MapKey = switch event.keyCode {
+            case K.left: .left
+            case K.right: .right
+            case K.up: .up
+            default: .down
+            }
+            Task { await map.handleKey(key) }
+            return true
+        case K.returnKey, K.keypadEnter:
+            guard onMap, map.focusedBlock != nil else { return false }
+            Task { await map.handleKey(.open) }
             return true
         default:
             return false
+        }
+    }
+
+    /// Esc: close the top layer (search, Quick Look), else release the
+    /// inspector's lock, else go up a level. False when there was nothing
+    /// to do.
+    @discardableResult
+    private func escape() -> Bool {
+        if let search, search.isOpen {
+            search.close()
+            return true
+        }
+        if quickLook.isOpen {
+            quickLook.close()
+            return true
+        }
+        if inspector?.escape() == true { return true }
+        guard let map, map.canGoBack else { return false }
+        Task { await map.back() }
+        return true
+    }
+
+    // MARK: - commands and the right-click menu
+
+    /// The styles the view switch offers at the current level.
+    private func styles(_ map: MapViewModel) -> [ContentStyle] {
+        map.levelKind == .files ? [.grid, .list] : [.map, .list]
+    }
+
+    /// Show the current level as `new` (remembered per level of files).
+    private func chooseStyle(_ new: ContentStyle) {
+        guard let map else { return }
+        withAnimation(Motion.reduceMotion ? Motion.reduced : Motion.snap) {
+            if map.levelKind == .files, let view = map.currentView {
+                fileStyles[view] = new
+            } else {
+                style = new
+            }
+        }
+    }
+
+    /// A menu bar command (`AppCommands`).
+    private func perform(_ action: AppAction) {
+        guard let map else { return }
+        switch action {
+        case .search: openSearch(scoped: false)
+        case .searchLevel: openSearch(scoped: true)
+        case .mapOrGrid: chooseStyle(styles(map)[0])
+        case .list: chooseStyle(.list)
+        case .inspector:
+            if inspector?.content.showsToggle == true { inspectorHidden.toggle() }
+        case .clearFilters: map.filters.clear()
+        case .rescan: Task { await model.scanTapped() }
+        case .quickLook: quickLookFiles(on: nil)
+        case .back: Task { await map.back() }
+        case .escape: escape()
+        // Settings arrives with Task 39 and Move to Trash with Task 37; the
+        // router keeps both greyed until then.
+        case .settings, .trash: break
+        }
+    }
+
+    /// Whether a menu entry has a handler yet.
+    private func menuAvailable(_ action: ContextAction) -> Bool {
+        action != .trash || !model.commands.unavailable.contains(.trash)
+    }
+
+    /// A right-click menu entry on `block` (or the list or gallery `row` it
+    /// stands for).
+    private func perform(_ action: ContextAction, on block: MapBlock, row: ChildRow?) {
+        guard let map else { return }
+        switch action {
+        case .open, .showAsList:
+            if block.view == 0 {
+                if let node = block.node { Task { await model.openFile(node, name: block.name) } }
+                return
+            }
+            Task {
+                if let row, !map.blocks.contains(where: { $0.key == block.key }) {
+                    await map.open(row: row)
+                } else {
+                    await map.zoom(into: block)
+                }
+                if action == .showAsList { chooseStyle(.list) }
+            }
+        case .lockInspector:
+            inspectorHidden = false
+            inspector?.lock(block)
+        case .reveal:
+            if let node = block.node { Task { await model.reveal(node, name: block.name) } }
+        case .copyPath:
+            if let node = block.node { Task { await model.copyPath(node, name: block.name) } }
+        case .exclude:
+            if let node = block.node { Task { await model.exclude(node, name: block.name) } }
+        case .trash:
+            break  // Task 37's TrashService.
         }
     }
 
@@ -425,6 +536,8 @@ struct MapView: View {
     var inspector: InspectorModel?
     /// A double-click on a file block: Quick Look on it.
     var quickLook: (NodeRef) -> Void = { _ in }
+    /// The right-click menu for the block under the pointer.
+    var menu: (MapBlock) -> ContextMenuContent = { _ in ContextMenuContent(items: [], perform: { _ in }) }
 
     var body: some View {
         GeometryReader { geo in
@@ -454,6 +567,9 @@ struct MapView: View {
                 if let b, inspector?.click(b) == true { return }
                 Task { await map.click(at: tap.location) }
             })
+            .contextMenu {
+                if let b = map.hoveredBlock { menu(b) }
+            }
             .mapAccessibility(map.accessibilityElements(capacity: capacity)) { key in
                 Task { await map.activate(key: key) }
             }
@@ -549,6 +665,8 @@ struct ScanCounter: View {
 /// the countdown line.
 struct InfoToastView: View {
     let text: String
+    /// The Undo button's action, when the toast offers one.
+    var undo: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -559,6 +677,13 @@ struct InfoToastView: View {
             Text(text)
                 .font(.system(size: 13))
                 .foregroundStyle(Tokens.ink)
+            if let undo {
+                Button("Undo", action: undo)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Tokens.accentInk)
+                    .padding(.leading, 4)
+            }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 16)
@@ -566,7 +691,7 @@ struct InfoToastView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Tokens.line2, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.14), radius: 15, y: 10)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: undo == nil ? .combine : .contain)
         .accessibilityAddTraits(.isStaticText)
     }
 }
