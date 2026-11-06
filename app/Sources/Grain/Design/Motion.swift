@@ -78,9 +78,17 @@ enum Motion {
         reduceMotion ? reduced : animation
     }
 
-    /// Whether to reduce motion: the system setting or `-GrainReduceMotion`.
-    /// (Settings › Appearance › Animations joins in Task 39.)
+    /// Settings › Appearance › Animations, as the app's window applies it.
+    @MainActor static var preference: AnimationPreference = .followSystem
+
+    /// Whether to reduce motion: Animations › Reduced, or under Follow
+    /// system the system setting or `-GrainReduceMotion`.
     @MainActor static var reduceMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || LaunchArgs.current.reduceMotion
+        switch preference {
+        case .reduced: true
+        case .full: false
+        case .followSystem:
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || LaunchArgs.current.reduceMotion
+        }
     }
 }

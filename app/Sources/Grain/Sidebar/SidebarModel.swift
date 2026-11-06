@@ -9,6 +9,14 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
     case disk
     /// Over time › Cleanup history.
     case history
+
+    /// Its name in Settings' "last place".
+    var place: String {
+        switch self {
+        case .disk: "disk"
+        case .history: "history"
+        }
+    }
 }
 
 /// What the sidebar shows, derived from the app model, plus its selection.
@@ -37,7 +45,8 @@ final class SidebarModel {
             return "Scanning · \(Int((fraction * 100).rounded()))%"
         }
         guard let disk = app.disk else { return "Not scanned yet" }
-        return "\(ByteFormat.string(disk.free)) free of \(ByteFormat.string(disk.capacity))"
+        let binary = app.settings.binary
+        return "\(ByteFormat.string(disk.free, binary: binary)) free of \(ByteFormat.string(disk.capacity, binary: binary))"
     }
 
     /// The Rescan button's tooltip: "Rescan · 2.3M files, scanned 2 days ago".

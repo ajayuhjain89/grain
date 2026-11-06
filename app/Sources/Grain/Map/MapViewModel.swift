@@ -100,6 +100,8 @@ final class MapViewModel {
     var binary = false {
         didSet { animator.restyle() }
     }
+    /// Settings › Appearance › Show free space in map.
+    private(set) var showFree = true
     /// The disk, for Free's purgeable line.
     var disk: DiskInfo? {
         didSet { animator.restyle() }
@@ -186,7 +188,7 @@ final class MapViewModel {
     func layoutKey(view: UInt64, root: Bool, filter: FilterSpec? = nil) -> LayoutKey {
         let size = MapGeometry.layoutSize(canvas: canvasSize)
         return LayoutKey(view: view, width: Int(size.width.rounded()), height: Int(size.height.rounded()),
-                         showFree: root, filter: filter ?? self.filter)
+                         showFree: root && showFree, filter: filter ?? self.filter)
     }
 
     /// The kind of the level `path` ends at, for the remembered filters:
@@ -276,6 +278,13 @@ final class MapViewModel {
         await relayout(style: .crossfade)
     }
 
+    /// Show or hide the Free block; the root re-lays out with a move.
+    func setShowFree(_ on: Bool) async {
+        guard on != showFree else { return }
+        showFree = on
+        if path.isEmpty { await relayout(style: .move) }
+    }
+
     /// The index changed in place (a trash, a Put back): the same level
     /// laid out again, its blocks moving to their new places. When the
     /// level itself is gone, back up to the nearest level that is left.
@@ -327,7 +336,7 @@ final class MapViewModel {
     private func layout(view: UInt64, root: Bool, filter: FilterSpec? = nil) async throws -> [MapBlock] {
         let key = layoutKey(view: view, root: root, filter: filter)
         if let hit = layoutCache[key] { return hit }
-        let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: root,
+        let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: key.showFree,
                                 filter: key.filter)
         let blocks = try await engine.layout(req: req)
         // Every window size leaves an entry: keep the cache bounded.

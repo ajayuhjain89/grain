@@ -146,10 +146,10 @@ private func keyboardMap() async -> MapViewModel {
     router.perform(.search)
     router.perform(.trash)
     router.perform(.settings)
-    // Move to Trash is wired (Task 37); Settings waits for Task 39.
-    #expect(got == [.search, .trash])
-    #expect(router.isAvailable(.trash) && !router.isAvailable(.settings))
+    // Every command is wired now (Move to Trash, Task 37; Settings, Task 39).
+    #expect(got == [.search, .trash, .settings])
+    #expect(router.isAvailable(.trash) && router.isAvailable(.settings))
     router.detach()
     router.perform(.rescan)
-    #expect(got == [.search, .trash])
+    #expect(got == [.search, .trash, .settings])
 }

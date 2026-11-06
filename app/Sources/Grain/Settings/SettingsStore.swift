@@ -1,50 +1,153 @@
+import AppKit
 import Foundation
 import Observation
+import ServiceManagement
 
-/// Grain's settings, backed by UserDefaults. Task 36 brings only what the
-/// right-click menu's "Exclude from scans" needs; Task 39 adds the rest of
-/// the table (theme, animations, units…) and the Settings window.
+/// Settings › Appearance › Animations.
+enum AnimationPreference: String, Sendable, CaseIterable {
+    /// Follow the system's Reduce Motion.
+    case followSystem, full, reduced
+}
+
+/// Settings › General › Size units.
+enum SizeUnits: String, Sendable, CaseIterable {
+    /// GB, like Finder.
+    case decimal
+    /// GiB.
+    case binary
+}
+
+/// Settings › General › Open at.
+enum OpenAt: String, Sendable, CaseIterable {
+    case diskMap, lastPlace
+}
+
+/// The app as a login item (`SMAppService.mainApp`); tests pass a fake.
+protocol LoginItem {
+    var isEnabled: Bool { get }
+    func register() throws
+    func unregister() throws
+}
+
+/// `SMAppService.mainApp`.
+struct MainAppLoginItem: LoginItem {
+    var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+    func register() throws { try SMAppService.mainApp.register() }
+    func unregister() throws { try SMAppService.mainApp.unregister() }
+}
+
+/// Grain's settings, backed by UserDefaults (design §19; M2's General,
+/// Scanning and Appearance, plus the confirmation threshold that has no UI
+/// until Settings › Cleanup).
 @MainActor
 @Observable
 final class SettingsStore {
     @ObservationIgnored let defaults: UserDefaults
+    @ObservationIgnored let loginItem: any LoginItem
+    /// Whether the system's Reduce Motion is on (tests pass their own).
+    @ObservationIgnored let systemReduceMotion: () -> Bool
 
+    var theme: ThemePreference { didSet { save(theme.rawValue, Keys.theme) } }
+    var animations: AnimationPreference { didSet { save(animations.rawValue, Keys.animations) } }
+    var showFree: Bool { didSet { save(showFree, Keys.showFree) } }
+    var includePurgeable: Bool { didSet { save(includePurgeable, Keys.includePurgeable) } }
+    var units: SizeUnits { didSet { save(units.rawValue, Keys.units) } }
+    var openAt: OpenAt { didSet { save(openAt.rawValue, Keys.openAt) } }
+    /// Where the app was last (a `SidebarItem`'s name), for Open at › Last place.
+    var lastPlace: String { didSet { save(lastPlace, Keys.lastPlace) } }
     /// Folders every scan skips (`ScanRequest.excluded`), as real paths.
     private(set) var excludedFolders: [String]
-
-    /// A trash of at least this many bytes asks first (no UI until
-    /// Settings › Cleanup, milestone 3).
+    /// A trash of at least this many bytes asks first.
     var confirmAboveBytes: UInt64 {
-        didSet { defaults.set(NSNumber(value: confirmAboveBytes), forKey: Self.confirmAboveBytesKey) }
+        didSet { save(NSNumber(value: confirmAboveBytes), Keys.confirmAboveBytes) }
+    }
+    /// Launch at login, as the system has it.
+    private(set) var launchAtLogin: Bool
+    /// Why the last launch-at-login change failed, shown under the switch.
+    private(set) var launchAtLoginError: String?
+
+    enum Keys {
+        static let theme = "theme"
+        static let animations = "animations"
+        static let showFree = "showFree"
+        static let includePurgeable = "includePurgeable"
+        static let units = "units"
+        static let openAt = "openAt"
+        static let lastPlace = "lastPlace"
+        static let excludedFolders = "excludedFolders"
+        static let confirmAboveBytes = "confirmAboveBytes"
     }
 
-    /// Sizes in GiB (Task 39 adds the setting).
-    var binary: Bool { false }
-
-    static let excludedFoldersKey = "excludedFolders"
-    static let confirmAboveBytesKey = "confirmAboveBytes"
     static let defaultConfirmAboveBytes: UInt64 = 10_000_000_000
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, loginItem: any LoginItem = MainAppLoginItem(),
+         systemReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.defaults = defaults
-        excludedFolders = defaults.stringArray(forKey: Self.excludedFoldersKey) ?? []
-        confirmAboveBytes = (defaults.object(forKey: Self.confirmAboveBytesKey) as? NSNumber)?.uint64Value
+        self.loginItem = loginItem
+        self.systemReduceMotion = systemReduceMotion
+        func read<T: RawRepresentable>(_ key: String, _ fallback: T) -> T where T.RawValue == String {
+            defaults.string(forKey: key).flatMap(T.init(rawValue:)) ?? fallback
+        }
+        theme = read(Keys.theme, ThemePreference.system)
+        animations = read(Keys.animations, AnimationPreference.followSystem)
+        showFree = defaults.object(forKey: Keys.showFree) as? Bool ?? true
+        includePurgeable = defaults.object(forKey: Keys.includePurgeable) as? Bool ?? true
+        units = read(Keys.units, SizeUnits.decimal)
+        openAt = read(Keys.openAt, OpenAt.diskMap)
+        lastPlace = defaults.string(forKey: Keys.lastPlace) ?? ""
+        excludedFolders = defaults.stringArray(forKey: Keys.excludedFolders) ?? []
+        confirmAboveBytes = (defaults.object(forKey: Keys.confirmAboveBytes) as? NSNumber)?.uint64Value
             ?? Self.defaultConfirmAboveBytes
+        launchAtLogin = loginItem.isEnabled
     }
+
+    /// Sizes in GiB.
+    var binary: Bool { units == .binary }
+
+    /// Reduce motion: Animations › Reduced, or Follow system while the
+    /// system's Reduce Motion is on.
+    var reduceMotion: Bool {
+        switch animations {
+        case .reduced: true
+        case .full: false
+        case .followSystem: systemReduceMotion()
+        }
+    }
+
+    // MARK: - launch at login
+
+    /// Turn launch at login on or off; a failure is shown, never thrown.
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try loginItem.register() } else { try loginItem.unregister() }
+            launchAtLoginError = nil
+        } catch {
+            launchAtLoginError = "Couldn't turn \(on ? "on" : "off") launch at login: \(error.localizedDescription)"
+        }
+        launchAtLogin = loginItem.isEnabled
+    }
+
+    // MARK: - excluded folders
 
     /// Exclude `path` from scans; false when it already was.
     @discardableResult
     func exclude(_ path: String) -> Bool {
         guard !excludedFolders.contains(path) else { return false }
         excludedFolders.append(path)
-        defaults.set(excludedFolders, forKey: Self.excludedFoldersKey)
+        save(excludedFolders, Keys.excludedFolders)
         return true
     }
 
-    /// Scan `path` again.
-    func include(_ path: String) {
-        guard excludedFolders.contains(path) else { return }
+    /// Scan `path` again; false when it wasn't excluded.
+    @discardableResult
+    func include(_ path: String) -> Bool {
+        guard excludedFolders.contains(path) else { return false }
         excludedFolders.removeAll { $0 == path }
-        defaults.set(excludedFolders, forKey: Self.excludedFoldersKey)
+        save(excludedFolders, Keys.excludedFolders)
+        return true
+    }
+
+    private func save(_ value: Any, _ key: String) {
+        defaults.set(value, forKey: key)
     }
 }

@@ -30,6 +30,39 @@ struct MapArea: View {
     @State private var search: SearchModel?
     /// The map has keyboard focus: the arrows and Return reach it.
     @FocusState private var mapFocused: Bool
+    @Environment(\.openSettings) private var openSettings
+
+    /// The disk as the map and the inspector show it: without the
+    /// purgeable line when Settings › Scanning says so.
+    private var shownDisk: DiskInfo? {
+        guard var disk = model.disk else { return nil }
+        if !model.settings.includePurgeable { disk.purgeable = nil }
+        return disk
+    }
+
+    /// The settings the map follows as they change.
+    private struct MapSettings: Equatable {
+        var binary: Bool
+        var showFree: Bool
+        var includePurgeable: Bool
+        var reduceMotion: Bool
+    }
+
+    private var mapSettings: MapSettings {
+        let s = model.settings
+        return MapSettings(binary: s.binary, showFree: s.showFree, includePurgeable: s.includePurgeable,
+                           reduceMotion: s.reduceMotion)
+    }
+
+    private func applySettings() {
+        guard let map else { return }
+        map.binary = model.settings.binary
+        map.reduceMotion = model.settings.reduceMotion || LaunchArgs.current.reduceMotion
+        map.disk = shownDisk
+        inspector?.disk = shownDisk
+        let showFree = model.settings.showFree
+        Task { await map.setShowFree(showFree) }
+    }
 
     var body: some View {
         let content = inspector?.content ?? .empty
@@ -97,6 +130,7 @@ struct MapArea: View {
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
         .onChange(of: model.contentVersion) { indexChangedInPlace() }
+        .onChange(of: mapSettings) { applySettings() }
         .onChange(of: map?.filters.spec) { _, spec in
             guard spec != nil else { return }
             Task { await map?.applyFilters() }
@@ -286,7 +320,7 @@ struct MapArea: View {
         } else {
             inspector.scanning = false
         }
-        inspector.disk = model.disk
+        inspector.disk = shownDisk
     }
 
     /// Make the map once an index is loaded, and start it over on every
@@ -297,12 +331,14 @@ struct MapArea: View {
         guard model.hasIndex, let engine = model.engine else { return }
         inspector?.reset()
         if let map {
-            map.disk = model.disk
+            map.disk = shownDisk
             await map.reload()
         } else {
             let made = MapViewModel(engine: engine, reduceMotion: Motion.reduceMotion,
                                     filters: FilterModel(store: .standard))
-            made.disk = model.disk
+            made.disk = shownDisk
+            made.binary = model.settings.binary
+            await made.setShowFree(model.settings.showFree)
             let inspector = inspector
             made.onShow = { [weak made, weak inspector] blocks in
                 guard let made, let inspector else { return }
@@ -324,8 +360,8 @@ struct MapArea: View {
     /// (the list and gallery reload through their keys).
     private func indexChangedInPlace() {
         guard let map, model.hasIndex else { return }
-        map.disk = model.disk
-        inspector?.disk = model.disk
+        map.disk = shownDisk
+        inspector?.disk = shownDisk
         Task {
             inspector?.reset()
             await map.indexChanged()
@@ -451,8 +487,7 @@ struct MapArea: View {
         case .back: Task { await map.back() }
         case .escape: escape()
         case .trash: trashFromKeyboard()
-        // Settings arrives with Task 39; the router keeps it greyed.
-        case .settings: break
+        case .settings: openSettings()
         }
     }
 
