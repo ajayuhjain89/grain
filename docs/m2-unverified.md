@@ -537,3 +537,23 @@ launched with `-GrainFixture <empty folder>` (never on real files):
    Return moves; Esc or Cancel or a click on the dimmed area leaves everything as it was.
 6. Toasts show above the confirmation card and above the ⌘K palette; "Copy path", "Reveal in Finder"
    and "Exclude from scans" toasts use the new card (with their own icons); Exclude's Undo still works.
+
+## Task 38 (Cleanup history with Put back)
+
+Automated: `HistoryModelTests` (days, row states, by month and by source), the integration test's history
+step (`HistoryModel` over the real log), and `rendersCleanupHistory` (build.noindex/renders/`history-light.png`,
+`history-dark.png`, `history-hover-light.png`, `history-empty-light.png`). By hand, with `-GrainFixture`:
+
+1. Before any trash, Over time › Cleanup history shows "0 MB", "freed since you started using Grain" and
+   "Nothing cleaned yet. Everything Grain moves to the Trash shows up here."
+2. Trash two fixture files from the map, open Cleanup history: "Today" with both rows, the time, "from
+   Disk map", sizes, and a "Put back" button each; the inspector's total, "{n} cleanups", the November
+   column in full green and earlier months faint, "By source" bars, and a collapsed "How it works" that
+   opens to its one sentence.
+3. Hover a row: the inspector shows the item's name, "Today, 14:05", its size, share bar, the original
+   path in monospace and "In the Trash. Put back returns it exactly where it was."; leaving the list
+   returns to the summary.
+4. Click Put back: the file is back in Finder, the toast "Put back where it was", the row dims to 50 % with
+   "Put back" and no button, and the map (Storage › Macintosh HD) shows the file again.
+5. Move the other file out of the Trash in Finder (drag it to the Desktop), reopen Cleanup history: its row
+   says "Emptied from the Trash" with no button. Move it back where it came from afterwards.

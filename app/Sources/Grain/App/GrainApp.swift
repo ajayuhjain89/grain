@@ -37,7 +37,11 @@ struct MainWindow: View {
             case .onboarding:
                 OnboardingView(model: model)
             case .scanning, .ready:
-                MapArea(model: model, windowWidth: width)
+                if sidebar.selection == .history {
+                    HistoryScreen(app: model, windowWidth: width)
+                } else {
+                    MapArea(model: model, windowWidth: width)
+                }
             }
         }
         .frame(minWidth: 960, minHeight: 620)

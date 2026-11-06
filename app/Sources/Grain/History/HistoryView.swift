@@ -1,0 +1,381 @@
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// What a history row shows on its right.
+enum HistoryRowState: Equatable {
+    /// Still in the Trash: the Put back button.
+    case inTrash
+    /// Put back: the row at 50 % with "Put back", no button.
+    case putBack
+    /// It left the Trash: "Emptied from the Trash", no button.
+    case emptied
+
+    init(_ model: HistoryModel, _ e: HistoryEntry) {
+        if e.putBackAt != nil {
+            self = .putBack
+        } else if model.canPutBack(e) {
+            self = .inTrash
+        } else {
+            self = .emptied
+        }
+    }
+}
+
+/// Over time › Cleanup history: the page (mockup `drawHistory`, §29) with
+/// its inspector beside it.
+struct HistoryScreen: View {
+    let app: AppModel
+    var windowWidth: CGFloat = 1280
+    @State private var model = HistoryModel()
+    private let mover: any FileMover = SystemFileMover()
+
+    var body: some View {
+        let placement = InspectorPlacement(windowWidth: windowWidth)
+        HStack(spacing: 0) {
+            HistoryPage(model: model, binary: app.settings.binary, putBack: putBack)
+                .overlay(alignment: .trailing) {
+                    if case .overlay = placement { panel(placement) }
+                }
+            if case .docked = placement { panel(placement) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.sheet)
+        .toasts(app.toasts)
+        .task(id: app.contentVersion) { await reload() }
+    }
+
+    private func panel(_ placement: InspectorPlacement) -> some View {
+        InspectorPanel(placement: placement) {
+            HistoryInspector(model: model, binary: app.settings.binary)
+        }
+    }
+
+    private func reload() async {
+        guard let engine = app.engine else { return }
+        await model.load(engine: engine, mover: mover)
+    }
+
+    private func putBack(_ e: HistoryEntry) {
+        guard let trash = app.trash else { return }
+        nonisolated(unsafe) let entry = e
+        Task {
+            await trash.putBack([entry])
+            await reload()
+        }
+    }
+}
+
+/// The page: the freed total, then the days and their rows.
+struct HistoryPage: View {
+    let model: HistoryModel
+    var binary = false
+    let putBack: (HistoryEntry) -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(ByteFormat.string(model.freedTotal, binary: binary))
+                    .font(.system(size: 36, weight: .semibold))
+                    .monospacedDigit()
+                    .tracking(-0.72)
+                    .foregroundStyle(Tokens.ink)
+                Text("freed since you started using Grain")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Tokens.ink2)
+                    .padding(.top, 2)
+                if let error = model.error {
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                        .padding(.top, 32)
+                }
+                let days = model.days
+                if days.isEmpty, model.error == nil {
+                    Text("Nothing cleaned yet. Everything Grain moves to the Trash shows up here.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Tokens.ink2)
+                        .padding(.top, 32)
+                }
+                ForEach(days) { day in
+                    Text(day.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .padding(.top, 32)
+                        .padding(.bottom, 4)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(day.entries, id: \.id) { e in
+                        HistoryRow(model: model, entry: e, binary: binary, putBack: putBack)
+                    }
+                }
+            }
+            .frame(maxWidth: 860, alignment: .leading)
+            .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// One trashed item: the icon tile, the name over "Moved to Trash at
+/// 14:05 · from Disk map", the size in a 70 pt column and Put back (or
+/// its state) in a 96 pt column.
+struct HistoryRow: View {
+    let model: HistoryModel
+    let entry: HistoryEntry
+    var binary = false
+    let putBack: (HistoryEntry) -> Void
+
+    var body: some View {
+        let state = HistoryRowState(model, entry)
+        HStack(spacing: 12) {
+            Image(systemName: HistoryRow.symbol(entry))
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 15))
+                .foregroundStyle(Tokens.ink2)
+                .frame(width: 32, height: 32)
+                .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(HistoryModel.name(entry))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("Moved to Trash at \(model.time(entry)) · from \(entry.source)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(ByteFormat.string(entry.bytes, binary: binary))
+                .font(.system(size: 15, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink)
+                .frame(width: 70, alignment: .trailing)
+            Group {
+                switch state {
+                case .inTrash:
+                    Button("Put back") { putBack(entry) }
+                        .controlSize(.regular)
+                case .putBack:
+                    Text("Put back")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                case .emptied:
+                    Text("Emptied from the Trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+            .frame(width: 96, alignment: .trailing)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 4)
+        .opacity(state == .putBack ? 0.5 : 1)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Tokens.line).frame(height: 0.5)
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside {
+                model.hovered = entry
+            } else if model.hovered?.id == entry.id {
+                model.hovered = nil
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A folder for a name without an extension, else a document.
+    static func symbol(_ e: HistoryEntry) -> String {
+        URL(filePath: e.originalPath).pathExtension.isEmpty ? "folder" : "doc"
+    }
+}
+
+/// The inspector: "Freed with Grain", the total, the count, by month and
+/// by source, and "How it works"; a hovered row shows its own detail.
+struct HistoryInspector: View {
+    let model: HistoryModel
+    var binary = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let e = model.hovered {
+                    HistoryItemDetail(model: model, entry: e, binary: binary)
+                } else {
+                    summary
+                }
+            }
+            .padding(26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Freed with Grain")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Tokens.ink3)
+            Text(ByteFormat.string(model.freedTotal, binary: binary))
+                .font(.system(size: 32, weight: .semibold))
+                .monospacedDigit()
+                .tracking(-0.64)
+                .foregroundStyle(Tokens.ink)
+                .padding(.top, 4)
+            Text(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups")
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+            InspectorHeading("By month")
+            MonthColumns(months: model.byMonth)
+            let sources = model.bySource
+            if !sources.isEmpty {
+                InspectorHeading("By source")
+                SourceBars(sources: sources, binary: binary)
+            }
+            HowItWorks()
+                .padding(.top, 30)
+        }
+    }
+}
+
+/// Six 90 pt columns in `ok`; the earlier months at 35 %.
+private struct MonthColumns: View {
+    let months: [(String, UInt64)]
+
+    var body: some View {
+        let top = max(1, months.map(\.1).max() ?? 1)
+        HStack(alignment: .bottom, spacing: 8) {
+            ForEach(Array(months.enumerated()), id: \.offset) { i, m in
+                VStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Tokens.ok.opacity(i == months.count - 1 ? 1 : 0.35))
+                        .frame(height: max(2, 90 * CGFloat(Double(m.1) / Double(top))))
+                        .frame(height: 90, alignment: .bottom)
+                    Text(m.0)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Tokens.ink3)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(months.map { "\($0.0) \(ByteFormat.string($0.1))" }.joined(separator: ", "))
+    }
+}
+
+/// Horizontal bars: source, value, a bar of its share.
+private struct SourceBars: View {
+    let sources: [(String, UInt64)]
+    var binary = false
+
+    var body: some View {
+        let top = max(1, sources.first?.1 ?? 1)
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(sources.enumerated()), id: \.offset) { _, s in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(s.0).font(.system(size: 12)).foregroundStyle(Tokens.ink)
+                        Spacer()
+                        Text(ByteFormat.string(s.1, binary: binary))
+                            .font(.system(size: 12)).monospacedDigit().foregroundStyle(Tokens.ink2)
+                    }
+                    GeometryReader { geo in
+                        Capsule().fill(Tokens.hover)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(Tokens.ok)
+                                    .frame(width: max(4, geo.size.width * CGFloat(Double(s.1) / Double(top))))
+                            }
+                    }
+                    .frame(height: 5)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+/// The collapsed "How it works".
+private struct HowItWorks: View {
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            Text("Grain only ever moves things to the Trash. While an item is still there, Put back returns it "
+                + "to exactly where it was.")
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+        } label: {
+            Text("How it works")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Tokens.ink3)
+        }
+    }
+}
+
+/// A hovered row (`.historyItem`): name, when, size, source, its share of
+/// everything freed, the original location and what Put back does.
+struct HistoryItemDetail: View {
+    let model: HistoryModel
+    let entry: HistoryEntry
+    var binary = false
+
+    static func whatHappens(_ state: HistoryRowState) -> String {
+        switch state {
+        case .inTrash: "In the Trash. Put back returns it exactly where it was."
+        case .putBack: "Put back. It's in its original location again."
+        case .emptied: "Emptied from the Trash. It can't be put back."
+        }
+    }
+
+    var body: some View {
+        let share = model.freedTotal == 0 ? 0 : min(1, Double(entry.bytes) / Double(model.freedTotal))
+        VStack(alignment: .leading, spacing: 0) {
+            Text(HistoryModel.name(entry))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(2)
+            Text(model.when(entry))
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
+                .padding(.top, 2)
+            Text(ByteFormat.string(entry.bytes, binary: binary))
+                .font(.system(size: 32, weight: .semibold))
+                .monospacedDigit()
+                .tracking(-0.64)
+                .foregroundStyle(Tokens.ink)
+                .padding(.top, 14)
+            Text("from \(entry.source)")
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+            InspectorHeading("Share of everything freed")
+            GeometryReader { geo in
+                Capsule().fill(Tokens.hover)
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(Tokens.ok).frame(width: max(4, geo.size.width * share))
+                    }
+            }
+            .frame(height: 6)
+            Text("\(Int((share * 100).rounded()))% of \(ByteFormat.string(model.freedTotal, binary: binary))")
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink3)
+                .padding(.top, 4)
+            InspectorHeading("Original location")
+            Text(entry.originalPath)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Tokens.ink2)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(Self.whatHappens(HistoryRowState(model, entry)))
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.top, 30)
+        }
+    }
+}
