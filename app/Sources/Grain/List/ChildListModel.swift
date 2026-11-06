@@ -135,6 +135,14 @@ final class ChildListModel {
     private(set) var tableEpoch = 0
     static let rebuildGrowth = 10_000
 
+    /// The row a fly-to scrolled to (`ChildListModel.reveal`).
+    struct Revealed: Equatable {
+        var index: Int
+        var node: NodeRef
+    }
+
+    private(set) var revealed: Revealed?
+
     /// The largest row's bytes: the size bars' full width.
     private(set) var largest: UInt64 = 0
     private(set) var error: String?
@@ -265,6 +273,24 @@ final class ChildListModel {
             guard token == loads else { return }
             self.error = "Grain couldn't list this level."
         }
+    }
+
+    /// A fly-to onto `node`: find its row in the list as sorted and
+    /// filtered now (Rust's `index_in_level`), fetch that row's page and
+    /// return the row's index; `nil` when the list doesn't hold it (another
+    /// level's item, filtered out) or changed meanwhile.
+    @discardableResult
+    func reveal(_ node: NodeRef) async -> Int? {
+        guard let list, let view else { return nil }
+        let generation = generation
+        let req = RowIndexRequest(view: view, sort: sort, descending: descending, filter: filter, node: node)
+        guard let found = try? await engine.indexInLevel(req: req),
+              generation == self.generation, self.list === list, Int(found) < list.total else { return nil }
+        let index = Int(found)
+        // Its page, so the row has content when the table scrolls to it.
+        _ = list[index]
+        revealed = Revealed(index: index, node: node)
+        return index
     }
 
     /// Expand level-list row `index` in place with its first children.

@@ -569,6 +569,70 @@ fn children_pages_are_consistent() {
 }
 
 #[test]
+fn index_in_level_matches_the_sorted_filtered_list() {
+    let mut f = fixture();
+    f.many_files("Big", 40, 1_000).file("Big/huge.bin", 9_000);
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let view = folder_view_of(&engine, g, "f000007");
+    let at = |node: NodeRef, sort: SortBy, descending: bool, filter: FilterSpec| {
+        engine
+            .index_in_level(grain_ffi::RowIndexRequest {
+                view,
+                sort,
+                descending,
+                filter,
+                node,
+            })
+            .unwrap()
+    };
+    // Every row's index is its position in the list the pages show.
+    let whole = page(&engine, view, 0, 1000);
+    assert_eq!(whole.total, 41);
+    for (i, row) in whole.rows.iter().enumerate() {
+        let node = row.node.unwrap();
+        assert_eq!(
+            at(node, SortBy::Size, true, FilterSpec::default()),
+            Some(i as u32)
+        );
+    }
+    // Size descending puts huge.bin first; by name ascending f000007 is 7th.
+    let huge = node_named(&engine, "huge.bin");
+    let seventh = node_named(&engine, "f000007");
+    assert_eq!(at(huge, SortBy::Size, true, FilterSpec::default()), Some(0));
+    assert_eq!(
+        at(seventh, SortBy::Name, false, FilterSpec::default()),
+        Some(7)
+    );
+    // A node of another level isn't in this one.
+    let clip = node_named(&engine, "clip.mov");
+    assert_eq!(at(clip, SortBy::Size, true, FilterSpec::default()), None);
+    // Filtered out: only huge.bin is ≥ 5 kB.
+    let big_only = FilterSpec {
+        min_bytes: 5_000,
+        ..FilterSpec::default()
+    };
+    assert_eq!(at(seventh, SortBy::Size, true, big_only), None);
+    assert_eq!(at(huge, SortBy::Size, true, big_only), Some(0));
+    // A ref of another generation is refused, not answered.
+    let stale = NodeRef {
+        generation: g + 100,
+        ..seventh
+    };
+    assert!(engine
+        .index_in_level(grain_ffi::RowIndexRequest {
+            view,
+            sort: SortBy::Size,
+            descending: true,
+            filter: FilterSpec::default(),
+            node: stale,
+        })
+        .is_err());
+}
+
+#[test]
 fn inspect_category_cannot_trash() {
     let f = fixture();
     let data = tempfile::tempdir().unwrap();

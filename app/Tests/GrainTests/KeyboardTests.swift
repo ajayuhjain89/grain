@@ -47,11 +47,44 @@ private func keyboardMap() async -> MapViewModel {
     await vm.handleKey(.right)
     await vm.handleKey(.down)
     #expect(vm.focusedBlock?.key == 1003)
+    // ← goes back one in reading order.
+    await vm.handleKey(.left)
+    #expect(vm.focusedBlock?.key == 1002)
+    await vm.handleKey(.right)
     // The inspector follows every move.
-    #expect(followed == [1001, 1001, 1002, 1003, 1003, 1003])
+    #expect(followed == [1001, 1001, 1002, 1003, 1003, 1003, 1002, 1003])
     // The focus ring is drawn on that block only.
     let frame = vm.renderBlocks(at: MapAnimator.now() + 5)
     #expect(frame.filter(\.focused).map(\.key) == [1003])
+}
+
+@Test func keysReachTheMapOnlyWhileItHasFocus() {
+    let arrows: [(KeyRoute.Key, MapKey)] = [(.arrow(.left), .left), (.arrow(.right), .right),
+                                             (.arrow(.up), .up), (.arrow(.down), .down)]
+    // The window's monitor takes Space and Esc, never the arrows or Return
+    // (the sidebar's list and the list view keep theirs).
+    #expect(KeyRoute.window(.space, modified: false, editingText: false) == .quickLook)
+    #expect(KeyRoute.window(.escape, modified: false, editingText: false) == .escape)
+    for (key, _) in arrows { #expect(KeyRoute.window(key, modified: false, editingText: false) == .pass) }
+    #expect(KeyRoute.window(.returnKey, modified: false, editingText: false) == .pass)
+    // Typing in the ⌘K field keeps its spaces (and its own Esc).
+    #expect(KeyRoute.window(.space, modified: false, editingText: true) == .pass)
+    #expect(KeyRoute.window(.escape, modified: false, editingText: true) == .pass)
+    #expect(KeyRoute.window(.space, modified: true, editingText: false) == .pass)
+    // The map's own handler: only while it has focus and shows.
+    for (key, move) in arrows {
+        #expect(KeyRoute.map(key, mapFocused: true, onMap: true, hasFocusedBlock: false) == .map(move))
+        #expect(KeyRoute.map(key, mapFocused: false, onMap: true, hasFocusedBlock: true) == .pass)
+        #expect(KeyRoute.map(key, mapFocused: true, onMap: false, hasFocusedBlock: true) == .pass)
+        #expect(KeyRoute.map(key, modified: true, mapFocused: true, onMap: true, hasFocusedBlock: true) == .pass)
+    }
+    // Return zooms only into a focused block.
+    #expect(KeyRoute.map(.returnKey, mapFocused: true, onMap: true, hasFocusedBlock: true) == .map(.open))
+    #expect(KeyRoute.map(.returnKey, mapFocused: true, onMap: true, hasFocusedBlock: false) == .pass)
+    #expect(KeyRoute.map(.returnKey, mapFocused: false, onMap: true, hasFocusedBlock: true) == .pass)
+    // Space and Esc are the window's, not the map's.
+    #expect(KeyRoute.map(.space, mapFocused: true, onMap: true, hasFocusedBlock: true) == .pass)
+    #expect(KeyRoute.map(.escape, mapFocused: true, onMap: true, hasFocusedBlock: true) == .pass)
 }
 
 @Test @MainActor func returnZoomsAndEscapeGoesBack() async {

@@ -30,6 +30,9 @@ protocol EngineAPI: Sendable {
     /// The same, synchronously: the one call allowed on the main thread, a
     /// page of at most 500 rows of an already sorted, cached list.
     func pageSync(_ req: ChildrenRequest) throws -> ChildPage
+    /// The row index of `req.node` in its level's sorted, filtered list;
+    /// `nil` when the level doesn't list it (a list fly-to scrolls to it).
+    func indexInLevel(req: RowIndexRequest) async throws -> UInt32?
     /// The inspector's detail of a level.
     func inspect(view: UInt64) async throws -> Detail
     /// The inspector's detail of an item.

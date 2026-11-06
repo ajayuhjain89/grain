@@ -1,5 +1,5 @@
 //! The map, the list and the inspector: `root_view`, `layout`, `children`,
-//! `inspect`, `inspect_node`, `more_contains`, `path_to`, and the
+//! `index_in_level`, `inspect`, `inspect_node`, `more_contains`, `path_to`, and the
 //! background prefetch after a layout.
 
 #![deny(unsafe_code)]
@@ -10,7 +10,8 @@ use crate::engine::{
 };
 use crate::{
     guard_ffi, ChildPage, ChildRow, ChildrenRequest, Detail, Engine, FfiError, FilterSpec,
-    LayoutRequest, Lens, MapBlock, MapBlockKind, MemoryReport, NodeRef, Part, SortBy,
+    LayoutRequest, Lens, MapBlock, MapBlockKind, MemoryReport, NodeRef, Part, RowIndexRequest,
+    SortBy,
 };
 use grain_core::classify::Category;
 use grain_core::index::NodeId;
@@ -594,21 +595,33 @@ fn prefetch_loop(shared: &Shared, loaded: &Loaded) {
     }
 }
 
+/// Level `view` sorted and filtered, from the sorted-list cache when it is
+/// there (the list's pages and `index_in_level` share it).
+fn sorted_list(
+    cx: &Cx,
+    view: u64,
+    sort: SortBy,
+    descending: bool,
+    filter: FilterSpec,
+) -> Result<Arc<Vec<Entry>>, FfiError> {
+    let level = cx.level(view)?;
+    let filter = Filter::from(filter);
+    let by = pages::SortBy::from(sort);
+    let key = (cx.content.version, view, by, descending, filter);
+    let cached = lock(&cx.loaded.caches.sorted).get(&key);
+    Ok(match cached {
+        Some(list) => list,
+        None => {
+            let list = pages::sorted(&cx.ctx, &level, by, descending, &filter);
+            lock(&cx.loaded.caches.sorted).put(key, Arc::clone(&list));
+            list
+        }
+    })
+}
+
 fn children(shared: &Shared, req: ChildrenRequest) -> Result<ChildPage, FfiError> {
     with_cx(shared, |cx| {
-        let view = cx.level(req.view)?;
-        let filter = Filter::from(req.filter);
-        let by = pages::SortBy::from(req.sort);
-        let key = (cx.content.version, req.view, by, req.descending, filter);
-        let cached = lock(&cx.loaded.caches.sorted).get(&key);
-        let list = match cached {
-            Some(list) => list,
-            None => {
-                let list = pages::sorted(&cx.ctx, &view, by, req.descending, &filter);
-                lock(&cx.loaded.caches.sorted).put(key, Arc::clone(&list));
-                list
-            }
-        };
+        let list = sorted_list(cx, req.view, req.sort, req.descending, req.filter)?;
         let window = pages::page(&cx.ctx, &list, req.offset as usize, req.limit as usize);
         let rows = window.iter().map(|e| row(cx, e)).collect();
         Ok(ChildPage {
@@ -666,6 +679,23 @@ impl Engine {
     /// list is cached (four of them), so the next pages cost a copy.
     pub fn children(&self, req: ChildrenRequest) -> Result<ChildPage, FfiError> {
         guard_ffi(AssertUnwindSafe(|| children(&self.shared, req)))
+    }
+
+    /// The row index of `req.node` in level `req.view` sorted and filtered
+    /// the way the list shows it; `None` when the level doesn't list it
+    /// (another level's item, or filtered out). `Changed` for a ref of
+    /// another generation.
+    pub fn index_in_level(&self, req: RowIndexRequest) -> Result<Option<u32>, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            with_cx(&self.shared, |cx| {
+                let id = cx.resolve(req.node)?;
+                let list = sorted_list(cx, req.view, req.sort, req.descending, req.filter)?;
+                Ok(list
+                    .iter()
+                    .position(|e| e.node == Some(id))
+                    .map(|i| u32::try_from(i).unwrap_or(u32::MAX)))
+            })
+        }))
     }
 
     /// The inspector's detail of level `view`.

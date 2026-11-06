@@ -246,26 +246,6 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     #expect(vm.hovered == nil)
 }
 
-@Test @MainActor func arrowKeysFocusInReadingOrder() async {
-    let (vm, _) = await model()
-    await vm.handleKey(.right)
-    #expect(vm.focusedBlock?.key == 1001)
-    await vm.handleKey(.right)
-    #expect(vm.focusedBlock?.key == 1002)
-    await vm.handleKey(.down)
-    #expect(vm.focusedBlock?.key == 1003)
-    // Free is skipped; the last stays.
-    await vm.handleKey(.right)
-    #expect(vm.focusedBlock?.key == 1003)
-    await vm.handleKey(.left)
-    #expect(vm.focusedBlock?.key == 1002)
-    #expect(vm.renderBlocks(at: MapAnimator.now() + 5).first { $0.key == 1002 }!.focused)
-    await vm.handleKey(.open)
-    #expect(vm.path.map(\.view) == [101])
-    await vm.handleKey(.back)
-    #expect(vm.path.isEmpty)
-}
-
 extension PerfBudgetTests {
     @Test @MainActor func hoverHandlerUnder1msWith2000Blocks() async {
         let script = Script()

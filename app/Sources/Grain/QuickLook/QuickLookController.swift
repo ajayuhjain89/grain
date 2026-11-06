@@ -165,9 +165,10 @@ final class QuickLookController: NSResponder, @preconcurrency QLPreviewPanelData
 }
 
 /// Puts a `QuickLookController` in its window's responder chain, right
-/// after the window, while the view is in one, and hands the window's
-/// unmodified key presses to `onKey` (Space and the map's keys) unless a
-/// text field is being edited. `onKey` returns whether it used the key.
+/// after the window, while the view is in one, and hands the key window's
+/// key presses to `onKey` (no sheet attached), which decides with
+/// `KeyRoute.window` (Space and Esc, never while a text field is being
+/// edited). `onKey` returns whether it used the key.
 struct QuickLookHost: NSViewRepresentable {
     let controller: QuickLookController
     var onKey: (NSEvent) -> Bool = { _ in false }
@@ -212,7 +213,7 @@ struct QuickLookHost: NSViewRepresentable {
         /// Whether the key went to `onKey` and was used there.
         private func route(_ event: NSEvent) -> Bool {
             guard let window = attachedWindow, event.window === window, window.isKeyWindow,
-                  window.attachedSheet == nil, !(window.firstResponder is NSText) else { return false }
+                  window.attachedSheet == nil else { return false }
             return onKey(event)
         }
 

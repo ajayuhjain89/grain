@@ -27,6 +27,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// Without them, `pathTo` returns no levels and `moreContains` false.
     var pathToHandler: ((NodeRef) throws -> [UInt64])?
     var moreContainsHandler: ((_ more: UInt64, _ view: UInt64) throws -> Bool)?
+    /// Without it, `indexInLevel` returns `nil`.
+    var indexInLevelHandler: ((RowIndexRequest) throws -> UInt32?)?
     var refreshFolderHandler: ((String) throws -> Void)?
     var rootViewHandler: ((Lens) throws -> UInt64)?
     /// Without it, `layout` returns no blocks.
@@ -69,6 +71,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     }
     func freedSince() throws -> UInt64 { record(); return 0 }
     func history() throws -> [HistoryEntry] { record(); return [] }
+    func indexInLevel(req: RowIndexRequest) throws -> UInt32? {
+        record()
+        return try indexInLevelHandler?(req)
+    }
+
     func inspect(view: UInt64) throws -> Detail {
         record()
         guard let inspectHandler else { throw unscripted() }

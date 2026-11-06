@@ -20,16 +20,42 @@ struct ChildListView: View {
     var menu: ((ContextAction, ChildRow) -> Void)?
     var menuAvailable: (ContextAction) -> Bool = { _ in true }
     var binary = false
+    /// A fly-to's pulse: the list scrolls to its row, selects it and rings
+    /// its name.
+    var pulse: MapViewModel.Pulse?
 
     @State private var selection: ListRowRef?
     @State private var sortOrder: [KeyPathComparator<ListRowRef>] = []
     @AppStorage("list.columns") private var columnsData = Data()
 
     var body: some View {
+        ScrollViewReader { proxy in
+            table
+                // The rows may arrive after the pulse (a new level loading).
+                .onChange(of: PulseScroll(pulse: pulse?.id, generation: model.generation), initial: true) {
+                    guard let node = pulse?.node else { return }
+                    Task {
+                        guard let index = await model.reveal(node), pulse?.node == node else { return }
+                        let ref = ListRowRef(kind: .row(index))
+                        selection = ref
+                        withAnimation(Motion.reduceMotion ? nil : .spring(Motion.move)) {
+                            proxy.scrollTo(ref, anchor: .center)
+                        }
+                    }
+                }
+        }
+    }
+
+    private struct PulseScroll: Equatable {
+        var pulse: UUID?
+        var generation: Int
+    }
+
+    private var table: some View {
         let rows = model.rows
-        Table(rows, selection: $selection, sortOrder: $sortOrder, columnCustomization: columns) {
+        return Table(rows, selection: $selection, sortOrder: $sortOrder, columnCustomization: columns) {
             TableColumn(Self.header("Name"), value: \.sortName) { ref in
-                NameCell(model: model, ref: ref, binary: binary, open: open)
+                NameCell(model: model, ref: ref, binary: binary, open: open, pulse: pulse)
             }
             .width(min: 160, ideal: 260)
             .customizationID("name")
@@ -214,12 +240,27 @@ private struct NameCell: View {
     let ref: ListRowRef
     let binary: Bool
     let open: (ChildRow) -> Void
+    var pulse: MapViewModel.Pulse?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
+        content
+            .overlay {
+                // The fly-to's two rings, as around a gallery card.
+                if let pulse, case .row = ref.kind, let node = pulse.node, model.row(ref)?.node == node {
+                    TimelineView(.animation) { context in
+                        PulseRing(phase: pulse.phase(at: context.date.timeIntervalSinceReferenceDate), radius: 6)
+                    }
+                    .padding(.horizontal, -4)
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+
+    private var content: some View {
         let selected = prominence == .increased
-        HStack(spacing: 7) {
+        return HStack(spacing: 7) {
             if case .row = ref.kind {} else { Color.clear.frame(width: 18) }
             if let text = model.showAllText(ref) {
                 Button(text) { if let target = model.showAllTarget(ref) { open(target) } }

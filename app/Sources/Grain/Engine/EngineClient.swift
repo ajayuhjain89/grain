@@ -78,6 +78,10 @@ final class EngineClient: EngineAPI {
         try await call { try $0.children(req: req) }
     }
 
+    func indexInLevel(req: RowIndexRequest) async throws -> UInt32? {
+        try await call { try $0.indexInLevel(req: req) }
+    }
+
     func inspect(view: UInt64) async throws -> Detail {
         try await call { try $0.inspect(view: view) }
     }

@@ -28,6 +28,8 @@ struct MapArea: View {
     @State private var hoveredFile: NodeRef?
     /// ⌘K search.
     @State private var search: SearchModel?
+    /// The map has keyboard focus: the arrows and Return reach it.
+    @FocusState private var mapFocused: Bool
 
     var body: some View {
         let content = inspector?.content ?? .empty
@@ -105,6 +107,11 @@ struct MapArea: View {
             selection.clear()
             hoveredFile = nil
         }
+        // The map takes the keyboard focus when it appears (launch) and
+        // whenever it shows again; the list or gallery takes it otherwise.
+        .onChange(of: MapFocusKey(hasMap: map != nil, onMap: shownStyle == .map), initial: true) { _, key in
+            mapFocused = key.hasMap && key.onMap
+        }
         .task(id: selection.selected) {
             if let engine = model.engine { await selection.refreshPlan(engine: engine) }
         }
@@ -117,6 +124,7 @@ struct MapArea: View {
         ZStack {
             if let map {
                 MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector,
+                        focus: $mapFocused, onMap: shownStyle == .map,
                         quickLook: { node in quickLookFiles(on: node) },
                         menu: { block in
                             ContextMenuContent(items: ContextMenu.items(for: block, binary: map.binary),
@@ -153,7 +161,7 @@ struct MapArea: View {
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                   }, quickLook: { row in quickLookFiles(on: row.node) },
                                   menu: { action, row in perform(action, on: map.block(for: row), row: row) },
-                                  menuAvailable: menuAvailable, binary: map.binary)
+                                  menuAvailable: menuAvailable, binary: map.binary, pulse: map.pulse)
                     .padding(.horizontal, 6)
                     .transition(.opacity)
                 }
@@ -347,36 +355,26 @@ struct MapArea: View {
 
     // MARK: - keys and Quick Look
 
-    /// The window's unmodified keys (outside text fields): Space toggles
-    /// Quick Look, Esc closes, unlocks or goes back, and on the map the
-    /// arrows move the focus and Return zooms (a list or gallery keeps its
-    /// own arrows). Returns whether the key was used.
+    private struct MapFocusKey: Equatable {
+        var hasMap: Bool
+        var onMap: Bool
+    }
+
+    /// The window's keys (`KeyRoute.window`): Space toggles Quick Look and
+    /// Esc closes, unlocks or goes back, outside text fields. The map's
+    /// arrows and Return go through its own focus (`MapView`). Returns
+    /// whether the key was used.
     private func handleKey(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard mods.isEmpty, let map else { return false }
-        typealias K = QuickLookController.KeyCode
-        let onMap = shownStyle == .map
-        switch event.keyCode {
-        case K.space:
+        guard map != nil else { return false }
+        let modified = !event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        let editing = event.window?.firstResponder is NSText
+        switch KeyRoute.window(KeyRoute.key(event), modified: modified, editingText: editing) {
+        case .quickLook:
             quickLookFiles(on: nil)
             return true
-        case K.escape:
+        case .escape:
             return escape()
-        case K.left, K.right, K.up, K.down:
-            guard onMap else { return false }
-            let key: MapKey = switch event.keyCode {
-            case K.left: .left
-            case K.right: .right
-            case K.up: .up
-            default: .down
-            }
-            Task { await map.handleKey(key) }
-            return true
-        case K.returnKey, K.keypadEnter:
-            guard onMap, map.focusedBlock != nil else { return false }
-            Task { await map.handleKey(.open) }
-            return true
-        default:
+        case .map, .pass:
             return false
         }
     }
@@ -534,6 +532,10 @@ struct MapView: View {
     let map: MapViewModel
     let capacity: UInt64
     var inspector: InspectorModel?
+    /// The map's keyboard focus (the arrows and Return), and whether the
+    /// map style shows.
+    var focus: FocusState<Bool>.Binding?
+    var onMap = true
     /// A double-click on a file block: Quick Look on it.
     var quickLook: (NodeRef) -> Void = { _ in }
     /// The right-click menu for the block under the pointer.
@@ -557,6 +559,8 @@ struct MapView: View {
                 }
             }
             .gesture(SpatialTapGesture().onEnded { tap in
+                // A click gives the map the keyboard focus.
+                focus?.wrappedValue = true
                 let b = map.block(at: tap.location)
                 // A double-click on a file previews it.
                 if let b, b.view == 0, let node = b.node, (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
@@ -568,7 +572,20 @@ struct MapView: View {
                 Task { await map.click(at: tap.location) }
             })
             .contextMenu {
-                if let b = map.hoveredBlock { menu(b) }
+                // In a gutter, the nearest block's menu.
+                if let b = map.menuBlock { menu(b) }
+            }
+            .focusable()
+            .modifier(MapFocus(focus: focus))
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { press in
+                let modified = !press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
+                let route = KeyRoute.map(KeyRoute.key(press), modified: modified,
+                                         mapFocused: focus?.wrappedValue ?? true, onMap: onMap,
+                                         hasFocusedBlock: map.focusedBlock != nil)
+                guard case let .map(key) = route else { return .ignored }
+                Task { await map.handleKey(key) }
+                return .handled
             }
             .mapAccessibility(map.accessibilityElements(capacity: capacity)) { key in
                 Task { await map.activate(key: key) }
@@ -580,6 +597,16 @@ struct MapView: View {
                 await map.setCanvasSize(geo.size)
             }
         }
+    }
+}
+
+/// Binds the map's focus when there is a binding to bind (tests render the
+/// map without one).
+private struct MapFocus: ViewModifier {
+    let focus: FocusState<Bool>.Binding?
+
+    func body(content: Content) -> some View {
+        if let focus { content.focused(focus) } else { content }
     }
 }
 

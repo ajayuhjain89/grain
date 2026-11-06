@@ -148,3 +148,38 @@ private func appModel(path: String) -> (AppModel, SettingsStore, FakeEngine) {
     #expect(board.string(forType: .string) == nil)
     #expect(gone.toast?.text == "Couldn't find old.mov. It may have changed since the scan.")
 }
+
+/// A right-click in a gutter between blocks opens the nearest block's menu
+/// (never nothing); Free never gets one; off the canvas there is none.
+@Test @MainActor func gutterRightClickUsesTheNearestBlock() async {
+    let fake = FakeEngine()
+    fake.rootViewHandler = { _ in 10 }
+    // Two blocks with an 8 pt gutter between them, then a gutter and Free.
+    let blocks = [
+        mapBlock(1001, 0, 0, 500, 700, name: "Videos"),
+        mapBlock(1002, 508, 0, 300, 700, name: "Developer"),
+        mapBlock(1, view: 1, 816, 0, 184, 700, name: "Free", kind: .free, category: 0),
+    ]
+    fake.layoutHandler = { req in req.view == 10 ? blocks : [] }
+    let vm = MapViewModel(engine: EngineClient(engine: fake), reduceMotion: false)
+    await vm.setCanvasSize(CGSize(width: 1000 + MapGeometry.inset.left + MapGeometry.inset.right,
+                                  height: 700 + MapGeometry.inset.top + MapGeometry.inset.bottom))
+    let o = MapGeometry.origin
+    func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: o.x + x, y: o.y + y) }
+    // On a block: that block.
+    vm.hover(at: at(100, 100))
+    #expect(vm.menuBlock?.key == 1001)
+    // In the gutter, 2 pt from Videos and 6 pt from Developer.
+    vm.hover(at: at(502, 300))
+    #expect(vm.hoveredBlock == nil)
+    #expect(vm.menuBlock?.key == 1001)
+    vm.hover(at: at(507, 300))
+    #expect(vm.menuBlock?.key == 1002)
+    // Between Developer and Free, nearer Free: Developer (Free has no menu).
+    vm.hover(at: at(814, 300))
+    #expect(vm.menuBlock?.key == 1002)
+    #expect(!ContextMenu.items(for: vm.menuBlock!, binary: false).isEmpty)
+    // Off the canvas: no menu.
+    vm.endHover()
+    #expect(vm.menuBlock == nil)
+}

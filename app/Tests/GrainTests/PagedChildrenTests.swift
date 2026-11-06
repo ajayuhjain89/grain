@@ -251,3 +251,32 @@ extension WindowRenderTests {
             savingAs: "list-empty-light")
     }
 }
+
+/// A fly-to onto a file of a level shown as a list: the row's index comes
+/// from Rust's `index_in_level` for the list's own sort and filter, and its
+/// page is fetched, so the table can scroll to a row that has content.
+@Test @MainActor func listFlyToLandsOnTheRowAndItsPage() async {
+    let (fake, _) = fakeLevel(total: 5_000)
+    var indexRequests: [RowIndexRequest] = []
+    fake.indexInLevelHandler = { req in
+        indexRequests.append(req)
+        // Row i of the synthetic level is node i.
+        return req.view == 7 && req.node.id < 5_000 ? req.node.id : nil
+    }
+    let model = ChildListModel(engine: EngineClient(engine: fake))
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    await model.setSort(.name, descending: false)
+    let node = NodeRef(generation: 1, id: 3_456)
+    let index = await model.reveal(node)
+    #expect(index == 3_456)
+    #expect(model.revealed == ChildListModel.Revealed(index: 3_456, node: node))
+    // The row's page (3456 / 500 = page 6) is resident and the row is it.
+    #expect(model.list?.residentPages.contains(6) == true)
+    #expect(model.row(ListRowRef(kind: .row(3_456)))?.node == node)
+    // Asked with the list's own level, sort, direction and filter.
+    #expect(indexRequests.last == RowIndexRequest(view: 7, sort: .name, descending: false, filter: .unfiltered,
+                                                  node: node))
+    // A node the level doesn't list: nothing to scroll to.
+    #expect(await model.reveal(NodeRef(generation: 1, id: 90_000)) == nil)
+    #expect(model.revealed?.index == 3_456)
+}

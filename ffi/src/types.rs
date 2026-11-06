@@ -222,6 +222,16 @@ pub struct ChildrenRequest {
     pub limit: u32,
 }
 
+/// Where an item sits in a level's list (a list fly-to scrolls to it).
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowIndexRequest {
+    pub view: u64,
+    pub sort: SortBy,
+    pub descending: bool,
+    pub filter: FilterSpec,
+    pub node: NodeRef,
+}
+
 /// One row of the list.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct ChildRow {

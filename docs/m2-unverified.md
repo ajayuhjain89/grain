@@ -492,3 +492,24 @@ presentation need a person (this list feeds the Task 40 checklist; app launched 
    folder: the toast "{name} won't be scanned again" with Undo (it stays 5 s); click Undo and the toast
    goes; exclude it again and run ⌘R: the folder's bytes no longer show after the scan.
 10. The same menu on a list row and on a gallery card.
+
+## Fix batch 3 (list fly-to scroll, focusable map, gutter menu)
+
+Automated: Rust `index_in_level_matches_the_sorted_filtered_list`; Swift `listFlyToLandsOnTheRowAndItsPage`,
+`keysReachTheMapOnlyWhileItHasFocus`, `gutterRightClickUsesTheNearestBlock`. By hand (app launched with
+`-GrainFixture`):
+
+1. Launch: without clicking anything, press →: the focus ring lands on the first block (the map has the
+   keyboard focus at launch). No blue system focus ring is drawn around the whole map.
+2. Click a sidebar row, then press ↑ / ↓: the sidebar's selection moves and the map's focus ring does not.
+   Click the map again, press →: the map's ring moves again.
+3. Switch to the List view (⌘2): ↑↓ move the table's selection only; back to the map (⌘1), → moves the
+   map's ring without another click.
+4. ⌘K, type a name with a space in it ("old zip"): the space goes into the field and Quick Look does not
+   open; Esc closes the palette. Outside the field, Space still toggles Quick Look.
+5. At a level of files, switch it to List, then ⌘K a file of that level far down the list (e.g. in a
+   folder of 2,000 files, one near the end by size) and press Return: the table scrolls to the row,
+   selects it and two accent rings pulse around its name. (The ring may be clipped at the cell's edge —
+   check it reads as a pulse.)
+6. Right-click in the 8 pt gutter between two blocks: the menu of the nearer block shows (its header
+   names it). In the gutter next to Free, the other block's menu shows; on Free itself, no menu.

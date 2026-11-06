@@ -117,6 +117,8 @@ final class MapViewModel {
     @ObservationIgnored private var rootViews: [Lens: UInt64] = [:]
     @ObservationIgnored private var hitGrid = HitGrid(rects: [])
     @ObservationIgnored private var rects: [CGRect] = []
+    /// The pointer on the canvas, while it is there (the gutter's menu).
+    @ObservationIgnored private var pointer: CGPoint?
     @ObservationIgnored private var zooming = false
     /// Called with each level's blocks as they are shown (the inspector
     /// follows the level and fetches ahead).
@@ -149,6 +151,32 @@ final class MapViewModel {
     var isAtRoot: Bool { path.isEmpty }
     var hoveredBlock: MapBlock? { hovered.map { blocks[$0] } }
     var focusedBlock: MapBlock? { focused.map { blocks[$0] } }
+
+    /// The block a right-click opens the menu for: the hovered one, or in a
+    /// gutter between blocks the nearest one with a menu (Free and
+    /// Unscanned have none), as the inspector keeps showing the last block
+    /// there. `nil` only off the canvas or with no such block.
+    var menuBlock: MapBlock? {
+        if let hoveredBlock { return hoveredBlock }
+        guard let p = pointer else { return nil }
+        return nearestBlock(to: p)
+    }
+
+    /// The block whose rect is nearest `p` (ties: the first in Rust's
+    /// order, the larger), leaving out Free and Unscanned.
+    func nearestBlock(to p: CGPoint) -> MapBlock? {
+        var best: (index: Int, distance: CGFloat)?
+        for (i, r) in rects.enumerated() {
+            switch blocks[i].kind {
+            case .free, .unscanned: continue
+            case .item, .more: break
+            }
+            let dx = max(r.minX - p.x, 0, p.x - r.maxX), dy = max(r.minY - p.y, 0, p.y - r.maxY)
+            let d = dx * dx + dy * dy
+            if best == nil || d < best!.distance { best = (i, d) }
+        }
+        return best.map { blocks[$0.index] }
+    }
 
     /// The level shown: the last crumb, or the lens root.
     var currentView: UInt64? { path.last?.view ?? rootViews[lens] }
@@ -347,6 +375,7 @@ final class MapViewModel {
 
     /// The pointer moved over the canvas: highlight the block under it.
     func hover(at p: CGPoint) {
+        pointer = p
         let hit = hitGrid.block(at: p)
         if hit != hovered { hovered = hit }
     }
@@ -358,6 +387,7 @@ final class MapViewModel {
 
     /// The pointer left the canvas.
     func endHover() {
+        pointer = nil
         if hovered != nil { hovered = nil }
     }
 
