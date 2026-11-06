@@ -8,23 +8,19 @@ This file is updated after every completed step.
 ```
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-06, after M2 Tasks 37–39; stopped for usage limit)
+STATE (last updated: 2026-11-06, fix batch 4 stopped mid-way at the user's request)
 - Milestone 1 is DONE and on `main`. Results: docs/m1-results.md.
 - Milestone 2 (App v1: the map), branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
-  - Tasks 1–39 DONE + fix batches 1, 2 and 3. Last task commit 694dbfc (Settings); implementer reported Rust 373, Swift 168 + 9 + 2 perf — NOT re-verified by the controller yet. `main` was last fast-forwarded at 37bcf0c (Task 33); it is behind the branch now — don't touch it without asking. README.md at the root.
+  - Tasks 1–39 DONE + fix batches 1–3. Controller verified Tasks 37–39 at 694dbfc: `make test` 3/3 green (Rust 373; Swift 168 + 9 + 2 perf). `main` was last fast-forwarded at 37bcf0c (Task 33); it is behind the branch — don't touch it without asking. README.md at the root.
   - Ledger with every ruling and carry-in: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports, briefs and app-dispatch-common.md beside it). READ IT FIRST.
-  - Verified at 7b241e5 (2026-11-06) by the controller. Reports: task-34-36-report.md, fix-batch-3-report.md. Folder fly-to lands at the parent level with a pulse (design §9.4) — kept.
+  - Fix batch 4 (brief: fix-batch-4-brief.md) is UNCOMMITTED in the working tree (12 modified + 3 new files: app/Sources/Grain/App/Sleeper.swift, app/Tests/GrainTests/Support/{Locked,ManualSleeper}.swift; Rust: core/src/lens/mod.rs, ffi/src/{engine,trash}.rs, ffi/tests/engine.rs). Its report fix-batch-4-report.md is mostly written: flake root cause = main-actor starvation vs wall-clock asserts → injectable Sleeper + ManualSleeper; map Free grows in Rust per history id (Swift locallyFreed removed); RED table for 37/39 tests; render tests now count drawn pixels. Placeholders FILL_FILES / FILL_CONCERNS / FILL_GREEN_RUNS are still unfilled.
+  - WARNING: when stopped, `make test-swift FILTER=accessGrantedStartsTheScanAutomatically` was HUNG (0% CPU, >3 min) and was killed. Could be a deliberate RED breakage left in, or a real hang (ManualSleeper.untilSleeping waits forever if the code never sleeps — needs a timeout/fail-fast).
 
 NEXT
-1. Run `make test` 2–3 times to confirm Tasks 37–39 (report: .superpowers/sdd/2026-10-31-m2-app-map/task-37-39-report.md, 19 rulings).
-2. Fix batch 4 (opus) for every concern in task-37-39-report.md (the user wants every reported concern fixed right after its batch):
-   - `make test` flakes in ~half of full runs: `accessGrantedStartsTheScanAutomatically` and/or `tickIntervalIs150ms` (pre-existing, not from 37–39) — find the root cause, don't just raise timeouts;
-   - after a Trash, the map's Free block doesn't grow (Rust counts trashed bytes as Unattributed until the next scan; only sidebar/inspector show it) — make the map agree;
-   - Tasks 37 and 39 had no RED test run — review those tests actually fail without the code;
-   - note: HistoryEntry (FFI) now carries dev/inode for Put back identity checks.
-3. Tasks 40–42 (UI audit — pixel checks through RenderLock; perf; acceptance).
-4. [GUI] steps that need a human are in docs/m2-unverified.md; show them to the user at Task 42.
-5. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask the user about merging.
+1. Finish fix batch 4 (one opus agent): `git diff` to check no RED breakage is left in; run that single test and find out why it hung; give ManualSleeper waits a fail-fast bound; fill the report placeholders; get 5 consecutive green `make test` + clippy; commit `fix(app): deterministic timing tests, map Free grows after Trash` (Co-Authored-By line).
+2. Tasks 40–42 (UI audit — pixel checks through RenderLock, MapScreen.swift split; perf; acceptance).
+3. [GUI] steps that need a human are in docs/m2-unverified.md; show them to the user at Task 42.
+4. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask the user about merging.
 
 MY STANDING PREFERENCES
 - Use the superpowers:subagent-driven-development approach, but EVERY subagent on model opus.
