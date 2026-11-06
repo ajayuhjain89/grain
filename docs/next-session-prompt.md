@@ -8,18 +8,20 @@ This file is updated after every completed step.
 ```
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-06, after M2 Tasks 34–36 + fix batch 3; Tasks 37–39 in flight; stopped for usage limit)
+STATE (last updated: 2026-11-06, after M2 Tasks 37–39; stopped for usage limit)
 - Milestone 1 is DONE and on `main`. Results: docs/m1-results.md.
 - Milestone 2 (App v1: the map), branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
-  - Tasks 1–36 DONE + fix batches 1, 2 and 3 (7b241e5; make test exit 0: Rust 373, Swift 152 + 5 + 2 perf). `main` was last fast-forwarded at 37bcf0c (Task 33); it is behind the branch now — don't touch it without asking. README.md at the root.
+  - Tasks 1–39 DONE + fix batches 1, 2 and 3. Last task commit 694dbfc (Settings); implementer reported Rust 373, Swift 168 + 9 + 2 perf — NOT re-verified by the controller yet. `main` was last fast-forwarded at 37bcf0c (Task 33); it is behind the branch now — don't touch it without asking. README.md at the root.
   - Ledger with every ruling and carry-in: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports, briefs and app-dispatch-common.md beside it). READ IT FIRST.
   - Verified at 7b241e5 (2026-11-06) by the controller. Reports: task-34-36-report.md, fix-batch-3-report.md. Folder fly-to lands at the parent level with a pulse (design §9.4) — kept.
 
 NEXT
-1. Tasks 37–39 (Trash + Undo with ToastCenter; history + Put back; Settings) were dispatched 2026-11-06 at BASE 753e6ad; it was the last job before the usage limit. Check `git log --oneline 753e6ad..HEAD` and .superpowers/sdd/2026-10-31-m2-app-map/task-37-39-report.md:
-   - all three committed → run `make test`, then go to step 2;
-   - partly done → re-dispatch ONE opus implementer for the missing tasks from the last task commit (if the tree has uncommitted work, tell it to finish that rather than start over). Carry-ins are in the ledger's last lines.
-2. Fix pass (opus) for every concern in task-37-39-report.md (the user wants every reported concern fixed right after its batch).
+1. Run `make test` 2–3 times to confirm Tasks 37–39 (report: .superpowers/sdd/2026-10-31-m2-app-map/task-37-39-report.md, 19 rulings).
+2. Fix batch 4 (opus) for every concern in task-37-39-report.md (the user wants every reported concern fixed right after its batch):
+   - `make test` flakes in ~half of full runs: `accessGrantedStartsTheScanAutomatically` and/or `tickIntervalIs150ms` (pre-existing, not from 37–39) — find the root cause, don't just raise timeouts;
+   - after a Trash, the map's Free block doesn't grow (Rust counts trashed bytes as Unattributed until the next scan; only sidebar/inspector show it) — make the map agree;
+   - Tasks 37 and 39 had no RED test run — review those tests actually fail without the code;
+   - note: HistoryEntry (FFI) now carries dev/inode for Put back identity checks.
 3. Tasks 40–42 (UI audit — pixel checks through RenderLock; perf; acceptance).
 4. [GUI] steps that need a human are in docs/m2-unverified.md; show them to the user at Task 42.
 5. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask the user about merging.
