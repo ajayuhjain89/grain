@@ -425,3 +425,32 @@ needs a person at the screen (`make app`, then launch with `-GrainFixture <dir>`
 5. In a folder level of the map that has file blocks next to folders, hover a file block and press
    Space: it previews that file; double-click a file block: the same.
 6. Space typed into a text field (⌘K's search field, once Task 35 lands) types a space and opens nothing.
+
+## Task 35
+
+Tested headlessly: `SearchModelTests` (stale answers dropped by `seq`, the empty query's "Large and not
+modified in a year" (files only, top 4), grouping, ↑↓, token chips, "No matches…", "Preparing search…",
+⌘F's `within`), `FlyToTests` (a 4-view path gives 3 zooms then the pulse, in order, at the fly-to pace;
+carrying on from part of the way down; through an "N more" block; Reduce Motion's single crossfade; a
+file of a gallery pulses its card; the real engine: search "screen", fly to the first folder hit → the
+map is at the level that lists it with its block ringed). Render, looked at by eye:
+`build.noindex/renders/search-palette-{light,dark}.png`. What needs a person at the screen (app
+launched with `-GrainFixture` as in Task 28):
+
+1. Press ⌘K anywhere on the map: the veil dims the window and the palette drops in 110 pt from the top
+   with the caret in the field; with an empty field, "Large and not modified in a year" lists four files.
+2. Type "screen": results update on every keystroke, grouped Categories / Folders / Files; the footer
+   reads "{n} results in {ms} ms". ↑↓ move the accent row (the list scrolls to keep it visible). Click
+   the `>1gb` chip: it is appended to the query.
+3. Return on a folder: the palette closes and the map zooms level by level (about a fifth of a second
+   each) from the disk down to the level that lists the folder, then two accent rings pulse around its
+   block. ⌘Return on a hit reveals it in Finder instead.
+4. Return on a file inside a gallery folder (e.g. a screenshot): the map flies there, the gallery scrolls
+   the card into view and rings it twice. (In the list style the list doesn't scroll to the row yet; see
+   the Task 34–36 report's concerns.)
+5. Zoom into a folder and press ⌘F: the field shows an "In {folder}" chip and only hits below that folder
+   appear. Esc, or a click on the veil, closes the palette.
+6. With Reduce Motion on (System Settings › Accessibility › Display, or `-GrainReduceMotion YES`), Return
+   on a hit crossfades once straight to the final level, then pulses.
+7. Right after a scan finishes, ⌘K shows "Preparing search…" for a moment, then the hits fill in without
+   another keystroke.

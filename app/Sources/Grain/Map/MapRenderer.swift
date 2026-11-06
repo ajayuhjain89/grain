@@ -79,6 +79,9 @@ struct RenderBlock {
     /// it moves, so labels don't reflow every frame); `nil` is `rect.size`.
     var labelSize: CGSize?
     var showsLabel = true
+    /// The fly-to's highlight: how far through its rings, in rings
+    /// (0 ..< `Motion.Pulse.count`); `nil` when not pulsing.
+    var pulse: Double?
 
     /// Not moving: drawn at full opacity, unscaled, unlifted, its label laid
     /// out for its rect. Blocks at rest don't overlap (a treemap).
@@ -274,7 +277,31 @@ enum MapRenderer {
                           colours: colours, in: cg, scale: scale)
             }
         }
+        cg.setAlpha(1)
+        for d in drawn {
+            if let pulse = blocks[d.index].pulse { pulseRing(d.rect, phase: pulse, colours: colours, in: cg) }
+        }
         return record
+    }
+
+    /// The fly-to's ring (design §9.4): each of `Motion.Pulse.count` rings
+    /// grows from the block's edge out to 10 pt over 1.1 s (ease-out),
+    /// fading as it goes.
+    static func pulseRing(_ rect: CGRect, phase: Double, colours: Colours, in cg: CGContext) {
+        guard phase >= 0, phase < Double(Motion.Pulse.count) else { return }
+        let t = phase - phase.rounded(.down)
+        let eased = 1 - (1 - t) * (1 - t)
+        let grow = Motion.Pulse.radius.lowerBound
+            + (Motion.Pulse.radius.upperBound - Motion.Pulse.radius.lowerBound) * CGFloat(eased)
+        let radius = min(MapGeometry.radius, min(rect.width, rect.height) / 2) + grow
+        cg.saveGState()
+        cg.setAlpha(CGFloat(1 - eased))
+        cg.setLineWidth(2)
+        cg.setStrokeColor(colours.accent)
+        cg.addPath(CGPath(roundedRect: rect.insetBy(dx: -grow, dy: -grow), cornerWidth: radius,
+                          cornerHeight: radius, transform: nil))
+        cg.strokePath()
+        cg.restoreGState()
     }
 
     /// A block's paint and state flags as one integer: hashed 2,000 times
@@ -305,7 +332,7 @@ enum MapRenderer {
 
     // MARK: - blocks
 
-    private struct Colours {
+    struct Colours {
         let line, line2, accent, accentSoft: CGColor
         init(theme: ThemeID) {
             line = Tokens.rgba(.line, theme: theme).cgColor

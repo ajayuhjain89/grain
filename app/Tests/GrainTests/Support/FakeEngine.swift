@@ -21,6 +21,12 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     // Scripted results. Set them before handing the fake to a client.
     var childrenHandler: ((ChildrenRequest) throws -> ChildPage)?
     var searchHandler: ((String) throws -> SearchResults)?
+    /// Every search's (query, limit, within), in order.
+    var searches: [(query: String, limit: UInt32, within: UInt64?)] { lock.withLock { _searches } }
+    private var _searches: [(query: String, limit: UInt32, within: UInt64?)] = []
+    /// Without them, `pathTo` returns no levels and `moreContains` false.
+    var pathToHandler: ((NodeRef) throws -> [UInt64])?
+    var moreContainsHandler: ((_ more: UInt64, _ view: UInt64) throws -> Bool)?
     var refreshFolderHandler: ((String) throws -> Void)?
     var rootViewHandler: ((Lens) throws -> UInt64)?
     /// Without it, `layout` returns no blocks.
@@ -90,8 +96,15 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return try loadSnapshotHandler?()
     }
     func memoryReport() throws -> MemoryReport { record(); throw unscripted() }
-    func moreContains(more: UInt64, view: UInt64) throws -> Bool { record(); return false }
-    func pathTo(node: NodeRef) throws -> [UInt64] { record(); return [] }
+    func moreContains(more: UInt64, view: UInt64) throws -> Bool {
+        record()
+        return try moreContainsHandler?(more, view) ?? false
+    }
+
+    func pathTo(node: NodeRef) throws -> [UInt64] {
+        record()
+        return try pathToHandler?(node) ?? []
+    }
     func planTrash(nodes: [NodeRef]) throws -> TrashPlan {
         record()
         guard let planTrashHandler else { throw unscripted() }
@@ -113,6 +126,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
 
     func search(query: String, limit: UInt32, within: UInt64?) throws -> SearchResults {
         record()
+        lock.withLock { _searches.append((query, limit, within)) }
         guard let searchHandler else { throw unscripted() }
         return try searchHandler(query)
     }

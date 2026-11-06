@@ -22,6 +22,8 @@ struct GalleryView: View {
     var onReveal: (ChildRow) -> Void = { _ in }
     /// Quick Look on a card (its hover button, a double-click).
     var onQuickLook: (ChildRow) -> Void = { _ in }
+    /// A fly-to's pulse: the gallery scrolls to its card and rings it.
+    var pulse: MapViewModel.Pulse?
     /// The pointer is over a card (`nil`: none): the inspector follows.
     var onHover: (ChildRow?) -> Void = { _ in }
 
@@ -32,6 +34,19 @@ struct GalleryView: View {
     static let columns = [GridItem(.adaptive(minimum: 168), spacing: 22, alignment: .top)]
 
     var body: some View {
+        ScrollViewReader { proxy in
+            scroll
+                // The cards may arrive after the pulse (a new level loading).
+                .onChange(of: PulseScroll(pulse: pulse?.id, generation: model.generation), initial: true) {
+                    guard let node = pulse?.node else { return }
+                    withAnimation(Motion.reduceMotion ? nil : .spring(Motion.move)) {
+                        proxy.scrollTo(node, anchor: .center)
+                    }
+                }
+        }
+    }
+
+    private var scroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -59,6 +74,11 @@ struct GalleryView: View {
     }
 
     nonisolated static let space = "gallery"
+
+    private struct PulseScroll: Equatable {
+        var pulse: UUID?
+        var generation: Int
+    }
 
     // MARK: - header
 
@@ -132,7 +152,8 @@ struct GalleryView: View {
         let id = row.cardID
         let locked = selection.locked[id] != nil
         return GalleryCard(row: row, category: category, selected: selection.isSelected(id), locked: locked,
-                           binary: binary, scale: displayScale, path: path,
+                           binary: binary, scale: displayScale, pulse: pulse?.node == id ? pulse : nil,
+                           path: path,
                            click: {
                                // The second click of a double-click previews the file.
                                if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
@@ -143,7 +164,8 @@ struct GalleryView: View {
                                selection.click(id, modifier: flags.contains(.shift) ? .shift
                                                    : flags.contains(.command) ? .command : .none)
                            },
-                           reveal: { onReveal(row) }, quickLook: { onQuickLook(row) }, hover: { onHover($0 ? row : nil) })
+                           reveal: { onReveal(row) }, quickLook: { onQuickLook(row) },
+                           hover: { onHover($0 ? row : nil) })
             .background {
                 GeometryReader { geo in
                     Color.clear.preference(key: CardFrames.self, value: [id: geo.frame(in: .named(Self.space))])
@@ -199,6 +221,8 @@ struct GalleryCard: View {
     let locked: Bool
     let binary: Bool
     let scale: CGFloat
+    /// The fly-to's pulse on this card, if any.
+    var pulse: MapViewModel.Pulse?
     let path: (NodeRef) async -> String?
     let click: () -> Void
     let reveal: () -> Void
@@ -231,6 +255,14 @@ struct GalleryCard: View {
         .padding(7)
         .background(selected ? Tokens.accentSoft : hovering ? Tokens.hover : .clear,
                     in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            if let pulse {
+                TimelineView(.animation) { context in
+                    PulseRing(phase: pulse.phase(at: context.date.timeIntervalSinceReferenceDate), radius: 12)
+                }
+                .allowsHitTesting(false)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .onTapGesture(perform: click)
         .onHover { inside in
@@ -317,6 +349,25 @@ struct GalleryCard: View {
                                                          scale: scale)
         guard !Task.isCancelled, let made else { return }
         withAnimation(Motion.reduceMotion ? nil : .easeOut(duration: 0.2)) { image = made }
+    }
+}
+
+/// The fly-to's two rings around a card (design §9.4), as the map draws
+/// them around a block: each grows out to 10 pt over 1.1 s and fades.
+struct PulseRing: View {
+    let phase: Double?
+    let radius: CGFloat
+
+    var body: some View {
+        if let phase, phase >= 0, phase < Double(Motion.Pulse.count) {
+            let t = phase - phase.rounded(.down)
+            let eased = 1 - (1 - t) * (1 - t)
+            let grow = Motion.Pulse.radius.upperBound * CGFloat(eased)
+            RoundedRectangle(cornerRadius: radius + grow)
+                .strokeBorder(Tokens.accent, lineWidth: 2)
+                .padding(-grow)
+                .opacity(1 - eased)
+        }
     }
 }
 

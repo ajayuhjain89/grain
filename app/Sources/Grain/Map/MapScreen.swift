@@ -26,6 +26,8 @@ struct MapArea: View {
     /// The file under the pointer in the gallery, or selected in the list:
     /// what Space previews first.
     @State private var hoveredFile: NodeRef?
+    /// ⌘K search.
+    @State private var search: SearchModel?
 
     var body: some View {
         let content = inspector?.content ?? .empty
@@ -77,6 +79,22 @@ struct MapArea: View {
             }
         }
         .animation(Motion.snap, value: model.toast)
+        .overlay {
+            if let search, search.isOpen {
+                SearchPalette(model: search, binary: map?.binary ?? false, fly: fly, reveal: revealHit)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: search?.isOpen)
+        .background {
+            // ⌘K and ⌘F (Task 36 moves them into the menu bar's table).
+            Button("Search") { openSearch(scoped: false) }
+                .keyboardShortcut("k", modifiers: .command)
+                .hidden()
+            Button("Search this level") { openSearch(scoped: true) }
+                .keyboardShortcut("f", modifiers: .command)
+                .hidden()
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
         .background(QuickLookHost(controller: quickLook, onKey: handleKey))
@@ -120,6 +138,7 @@ struct MapArea: View {
                                     if let node = row.node { Task { await model.reveal(node, name: row.name) } }
                                 },
                                 onQuickLook: { row in quickLookFiles(on: row.node) },
+                                pulse: map.pulse,
                                 onHover: { row in
                                     hoveredFile = row?.node
                                     if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
@@ -256,6 +275,9 @@ struct MapArea: View {
         if inspector == nil, let engine = model.engine {
             inspector = InspectorModel(engine: engine)
         }
+        if search == nil, let engine = model.engine {
+            search = SearchModel(engine: engine)
+        }
         guard let inspector else { return }
         if case .scanning = model.phase {
             inspector.scanning = true
@@ -291,6 +313,41 @@ struct MapArea: View {
             }
             map = made
         }
+    }
+
+    // MARK: - search
+
+    /// ⌘K (everything) or ⌘F (below the current level).
+    private func openSearch(scoped: Bool) {
+        guard let search, let map, model.hasIndex else { return }
+        if scoped, !map.isAtRoot, let view = map.currentView {
+            search.open(within: view, name: map.path.last?.name)
+        } else {
+            search.open()
+        }
+    }
+
+    /// Return on a hit: close the palette and fly to it, on the map (the
+    /// list at a level of folders gives way to the map; a level of files
+    /// keeps its grid or list, which scrolls to the file).
+    private func fly(_ hit: SearchHit) {
+        guard let map else { return }
+        search?.close()
+        if style == .list { style = .map }
+        Task {
+            if hit.group == .category {
+                await FlyTo.run(toCategoryView: hit.view, on: map)
+            } else if let node = hit.node {
+                await FlyTo.run(to: node, on: map)
+            }
+        }
+    }
+
+    /// ⌘Return on a hit: Reveal in Finder.
+    private func revealHit(_ hit: SearchHit) {
+        guard let node = hit.node else { return }
+        search?.close()
+        Task { await model.reveal(node, name: hit.name) }
     }
 
     // MARK: - keys and Quick Look
@@ -371,7 +428,7 @@ struct MapView: View {
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.animation(paused: !map.animator.isAnimating)) { context in
+            TimelineView(.animation(paused: !map.animator.isAnimating && !map.isPulsing)) { context in
                 MapCanvas(blocks: map.renderBlocks(at: context.date.timeIntervalSinceReferenceDate))
             }
             .contentShape(Rectangle())

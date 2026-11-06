@@ -49,6 +49,19 @@ final class MapAnimator {
     @ObservationIgnored private(set) var lastTransition: Transition?
     /// The block lifted ahead of a zoom whose layout is still loading.
     @ObservationIgnored private(set) var liftedKey: UInt64?
+    /// How fast a zoom in plays, as a fraction of its usual length: 1, or
+    /// shorter for the fly-to's levels (`flyStep` over the `zoom` spring's
+    /// response). Every timing of the zoom scales with it.
+    @ObservationIgnored var pace: Double = 1
+
+    /// The zoom spring at the current pace.
+    var zoomSpring: Spring {
+        pace == 1 ? Motion.zoom
+            : Spring(response: Motion.zoom.response * pace, dampingRatio: Motion.zoom.dampingRatio)
+    }
+
+    /// The fly-to's pace: the `zoom` spring shortened to `flyStep`.
+    static let flyPace = Motion.flyStep / Motion.zoom.response
 
     /// When the zoom's children start to reveal, after the target arrives
     /// (when nothing was lifted before): the lift, then most of the growth.
@@ -208,7 +221,7 @@ final class MapAnimator {
         // When a lift already running ends (read before it was frozen).
         let liftEnd = tracks.last { $0.role == .incoming && $0.key == liftedKey }?.lift.end
         // Already lifted: grow once the lift is done; otherwise lift first.
-        var growStart = now + Motion.Lift.duration
+        var growStart = now + Motion.Lift.duration * pace
         if var o = clicked.map({ Track(overlayOf: $0.render(at: now), at: now, source: $0) }) {
             if let lifted = clicked, lifted.key == liftedKey, let liftEnd {
                 growStart = max(now, liftEnd)
@@ -217,39 +230,42 @@ final class MapAnimator {
                 o.scale = Tween(lifted.scale.value(at: now), Motion.Lift.scale, start: now,
                                 duration: max(0, growStart - now), curve: .easeOut)
             } else {
-                o.lift = Tween(0, 1, start: now, duration: Motion.Lift.duration, curve: .easeOut)
-                o.scale = Tween(1, Motion.Lift.scale, start: now, duration: Motion.Lift.duration, curve: .easeOut)
+                o.lift = Tween(0, 1, start: now, duration: Motion.Lift.duration * pace, curve: .easeOut)
+                o.scale = Tween(1, Motion.Lift.scale, start: now, duration: Motion.Lift.duration * pace,
+                                curve: .easeOut)
             }
             // Then grow, settling the lift back as it fills the canvas.
-            o.lift.then(0, start: growStart, duration: Motion.SiblingsOut.duration * 2, curve: .easeOut)
-            o.scale.then(1, start: growStart, duration: Motion.SiblingsOut.duration * 2, curve: .easeOut)
-            o.rect = .spring(from: from, to: canvas, start: growStart, spring: Motion.zoom)
+            o.lift.then(0, start: growStart, duration: Motion.SiblingsOut.duration * pace * 2, curve: .easeOut)
+            o.scale.then(1, start: growStart, duration: Motion.SiblingsOut.duration * pace * 2, curve: .easeOut)
+            o.rect = .spring(from: from, to: canvas, start: growStart, spring: zoomSpring)
             o.labelUntil = growStart
-            let reveal = growStart + Self.growthBeforeReveal
+            let reveal = growStart + Self.growthBeforeReveal * pace
             o.opacity = Tween(1, 1, start: now, duration: 0, curve: .linear)
-            o.opacity.then(0, start: reveal, duration: Self.overlayFade, curve: .easeOut)
+            o.opacity.then(0, start: reveal, duration: Self.overlayFade * pace, curve: .easeOut)
             out.append(o)
         }
         // The others fade and drift away from the clicked block.
         let centre = CGPoint(x: from.midX, y: from.midY)
         for t in current where !(t.role == .incoming && t.key == clicked?.key) {
-            var leaving = t.fading(at: now, over: Motion.SiblingsOut.duration, curve: .easeOut)
+            var leaving = t.fading(at: now, over: Motion.SiblingsOut.duration * pace, curve: .easeOut)
             let r = t.rect.value(at: now)
             let dx = r.midX - centre.x, dy = r.midY - centre.y
             let length = max((dx * dx + dy * dy).squareRoot(), 0.001)
             leaving.drift = CGVector(dx: dx / length * Motion.SiblingsOut.drift,
                                      dy: dy / length * Motion.SiblingsOut.drift)
-            leaving.driftTween = Tween(0, 1, start: now, duration: Motion.SiblingsOut.duration, curve: .easeOut)
+            leaving.driftTween = Tween(0, 1, start: now, duration: Motion.SiblingsOut.duration * pace,
+                                       curve: .easeOut)
             out.append(leaving)
         }
         // The children reveal inside the final rect.
-        let reveal = growStart + Self.growthBeforeReveal
+        let reveal = growStart + Self.growthBeforeReveal * pace
         for (i, b) in blocks.enumerated() {
-            let start = reveal + Double(min(i, Motion.Reveal.maxStaggered)) * Motion.Reveal.stagger
+            let start = reveal + Double(min(i, Motion.Reveal.maxStaggered)) * Motion.Reveal.stagger * pace
             var t = Track(incoming: b, block: decorate(b), at: now,
-                          opacity: Tween(Motion.Reveal.fromOpacity, 1, start: start, duration: Motion.Reveal.duration,
-                                         curve: .easeOut))
-            t.scale = Tween(Motion.Reveal.fromScale, 1, start: start, duration: Motion.Reveal.duration, curve: .easeOut)
+                          opacity: Tween(Motion.Reveal.fromOpacity, 1, start: start,
+                                         duration: Motion.Reveal.duration * pace, curve: .easeOut))
+            t.scale = Tween(Motion.Reveal.fromScale, 1, start: start, duration: Motion.Reveal.duration * pace,
+                            curve: .easeOut)
             out.append(t)
         }
         return out

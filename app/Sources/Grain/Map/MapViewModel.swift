@@ -179,6 +179,9 @@ final class MapViewModel {
     /// What to draw at `t`, with the hover and focus marked.
     func renderBlocks(at t: TimeInterval) -> [RenderBlock] {
         var frame = animator.frame(at: t)
+        if let pulse, let phase = pulse.phase(at: t), let i = frame.lastIndex(where: { $0.key == pulse.key }) {
+            frame[i].pulse = phase
+        }
         let hoverKey = hoveredBlock?.key, focusKey = focusedBlock?.key
         if hoverKey != nil || focusKey != nil {
             for i in frame.indices where frame[i].showsLabel {
@@ -279,8 +282,9 @@ final class MapViewModel {
         return blocks
     }
 
-    /// Make `new` the level's blocks and animate to them.
-    private func show(_ new: [MapBlock], style: MapAnimator.Transition) {
+    /// Make `new` the level's blocks and animate to them; with no style,
+    /// without drawing or telling the inspector (`showLevel` does both).
+    private func show(_ new: [MapBlock], style: MapAnimator.Transition?) {
         blocks = new
         levelTotal = new.reduce(UInt64(0)) { $0 &+ $1.bytes }
         rects = new.map(canvasRect)
@@ -288,8 +292,52 @@ final class MapViewModel {
         hovered = nil
         focused = nil
         error = nil
+        guard let style else { return }
         animator.target(new, style: reduceMotion ? .crossfade : style)
         onShow?(new)
+    }
+
+    /// Draw the current level with `style` and tell the inspector (after
+    /// quiet zooms).
+    func showLevel(style: MapAnimator.Transition) {
+        animator.target(blocks, style: reduceMotion ? .crossfade : style)
+        onShow?(blocks)
+    }
+
+    // MARK: - the fly-to's pulse
+
+    /// The highlight ring a fly-to ends with: on block `key` (for a file at
+    /// a level of files, the gallery or list scrolls to `node` and pulses its
+    /// card instead).
+    struct Pulse: Equatable {
+        var key: UInt64
+        var node: NodeRef?
+        var start: TimeInterval
+        let id = UUID()
+
+        static var duration: TimeInterval { Double(Motion.Pulse.count) * Motion.Pulse.duration }
+
+        /// How far through its rings at `t`; `nil` outside them.
+        func phase(at t: TimeInterval) -> Double? {
+            let p = (t - start) / Motion.Pulse.duration
+            return p >= 0 && p < Double(Motion.Pulse.count) ? p : nil
+        }
+    }
+
+    /// The pulse playing, if any.
+    private(set) var pulse: Pulse?
+
+    /// Whether a pulse is playing (the map keeps drawing meanwhile).
+    var isPulsing: Bool { pulse != nil }
+
+    /// Ring `key`'s block twice (or `node`'s card).
+    func pulse(key: UInt64, node: NodeRef? = nil, at now: TimeInterval = MapAnimator.now()) {
+        let p = Pulse(key: key, node: node, start: now)
+        pulse = p
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Pulse.duration))
+            if self?.pulse?.id == p.id { self?.pulse = nil }
+        }
     }
 
     // MARK: - pointer
@@ -319,14 +367,18 @@ final class MapViewModel {
     /// Zoom into `block`. The lift starts at once; the layout comes from
     /// the cache for this canvas size, or from the engine while the lift
     /// runs.
-    func zoom(into block: MapBlock) async {
-        guard block.kind.opens, block.view != 0, !zooming, canvasSize != .zero else { return }
+    /// With `quiet`, the level changes without drawing (the Reduce Motion
+    /// fly-to's in-between levels; `showLevel` draws the last). Returns
+    /// whether it zoomed.
+    @discardableResult
+    func zoom(into block: MapBlock, quiet: Bool = false) async -> Bool {
+        guard block.kind.opens, block.view != 0, !zooming, canvasSize != .zero else { return false }
         zooming = true
         defer { zooming = false }
         let from = canvasRect(block)
         let crumb = Crumb(view: block.view, key: block.key, name: block.name, context: block.context, rect: from,
                           block: block)
-        if !reduceMotion { animator.lift(key: block.key) }
+        if !reduceMotion && !quiet { animator.lift(key: block.key) }
         // The level's own remembered filter.
         let kind = Self.levelKind(path: path + [crumb])
         let levelFilter = filters.spec(for: kind)
@@ -340,13 +392,14 @@ final class MapViewModel {
             } catch {
                 fail("couldn't open \(block.name)", error)
                 // Settle the lift back.
-                animator.target(blocks, style: .move)
-                return
+                if !quiet { animator.target(blocks, style: .move) }
+                return false
             }
         }
         path.append(crumb)
         filters.setLevelKind(kind)
-        show(children, style: .zoomIn(from: from))
+        show(children, style: quiet ? nil : .zoomIn(from: from))
+        return true
     }
 
     /// The block of the current level a list row stands for, or one made
@@ -499,7 +552,8 @@ final class MapViewModel {
 
     // MARK: - helpers
 
-    private func canvasRect(_ b: MapBlock) -> CGRect {
+    /// `b`'s rect on the canvas (the margins included).
+    func canvasRect(_ b: MapBlock) -> CGRect {
         CGRect(x: MapGeometry.origin.x + CGFloat(b.x), y: MapGeometry.origin.y + CGFloat(b.y), width: CGFloat(b.w),
                height: CGFloat(b.h))
     }
