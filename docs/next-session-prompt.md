@@ -8,16 +8,16 @@ This file is updated after every completed step.
 ```
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-01, after M2 Task 33; stopped for usage limit)
+STATE (last updated: 2026-11-06, after M2 Tasks 34–36 + fix batch 3)
 - Milestone 1 is DONE and on `main`. Results: docs/m1-results.md.
 - Milestone 2 (App v1: the map), branch `m2-app-map`. Plan: docs/superpowers/plans/2026-10-31-m2-app-map.md (42 tasks).
-  - Tasks 1–33 DONE + fix batches 1 and 2. `main` is fast-forwarded to the branch at the user's request (main == m2-app-map at the handoff commit). README.md at the root.
+  - Tasks 1–36 DONE + fix batches 1, 2 and 3 (7b241e5; make test exit 0: Rust 373, Swift 152 + 5 + 2 perf). `main` is fast-forwarded to the branch at the user's request (main == m2-app-map at the handoff commit). README.md at the root.
   - Ledger with every ruling and carry-in: .superpowers/sdd/2026-10-31-m2-app-map/progress.md (git-ignored; per-task reports, briefs and app-dispatch-common.md beside it). READ IT FIRST.
   - Verified at 0e94b26 (2026-11-01): `make test` exit 0 — Rust 372, Swift 130 + 4 + 2 perf. Task 33 has all 6 brief tests plus the "Add to selection" carry-in test. (No task-31-33-report.md: the agent was stopped before writing it.)
 
 NEXT
-1. Dispatch ONE opus implementer for Tasks 34–36 (Quick Look, ⌘K search, keyboard + right-click menu; Task 36 adds "Lock Inspector" for folders). Dispatch pattern: app-dispatch-common.md + brief paths + report path.
-2. Then Tasks 37–39 (Trash + Undo — replace AppModel.toast with ToastCenter; history + Put back; Settings), then 40–42 (UI audit — pixel checks through RenderLock; perf; acceptance).
+1. Tasks 37–39 were dispatched 2026-11-06 (report: task-37-39-report.md). If not committed, re-dispatch from the last task commit. Carry-ins are in the ledger's last lines.
+2. Tasks 37–39 (Trash + Undo — replace AppModel.toast with ToastCenter; history + Put back; Settings), then 40–42 (UI audit — pixel checks through RenderLock; perf; acceptance).
 3. The user wants every concern an implementer reports fixed in a fix pass right after that batch.
 4. [GUI] steps that need a human are in docs/m2-unverified.md; show them to the user at Task 42.
 5. One final whole-branch review on opus, ONE fix pass, scoped re-review; then ask the user about merging.
