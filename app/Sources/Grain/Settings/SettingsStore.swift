@@ -61,8 +61,10 @@ final class SettingsStore {
     var confirmAboveBytes: UInt64 {
         didSet { save(NSNumber(value: confirmAboveBytes), Keys.confirmAboveBytes) }
     }
-    /// Launch at login, as the system has it.
-    private(set) var launchAtLogin: Bool
+    /// Launch at login, as the system has it (read by
+    /// `refreshLaunchAtLogin`, when Settings opens: asking the system is an
+    /// XPC round trip, not for every launch).
+    private(set) var launchAtLogin = false
     /// Why the last launch-at-login change failed, shown under the switch.
     private(set) var launchAtLoginError: String?
 
@@ -98,7 +100,6 @@ final class SettingsStore {
         excludedFolders = defaults.stringArray(forKey: Keys.excludedFolders) ?? []
         confirmAboveBytes = (defaults.object(forKey: Keys.confirmAboveBytes) as? NSNumber)?.uint64Value
             ?? Self.defaultConfirmAboveBytes
-        launchAtLogin = loginItem.isEnabled
     }
 
     /// Sizes in GiB.
@@ -115,6 +116,11 @@ final class SettingsStore {
     }
 
     // MARK: - launch at login
+
+    /// Read launch at login from the system.
+    func refreshLaunchAtLogin() {
+        launchAtLogin = loginItem.isEnabled
+    }
 
     /// Turn launch at login on or off; a failure is shown, never thrown.
     func setLaunchAtLogin(_ on: Bool) {

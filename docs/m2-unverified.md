@@ -557,3 +557,31 @@ step (`HistoryModel` over the real log), and `rendersCleanupHistory` (build.noin
    "Put back" and no button, and the map (Storage › Macintosh HD) shows the file again.
 5. Move the other file out of the Trash in Finder (drag it to the Desktop), reopen Cleanup history: its row
    says "Emptied from the Trash" with no button. Move it back where it came from afterwards.
+
+## Task 39 (Settings: General, Scanning, Appearance)
+
+Automated: `SettingsStoreTests` (defaults and persistence, Reduce Motion, excluded folders into
+`ScanRequest.excluded` with the Settings toasts' Undo, launch-at-login failure reported inline) and
+`rendersTheSettingsTabs` (build.noindex/renders/`settings-{general,scanning,appearance}-{light,dark}.png`).
+`make app` + `scripts/smoke-launch.sh`: ok (the Settings scene builds at launch). By hand:
+
+1. ⌘, (from the app menu and from Go › Settings…, also while Cleanup history shows) opens a Settings window
+   with three toolbar tabs: General (gearshape), Scanning (dot.radiowaves.left.and.right), Appearance
+   (paintpalette). Rows sit in rounded boxes with a hairline ring.
+2. General › Launch at login: turn it on; System Settings › General › Login Items lists Grain. With an
+   unsigned/ad-hoc build it may fail: the row then shows "Couldn't turn on launch at login: {reason}" and
+   the switch stays off. Turn it off again afterwards.
+3. General › Size units › Binary (GiB): the map's labels, the inspector, the sidebar's "free of" line, the
+   toasts and Cleanup history switch to GiB/MiB at once; back to Decimal.
+4. General › Open at › Last place: open Cleanup history, quit (⌘Q) and relaunch: Cleanup history shows.
+   With Disk map, the map shows whatever was last open.
+5. Scanning: "Scan the whole disk" is on and greyed. "Include purgeable space" off: Free's purgeable line
+   disappears from the map and the inspector. Excluded folders: "Add folder…" opens a folder picker; the
+   chosen path appears in monospace and a toast "Excluded {path} from scans" with Undo shows **inside the
+   Settings window**; − removes it with "{path} will be scanned again" and Undo. "Changes apply from the
+   next scan." ⌘R, and the excluded folder's bytes are gone from the map.
+6. Appearance › Theme: Light / Dark / System switch the whole app at once (map blocks, labels, sidebar,
+   inspector, toasts) with no stale colours; repeat a few times (Task 40's stale-colour check).
+7. "Show free space in map" off: the Free block leaves the root and the other blocks move into its space;
+   on: it comes back. Animations › Reduced: zooms become 150 ms crossfades; Full: springs even with the
+   system's Reduce Motion on; Follow system: follows it.
