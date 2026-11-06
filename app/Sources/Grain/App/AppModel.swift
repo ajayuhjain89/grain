@@ -55,9 +55,17 @@ final class AppModel {
     /// scan inspector, the count-ups); kept after it finishes so the
     /// finish can play out, replaced by the next scan.
     private(set) var scanAnimation: ScanAnimationModel?
-    /// The info toast showing, if any. (Task 37's `ToastCenter` takes over
-    /// toasts with Undo.)
-    private(set) var toast: InfoToast?
+    /// Bumped by every new index and every change to it in place (a trash,
+    /// a Put back): lists, galleries and the inspector fetch again.
+    private(set) var contentVersion = 0
+    /// The app's toasts (design §32).
+    let toasts: ToastCenter
+    /// Move to Trash and Put back; made with the engine.
+    private(set) var trash: TrashService?
+    /// What trashes freed since the index was loaded, not put back: added
+    /// to the disk's free space until the next accounting (a scan).
+    private(set) var locallyFreed: UInt64 = 0
+    @ObservationIgnored private let mover: any FileMover
 
     @ObservationIgnored private var scanTask: ScanTask?
     @ObservationIgnored private var accessPoll: Task<Void, Never>?
@@ -65,14 +73,18 @@ final class AppModel {
 
     init(launchArgs: LaunchArgs = .current, engine: (any EngineAPI)? = nil,
          probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
-         settings: SettingsStore = SettingsStore()) {
+         settings: SettingsStore = SettingsStore(), mover: any FileMover = SystemFileMover(),
+         toasts: ToastCenter = ToastCenter()) {
         self.launchArgs = launchArgs
         self.engine = engine
+        self.mover = mover
+        self.toasts = toasts
         self.probe = probe
         self.settings = settings
         self.accessPollInterval = accessPollInterval
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
+        if let engine { makeTrashService(engine) }
     }
 
     /// Whether an index is loaded (so a scan can show it meanwhile).
@@ -99,22 +111,56 @@ final class AppModel {
         return "Showing the last scan until this one finishes"
     }
 
-    /// Show `text` as an info toast for 2.6 s (design §32); with `undo`,
-    /// an Undo button and 5 s.
-    func showInfo(_ text: String, undo: (@MainActor () -> Void)? = nil) {
-        let shown = InfoToast(text: text, undo: undo)
-        toast = shown
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(shown.duration))
-            if let self, self.toast?.id == shown.id { self.toast = nil }
+    /// Show `text` as a toast: 2.6 s, or with `undo` an Undo button and
+    /// 5 s (design §32).
+    func showInfo(_ text: String, kind: ToastKind = .info, undo: (@MainActor () -> Void)? = nil) {
+        toasts.show(Toast(text, kind: kind, undo: undo))
+    }
+
+    // MARK: - trash
+
+    private func makeTrashService(_ engine: any EngineAPI) {
+        trash = TrashService(engine: engine, mover: mover, toasts: toasts, settings: settings) { [weak self] change in
+            await self?.trashChanged(change)
         }
     }
 
-    /// The toast's Undo: run it and dismiss the toast.
-    func undoToast() {
-        guard let toast, let undo = toast.undo else { return }
-        self.toast = nil
-        undo()
+    /// Move `nodes` to the Trash (asked from `source`).
+    func moveToTrash(_ nodes: [NodeRef], source: String) async {
+        await trash?.trash(nodes, source: source)
+    }
+
+    /// The index changed in place: the disk's numbers again (what was
+    /// trashed reads as free until the next scan), and everything that
+    /// shows the index fetches again.
+    private func trashChanged(_ change: TrashChange) async {
+        switch change {
+        case let .trashed(freed, _):
+            locallyFreed = locallyFreed.saturatingAdd(freed)
+        case let .putBack(freed, _):
+            locallyFreed = locallyFreed.saturatingSubtract(freed)
+        case .rescanNeeded:
+            await scanTapped()
+            return
+        }
+        if let engine, let fresh = try? await engine.disk() {
+            disk = Self.adjusted(fresh, freed: locallyFreed)
+        }
+        contentVersion += 1
+    }
+
+    /// `disk` with `freed` bytes moved from Unattributed (where the engine
+    /// counts what left the index) to free.
+    nonisolated static func adjusted(_ disk: DiskInfo, freed: UInt64) -> DiskInfo {
+        guard freed > 0 else { return disk }
+        var d = disk
+        let moved = min(freed, d.used)
+        d.free = d.free.saturatingAdd(moved)
+        d.used -= moved
+        d.unattributed = d.unattributed.saturatingSubtract(moved)
+        let last = d.categoryBytes.count - 1
+        if last >= 0 { d.categoryBytes[last] = d.categoryBytes[last].saturatingSubtract(moved) }
+        return d
     }
 
     /// Reveal in Finder: select `node` (named `name`) in a Finder window.
@@ -130,7 +176,7 @@ final class AppModel {
             return
         }
         select([url])
-        showInfo("Revealed \(name) in Finder")
+        showInfo("Revealed \(name) in Finder", kind: .reveal)
     }
 
     /// "Last scanned 2 days ago", once the index is more than an hour old.
@@ -157,7 +203,9 @@ final class AppModel {
             if let info = try await engine.loadSnapshot() {
                 disk = info.disk
                 lastScanned = Date(timeIntervalSinceNow: -Double(info.ageSecs))
+                locallyFreed = 0
                 indexVersion += 1
+                contentVersion += 1
                 phase = .ready
             } else {
                 phase = .onboarding
@@ -189,6 +237,7 @@ final class AppModel {
             let config = EngineConfig(dataDir: launchArgs.dataDir?.path, fixtureRoot: fixture?.path)
             let client = try EngineClient(config: config)
             engine = client
+            makeTrashService(client)
             return client
         } catch {
             report("couldn't start the engine", error)
@@ -266,7 +315,9 @@ final class AppModel {
         disk = summary.disk
         skipped = summary.skipped
         lastScanned = Date()
+        locallyFreed = 0
         indexVersion += 1
+        contentVersion += 1
         scanError = nil
         phase = .ready
     }
@@ -343,24 +394,13 @@ final class AppModel {
     }
 }
 
-/// A short message at the bottom centre of the content area (design §32),
-/// with Undo when the action can be undone.
-struct InfoToast: Equatable, Identifiable {
-    let id = UUID()
-    let text: String
-    var undo: (@MainActor () -> Void)?
-
-    /// How long an info toast stays.
-    static let duration: TimeInterval = 2.6
-    /// How long a toast with Undo stays.
-    static let undoDuration: TimeInterval = 5
-
-    var duration: TimeInterval { undo == nil ? Self.duration : Self.undoDuration }
-
-    static func == (a: InfoToast, b: InfoToast) -> Bool { a.id == b.id }
-}
-
 extension UInt64 {
+    /// `self + other`, or `UInt64.max` above it.
+    func saturatingAdd(_ other: UInt64) -> UInt64 {
+        let (sum, over) = addingReportingOverflow(other)
+        return over ? .max : sum
+    }
+
     /// `self − other`, or 0 below zero.
     func saturatingSubtract(_ other: UInt64) -> UInt64 {
         self > other ? self - other : 0

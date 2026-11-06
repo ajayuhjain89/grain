@@ -263,6 +263,8 @@ fn entry(e: actions::HistoryEntry) -> HistoryEntry {
         trash_path: e.trash.to_string_lossy().into_owned(),
         bytes: e.bytes,
         reclaimable: e.reclaimable,
+        dev: i64::from(e.dev),
+        inode: e.inode,
         put_back_at: e.put_back_at,
     }
 }

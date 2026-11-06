@@ -12,11 +12,24 @@ final class SettingsStore {
     /// Folders every scan skips (`ScanRequest.excluded`), as real paths.
     private(set) var excludedFolders: [String]
 
+    /// A trash of at least this many bytes asks first (no UI until
+    /// Settings › Cleanup, milestone 3).
+    var confirmAboveBytes: UInt64 {
+        didSet { defaults.set(NSNumber(value: confirmAboveBytes), forKey: Self.confirmAboveBytesKey) }
+    }
+
+    /// Sizes in GiB (Task 39 adds the setting).
+    var binary: Bool { false }
+
     static let excludedFoldersKey = "excludedFolders"
+    static let confirmAboveBytesKey = "confirmAboveBytes"
+    static let defaultConfirmAboveBytes: UInt64 = 10_000_000_000
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         excludedFolders = defaults.stringArray(forKey: Self.excludedFoldersKey) ?? []
+        confirmAboveBytes = (defaults.object(forKey: Self.confirmAboveBytesKey) as? NSNumber)?.uint64Value
+            ?? Self.defaultConfirmAboveBytes
     }
 
     /// Exclude `path` from scans; false when it already was.

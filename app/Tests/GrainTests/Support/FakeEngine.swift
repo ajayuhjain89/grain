@@ -48,10 +48,18 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// Without it, `startScan` throws; a scripted scan usually returns
     /// `ScanTask(noPointer: .init())` and drives the listener itself.
     var startScanHandler: ((ScanRequest, ScanListener) throws -> ScanTask)?
+    /// Without it, `recordTrashed` returns one entry per item.
+    var recordTrashedHandler: (([TrashedItem]) throws -> [HistoryEntry])?
+    var recordPutBackHandler: (([String]) throws -> Void)?
+    var historyHandler: (() throws -> [HistoryEntry])?
+    /// Told each call's method name as it is recorded (to interleave with
+    /// another fake's log).
+    var onCall: (@Sendable (String) -> Void)?
 
     private func record(_ method: String = #function) {
         let call = Call(method: String(method.prefix { $0 != "(" }), onMain: Thread.isMainThread)
         lock.withLock { _calls.append(call) }
+        onCall?(call.method)
     }
 
     private func unscripted(_ method: String = #function) -> FfiError {
@@ -70,7 +78,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return try diskHandler()
     }
     func freedSince() throws -> UInt64 { record(); return 0 }
-    func history() throws -> [HistoryEntry] { record(); return [] }
+    func history() throws -> [HistoryEntry] {
+        record()
+        return try historyHandler?() ?? []
+    }
     func indexInLevel(req: RowIndexRequest) throws -> UInt32? {
         record()
         return try indexInLevelHandler?(req)
@@ -117,8 +128,20 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         guard let planTrashHandler else { throw unscripted() }
         return try planTrashHandler(nodes)
     }
-    func recordPutBack(ids: [String]) throws { record() }
-    func recordTrashed(items: [TrashedItem]) throws -> [HistoryEntry] { record(); return [] }
+    func recordPutBack(ids: [String]) throws {
+        record()
+        try recordPutBackHandler?(ids)
+    }
+
+    func recordTrashed(items: [TrashedItem]) throws -> [HistoryEntry] {
+        record()
+        if let recordTrashedHandler { return try recordTrashedHandler(items) }
+        return items.enumerated().map { i, item in
+            HistoryEntry(id: "e\(i)", time: 0, source: item.source, originalPath: item.originalPath,
+                         trashPath: item.trashPath, bytes: item.bytes, reclaimable: item.reclaimable,
+                         dev: item.dev, inode: item.inode, putBackAt: nil)
+        }
+    }
 
     func refreshFolder(path: String) throws {
         record()

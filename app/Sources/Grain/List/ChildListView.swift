@@ -18,7 +18,6 @@ struct ChildListView: View {
     var quickLook: ((ChildRow) -> Void)?
     /// A right-click menu entry on a row.
     var menu: ((ContextAction, ChildRow) -> Void)?
-    var menuAvailable: (ContextAction) -> Bool = { _ in true }
     var binary = false
     /// A fly-to's pulse: the list scrolls to its row, selects it and rings
     /// its name.
@@ -109,7 +108,7 @@ struct ChildListView: View {
         .background(Tokens.sheet)
         .contextMenu(forSelectionType: ListRowRef.self, menu: { refs in
             if refs.count == 1, let ref = refs.first, let row = model.row(ref), let menu {
-                ContextMenuContent(items: ContextMenu.items(for: row, binary: binary), available: menuAvailable) {
+                ContextMenuContent(items: ContextMenu.items(for: row, binary: binary)) {
                     menu($0, row)
                 }
             }

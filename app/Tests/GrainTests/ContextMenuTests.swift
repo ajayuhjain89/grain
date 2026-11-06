@@ -103,20 +103,20 @@ private func appModel(path: String) -> (AppModel, SettingsStore, FakeEngine) {
     let (model, settings, _) = appModel(path: "/Users/me/Projects/old")
     await model.exclude(node, name: "old")
     #expect(settings.excludedFolders == ["/Users/me/Projects/old"])
-    #expect(model.toast?.text == "old won't be scanned again")
-    #expect(model.toast?.undo != nil)
-    #expect(model.toast?.duration == 5)
+    #expect(model.toasts.current?.text == "old won't be scanned again")
+    #expect(model.toasts.current?.undo != nil)
+    #expect(model.toasts.current?.duration == 5)
     // Kept across launches.
     #expect(SettingsStore(defaults: settings.defaults).excludedFolders == ["/Users/me/Projects/old"])
     // Undo takes it out again and dismisses the toast.
-    model.undoToast()
+    model.toasts.undo()
     #expect(settings.excludedFolders.isEmpty)
-    #expect(model.toast == nil)
+    #expect(model.toasts.current == nil)
     // Excluding twice adds it once; the second toast has nothing to undo.
     await model.exclude(node, name: "old")
     await model.exclude(node, name: "old")
     #expect(settings.excludedFolders == ["/Users/me/Projects/old"])
-    #expect(model.toast?.undo == nil)
+    #expect(model.toasts.current?.undo == nil)
 }
 
 @Test @MainActor func excludedFoldersGoIntoTheNextScan() async {
@@ -140,13 +140,13 @@ private func appModel(path: String) -> (AppModel, SettingsStore, FakeEngine) {
     let board = NSPasteboard(name: NSPasteboard.Name("grain-test-\(UUID().uuidString)"))
     await model.copyPath(node, name: "dir", pasteboard: board)
     #expect(board.string(forType: .string) == dir.path)
-    #expect(model.toast?.text == "Path copied")
+    #expect(model.toasts.current?.text == "Path copied")
     // A path that is gone: a toast, nothing copied.
     let (gone, _, _) = appModel(path: "/nonexistent/grain-\(UUID().uuidString)")
     board.clearContents()
     await gone.copyPath(node, name: "old.mov", pasteboard: board)
     #expect(board.string(forType: .string) == nil)
-    #expect(gone.toast?.text == "Couldn't find old.mov. It may have changed since the scan.")
+    #expect(gone.toasts.current?.text == "Couldn't find old.mov. It may have changed since the scan.")
 }
 
 /// A right-click in a gutter between blocks opens the nearest block's menu

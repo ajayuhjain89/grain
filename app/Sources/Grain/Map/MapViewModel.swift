@@ -276,6 +276,29 @@ final class MapViewModel {
         await relayout(style: .crossfade)
     }
 
+    /// The index changed in place (a trash, a Put back): the same level
+    /// laid out again, its blocks moving to their new places. When the
+    /// level itself is gone, back up to the nearest level that is left.
+    func indexChanged() async {
+        layoutCache.removeAll()
+        guard canvasSize != .zero else { return }
+        while true {
+            do {
+                let view = try await currentViewID()
+                let fetched = try await layout(view: view, root: path.isEmpty)
+                show(fetched, style: .move)
+                return
+            } catch {
+                guard !path.isEmpty else {
+                    fail("couldn't lay out the map", error)
+                    return
+                }
+                path.removeLast()
+                filters.setLevelKind(levelKind)
+            }
+        }
+    }
+
     private func relayout(style: MapAnimator.Transition) async {
         guard canvasSize != .zero else { return }
         do {

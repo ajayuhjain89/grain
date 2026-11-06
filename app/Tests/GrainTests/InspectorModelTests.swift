@@ -272,7 +272,7 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     var selected: [URL] = []
     await model.reveal(node, name: "clip.mov") { selected = $0 }
     #expect(selected.map(\.standardizedFileURL) == [file.standardizedFileURL])
-    #expect(model.toast?.text == "Revealed clip.mov in Finder")
+    #expect(model.toasts.current?.text == "Revealed clip.mov in Finder")
     #expect(fake.calls.map(\.method) == ["nodePath"])
     #expect(fake.calls.allSatisfy { !$0.onMain })
 
@@ -280,11 +280,11 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     selected = []
     await model.reveal(NodeRef(generation: 2, id: 7), name: "clip.mov") { selected = $0 }
     #expect(selected.isEmpty)
-    #expect(model.toast?.text == "Couldn't find clip.mov. It may have changed since the scan.")
+    #expect(model.toasts.current?.text == "Couldn't find clip.mov. It may have changed since the scan.")
     // Gone from disk since the scan: the same.
     try FileManager.default.removeItem(at: file)
     await model.reveal(node, name: "clip.mov") { selected = $0 }
     #expect(selected.isEmpty)
-    #expect(model.toast?.text == "Couldn't find clip.mov. It may have changed since the scan.")
+    #expect(model.toasts.current?.text == "Couldn't find clip.mov. It may have changed since the scan.")
     #expect(!fake.calls.contains { $0.method == "verifyTarget" })
 }

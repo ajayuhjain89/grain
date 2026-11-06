@@ -3,8 +3,7 @@ import SwiftUI
 /// The selection bar (design §7, mockup `.cap`): a glass capsule at the
 /// bottom centre, "{n} selected · frees {reclaimable}" and the primary "Move
 /// to Trash". It rises 14 pt with a fade and never shows without a
-/// selection. The trash button joins with Task 37's trash flow; until then
-/// `onTrash` is nil and the button stays hidden (no dead buttons).
+/// selection. Without `onTrash` the button stays hidden.
 struct SelectionCapsule: View {
     /// `SelectionModel.capsuleText`: nil hides the bar.
     let text: String?

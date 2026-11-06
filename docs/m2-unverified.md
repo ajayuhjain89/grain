@@ -513,3 +513,27 @@ Automated: Rust `index_in_level_matches_the_sorted_filtered_list`; Swift `listFl
    check it reads as a pulse.)
 6. Right-click in the 8 pt gutter between two blocks: the menu of the nearer block shows (its header
    names it). In the gutter next to Free, the other block's menu shows; on Free itself, no menu.
+
+## Task 37 (Move to Trash, confirmation, Undo, ToastCenter)
+
+Automated: `TrashServiceTests` (fake engine and fake mover), `scanExploreTrashUndoThenPutBackFromHistory`
+(real engine and real `FileManager` on the test's own temporary fixture; it ends with the file put back
+and the fixture removed), and `rendersTheToastAndTheConfirmation` (PNGs in build.noindex/renders/
+`trash-confirm-light.png`, `trash-confirm-dark.png`, `toast-info-light.png`). By hand, with the app
+launched with `-GrainFixture <empty folder>` (never on real files):
+
+1. Right-click a .mov block in the fixture's Videos › … level › Move to Trash: the block disappears and
+   the others move into its space; the toast "Moved {name} to Trash" with the size as a grey detail,
+   a trash icon, Undo and ×, and a thin accent line that shrinks over 5 s. Finder's Trash holds the file.
+2. Hover the toast: the line stops shrinking until the pointer leaves. Click Undo: the file is back in
+   its folder (Finder), the block comes back on the map, and "Put back where it was" shows for 2.6 s.
+3. The sidebar's "{free} free" grows by the trashed size after step 1 and shrinks back after Undo.
+4. ⌘⌫ with a block focused by the arrow keys trashes it; in a gallery, select three cards and click
+   "Move to Trash" in the selection bar (or ⌘⌫): "Moved 3 items to Trash · {size}".
+5. The confirmation: with `defaults write dev.grain.Grain confirmAboveBytes -int 1` (reset with
+   `defaults delete dev.grain.Grain confirmAboveBytes` afterwards), trash anything: the centred card
+   "Move {size} to the Trash?" over a dimmed content area, up to three names then "…", the note, Cancel
+   and a blue, focused "Move to Trash" (the offscreen render can't show the accent of a key window).
+   Return moves; Esc or Cancel or a click on the dimmed area leaves everything as it was.
+6. Toasts show above the confirmation card and above the ⌘K palette; "Copy path", "Reveal in Finder"
+   and "Exclude from scans" toasts use the new card (with their own icons); Exclude's Undo still works.

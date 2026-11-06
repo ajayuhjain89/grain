@@ -96,9 +96,9 @@ final class CommandRouter {
     @ObservationIgnored var handler: ((AppAction) -> Void)?
     /// Whether the map screen is showing (the menu's items enable).
     private(set) var active = false
-    /// Actions the app can't do yet: Settings (Task 39) and Move to Trash
-    /// (Task 37) stay greyed until their tasks wire them.
-    var unavailable: Set<AppAction> = [.settings, .trash]
+    /// Actions the app can't do yet: Settings stays greyed until Task 39
+    /// wires it.
+    var unavailable: Set<AppAction> = [.settings]
 
     func attach(_ handler: @escaping (AppAction) -> Void) {
         self.handler = handler

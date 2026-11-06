@@ -89,11 +89,9 @@ enum ContextMenu {
     }
 }
 
-/// The menu's SwiftUI content. `available` greys out actions that have no
-/// handler yet (Move to Trash until Task 37).
+/// The menu's SwiftUI content.
 struct ContextMenuContent: View {
     let items: [ContextItem]
-    var available: (ContextAction) -> Bool = { _ in true }
     let perform: (ContextAction) -> Void
 
     var body: some View {
@@ -105,7 +103,7 @@ struct ContextMenuContent: View {
                 Divider()
             case let .action(action, title, enabled):
                 Button(title) { perform(action) }
-                    .disabled(!enabled || !available(action))
+                    .disabled(!enabled)
             }
         }
     }
@@ -131,7 +129,7 @@ extension AppModel {
         guard let path = await existingPath(node, name: name) else { return }
         pasteboard.clearContents()
         pasteboard.setString(path, forType: .string)
-        showInfo("Path copied")
+        showInfo("Path copied", kind: .copy)
     }
 
     /// Exclude from scans: add `node`'s folder to the excluded folders,
@@ -146,7 +144,7 @@ extension AppModel {
         if settings.exclude(path) {
             undo = { settings.include(path) }
         }
-        showInfo("\(name) won't be scanned again", undo: undo)
+        showInfo("\(name) won't be scanned again", kind: .exclude, undo: undo)
     }
 
     /// Open a file in its app.

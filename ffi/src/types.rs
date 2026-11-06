@@ -436,6 +436,10 @@ pub struct HistoryEntry {
     pub trash_path: String,
     pub bytes: u64,
     pub reclaimable: u64,
+    /// The device and inode it had when it was trashed (Put back checks
+    /// that the item in the Trash is still that one).
+    pub dev: i64,
+    pub inode: u64,
     /// When it was put back, if it was.
     pub put_back_at: Option<i64>,
 }

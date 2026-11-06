@@ -1,0 +1,312 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@preconcurrency import GrainFFI
+@testable import Grain
+
+/// One log for the engine's and the mover's calls, in order.
+private final class CallLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    var all: [String] { lock.withLock { items } }
+    func append(_ s: String) { lock.withLock { items.append(s) } }
+}
+
+private struct Fixture {
+    let fake: FakeEngine
+    let mover: FakeMover
+    let toasts: ToastCenter
+    let service: TrashService
+    let settings: SettingsStore
+    let log: CallLog
+    let changes: Changes
+}
+
+@MainActor
+private final class Changes {
+    var all: [TrashChange] = []
+}
+
+private func path(_ name: String) -> String { "/Users/me/Movies/\(name)" }
+
+/// The fake's plan and verify answers (made outside the main actor: the
+/// engine's queue calls them).
+private func script(_ fake: FakeEngine, mover: FakeMover, names: [String], bytes: UInt64) {
+    let items = names.enumerated().map { i, name in
+        TrashItem(node: NodeRef(generation: 1, id: UInt32(i + 1)), path: path(name), displayPath: path(name),
+                  name: name, bytes: bytes, reclaimable: bytes)
+    }
+    mover.add("/Users/me/Movies", inode: 2)
+    for item in items { mover.add(item.path, inode: 100 + UInt64(item.node.id)) }
+    fake.planTrashHandler = { nodes in
+        let asked = items.filter { nodes.contains($0.node) }
+        return TrashPlan(items: asked, bytes: asked.reduce(0) { $0 + $1.bytes },
+                         reclaimable: asked.reduce(0) { $0 + $1.reclaimable }, refused: [])
+    }
+    fake.verifyTargetHandler = { node in
+        let item = items.first { $0.node == node }!
+        return VerifiedTarget(path: item.path, dev: 1, inode: 100 + UInt64(node.id))
+    }
+}
+
+/// A service over a fake engine whose plan holds `names` (node ids 1…n,
+/// inode 100 + id) of `bytes` each, all present in the fake file system.
+@MainActor
+private func fixture(_ names: [String], bytes: UInt64 = 1_000_000_000) -> Fixture {
+    let fake = FakeEngine()
+    let mover = FakeMover()
+    let log = CallLog()
+    fake.onCall = { m in
+        if ["planTrash", "verifyTarget", "recordTrashed", "recordPutBack", "refreshFolder"].contains(m) {
+            log.append(m)
+        }
+    }
+    mover.onCall = { log.append($0) }
+    script(fake, mover: mover, names: names, bytes: bytes)
+    let toasts = ToastCenter()
+    let settings = SettingsStore(defaults: UserDefaults(suiteName: "grain-test-\(UUID().uuidString)")!)
+    let changes = Changes()
+    let service = TrashService(engine: EngineClient(engine: fake), mover: mover, toasts: toasts, settings: settings) {
+        changes.all.append($0)
+    }
+    return Fixture(fake: fake, mover: mover, toasts: toasts, service: service, settings: settings, log: log,
+                   changes: changes)
+}
+
+private func nodes(_ n: Int) -> [NodeRef] { (1...n).map { NodeRef(generation: 1, id: UInt32($0)) } }
+
+@MainActor
+private func waitFor(_ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !condition() && ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@Test @MainActor func smallTrashSkipsTheSheetLargeTrashAsks() async {
+    // 9.9 GB: no sheet, moved at once.
+    let small = fixture(["a.mov"], bytes: 9_900_000_000)
+    let moved = await small.service.trash(nodes(1), source: "Disk map")
+    #expect(moved.moved.count == 1)
+    #expect(small.service.confirmation == nil)
+    #expect(small.toasts.current?.text == "Moved a.mov to Trash · 9.9 GB")
+    #expect(small.toasts.current?.undo != nil)
+    #expect(small.toasts.current?.kind == .trash)
+
+    // 10 GB: the sheet asks; Cancel leaves everything as it was.
+    let big = fixture(["b.mov", "c.mov", "d.mov", "e.mov"], bytes: 2_500_000_000)
+    let run = Task { await big.service.trash(nodes(4), source: "Disk map") }
+    await waitFor { big.service.confirmation != nil }
+    let ask = big.service.confirmation
+    #expect(ask?.title == "Move 10 GB to the Trash?")
+    #expect(ask?.itemsLine == "b.mov, c.mov, d.mov, …")
+    big.service.answer(false)
+    let cancelled = await run.value
+    #expect(cancelled.cancelled)
+    #expect(big.mover.calls.isEmpty)
+    #expect(!big.log.all.contains("verifyTarget"))
+    #expect(big.toasts.current == nil)
+    #expect(big.service.confirmation == nil)
+
+    // Move to Trash goes ahead.
+    let again = Task { await big.service.trash(nodes(4), source: "Disk map") }
+    await waitFor { big.service.confirmation != nil }
+    big.service.answer(true)
+    #expect(await again.value.moved.count == 4)
+    #expect(big.toasts.current?.text == "Moved 4 items to Trash · 10 GB")
+}
+
+@Test @MainActor func verifyRunsImmediatelyBeforeEachMove() async {
+    let f = fixture(["a.mov", "b.mov", "c.mov"])
+    await f.service.trash(nodes(3), source: "List")
+    #expect(f.log.all == ["planTrash"] + Array(repeating: ["verifyTarget", "trash", "identity"], count: 3).flatMap { $0 }
+        + ["recordTrashed"])
+    // The record says what was verified and where it landed.
+    let recorded = f.fake.calls.filter { $0.method == "recordTrashed" }
+    #expect(recorded.count == 1)
+    #expect(recorded.allSatisfy { !$0.onMain })
+}
+
+@Test @MainActor func changedItemIsSkippedAndReportedRestContinue() async {
+    let f = fixture(["a.mov", "b.mov", "c.mov"])
+    f.fake.verifyTargetHandler = { @Sendable node in
+        if node.id == 2 { throw FfiError.Changed(path: path("b.mov")) }
+        return VerifiedTarget(path: path(["", "a.mov", "b.mov", "c.mov"][Int(node.id)]), dev: 1,
+                              inode: 100 + UInt64(node.id))
+    }
+    let out = await f.service.trash(nodes(3), source: "Disk map")
+    #expect(out.moved.map(\.originalPath) == [path("a.mov"), path("c.mov")])
+    #expect(out.skipped == [TrashSkip(name: "b.mov", reason: "Changed since the scan")])
+    #expect(f.mover.exists(path("b.mov")))
+    #expect(!f.mover.exists(path("a.mov")) && !f.mover.exists(path("c.mov")))
+    // The trash's toast, then the info toast about the skipped one.
+    #expect(f.toasts.current?.text == "Moved 2 items to Trash · 2.0 GB")
+    f.toasts.dismiss()
+    #expect(f.toasts.current?.text == "1 item changed since the scan and was skipped")
+    #expect(f.toasts.current?.undo == nil)
+}
+
+@Test @MainActor func postTrashIdentityMismatchMovesItemBack() async {
+    let f = fixture(["a.mov", "b.mov"])
+    // What landed in the Trash for b.mov is another inode.
+    f.mover.swapInodeOnTrash = [path("b.mov")]
+    let seen = CallLog()
+    f.fake.recordTrashedHandler = { @Sendable items in
+        items.forEach { seen.append($0.originalPath) }
+        return []
+    }
+    let out = await f.service.trash(nodes(2), source: "Disk map")
+    #expect(f.mover.calls == ["trash", "identity", "trash", "identity", "move"])
+    #expect(f.mover.exists(path("b.mov")), "moved straight back")
+    #expect(!f.mover.exists("\(FakeMover.trashDir)/b.mov"))
+    #expect(seen.all == [path("a.mov")], "nothing recorded for b.mov")
+    #expect(out.skipped == [TrashSkip(name: "b.mov", reason: "Changed since the scan")])
+}
+
+@Test @MainActor func undoPutsBackAndRefreshes() async {
+    let f = fixture(["a.mov"])
+    let refreshed = CallLog()
+    f.fake.refreshFolderHandler = { @Sendable in refreshed.append($0) }
+    await f.service.trash(nodes(1), source: "Disk map")
+    #expect(!f.mover.exists(path("a.mov")))
+    if case let .trashed(freed, entries)? = f.changes.all.first {
+        #expect(freed == 1_000_000_000)
+        #expect(entries.count == 1)
+    } else {
+        Issue.record("no trash change: \(f.changes.all)")
+    }
+    // Undo in the toast.
+
+    f.toasts.undo()
+    await waitFor { f.mover.exists(path("a.mov")) && f.toasts.current != nil }
+    #expect(f.mover.exists(path("a.mov")))
+    #expect(!f.mover.exists("\(FakeMover.trashDir)/a.mov"))
+    #expect(f.log.all.suffix(2) == ["recordPutBack", "refreshFolder"])
+    #expect(refreshed.all == ["/Users/me/Movies"])
+    #expect(f.toasts.current?.text == "Put back where it was")
+    #expect(f.toasts.current?.undo == nil)
+    #expect(f.changes.all.count == 2)
+}
+
+@Test @MainActor func putBackRefusesWhenOriginalExists() async {
+    let f = fixture(["a.mov"])
+    let out = await f.service.trash(nodes(1), source: "Disk map")
+    let entry = out.entries[0]
+    // Something new is at the original path.
+    f.mover.add(path("a.mov"), inode: 999)
+    let refused = await f.service.putBack([entry])
+    #expect(refused.putBack.isEmpty)
+    #expect(refused.refused.map(\.reason) == ["Already in its original place"])
+    #expect(f.mover.exists("\(FakeMover.trashDir)/a.mov"), "left in the Trash")
+    #expect(!f.log.all.contains("recordPutBack"))
+    #expect(f.toasts.current?.text == "Couldn't put it back. Already in its original place.")
+
+    // Gone from the Trash, or another item in its place there.
+    var other = entry
+    other.inode = 12_345
+    let swapped = fixture(["x.mov"])
+    swapped.mover.add(other.trashPath, inode: 1)
+    #expect(await swapped.service.putBack([other]).refused.map(\.reason) == ["No longer in the Trash"])
+    var missing = entry
+    missing.trashPath = "/Trash/nothing.mov"
+    #expect(await swapped.service.putBack([missing]).refused.map(\.reason) == ["No longer in the Trash"])
+
+    // The folder it was in is gone.
+    var homeless = entry
+    homeless.originalPath = "/Users/gone/folder/a.mov"
+    #expect(await f.service.putBack([homeless]).refused.map(\.reason) == ["The original folder no longer exists"])
+}
+
+@Test @MainActor func trashOnADiskWithoutATrashChangesNothing() async {
+    let f = fixture(["a.mov"])
+    f.mover.noTrash = true
+    let out = await f.service.trash(nodes(1), source: "Disk map")
+    #expect(out.unavailable && out.moved.isEmpty)
+    #expect(f.mover.exists(path("a.mov")))
+    #expect(!f.log.all.contains("recordTrashed"))
+    #expect(f.toasts.current?.text == "Couldn't move to the Trash on this disk. Nothing was changed.")
+    #expect(f.changes.all.isEmpty)
+}
+
+@Test @MainActor func toastTimingAndHoverPause() {
+    nonisolated(unsafe) var now: TimeInterval = 100
+    let center = ToastCenter(clock: { now })
+    // An info toast: 2.6 s.
+    center.info("Path copied", kind: .copy)
+    #expect(center.current?.title == "Path copied" && center.current?.detail == nil)
+    #expect(center.remaining() == 2.6)
+    now += 2.0
+    center.tick()
+    #expect(center.current != nil)
+    now += 0.6
+    center.tick()
+    #expect(center.current == nil)
+
+    // An undoable toast: 5 s, title and detail split at " · ".
+    center.show(Toast("Moved a.mov to Trash · 2.4 GB", kind: .trash, undo: {}))
+    #expect(center.current?.title == "Moved a.mov to Trash")
+    #expect(center.current?.detail == "2.4 GB")
+    #expect(center.remaining() == 5)
+    now += 3
+    #expect(abs(center.fraction() - 0.4) < 1e-9)
+    // Hovering holds the countdown however long the pointer stays.
+    center.pause()
+    now += 60
+    center.tick()
+    #expect(center.current != nil)
+    #expect(abs(center.remaining() - 2) < 1e-9)
+    center.resume()
+    now += 1.9
+    center.tick()
+    #expect(center.current != nil)
+    now += 0.1
+    center.tick()
+    #expect(center.current == nil)
+
+    // A queued toast waits for the one showing; a shown one replaces it.
+    center.info("first")
+    center.enqueue(Toast("second"))
+    #expect(center.current?.title == "first")
+    center.dismiss()
+    #expect(center.current?.title == "second")
+    center.enqueue(Toast("third"))
+    center.info("fourth")
+    center.dismiss()
+    #expect(center.current == nil, "a shown toast drops what was waiting")
+
+    // Undo runs once and dismisses.
+    nonisolated(unsafe) var undone = 0
+    center.show(Toast("Excluded · /x", kind: .exclude, undo: { undone += 1 }))
+    center.undo()
+    center.undo()
+    #expect(undone == 1)
+    #expect(center.current == nil)
+}
+
+extension WindowRenderTests {
+    /// The toast (with Undo, and an info one) and the confirmation, drawn
+    /// in both themes for a look by eye.
+    @Test @MainActor func rendersTheToastAndTheConfirmation() async throws {
+        let center = ToastCenter()
+        center.show(Toast("Moved Screen Recording 2024-03-02.mov to Trash · 4.2 GB", kind: .trash, undo: {}))
+        let ask = TrashConfirmation(bytes: 121_000_000_000,
+                                    names: ["Tokyo trip.fcpbundle", "Wedding edit.fcpbundle", "Docker", "Images"])
+        let view = ZStack {
+            Tokens.sheet
+            ConfirmSheet(confirmation: ask) { _ in }
+        }
+        .toasts(center)
+        .frame(width: 900, height: 600)
+        for (appearance, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            let rep = try await Offscreen.renderInWindow(view, size: CGSize(width: 900, height: 600),
+                                                         appearance: appearance, savingAs: "trash-confirm-\(name)")
+            #expect(rep.pixelsWide > 0)
+        }
+        center.info("Path copied", kind: .copy)
+        let info = Tokens.sheet.frame(width: 700, height: 160).toasts(center)
+        let rep = try await Offscreen.renderInWindow(info, size: CGSize(width: 700, height: 160), appearance: .aqua,
+                                                     savingAs: "toast-info-light")
+        #expect(rep.pixelsWide > 0)
+    }
+}

@@ -72,15 +72,6 @@ struct MapArea: View {
             }
             .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: showsPanel)
         }
-        .overlay(alignment: .bottom) {
-            if let toast = model.toast {
-                InfoToastView(text: toast.text, undo: toast.undo == nil ? nil : { model.undoToast() })
-                    .padding(.bottom, 24)
-                    .transition(.opacity.combined(with: .offset(y: 14)))
-                    .id(toast.id)
-            }
-        }
-        .animation(Motion.snap, value: model.toast)
         .overlay {
             if let search, search.isOpen {
                 SearchPalette(model: search, binary: map?.binary ?? false, fly: fly, reveal: revealHit)
@@ -88,6 +79,15 @@ struct MapArea: View {
             }
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: search?.isOpen)
+        .overlay {
+            if let trash = model.trash, let ask = trash.confirmation {
+                ConfirmSheet(confirmation: ask) { trash.answer($0) }
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.trash?.confirmation)
+        // Above the confirmation and the search palette.
+        .toasts(model.toasts)
         .onAppear { model.commands.attach(perform) }
         .onDisappear { model.commands.detach() }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -96,6 +96,7 @@ struct MapArea: View {
         .onChange(of: model.phase, initial: true) { syncInspector() }
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
+        .onChange(of: model.contentVersion) { indexChangedInPlace() }
         .onChange(of: map?.filters.spec) { _, spec in
             guard spec != nil else { return }
             Task { await map?.applyFilters() }
@@ -127,8 +128,7 @@ struct MapArea: View {
                         focus: $mapFocused, onMap: shownStyle == .map,
                         quickLook: { node in quickLookFiles(on: node) },
                         menu: { block in
-                            ContextMenuContent(items: ContextMenu.items(for: block, binary: map.binary),
-                                               available: menuAvailable) { action in
+                            ContextMenuContent(items: ContextMenu.items(for: block, binary: map.binary)) { action in
                                 perform(action, on: block, row: nil)
                             }
                         })
@@ -146,7 +146,6 @@ struct MapArea: View {
                                 },
                                 onQuickLook: { row in quickLookFiles(on: row.node) },
                                 onMenu: { action, row in perform(action, on: map.block(for: row), row: row) },
-                                menuAvailable: menuAvailable,
                                 pulse: map.pulse,
                                 onHover: { row in
                                     hoveredFile = row?.node
@@ -161,7 +160,7 @@ struct MapArea: View {
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                   }, quickLook: { row in quickLookFiles(on: row.node) },
                                   menu: { action, row in perform(action, on: map.block(for: row), row: row) },
-                                  menuAvailable: menuAvailable, binary: map.binary, pulse: map.pulse)
+                                  binary: map.binary, pulse: map.pulse)
                     .padding(.horizontal, 6)
                     .transition(.opacity)
                 }
@@ -176,7 +175,9 @@ struct MapArea: View {
         }
         .overlay(alignment: .bottom) {
             if let map, map.levelKind == .files {
-                SelectionCapsule(text: selection.capsuleText(binary: map.binary))
+                SelectionCapsule(text: selection.capsuleText(binary: map.binary)) {
+                    trash(selection.order.filter(selection.selected.contains))
+                }
             }
         }
     }
@@ -233,7 +234,7 @@ struct MapArea: View {
 
     private var listKey: ListKey {
         ListKey(style: shownStyle, view: map?.hasLayout == true ? map?.currentView : nil, filter: map?.filter,
-                version: model.indexVersion)
+                version: model.contentVersion)
     }
 
     /// How the current level shows: at a level of files, the grid or the
@@ -249,13 +250,13 @@ struct MapArea: View {
     private var galleryKey: ListKey {
         let files = map?.levelKind == .files
         return ListKey(style: .grid, view: files ? map?.currentView : nil, filter: map?.filter,
-                       version: model.indexVersion)
+                       version: model.contentVersion)
     }
 
     private func loadGallery() async {
         guard let map, map.levelKind == .files, let view = map.currentView, let engine = model.engine else { return }
         if gallery == nil { gallery = GalleryModel(engine: engine) }
-        await gallery?.load(view: view, filter: map.filter, version: model.indexVersion)
+        await gallery?.load(view: view, filter: map.filter, version: model.contentVersion)
     }
 
     /// The selection follows the gallery's cards; protected and managed
@@ -268,7 +269,7 @@ struct MapArea: View {
     private func loadList() async {
         guard shownStyle == .list, let map, let view = map.currentView, let engine = model.engine else { return }
         if list == nil { list = ChildListModel(engine: engine) }
-        await list?.load(view: view, filter: map.filter, version: model.indexVersion)
+        await list?.load(view: view, filter: map.filter, version: model.contentVersion)
     }
 
     /// The inspector follows the app: a scan, the loaded disk.
@@ -315,6 +316,19 @@ struct MapArea: View {
                 await made.setCanvasSize(scan.canvasSize)
             }
             map = made
+        }
+    }
+
+    /// A trash or a Put back changed the index: the map re-lays out the
+    /// same level in place, and the inspector's details are fetched again
+    /// (the list and gallery reload through their keys).
+    private func indexChangedInPlace() {
+        guard let map, model.hasIndex else { return }
+        map.disk = model.disk
+        inspector?.disk = model.disk
+        Task {
+            inspector?.reset()
+            await map.indexChanged()
         }
     }
 
@@ -384,6 +398,10 @@ struct MapArea: View {
     /// to do.
     @discardableResult
     private func escape() -> Bool {
+        if let trash = model.trash, trash.confirmation != nil {
+            trash.answer(false)
+            return true
+        }
         if let search, search.isOpen {
             search.close()
             return true
@@ -432,15 +450,41 @@ struct MapArea: View {
         case .quickLook: quickLookFiles(on: nil)
         case .back: Task { await map.back() }
         case .escape: escape()
-        // Settings arrives with Task 39 and Move to Trash with Task 37; the
-        // router keeps both greyed until then.
-        case .settings, .trash: break
+        case .trash: trashFromKeyboard()
+        // Settings arrives with Task 39; the router keeps it greyed.
+        case .settings: break
         }
     }
 
-    /// Whether a menu entry has a handler yet.
-    private func menuAvailable(_ action: ContextAction) -> Bool {
-        action != .trash || !model.commands.unavailable.contains(.trash)
+    /// Where a trash from the current view is recorded as coming from.
+    private var trashSource: String {
+        switch shownStyle {
+        case .map: "Disk map"
+        case .list: "List"
+        case .grid: "Gallery"
+        }
+    }
+
+    /// ⌘⌫: the selected files, else the map's focused block, else the file
+    /// under the pointer or selected in the list.
+    private func trashFromKeyboard() {
+        guard let map else { return }
+        var nodes: [NodeRef] = []
+        if map.levelKind == .files, !selection.isEmpty {
+            nodes = selection.order.filter(selection.selected.contains)
+        } else if shownStyle == .map, let node = (map.focusedBlock ?? map.hoveredBlock)?.node {
+            nodes = [node]
+        } else if let hoveredFile {
+            nodes = [hoveredFile]
+        }
+        trash(nodes)
+    }
+
+    private func trash(_ nodes: [NodeRef]) {
+        guard !nodes.isEmpty else { return }
+        nonisolated(unsafe) let asked = nodes
+        let source = trashSource
+        Task { await model.moveToTrash(asked, source: source) }
     }
 
     /// A right-click menu entry on `block` (or the list or gallery `row` it
@@ -471,7 +515,7 @@ struct MapArea: View {
         case .exclude:
             if let node = block.node { Task { await model.exclude(node, name: block.name) } }
         case .trash:
-            break  // Task 37's TrashService.
+            if let node = block.node { trash([node]) }
         }
     }
 
@@ -684,42 +728,6 @@ struct ScanCounter: View {
         .animation(.easeOut(duration: Motion.Scan.counterFade), value: scan.finished)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// An info toast (design §32): a glass card at the bottom centre of the
-/// content area. Task 37's toast centre adds Undo, the close button and
-/// the countdown line.
-struct InfoToastView: View {
-    let text: String
-    /// The Undo button's action, when the toast offers one.
-    var undo: (() -> Void)?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "info.circle")
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 15))
-                .foregroundStyle(Tokens.ink2)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(Tokens.ink)
-            if let undo {
-                Button("Undo", action: undo)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Tokens.accentInk)
-                    .padding(.leading, 4)
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 16)
-        .background(Tokens.glass, in: RoundedRectangle(cornerRadius: 14))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Tokens.line2, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.14), radius: 15, y: 10)
-        .accessibilityElement(children: undo == nil ? .combine : .contain)
-        .accessibilityAddTraits(.isStaticText)
     }
 }
 
