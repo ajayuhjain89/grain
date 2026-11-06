@@ -21,6 +21,11 @@ struct MapArea: View {
     @State private var list: ChildListModel?
     @State private var gallery: GalleryModel?
     @State private var selection = SelectionModel()
+    /// Quick Look over the level's files (Space, a double-click).
+    @State private var quickLook = QuickLookController()
+    /// The file under the pointer in the gallery, or selected in the list:
+    /// what Space previews first.
+    @State private var hoveredFile: NodeRef?
 
     var body: some View {
         let content = inspector?.content ?? .empty
@@ -74,6 +79,7 @@ struct MapArea: View {
         .animation(Motion.snap, value: model.toast)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
+        .background(QuickLookHost(controller: quickLook, onKey: handleKey))
         .onChange(of: model.phase, initial: true) { syncInspector() }
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
@@ -84,7 +90,10 @@ struct MapArea: View {
         .task(id: listKey) { await loadList() }
         .task(id: galleryKey) { await loadGallery() }
         .onChange(of: gallery?.generation) { syncSelection() }
-        .onChange(of: map?.currentView) { selection.clear() }
+        .onChange(of: map?.currentView) {
+            selection.clear()
+            hoveredFile = nil
+        }
         .task(id: selection.selected) {
             if let engine = model.engine { await selection.refreshPlan(engine: engine) }
         }
@@ -96,7 +105,8 @@ struct MapArea: View {
     private var canvas: some View {
         ZStack {
             if let map {
-                MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector)
+                MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector,
+                        quickLook: { node in quickLookFiles(on: node) })
                     .opacity(shownStyle == .map ? 1 : 0)
                     .allowsHitTesting(shownStyle == .map)
                     .accessibilityHidden(shownStyle != .map)
@@ -109,7 +119,9 @@ struct MapArea: View {
                                 onReveal: { row in
                                     if let node = row.node { Task { await model.reveal(node, name: row.name) } }
                                 },
+                                onQuickLook: { row in quickLookFiles(on: row.node) },
                                 onHover: { row in
+                                    hoveredFile = row?.node
                                     if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                 })
                     .transition(.opacity)
@@ -117,8 +129,9 @@ struct MapArea: View {
                 if shownStyle == .list, let list {
                     ChildListView(model: list, open: { row in Task { await map.open(row: row) } },
                                   select: { row in
+                                      hoveredFile = row?.view == 0 ? row?.node : nil
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
-                                  }, binary: map.binary)
+                                  }, quickLook: { row in quickLookFiles(on: row.node) }, binary: map.binary)
                     .padding(.horizontal, 6)
                     .transition(.opacity)
                 }
@@ -280,6 +293,59 @@ struct MapArea: View {
         }
     }
 
+    // MARK: - keys and Quick Look
+
+    /// The window's unmodified keys (outside text fields): Space toggles
+    /// Quick Look. Returns whether the key was used.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard mods.isEmpty, map != nil else { return false }
+        switch event.keyCode {
+        case QuickLookController.KeyCode.space:
+            quickLookFiles(on: nil)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Quick Look over the current level's files: at a level of files the
+    /// gallery's cards in display order, elsewhere the map's file blocks in
+    /// reading order. It opens on `file` when given, else the hovered file,
+    /// else the first selected, else the first; on at most 500 files
+    /// around it. A second call closes it.
+    private func quickLookFiles(on file: NodeRef?) {
+        guard let map, let engine = model.engine else { return }
+        if quickLook.isOpen {
+            quickLook.close()
+            return
+        }
+        let order: [NodeRef]
+        let hovered: NodeRef?
+        if map.levelKind == .files {
+            order = (gallery?.sections ?? []).flatMap(\.rows).compactMap(\.node)
+            hovered = file ?? hoveredFile
+        } else {
+            order = map.fileBlocksInReadingOrder.compactMap(\.node)
+            hovered = file ?? map.hoveredBlock.flatMap { $0.view == 0 ? $0.node : nil }
+        }
+        guard let at = QuickLookController.target(hovered: hovered, selected: selection.selected, order: order)
+        else { return }
+        let window = QuickLookController.window(count: order.count, around: at)
+        nonisolated(unsafe) let nodes = Array(order[window])
+        let controller = quickLook
+        Task {
+            var urls: [URL] = []
+            var current = 0
+            for (i, node) in nodes.enumerated() {
+                guard let path = try? await engine.nodePath(node: node) else { continue }
+                if window.lowerBound + i == at { current = urls.count }
+                urls.append(URL(filePath: path))
+            }
+            controller.toggle(items: urls, current: current)
+        }
+    }
+
     /// The detail's Open: zoom into the block.
     private func open(_ header: DetailHeader) {
         guard let map, let block = map.blocks.first(where: { $0.key == header.key }) else { return }
@@ -300,6 +366,8 @@ struct MapView: View {
     let map: MapViewModel
     let capacity: UInt64
     var inspector: InspectorModel?
+    /// A double-click on a file block: Quick Look on it.
+    var quickLook: (NodeRef) -> Void = { _ in }
 
     var body: some View {
         GeometryReader { geo in
@@ -319,8 +387,14 @@ struct MapView: View {
                 }
             }
             .gesture(SpatialTapGesture().onEnded { tap in
+                let b = map.block(at: tap.location)
+                // A double-click on a file previews it.
+                if let b, b.view == 0, let node = b.node, (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                    quickLook(node)
+                    return
+                }
                 // A block that doesn't zoom locks the inspector instead.
-                if let b = map.block(at: tap.location), inspector?.click(b) == true { return }
+                if let b, inspector?.click(b) == true { return }
                 Task { await map.click(at: tap.location) }
             })
             .mapAccessibility(map.accessibilityElements(capacity: capacity)) { key in

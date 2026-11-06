@@ -20,6 +20,8 @@ struct GalleryView: View {
     /// The real path of a file, for its thumbnail and Reveal.
     var path: (NodeRef) async -> String? = { _ in nil }
     var onReveal: (ChildRow) -> Void = { _ in }
+    /// Quick Look on a card (its hover button, a double-click).
+    var onQuickLook: (ChildRow) -> Void = { _ in }
     /// The pointer is over a card (`nil`: none): the inspector follows.
     var onHover: (ChildRow?) -> Void = { _ in }
 
@@ -132,11 +134,16 @@ struct GalleryView: View {
         return GalleryCard(row: row, category: category, selected: selection.isSelected(id), locked: locked,
                            binary: binary, scale: displayScale, path: path,
                            click: {
+                               // The second click of a double-click previews the file.
+                               if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                                   onQuickLook(row)
+                                   return
+                               }
                                let flags = NSEvent.modifierFlags
                                selection.click(id, modifier: flags.contains(.shift) ? .shift
                                                    : flags.contains(.command) ? .command : .none)
                            },
-                           reveal: { onReveal(row) }, hover: { onHover($0 ? row : nil) })
+                           reveal: { onReveal(row) }, quickLook: { onQuickLook(row) }, hover: { onHover($0 ? row : nil) })
             .background {
                 GeometryReader { geo in
                     Color.clear.preference(key: CardFrames.self, value: [id: geo.frame(in: .named(Self.space))])
@@ -184,7 +191,7 @@ struct CardFrames: PreferenceKey {
 /// category's lightest tint with its symbol until Quick Look's arrives; the
 /// name takes two lines; then "{size} · modified {age}". A selected card
 /// shows the check, popping in from 0.6; a protected one a lock. On hover,
-/// Reveal appears on the thumbnail (Quick Look's button joins with Task 34).
+/// Quick Look and Reveal appear on the thumbnail.
 struct GalleryCard: View {
     let row: ChildRow
     let category: GrainCategory?
@@ -195,6 +202,7 @@ struct GalleryCard: View {
     let path: (NodeRef) async -> String?
     let click: () -> Void
     let reveal: () -> Void
+    let quickLook: () -> Void
     let hover: (Bool) -> Void
 
     @State private var hovering = false
@@ -274,22 +282,33 @@ struct GalleryCard: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if hovering && row.node != nil {
-                    Button(action: reveal) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Tokens.ink)
-                            .frame(width: 24, height: 24)
-                            .background(Tokens.glass, in: Circle())
-                            .background(.ultraThinMaterial, in: Circle())
+                    HStack(spacing: 5) {
+                        thumbnailButton("eye", help: "Quick Look", label: "Quick Look \(row.name)",
+                                        action: quickLook)
+                        thumbnailButton("magnifyingglass", help: "Reveal in Finder",
+                                        label: "Reveal \(row.name) in Finder", action: reveal)
                     }
-                    .buttonStyle(.plain)
-                    .help("Reveal in Finder")
-                    .accessibilityLabel("Reveal \(row.name) in Finder")
                     .padding(7)
                     .transition(.opacity)
                 }
             }
             .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: selected)
+    }
+
+    /// A 24 pt glass button on the thumbnail.
+    private func thumbnailButton(_ symbol: String, help: String, label: String,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+                .frame(width: 24, height: 24)
+                .background(Tokens.glass, in: Circle())
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(label)
     }
 
     private func loadThumbnail() async {

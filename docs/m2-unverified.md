@@ -405,3 +405,23 @@ person at the screen (app launched as in Task 28):
    now reads "Remove from selection".
 6. "Group: Type" and "Group: Year" split the grid under small headers; "Sort: Name" reorders with a
    short move; a filter that hides cards fades them out.
+
+## Task 34
+
+Tested headlessly: `QuickLookControllerTests` (Space's target: the hovered file, else the first
+selected, else the first; ← and → wrapping around at both ends through the panel delegate; the 500-file
+window centred on the current file). The system panel itself can't be driven without a screen. What
+needs a person at the screen (`make app`, then launch with `-GrainFixture <dir>` as in Task 28):
+
+1. Zoom into Videos › Screen recordings (a gallery of `.mov` files). Hover a card and press Space: the
+   system Quick Look panel opens on that file with a real video preview (a play control). Press → and
+   ← to browse the folder's files; at the last file → wraps to the first. Press Space: the panel closes.
+2. With nothing hovered (pointer outside the grid), select a card and press Space: the panel opens on
+   the selected file. Clear the selection and press Space: it opens on the first card.
+3. Zoom into Documents (a list of files): select a `.pdf` row and press Space: the panel shows the PDF's
+   pages. Esc closes it. Double-click the row: it opens again.
+4. Double-click a card in the gallery: Quick Look opens on it (the card stays selected). Hover a card:
+   the eye button on the thumbnail opens Quick Look too, next to Reveal.
+5. In a folder level of the map that has file blocks next to folders, hover a file block and press
+   Space: it previews that file; double-click a file block: the same.
+6. Space typed into a text field (⌘K's search field, once Task 35 lands) types a space and opens nothing.

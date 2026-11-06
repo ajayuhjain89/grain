@@ -462,15 +462,27 @@ final class MapViewModel {
         animator.restyle()
     }
 
+    /// Indices into `blocks` of the blocks that open (Free and Unscanned
+    /// left out), in reading order: by top edge, then left edge.
+    var readingOrder: [Int] {
+        blocks.indices.filter { blocks[$0].kind.opens }.sorted {
+            let a = rects[$0], b = rects[$1]
+            return a.minY != b.minY ? a.minY < b.minY : a.minX < b.minX
+        }
+    }
+
+    /// The level's file blocks in reading order (Quick Look's files when
+    /// the level isn't a gallery).
+    var fileBlocksInReadingOrder: [MapBlock] {
+        readingOrder.map { blocks[$0] }.filter { $0.view == 0 && $0.node != nil }
+    }
+
     /// The map's keys: arrows move the focus in reading order (Free is
     /// skipped), Return zooms, Esc goes back.
     func handleKey(_ key: MapKey) async {
         switch key {
         case .left, .up, .right, .down:
-            let order = blocks.indices.filter { blocks[$0].kind.opens }.sorted {
-                let a = rects[$0], b = rects[$1]
-                return a.minY != b.minY ? a.minY < b.minY : a.minX < b.minX
-            }
+            let order = readingOrder
             guard !order.isEmpty else { return }
             let forward = key == .right || key == .down
             if let f = focused, let at = order.firstIndex(of: f) {

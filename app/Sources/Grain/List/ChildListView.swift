@@ -14,6 +14,8 @@ struct ChildListView: View {
     let open: (ChildRow) -> Void
     /// The selected row changed (the inspector follows it).
     var select: ((ChildRow?) -> Void)?
+    /// A double-click or Return on a file: Quick Look on it.
+    var quickLook: ((ChildRow) -> Void)?
     var binary = false
 
     @State private var selection: ListRowRef?
@@ -148,6 +150,8 @@ struct ChildListView: View {
             open(target)
         } else if let row = model.row(ref), row.hasChildren, row.view != 0 {
             open(row)
+        } else if let row = model.row(ref), row.view == 0, row.node != nil {
+            quickLook?(row)
         }
     }
 
