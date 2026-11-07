@@ -26,6 +26,9 @@ struct MapArea: View {
     /// The file under the pointer in the gallery, or selected in the list:
     /// what Space previews first.
     @State var hoveredFile: NodeRef?
+    /// The row selected in the list (with the keyboard or a click): what
+    /// ⌘⌫ trashes there. The pointer never picks a ⌘⌫ target.
+    @State var listRow: NodeRef?
     /// ⌘K search.
     @State var search: SearchModel?
     /// The map has keyboard focus: the arrows and Return reach it.
@@ -97,7 +100,10 @@ struct MapArea: View {
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.trash?.confirmation)
         // Above the confirmation and the search palette.
         .toasts(model.toasts)
-        .onAppear { model.commands.attach(perform) }
+        .onAppear { model.commands.attach(perform, trashContext: trashKeyContext) }
+        .onChange(of: search?.isOpen == true || model.trash?.confirmation != nil, initial: true) { _, blocked in
+            model.commands.trashBlocked = blocked
+        }
         .onDisappear { model.commands.detach() }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
@@ -105,7 +111,10 @@ struct MapArea: View {
         .onChange(of: model.phase, initial: true) { syncInspector() }
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
-        .onChange(of: model.contentVersion) { indexChangedInPlace() }
+        .onChange(of: model.contentVersion) {
+            listRow = nil
+            indexChangedInPlace()
+        }
         .onChange(of: mapSettings) { applySettings() }
         .onChange(of: map?.filters.spec) { _, spec in
             guard spec != nil else { return }
@@ -117,7 +126,10 @@ struct MapArea: View {
         .onChange(of: map?.currentView) {
             selection.clear()
             hoveredFile = nil
+            listRow = nil
         }
+        // A list shown again starts unselected (as after a change, above).
+        .onChange(of: shownStyle) { listRow = nil }
         // The map takes the keyboard focus when it appears (launch) and
         // whenever it shows again; the list or gallery takes it otherwise.
         .onChange(of: MapFocusKey(hasMap: map != nil, onMap: shownStyle == .map), initial: true) { _, key in
@@ -173,6 +185,7 @@ struct MapArea: View {
                     ChildListView(model: list, open: { row in Task { await map.open(row: row) } },
                                   select: { row in
                                       hoveredFile = row?.view == 0 ? row?.node : nil
+                                      listRow = row?.node
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                   }, quickLook: { row in quickLookFiles(on: row.node) },
                                   menu: { action, row in perform(action, on: map.block(for: row), row: row) },

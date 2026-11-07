@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -137,12 +138,16 @@ private func keyboardMap() async -> MapViewModel {
     #expect(bare.allSatisfy { $0.routedByWindow })
 }
 
+/// The map window is key, nothing is typed into, no palette or sheet.
+private let onMap = TrashKey.Context(mainWindowIsKey: true, editingText: false, searchOpen: false,
+                                     confirming: false)
+
 @Test @MainActor func commandsReachTheHandlerOnlyWhenAvailable() {
     let router = CommandRouter()
     var got: [AppAction] = []
     router.perform(.search)
     #expect(got.isEmpty && !router.isAvailable(.search))
-    router.attach { got.append($0) }
+    router.attach({ got.append($0) }, trashContext: { onMap })
     router.perform(.search)
     router.perform(.trash)
     router.perform(.settings)
@@ -152,4 +157,100 @@ private func keyboardMap() async -> MapViewModel {
     router.detach()
     router.perform(.rescan)
     #expect(got == [.search, .trash, .settings])
+}
+
+@Test @MainActor func commandDeleteTrashesOnlyFromTheMapWindowOutsideTextFields() {
+    let router = CommandRouter()
+    var trashed = 0
+    var context = onMap
+    router.attach({ if $0 == .trash { trashed += 1 } }, trashContext: { context })
+    defer { router.detach() }
+    // The map (or the list, the gallery) has focus in the main window.
+    router.perform(.trash)
+    #expect(trashed == 1)
+    // Typing in the ⌘K field, or any field editor in the main window.
+    context.editingText = true
+    router.perform(.trash)
+    #expect(trashed == 1)
+    // Settings (or the Quick Look panel) is the key window.
+    context = onMap
+    context.mainWindowIsKey = false
+    router.perform(.trash)
+    // A text field in Settings: still not the map's window.
+    context.editingText = true
+    router.perform(.trash)
+    #expect(trashed == 1)
+    // The palette or the confirmation is up: refused, and the menu item is
+    // disabled so ⌘⌫ goes on to the ⌘K field as text editing.
+    context = onMap
+    context.searchOpen = true
+    router.perform(.trash)
+    context = onMap
+    context.confirming = true
+    router.perform(.trash)
+    #expect(trashed == 1)
+    router.trashBlocked = true
+    context = onMap
+    #expect(!router.isAvailable(.trash) && router.isAvailable(.search))
+    router.perform(.trash)
+    #expect(trashed == 1)
+    router.trashBlocked = false
+    router.perform(.trash)
+    #expect(trashed == 2)
+    // Without a way to ask where the key was pressed, nothing is trashed.
+    router.attach { if $0 == .trash { trashed += 1 } }
+    router.perform(.trash)
+    #expect(trashed == 2)
+}
+
+@Test func trashKeyNeedsTheMainWindowAndNoTextOrOverlay() {
+    #expect(TrashKey.allowed(onMap))
+    for change in [\TrashKey.Context.editingText, \.searchOpen, \.confirming] {
+        var c = onMap
+        c[keyPath: change] = true
+        #expect(!TrashKey.allowed(c))
+    }
+    var other = onMap
+    other.mainWindowIsKey = false
+    #expect(!TrashKey.allowed(other))
+}
+
+@Test func commandDeleteTargetsTheSelectionOrTheFocusedItemNeverTheHover() {
+    // At a level of files the gallery's selection wins, whatever shows.
+    for style in ContentStyle.allCases {
+        #expect(TrashKey.targets(levelIsFiles: true, selection: [1, 2], style: style, mapFocused: true,
+                                 focusedBlock: 3, listRow: 4) == [1, 2])
+    }
+    // The map: its keyboard-focused block, only while the map has focus.
+    #expect(TrashKey.targets(levelIsFiles: false, selection: [Int](), style: .map, mapFocused: true,
+                             focusedBlock: 3, listRow: 4) == [3])
+    #expect(TrashKey.targets(levelIsFiles: false, selection: [Int](), style: .map, mapFocused: false,
+                             focusedBlock: 3, listRow: 4).isEmpty)
+    // A selection at a level of folders isn't one (it can't be made there).
+    #expect(TrashKey.targets(levelIsFiles: false, selection: [1], style: .map, mapFocused: true,
+                             focusedBlock: nil, listRow: nil).isEmpty)
+    // The list: its selected row.
+    #expect(TrashKey.targets(levelIsFiles: false, selection: [Int](), style: .list, mapFocused: false,
+                             focusedBlock: 3, listRow: 4) == [4])
+    #expect(TrashKey.targets(levelIsFiles: true, selection: [Int](), style: .list, mapFocused: false,
+                             focusedBlock: nil, listRow: nil).isEmpty)
+    // The gallery without a selection: nothing (a hovered card never is).
+    #expect(TrashKey.targets(levelIsFiles: true, selection: [Int](), style: .grid, mapFocused: true,
+                             focusedBlock: 3, listRow: 4).isEmpty)
+    // Nothing focused anywhere: nothing.
+    #expect(TrashKey.targets(levelIsFiles: false, selection: [Int](), style: .map, mapFocused: true,
+                             focusedBlock: nil, listRow: nil).isEmpty)
+}
+
+@Test @MainActor func commandDeleteIsRecognisedOnlyWithCommandAlone() throws {
+    func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                      windowNumber: 0, context: nil, characters: "\u{7f}",
+                                      charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: code))
+    }
+    #expect(TrashKey.isCommandDelete(try key(51, .command)))
+    #expect(!TrashKey.isCommandDelete(try key(51, [])))
+    #expect(!TrashKey.isCommandDelete(try key(51, [.command, .shift])))
+    #expect(!TrashKey.isCommandDelete(try key(51, [.command, .option])))
+    #expect(!TrashKey.isCommandDelete(try key(40, .command)))
 }

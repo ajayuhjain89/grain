@@ -81,19 +81,33 @@ extension MapArea {
         }
     }
 
-    /// ⌘⌫: the selected files, else the map's focused block, else the file
-    /// under the pointer or selected in the list.
+    /// ⌘⌫: the selected files, else the keyboard-focused item (the map's
+    /// focused block, the list's selected row; `TrashKey.targets`), never
+    /// the one under the pointer. With nothing selected or focused a toast
+    /// says so.
     func trashFromKeyboard() {
-        guard let map else { return }
-        var nodes: [NodeRef] = []
-        if map.levelKind == .files, !selection.isEmpty {
-            nodes = selection.order.filter(selection.selected.contains)
-        } else if shownStyle == .map, let node = (map.focusedBlock ?? map.hoveredBlock)?.node {
-            nodes = [node]
-        } else if let hoveredFile {
-            nodes = [hoveredFile]
+        guard let map, model.commands.trashAllowed() else { return }
+        let nodes = TrashKey.targets(levelIsFiles: map.levelKind == .files,
+                                     selection: selection.order.filter(selection.selected.contains),
+                                     style: shownStyle, mapFocused: mapFocused,
+                                     focusedBlock: map.focusedBlock?.node, listRow: listRow)
+        guard !nodes.isEmpty else {
+            model.showInfo(Self.selectFirstText)
+            return
         }
         trash(nodes)
+    }
+
+    static let selectFirstText = "Select an item first"
+
+    /// Where ⌘⌫ was pressed, for `TrashKey.allowed`.
+    func trashKeyContext() -> TrashKey.Context {
+        let key = NSApp.keyWindow
+        let main = quickLook.hostWindow
+        return TrashKey.Context(mainWindowIsKey: main != nil && key === main && main?.attachedSheet == nil,
+                                editingText: key?.firstResponder is NSText,
+                                searchOpen: search?.isOpen == true,
+                                confirming: model.trash?.confirmation != nil)
     }
 
     func trash(_ nodes: [NodeRef]) {

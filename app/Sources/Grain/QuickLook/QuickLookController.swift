@@ -23,6 +23,8 @@ final class QuickLookController: NSResponder, @preconcurrency QLPreviewPanelData
     var currentIndex = 0
     /// The panel while this controller drives it.
     private var panel: QLPreviewPanel?
+    /// The window the host view is in: the main (map) window.
+    weak var hostWindow: NSWindow?
 
     override init() {
         super.init()
@@ -161,6 +163,7 @@ final class QuickLookController: NSResponder, @preconcurrency QLPreviewPanelData
         static let right: UInt16 = 124
         static let down: UInt16 = 125
         static let up: UInt16 = 126
+        static let delete: UInt16 = 51
     }
 }
 
@@ -201,6 +204,7 @@ struct QuickLookHost: NSViewRepresentable {
             guard let window, let controller else { return }
             controller.nextResponder = window.nextResponder
             window.nextResponder = controller
+            controller.hostWindow = window
             attachedWindow = window
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }

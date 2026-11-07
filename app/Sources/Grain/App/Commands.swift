@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 
@@ -108,25 +109,61 @@ private struct SettingsCommand: View {
 final class CommandRouter {
     /// The map screen's handler; `nil` while it isn't showing.
     @ObservationIgnored var handler: ((AppAction) -> Void)?
+    /// Where ⌘⌫ would trash from, asked at the moment of the command
+    /// (`TrashKey.allowed`); `nil` refuses every trash.
+    @ObservationIgnored var trashContext: (() -> TrashKey.Context)?
     /// Whether the map screen is showing (the menu's items enable).
     private(set) var active = false
+    /// The search palette or the confirmation is up: Move to Trash is
+    /// disabled in the menu, so ⌘⌫ reaches the ⌘K field as text editing.
+    var trashBlocked = false
+    @ObservationIgnored private var monitor: Any?
 
-    func attach(_ handler: @escaping (AppAction) -> Void) {
+    func attach(_ handler: @escaping (AppAction) -> Void, trashContext: (() -> TrashKey.Context)? = nil) {
         self.handler = handler
+        self.trashContext = trashContext
         active = true
+        installMonitor()
     }
 
     func detach() {
         handler = nil
+        trashContext = nil
         active = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
     }
 
     func isAvailable(_ action: AppAction) -> Bool {
-        active
+        action == .trash ? active && !trashBlocked : active
+    }
+
+    /// Whether a trash from the keyboard or the menu may run now.
+    func trashAllowed() -> Bool {
+        guard isAvailable(.trash), let trashContext else { return false }
+        return TrashKey.allowed(trashContext())
     }
 
     func perform(_ action: AppAction) {
         guard isAvailable(action) else { return }
+        if action == .trash, !trashAllowed() { return }
         handler?(action)
+    }
+
+    /// ⌘⌫ where it must not trash (a text field, another window) goes
+    /// straight to its window, past the menu's key equivalent, so a text
+    /// field deletes to the start of the line as everywhere on macOS.
+    private func installMonitor() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard TrashKey.isCommandDelete(event) else { return event }
+            nonisolated(unsafe) let event = event
+            let refused = MainActor.assumeIsolated { () -> Bool in
+                guard let self, self.active, !self.trashAllowed(), let window = event.window else { return false }
+                if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+                return true
+            }
+            return refused ? nil : event
+        }
     }
 }

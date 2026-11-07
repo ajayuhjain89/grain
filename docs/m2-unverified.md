@@ -658,3 +658,23 @@ result in docs/m2-results.md (the "pending — human check" rows):
 
 Put `snapshots-keep` back as `snapshots` if step 1's scan should not replace it (the new scan's snapshot is
 equivalent; either is fine).
+
+## Final-review fixes (C1, I1, I2, I4)
+
+Run on the audit fixture (`build.noindex/Grain-Audit.app/Contents/MacOS/Grain -GrainFixture
+"$PWD/build.noindex/audit-fixture" -GrainDataDir /tmp/grain-final`), never on real data.
+
+1. C1: zoom into a level of files, select two files in the gallery, press ⌘K, type a few letters, press ⌘⌫:
+   the typed text is deleted to the start of the line, nothing moves to the Trash and no toast shows.
+   Esc closes the palette; the two files are still selected and on disk.
+2. C1: with a map block focused (arrow keys), open Settings (⌘,), click into a text field there (or none)
+   and press ⌘⌫: nothing is trashed. Open Quick Look (Space) on a file and press ⌘⌫ while the panel is
+   key: nothing is trashed.
+3. C1: with the map focused and a block focused by the arrows, ⌘⌫ still trashes that block (and Undo in the
+   toast puts it back). Go › Move to Trash is greyed out while the ⌘K palette is open.
+4. I1: rest the pointer over a block without arrowing to it and with nothing selected, press ⌘⌫: nothing is
+   trashed, a toast says "Select an item first".
+5. I2: trash a file directly in a folder with many entries, then Undo: the map stays responsive (zoom and
+   hover work at once) and the file is back in its place.
+6. I4: (needs a race, so only by reading the code or the TrashService tests) the skipped toast names the real
+   reason; e.g. trash a Photos library's contents: "Couldn't move … · Grain never touches this".

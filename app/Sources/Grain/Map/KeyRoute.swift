@@ -77,3 +77,49 @@ enum KeyRoute: Equatable {
         }
     }
 }
+
+/// ⌘⌫, Move to Trash (design §30, "selection or focused item"). It is a
+/// menu key equivalent, and AppKit offers those to the menu before a text
+/// field sees the key, where ⌘⌫ deletes to the start of the line. So it
+/// trashes only while the main window is key with no sheet, nothing is
+/// typed into (the ⌘K field, Settings, any field editor), and neither the
+/// search palette nor the confirmation is up; never from another window
+/// (Settings, the Quick Look panel).
+enum TrashKey {
+    /// Where the key was pressed.
+    struct Context: Equatable {
+        /// The key window is the main (map) window, with no sheet on it.
+        var mainWindowIsKey: Bool
+        /// A text field or text view is first responder in the key window.
+        var editingText: Bool
+        /// The ⌘K / ⌘F palette is open.
+        var searchOpen: Bool
+        /// The big-trash confirmation is showing.
+        var confirming: Bool
+    }
+
+    /// Whether ⌘⌫ (or the menu's Move to Trash) may trash from `context`.
+    static func allowed(_ context: Context) -> Bool {
+        context.mainWindowIsKey && !context.editingText && !context.searchOpen && !context.confirming
+    }
+
+    /// What ⌘⌫ trashes: at a level of files the gallery's selection, else
+    /// the keyboard-focused item: the map's focused block while the map has
+    /// focus, or the list's selected row. Never whatever is under the
+    /// pointer. Empty when nothing is selected or focused.
+    static func targets<Item>(levelIsFiles: Bool, selection: [Item], style: ContentStyle,
+                              mapFocused: Bool, focusedBlock: Item?, listRow: Item?) -> [Item] {
+        if levelIsFiles, !selection.isEmpty { return selection }
+        switch style {
+        case .map: return mapFocused ? focusedBlock.map { [$0] } ?? [] : []
+        case .list: return listRow.map { [$0] } ?? []
+        case .grid: return []
+        }
+    }
+
+    /// Whether `event` is ⌘⌫ (Delete with ⌘ and no other modifier).
+    static func isCommandDelete(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.keyCode == QuickLookController.KeyCode.delete
+            && event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
+    }
+}
