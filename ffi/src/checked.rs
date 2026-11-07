@@ -121,32 +121,7 @@ pub(crate) fn protects_only_itself(index: &Index, id: NodeId) -> bool {
                     | grain_core::classify::Category::MacOS
             )
         )
-        && protected_only_as_itself(
-            &display(index, id),
-            grain_core::classify::home_from_env().as_deref(),
-        )
-}
-
-/// Whether `display_path` is one of the places the safety rules protect as
-/// an exact path, not with everything below: `/`, `home`,
-/// `home/Library` and `home/Library/Mobile Documents` (`home` without a
-/// trailing slash; `None` leaves only `/`). Kept here, beside the UI's
-/// facts, rather than in the core's safety rules: it only changes what the
-/// UI says, never what may be trashed.
-pub(crate) fn protected_only_as_itself(display_path: &str, home: Option<&str>) -> bool {
-    let path = display_path.trim_end_matches('/');
-    if path.is_empty() {
-        return true;
-    }
-    let Some(home) = home
-        .map(|h| h.trim_end_matches('/'))
-        .filter(|h| !h.is_empty())
-    else {
-        return false;
-    };
-    path == home
-        || path == format!("{home}/Library")
-        || path == format!("{home}/Library/Mobile Documents")
+        && grain_core::safety::protects_only_itself(&display(index, id))
 }
 
 /// Whether `id` is a live folder.

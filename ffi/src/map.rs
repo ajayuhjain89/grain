@@ -901,37 +901,6 @@ mod tests {
         assert!(!locks(false, false, false));
     }
 
-    /// Hand check bug 9: the places protected as exact paths (the home
-    /// folder, its Library, iCloud's folder, `/`) protect only themselves;
-    /// anything below them, or elsewhere, is not such a place.
-    #[test]
-    fn exact_places_protect_only_themselves() {
-        use crate::checked::protected_only_as_itself as only;
-        let home = Some("/Users/me");
-        for p in [
-            "/",
-            "/Users/me",
-            "/Users/me/",
-            "/Users/me/Library",
-            "/Users/me/Library/Mobile Documents",
-        ] {
-            assert!(only(p, home), "{p}");
-        }
-        for p in [
-            "/System",
-            "/Users/me/Documents",
-            "/Users/me/Library/Caches",
-            "/Users/me/Library/Application Support/Grain",
-            "/Users/mel",
-            "/Users/ana",
-        ] {
-            assert!(!only(p, home), "{p}");
-        }
-        assert!(!only("/Users/me", None));
-        assert!(only("/", None));
-        assert!(only("/Users/me", Some("/Users/me/")));
-    }
-
     #[test]
     fn root_keys_stand_for_categories() {
         assert_eq!(root_key(&View::Category(Category::Videos)), Some(1001));

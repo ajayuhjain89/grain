@@ -209,7 +209,7 @@ fn is_protected_in(path: &[u8], env: &Env) -> bool {
 /// the fixed prefixes, `/usr` but not `/usr/local`, the three home entries
 /// and Grain's data directory. `path` has no trailing slash.
 fn is_protected_place(path: &[u8], env: &Env) -> bool {
-    if path == b"/" {
+    if is_exact_place(path, env) {
         return true;
     }
     if PROTECTED_PREFIXES.iter().any(|p| matches_prefix(path, p)) {
@@ -218,13 +218,42 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
     if matches_prefix(path, b"/usr") && !matches_prefix(path, b"/usr/local") {
         return true;
     }
-    let Some(rest) = env.home.and_then(|h| strip_dir(path, h.as_bytes())) else {
-        return false;
-    };
-    rest.is_empty()
-        || rest == b"Library"
-        || rest == b"Library/Mobile Documents"
-        || strip_dir(rest, DATA_DIR).is_some()
+    env.home
+        .and_then(|h| strip_dir(path, h.as_bytes()))
+        .is_some_and(|rest| strip_dir(rest, DATA_DIR).is_some())
+}
+
+/// The places protected as exact paths, not with everything below: `/`,
+/// `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`. `path`
+/// has no trailing slash.
+fn is_exact_place(path: &[u8], env: &Env) -> bool {
+    if path == b"/" {
+        return true;
+    }
+    env.home
+        .and_then(|h| strip_dir(path, h.as_bytes()))
+        .is_some_and(|rest| {
+            rest.is_empty() || rest == b"Library" || rest == b"Library/Mobile Documents"
+        })
+}
+
+/// Whether `display_path` is protected only as itself: one of the places
+/// [`is_protected`] names as an exact path (`/`, `$HOME`, `$HOME/Library`,
+/// `$HOME/Library/Mobile Documents`) and protected by no other rule. Grain
+/// never moves such a folder whole (and [`plan_cleanup`] refuses any folder
+/// holding protected items), but what is inside is judged on its own, so a
+/// UI should not present the folder as untouchable. Same matching rules as
+/// [`is_protected`].
+pub fn protects_only_itself(display_path: &str) -> bool {
+    with_env(|env| protects_only_itself_in(display_path.as_bytes(), env))
+}
+
+fn protects_only_itself_in(path: &[u8], env: &Env) -> bool {
+    let path = trim_slashes(path);
+    is_exact_place(path, env)
+        && !env.app.is_some_and(|app| matches_prefix(path, app))
+        && !in_photos_library(path)
+        && !(path != b"/" && PROTECTED_PREFIXES.iter().any(|p| matches_prefix(path, p)))
 }
 
 /// A path inside a `*.fcpbundle` that has a render, proxy or optimized media
@@ -1297,6 +1326,50 @@ mod tests {
         // The public wrapper reads $HOME.
         let lib = format!("{}/Library", home());
         assert!(is_protected(&lib));
+    }
+
+    /// Hand check bug 9: the exact places protect only themselves; what is
+    /// below them, or elsewhere, is not such a place (and stays as
+    /// protected, or not, as before).
+    #[test]
+    fn exact_places_protect_only_themselves() {
+        for p in [
+            "/",
+            "/Users/me",
+            "/Users/me/",
+            "/Users/me/Library",
+            "/Users/me/Library/Mobile Documents",
+        ] {
+            assert!(protects_only_itself_in(p.as_bytes(), &env()), "{p}");
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/System",
+            "/usr",
+            "/Users/me/Documents",
+            "/Users/me/Library/Caches",
+            "/Users/me/Library/Application Support/Grain",
+            "/Users/mel",
+            "/Users/ana",
+        ] {
+            assert!(!protects_only_itself_in(p.as_bytes(), &env()), "{p}");
+        }
+        assert!(!protects_only_itself_in(b"/Users/me", &no_env()));
+        assert!(protects_only_itself_in(b"/", &no_env()));
+        let slash_home = Env {
+            home: normalize_home(Some("/Users/me/")),
+            app: None,
+        };
+        assert!(protects_only_itself_in(b"/Users/me", &slash_home));
+        // Protected by another rule too: not "only itself".
+        let app_home = Env {
+            home: Some(ME),
+            app: Some(b"/Users/me"),
+        };
+        assert!(!protects_only_itself_in(b"/Users/me", &app_home));
+        // The public wrapper reads $HOME.
+        assert!(protects_only_itself(&home()));
+        assert!(!protects_only_itself(&format!("{}/Documents", home())));
     }
 
     #[test]
