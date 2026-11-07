@@ -77,6 +77,27 @@ private let levels: [UInt64: [MapBlock]] = [
     #expect(fake.calls.contains { $0.method == "moreContains" && !$0.onMain })
 }
 
+/// Hand check bug 8: the level that lists the file folded it into its
+/// "84 more" block; the fly-to zooms through that block and ends on the
+/// file with the pulse.
+@Test @MainActor func flyToEndsOnAFileFoldedIntoAMoreBlock() async {
+    let layouts: [UInt64: [MapBlock]] = [
+        10: [mapBlock(1001, view: 100, 0, 0, 600, 700, name: "Videos"),
+             mapBlock(1, view: 1, 600, 0, 400, 700, name: "Free", kind: .free, category: 0)],
+        100: [mapBlock(5, 0, 0, 800, 700, name: "Big folder"),
+              mapBlock(160, view: 160, 800, 0, 200, 700, name: "84 more", kind: .more(count: 84))],
+        160: [mapBlock(6, 0, 0, 500, 700), fileBlock(500, 0, 500, 700)],
+    ]
+    let (vm, fake) = await map(layouts, path: [10, 100])
+    fake.moreContainsNodeHandler = { more, node in more == 160 && node == file }
+    var steps: [FlyTo.Step] = []
+    await FlyTo.run(to: file, on: vm, step: .zero) { steps.append($0) }
+    #expect(steps == [.zoom(view: 100), .zoom(view: 160), .pulse(key: fileKey, node: nil)])
+    #expect(vm.path.map(\.view) == [100, 160])
+    #expect(vm.pulse?.key == fileKey)
+    #expect(fake.calls.contains { $0.method == "moreContainsNode" && !$0.onMain })
+}
+
 @Test @MainActor func flyToUnderReduceMotionCrossfadesOnce() async {
     let (vm, _) = await map(levels, path: [10, 100, 200, 300], reduceMotion: true)
     var shown = 0

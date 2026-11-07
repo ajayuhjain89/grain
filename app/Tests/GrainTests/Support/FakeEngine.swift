@@ -27,6 +27,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// Without them, `pathTo` returns no levels and `moreContains` false.
     var pathToHandler: ((NodeRef) throws -> [UInt64])?
     var moreContainsHandler: ((_ more: UInt64, _ view: UInt64) throws -> Bool)?
+    var moreContainsNodeHandler: ((_ more: UInt64, _ node: NodeRef) throws -> Bool)?
     /// Without it, `indexInLevel` returns `nil`.
     var indexInLevelHandler: ((RowIndexRequest) throws -> UInt32?)?
     var refreshFolderHandler: ((String) throws -> Void)?
@@ -117,6 +118,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     func moreContains(more: UInt64, view: UInt64) throws -> Bool {
         record()
         return try moreContainsHandler?(more, view) ?? false
+    }
+
+    func moreContainsNode(more: UInt64, node: NodeRef) throws -> Bool {
+        record()
+        return try moreContainsNodeHandler?(more, node) ?? false
     }
 
     func pathTo(node: NodeRef) throws -> [UInt64] {

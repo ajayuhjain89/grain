@@ -97,6 +97,10 @@ final class EngineClient: EngineAPI {
         try await call { try $0.moreContains(more: more, view: view) }
     }
 
+    func moreContainsNode(more: UInt64, node: NodeRef) async throws -> Bool {
+        try await call { try $0.moreContainsNode(more: more, node: node) }
+    }
+
     func pathTo(node: NodeRef) async throws -> [UInt64] {
         try await call { try $0.pathTo(node: node) }
     }

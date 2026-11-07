@@ -243,7 +243,7 @@ pub struct ChildRow {
     pub bytes: u64,
     /// What removing it frees; 0 for a virtual level.
     pub reclaimable: u64,
-    /// Files at or below it; 0 for a virtual level.
+    /// Files at or below it (a virtual level: the files it holds, as its detail).
     pub items: u64,
     /// The newest modification below it, seconds since 1970; 0 for a
     /// virtual level.
@@ -300,8 +300,10 @@ pub struct Detail {
     pub items: u64,
     pub category: u8,
     pub safety: u8,
-    /// "{size} safe to remove", "Grain never touches this", "Frees itself
-    /// when needed", "Look before removing"; "" without a level.
+    /// "{size} safe to remove", "Grain never touches this" ("Only items
+    /// inside can be removed" for a folder protected only as itself),
+    /// "Frees itself when needed", "Look before removing"; "" without a
+    /// level.
     pub safety_line: String,
     /// The largest 12 children, for the bar.
     pub inside: Vec<Part>,
@@ -313,6 +315,10 @@ pub struct Detail {
     pub can_trash: bool,
     /// "Protected", "Managed by macOS" or "Not downloaded".
     pub trash_block: Option<String>,
+    /// A folder protected only as itself (the home folder, `~/Library`):
+    /// Grain never moves it whole, but the items inside can be removed, so
+    /// it shows no lock.
+    pub protects_only_itself: bool,
 }
 
 /// Which section of the search palette a hit goes in.

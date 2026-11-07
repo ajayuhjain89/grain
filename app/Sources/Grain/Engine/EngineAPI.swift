@@ -39,6 +39,8 @@ protocol EngineAPI: Sendable {
     func inspectNode(node: NodeRef) async throws -> Detail
     /// Whether the "N more" level `more` holds level `view`.
     func moreContains(more: UInt64, view: UInt64) async throws -> Bool
+    /// Whether the "N more" level `more` holds item `node`.
+    func moreContainsNode(more: UInt64, node: NodeRef) async throws -> Bool
     /// The levels from the Type root down to the one that lists `node`.
     func pathTo(node: NodeRef) async throws -> [UInt64]
     /// `node`'s real path, from the index (read-only; Reveal in Finder).

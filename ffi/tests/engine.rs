@@ -1543,3 +1543,74 @@ fn a_put_back_during_a_rescan_is_in_the_new_index_once() {
     // walk read, which depends on whether it passed Media before the move.)
     assert_eq!(engine.disk().unwrap().files, clean.files);
 }
+
+/// Hand check bug 3: the list's Items column counts the files of a virtual
+/// level (a category at the Type root) as the inspector does, and sorting by
+/// Items orders those rows by that count.
+#[test]
+fn virtual_rows_count_their_files_like_the_inspector() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    let root = engine.root_view(grain_ffi::Lens::Type).unwrap();
+    let rows = page(&engine, root, 0, 100).rows;
+    assert!(!rows.is_empty());
+    let mut counted = 0;
+    for row in rows.iter().filter(|r| r.node.is_none() && r.view != 0) {
+        let detail = engine.inspect(row.view).unwrap();
+        assert_eq!(row.items, detail.items, "{}", row.name);
+        counted += usize::from(row.items > 0);
+    }
+    assert!(counted > 0, "some category holds files: {rows:?}");
+    let by_items = engine
+        .children(ChildrenRequest {
+            view: root,
+            sort: SortBy::Items,
+            descending: true,
+            filter: FilterSpec::default(),
+            offset: 0,
+            limit: 100,
+        })
+        .unwrap()
+        .rows;
+    let items: Vec<u64> = by_items.iter().map(|r| r.items).collect();
+    let mut sorted = items.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(items, sorted);
+}
+
+/// Hand check bug 8: a file folded into a level's "N more" block is found
+/// there (fly-to zooms through the block to end on it); a file with its own
+/// block is not in it.
+#[test]
+fn more_contains_node_finds_a_folded_file() {
+    let mut f = fixture();
+    f.many_files("Crowd", 300, 10)
+        .file("Crowd/huge.bin", 50_000_000);
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let view = folder_view_of(&engine, g, "huge.bin");
+    let blocks = layout_of(&engine, view);
+    let more = blocks
+        .iter()
+        .find(|b| matches!(b.kind, grain_ffi::MapBlockKind::More { .. }))
+        .unwrap_or_else(|| panic!("no more block in {blocks:?}"));
+    let rows = page(&engine, view, 0, 1000).rows;
+    let huge = rows.iter().find(|r| r.name == "huge.bin").unwrap();
+    let tiny = rows.last().unwrap();
+    assert!(
+        !blocks.iter().any(|b| b.node == tiny.node),
+        "the tiny file is folded"
+    );
+    assert!(engine
+        .more_contains_node(more.view, tiny.node.unwrap())
+        .unwrap());
+    assert!(!engine
+        .more_contains_node(more.view, huge.node.unwrap())
+        .unwrap());
+    // A view that isn't an "N more" holds nothing.
+    assert!(!engine.more_contains_node(view, tiny.node.unwrap()).unwrap());
+}

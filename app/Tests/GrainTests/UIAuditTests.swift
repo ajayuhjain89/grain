@@ -310,6 +310,9 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func loadSnapshot() throws -> LoadInfo? { try real.loadSnapshot() }
     func memoryReport() throws -> MemoryReport { try real.memoryReport() }
     func moreContains(more: UInt64, view: UInt64) throws -> Bool { try real.moreContains(more: more, view: view) }
+    func moreContainsNode(more: UInt64, node: NodeRef) throws -> Bool {
+        try real.moreContainsNode(more: more, node: node)
+    }
     func nodePath(node: NodeRef) throws -> String { try real.nodePath(node: node) }
     func pathTo(node: NodeRef) throws -> [UInt64] { try real.pathTo(node: node) }
     func planTrash(nodes: [NodeRef]) throws -> TrashPlan { try real.planTrash(nodes: nodes) }

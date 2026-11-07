@@ -21,28 +21,34 @@ enum FlyTo {
     static func run(to node: NodeRef, on map: MapViewModel, step: Duration = .seconds(Motion.flyStep),
                     trace: ((Step) -> Void)? = nil) async {
         guard let chain = try? await map.engine.pathTo(node: node), !chain.isEmpty else { return }
-        await fly(levels: Array(chain.dropFirst()), on: map, step: step, trace: trace) { blocks in
+        let engine = map.engine
+        await fly(levels: Array(chain.dropFirst()), on: map, step: step, trace: trace, target: { blocks in
             blocks.first { $0.node == node }
-        } end: { block in
+        }, inMore: { more in
+            (try? await engine.moreContainsNode(more: more, node: node)) == true
+        }, end: { block in
             (block?.key, node)
-        }
+        })
     }
 
     /// Fly to the level a category hit opens: its block at the Type root.
     static func run(toCategoryView view: UInt64, on map: MapViewModel, step: Duration = .seconds(Motion.flyStep),
                     trace: ((Step) -> Void)? = nil) async {
-        await fly(levels: [], on: map, step: step, trace: trace) { blocks in
+        await fly(levels: [], on: map, step: step, trace: trace, target: { blocks in
             blocks.first { $0.view == view }
-        } end: { block in
+        }, inMore: { _ in false }, end: { block in
             (block?.key, nil)
-        }
+        })
     }
 
     /// Get to the Type root (or stay, when the map is already part of the
     /// way down `levels`), zoom down the rest, then pulse what `target`
-    /// finds in the last level.
+    /// finds in the last level. When that level folded the item into an
+    /// "N more" block (`inMore` says which), zoom through it first, so the
+    /// fly-to always ends on the item.
     private static func fly(levels: [UInt64], on map: MapViewModel, step: Duration, trace: ((Step) -> Void)?,
                             target: ([MapBlock]) -> MapBlock?,
+                            inMore: (UInt64) async -> Bool,
                             end: (MapBlock?) -> (UInt64?, NodeRef?)) async {
         let reduced = map.reduceMotion
         // Stay where the map is when that is part of the way down.
@@ -64,6 +70,23 @@ enum FlyTo {
             guard await map.zoom(into: block, quiet: reduced) else { break }
             zoomed = true
             trace?(.zoom(view: next))
+        }
+        // The last level may hold the item inside its "N more" block (or
+        // one inside that).
+        while target(map.blocks) == nil {
+            var through: MapBlock?
+            for b in map.blocks {
+                guard case .more = b.kind, b.view != 0 else { continue }
+                if await inMore(b.view) {
+                    through = b
+                    break
+                }
+            }
+            guard let through else { break }
+            if zoomed && !reduced { try? await Task.sleep(for: step) }
+            guard await map.zoom(into: through, quiet: reduced) else { break }
+            zoomed = true
+            trace?(.zoom(view: through.view))
         }
         if reduced && zoomed { map.showLevel(style: .crossfade) }
         if zoomed && !reduced { try? await Task.sleep(for: step) }

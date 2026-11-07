@@ -116,6 +116,19 @@ impl<'a> Cx<'a> {
         self.loaded.view_id(view, &self.shared.next_view)
     }
 
+    /// The files at or below `e`: a node's from the derived counts, a
+    /// virtual level's (a category, a group, an owner, an age bucket) from
+    /// its detail, the count the inspector shows. Virtual levels are few
+    /// per list, and their details are cached per content version (and
+    /// prefetched for the largest blocks).
+    pub(crate) fn entry_items(&self, e: &Entry) -> u64 {
+        match (e.node, &e.view) {
+            (Some(id), _) => self.ctx.derived.files(id),
+            (None, Some(view)) => self.detail(self.view_id(view), view).items,
+            (None, None) => 0,
+        }
+    }
+
     /// The id of the level `e` opens; 0 for a file.
     pub(crate) fn entry_view_id(&self, e: &Entry) -> u64 {
         match zoom_view(&self.content.index, e) {
@@ -229,10 +242,14 @@ impl<'a> Cx<'a> {
             .iter()
             .map(|e| self.part(e, BIGGEST_TONE))
             .collect();
+        let only_itself = d
+            .node
+            .is_some_and(|id| checked::protects_only_itself(&self.content.index, id));
         Detail {
             view,
             node: d.node.map(|id| self.node_ref(id)),
-            safety_line: safety_line(d.safety, d.bytes),
+            safety_line: safety_line(d.safety, d.bytes, only_itself),
+            protects_only_itself: only_itself,
             title: d.title,
             path: d.path,
             bytes: d.bytes,
@@ -321,15 +338,19 @@ pub(crate) fn tone(root: bool, sibling: usize, category: u8, more: bool) -> u8 {
 }
 
 /// The inspector's line under the safety tag (mockup `detail`).
-fn safety_line(level: Option<Safety>, bytes: u64) -> String {
+fn safety_line(level: Option<Safety>, bytes: u64, only_itself: bool) -> String {
     match level {
         Some(Safety::Safe) => format!("{} safe to remove", fmt_bytes(bytes)),
+        Some(Safety::Protected) if only_itself => ONLY_INSIDE_LINE.into(),
         Some(Safety::Protected) => "Grain never touches this".into(),
         Some(Safety::Managed) => "Frees itself when needed".into(),
         Some(Safety::Review) => "Look before removing".into(),
         None => String::new(),
     }
 }
+
+/// The safety line of a folder protected only as itself (the home folder).
+const ONLY_INSIDE_LINE: &str = "Only items inside can be removed";
 
 /// Why Grain won't remove `id`: a Photos library or anything inside one,
 /// anything else protected, and what macOS manages (the list's lock
@@ -339,6 +360,9 @@ fn lock_reason(index: &grain_core::index::Index, id: NodeId) -> Option<String> {
     match Safety::from_u8(node.safety) {
         Some(Safety::Protected) if checked::in_photos_library(index, id) => Some(
             "This is a Photos library. Manage it in Photos; Grain never removes items inside it.".into(),
+        ),
+        Some(Safety::Protected) if checked::protects_only_itself(index, id) => Some(
+            "Grain never moves this folder itself; the items inside can be removed one by one.".into(),
         ),
         Some(Safety::Protected) => Some("Protected by macOS. Grain never touches it.".into()),
         Some(Safety::Managed) => Some(
@@ -612,7 +636,22 @@ fn sorted_list(
     Ok(match cached {
         Some(list) => list,
         None => {
-            let list = pages::sorted(&cx.ctx, &level, by, descending, &filter);
+            let mut list = pages::sorted(&cx.ctx, &level, by, descending, &filter);
+            // The core sorts virtual rows' items as 0; order them by the
+            // count the Items column shows. Stable, so ties keep the core's
+            // name order.
+            if by == pages::SortBy::Items && list.iter().any(|e| e.node.is_none()) {
+                let mut keyed: Vec<(u64, Entry)> = list
+                    .iter()
+                    .map(|e| (cx.entry_items(e), e.clone()))
+                    .collect();
+                if descending {
+                    keyed.sort_by_key(|a| std::cmp::Reverse(a.0));
+                } else {
+                    keyed.sort_by_key(|a| a.0);
+                }
+                list = Arc::new(keyed.into_iter().map(|(_, e)| e).collect());
+            }
             lock(&cx.loaded.caches.sorted).put(key, Arc::clone(&list));
             list
         }
@@ -645,7 +684,7 @@ fn row(cx: &Cx, e: &Entry) -> ChildRow {
         context: e.context.clone(),
         bytes: e.bytes,
         reclaimable: e.node.map_or(0, |id| checked::reclaimable(index, id)),
-        items: e.node.map_or(0, |id| cx.ctx.derived.files(id)),
+        items: cx.entry_items(e),
         modified: e.node.map_or(0, |id| cx.ctx.derived.newest(id)),
         category: cx.category(e),
         safety: cx.safety(e),
@@ -746,6 +785,24 @@ impl Engine {
         }))
     }
 
+    /// Whether the "N more" level `more` holds item `node` (a file, or a
+    /// folder, merged into it): fly-to's last step, when the level that
+    /// lists the item folded it into its "N more" block. `Changed` for a
+    /// ref of another generation.
+    pub fn more_contains_node(&self, more: u64, node: NodeRef) -> Result<bool, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            with_cx(&self.shared, |cx| {
+                let id = cx.resolve(node)?;
+                Ok(match cx.loaded.view(more)? {
+                    View::More(views) => views.iter().any(|v| {
+                        matches!(v, View::Folder { node, .. } | View::Owner(Owner::App(node)) if *node == id)
+                    }),
+                    _ => false,
+                })
+            })
+        }))
+    }
+
     /// The levels from the Type root down to the one that lists `node`
     /// (fly-to), as view ids.
     pub fn path_to(&self, node: NodeRef) -> Result<Vec<u64>, FfiError> {
@@ -807,19 +864,72 @@ mod tests {
     #[test]
     fn safety_lines_are_the_mockups() {
         assert_eq!(
-            safety_line(Some(Safety::Safe), 4_800_000_000),
+            safety_line(Some(Safety::Safe), 4_800_000_000, false),
             "4.8 GB safe to remove"
         );
         assert_eq!(
-            safety_line(Some(Safety::Protected), 1),
+            safety_line(Some(Safety::Protected), 1, false),
             "Grain never touches this"
         );
+        // Hand check bug 9: the home folder is protected only as itself.
         assert_eq!(
-            safety_line(Some(Safety::Managed), 1),
+            safety_line(Some(Safety::Protected), 1, true),
+            "Only items inside can be removed"
+        );
+        assert_eq!(
+            safety_line(Some(Safety::Managed), 1, false),
             "Frees itself when needed"
         );
-        assert_eq!(safety_line(Some(Safety::Review), 1), "Look before removing");
-        assert_eq!(safety_line(None, 1), "");
+        assert_eq!(
+            safety_line(Some(Safety::Review), 1, true),
+            "Look before removing"
+        );
+        assert_eq!(safety_line(None, 1, false), "");
+    }
+
+    /// Hand check bug 9: no lock on a folder protected only as itself (the
+    /// home folder), and its protected children show their own.
+    #[test]
+    fn locks_skip_folders_protected_only_as_themselves() {
+        use crate::checked::locks;
+        // The topmost protected item locks (/System under /).
+        assert!(locks(true, false, false));
+        // The home folder: protected, but only as itself.
+        assert!(!locks(true, true, false));
+        // Inside a folder that locks what it holds: no second lock.
+        assert!(!locks(true, false, true));
+        assert!(!locks(false, false, false));
+    }
+
+    /// Hand check bug 9: the places protected as exact paths (the home
+    /// folder, its Library, iCloud's folder, `/`) protect only themselves;
+    /// anything below them, or elsewhere, is not such a place.
+    #[test]
+    fn exact_places_protect_only_themselves() {
+        use crate::checked::protected_only_as_itself as only;
+        let home = Some("/Users/me");
+        for p in [
+            "/",
+            "/Users/me",
+            "/Users/me/",
+            "/Users/me/Library",
+            "/Users/me/Library/Mobile Documents",
+        ] {
+            assert!(only(p, home), "{p}");
+        }
+        for p in [
+            "/System",
+            "/Users/me/Documents",
+            "/Users/me/Library/Caches",
+            "/Users/me/Library/Application Support/Grain",
+            "/Users/mel",
+            "/Users/ana",
+        ] {
+            assert!(!only(p, home), "{p}");
+        }
+        assert!(!only("/Users/me", None));
+        assert!(only("/", None));
+        assert!(only("/Users/me", Some("/Users/me/")));
     }
 
     #[test]

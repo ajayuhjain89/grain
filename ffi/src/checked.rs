@@ -77,13 +77,76 @@ pub(crate) fn facts(index: &Index, id: NodeId) -> Option<Facts> {
     }
     let node = index.try_node(id)?;
     let protected = |n: &grain_core::index::Node| n.safety == Safety::Protected as u8;
-    let parent_protected = index.try_node(NodeId(node.parent)).is_some_and(protected);
+    // A folder protected only as itself (the home folder) doesn't protect
+    // what is inside: its children show their own locks.
+    let parent = NodeId(node.parent);
+    let parent_locks_inside = index
+        .try_node(parent)
+        .is_some_and(|p| protected(p) && !protects_only_itself(index, parent));
     Some(Facts {
         is_dir: node.is_dir(),
         category: node.category,
         allocated: node.allocated,
-        locked: protected(node) && !parent_protected,
+        locked: locks(
+            protected(node),
+            protected(node) && protects_only_itself(index, id),
+            parent_locks_inside,
+        ),
     })
+}
+
+/// The lock rule (design §26: the lock shows on the topmost protected item
+/// only): protected, not protected only as itself, and not inside a folder
+/// that already locks what it holds.
+pub(crate) fn locks(protected: bool, only_itself: bool, parent_locks_inside: bool) -> bool {
+    protected && !only_itself && !parent_locks_inside
+}
+
+/// Whether live folder `id` is protected only as itself (the home folder,
+/// `~/Library`, iCloud's folder, `/`): Grain never moves it whole, while
+/// what it holds is judged on its own. Not for a folder protected by its
+/// category (another account, macOS), a package or the system flag.
+pub(crate) fn protects_only_itself(index: &Index, id: NodeId) -> bool {
+    let Some(node) = index.try_node(id) else {
+        return false;
+    };
+    node.is_dir()
+        && index.is_live(id)
+        && node.safety == Safety::Protected as u8
+        && node.flags & (flags::IN_PACKAGE | flags::PROTECTED) == 0
+        && !matches!(
+            grain_core::classify::Category::from_u8(node.category),
+            Some(
+                grain_core::classify::Category::OtherAccounts
+                    | grain_core::classify::Category::MacOS
+            )
+        )
+        && protected_only_as_itself(
+            &display(index, id),
+            grain_core::classify::home_from_env().as_deref(),
+        )
+}
+
+/// Whether `display_path` is one of the places the safety rules protect as
+/// an exact path, not with everything below: `/`, `home`,
+/// `home/Library` and `home/Library/Mobile Documents` (`home` without a
+/// trailing slash; `None` leaves only `/`). Kept here, beside the UI's
+/// facts, rather than in the core's safety rules: it only changes what the
+/// UI says, never what may be trashed.
+pub(crate) fn protected_only_as_itself(display_path: &str, home: Option<&str>) -> bool {
+    let path = display_path.trim_end_matches('/');
+    if path.is_empty() {
+        return true;
+    }
+    let Some(home) = home
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| !h.is_empty())
+    else {
+        return false;
+    };
+    path == home
+        || path == format!("{home}/Library")
+        || path == format!("{home}/Library/Mobile Documents")
 }
 
 /// Whether `id` is a live folder.
