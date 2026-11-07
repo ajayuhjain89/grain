@@ -6,7 +6,7 @@ import Testing
 @testable import Grain
 
 private func freshDefaults() -> UserDefaults {
-    UserDefaults(suiteName: "grain-test-\(UUID().uuidString)")!
+    ScratchDefaults()
 }
 
 /// A login item that can be told to fail.

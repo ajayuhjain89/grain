@@ -219,7 +219,7 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
                         categoryBytes: bytes([.videos: 500, .photos: 300]), files: 10)
     fake.loadSnapshotHandler = { LoadInfo(generation: 1, nodes: 10, ageSecs: 10, disk: disk) }
     let app = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
-                       probe: FullDiskAccess())
+                       probe: FullDiskAccess(), settings: .scratch())
     await app.launch()
     await app.scanTapped()
     let scan = try! #require(app.scanAnimation)

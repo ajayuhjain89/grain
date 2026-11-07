@@ -292,12 +292,16 @@ final class MapViewModel {
         layoutCache.removeAll()
         guard canvasSize != .zero else { return }
         while true {
+            let level = levelStamp
             do {
                 let view = try await currentViewID()
                 let fetched = try await layout(view: view, root: path.isEmpty)
+                // The user moved on meanwhile: that level's own load shows.
+                guard levelStamp == level else { return }
                 show(fetched, style: .move)
                 return
             } catch {
+                guard levelStamp == level else { return }
                 guard !path.isEmpty else {
                     fail("couldn't lay out the map", error)
                     return
@@ -308,11 +312,29 @@ final class MapViewModel {
         }
     }
 
+    /// The level showing: the lens and the path's views. A layout fetched
+    /// for one level is dropped when another shows by the time it arrives
+    /// (a resize during a zoom must not draw the parent's blocks under the
+    /// child's breadcrumb).
+    private struct LevelStamp: Equatable {
+        var lens: Lens
+        var views: [UInt64]
+    }
+
+    private var levelStamp: LevelStamp { LevelStamp(lens: lens, views: path.map(\.view)) }
+
     private func relayout(style: MapAnimator.Transition) async {
         guard canvasSize != .zero else { return }
+        let level = levelStamp
         do {
             let view = try await currentViewID()
             let fetched = try await layout(view: view, root: path.isEmpty)
+            // Another level shows now: lay that one out instead (at this
+            // size), never this one's blocks under its breadcrumb.
+            guard levelStamp == level else {
+                await relayout(style: .move)
+                return
+            }
             show(fetched, style: style)
         } catch {
             fail("couldn't lay out the map", error)

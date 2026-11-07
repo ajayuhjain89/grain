@@ -124,21 +124,33 @@ extension AppModel {
         return path
     }
 
-    /// Copy path: `node`'s path on the pasteboard, then "Path copied".
+    /// `path` as Finder shows it: without the Data volume's
+    /// `/System/Volumes/Data` in front (a whole-disk scan's real paths
+    /// have it; the firmlinks make both name the same item).
+    static func shownPath(_ path: String) -> String {
+        let data = "/System/Volumes/Data"
+        if path == data { return "/" }
+        return path.hasPrefix(data + "/") ? String(path.dropFirst(data.count)) : path
+    }
+
+    /// Copy path: `node`'s path as Finder shows it on the pasteboard, then
+    /// "Path copied".
     func copyPath(_ node: NodeRef, name: String, pasteboard: NSPasteboard = .general) async {
         guard let path = await existingPath(node, name: name) else { return }
         pasteboard.clearContents()
-        pasteboard.setString(path, forType: .string)
+        pasteboard.setString(Self.shownPath(path), forType: .string)
         showInfo("Path copied", kind: .copy)
     }
 
     /// Exclude from scans: add `node`'s folder to the excluded folders,
     /// with Undo in the toast.
     func exclude(_ node: NodeRef, name: String) async {
-        guard let engine, let path = try? await engine.nodePath(node: node) else {
+        guard let engine, let real = try? await engine.nodePath(node: node) else {
             showInfo("Couldn't find \(name). It may have changed since the scan.")
             return
         }
+        // Settings lists it as Finder shows it; a scan matches both forms.
+        let path = Self.shownPath(real)
         let settings = settings
         var undo: (@MainActor () -> Void)?
         if settings.exclude(path) {

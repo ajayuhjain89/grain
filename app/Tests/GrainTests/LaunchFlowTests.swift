@@ -69,7 +69,7 @@ private func everything() -> FilterSpec {
     let probe = FakeProbe(granted: false)
     let sleeper = ManualSleeper()
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: probe,
-                         sleeper: sleeper)
+                         settings: .scratch(), sleeper: sleeper)
     #expect(model.phase == .launching)
     await model.launch()
     #expect(model.phase == .ready)
@@ -85,7 +85,7 @@ private func everything() -> FilterSpec {
 @Test @MainActor func snapshotAgeShowsOnlyPastAnHour() async {
     let fake = FakeEngine()
     fake.loadSnapshotHandler = { loadInfo(ageSecs: 50 * 60) }
-    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: FakeProbe(granted: true))
+    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: FakeProbe(granted: true), settings: .scratch())
     await model.launch()
     let now = Date()
     #expect(model.snapshotAgeLine(now: now) == nil)
@@ -106,7 +106,7 @@ private func everything() -> FilterSpec {
 
 @Test @MainActor func noSnapshotShowsOnboarding() async {
     let fake = FakeEngine()
-    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: FakeProbe(granted: false))
+    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: FakeProbe(granted: false), settings: .scratch())
     await model.launch()
     #expect(model.phase == .onboarding)
     #expect(model.disk == nil)
@@ -127,7 +127,7 @@ private func everything() -> FilterSpec {
     // busy main thread gets round to it.
     let sleeper = ManualSleeper()
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: probe,
-                         sleeper: sleeper)
+                         settings: .scratch(), sleeper: sleeper)
     #expect(model.accessPollInterval == .seconds(2))
     await model.launch()
     #expect(model.phase == .onboarding)
@@ -159,7 +159,7 @@ private func everything() -> FilterSpec {
     let probe = FakeProbe(granted: true)
     let sleeper = ManualSleeper()
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake),
-                         probe: probe, accessPollInterval: .milliseconds(50), sleeper: sleeper)
+                         probe: probe, accessPollInterval: .milliseconds(50), settings: .scratch(), sleeper: sleeper)
     await model.launch()
     // Granted all along: every poll asks, none starts a scan.
     for n in 1...3 {
@@ -177,7 +177,7 @@ private func everything() -> FilterSpec {
 
 @Test @MainActor func skippedFoldersShowTheBanner() {
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: FakeEngine()),
-                         probe: FakeProbe(granted: false))
+                         probe: FakeProbe(granted: false), settings: .scratch())
     #expect(!model.showsPartialAccessBanner)
     model.scanFinished(summary(skipped: 3))
     #expect(model.phase == .ready)
@@ -196,7 +196,7 @@ private func everything() -> FilterSpec {
         listener.mutate { $0 = l }
         return ScanTask(noPointer: .init())
     }
-    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: FakeProbe(granted: false))
+    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: FakeProbe(granted: false), settings: .scratch())
     await model.launch()
     await model.scanTapped()
     #expect(model.phase == .scanning(firstScan: true))
@@ -215,7 +215,7 @@ private func everything() -> FilterSpec {
     // Off the main actor (see `MapFixtures.scanFixture`).
     try await Task.detached { try FixtureBuilder.build(at: root) }.value
     let engine = try EngineClient(config: EngineConfig(dataDir: data.path, fixtureRoot: root.path))
-    let model = AppModel(launchArgs: plainLaunch, engine: engine, probe: FakeProbe(granted: false))
+    let model = AppModel(launchArgs: plainLaunch, engine: engine, probe: FakeProbe(granted: false), settings: .scratch())
     await model.launch()
     #expect(model.phase == .onboarding)
     await model.scanTapped()
@@ -240,7 +240,7 @@ private func everything() -> FilterSpec {
         TestDirs.remove(data)
     }
     let args = LaunchArgs(["GrainFixture": root.path, "GrainDataDir": data.path], release: false)
-    let model = AppModel(launchArgs: args, probe: FakeProbe(granted: false))
+    let model = AppModel(launchArgs: args, probe: FakeProbe(granted: false), settings: .scratch())
     await model.launch()
     #expect(model.phase == .scanning(firstScan: true) || model.phase == .ready)
     #expect(FileManager.default.fileExists(atPath: root.appending(path: FixtureBuilder.markerName).path))
@@ -303,7 +303,7 @@ private func byteCount(at root: URL) -> Int {
 
 @Test @MainActor func onboardingRendersInBothThemes() throws {
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: FakeEngine()),
-                         probe: FakeProbe(granted: false))
+                         probe: FakeProbe(granted: false), settings: .scratch())
     for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
         let rep = try Offscreen.render(OnboardingView(model: model), size: CGSize(width: 1052, height: 800),
                                        appearance: appearance, savingAs: "onboarding-\(name)")

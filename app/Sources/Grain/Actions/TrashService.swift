@@ -12,6 +12,9 @@ protocol FileMover: Sendable {
     func identity(_ url: URL) throws -> (dev: Int64, inode: UInt64)
     /// Move `from` to `to` (Put back, or a move straight back).
     func move(_ from: URL, to: URL) throws
+    /// Whether `url` is a real folder (`lstat`: a symlink to one is not, so
+    /// a move into it can't be sent somewhere else).
+    func isFolder(_ url: URL) -> Bool
 }
 
 /// `FileManager.trashItem` and `moveItem`, and `lstat`. Nothing else: Grain
@@ -35,12 +38,20 @@ struct SystemFileMover: FileMover {
     func move(_ from: URL, to: URL) throws {
         try FileManager.default.moveItem(at: from, to: to)
     }
+
+    func isFolder(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path(percentEncoded: false), &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+    }
 }
 
 /// An item a trash left alone, and why.
 struct TrashSkip: Equatable, Sendable {
     var name: String
     var reason: String
+    /// Where it is in the Trash, when it went there and couldn't be moved
+    /// back (it changed during the move): it is not where it was.
+    var inTrashAt: String?
 }
 
 /// What `TrashService.trash` did.
@@ -98,8 +109,16 @@ final class TrashService {
     @ObservationIgnored private var pending: CheckedContinuation<Bool, Never>?
 
     static let unavailableText = "Couldn't move to the Trash on this disk. Nothing was changed."
+    /// An item skipped because its disk has no Trash.
+    static let noTrashReason = "Its disk has no Trash"
     static let changedReason = "Changed since the scan"
+    /// It went to the Trash as another item than the one checked, and the
+    /// move straight back failed.
+    static let notMovedBackReason = "Changed during the move; still in the Trash"
     static let putBackText = "Put back where it was"
+    /// Put back's folder is gone, or isn't a real folder now (a symlink in
+    /// its place).
+    nonisolated static let noFolderReason = "The original folder no longer exists"
 
     init(engine: any EngineAPI, mover: any FileMover = SystemFileMover(), toasts: ToastCenter,
          settings: SettingsStore, onChange: @escaping @MainActor (TrashChange) async -> Void = { _ in }) {
@@ -175,10 +194,10 @@ final class TrashService {
                 resulting = try await Task.detached { try mover.trash(original) }.value
             } catch where Self.isNoTrash(error) {
                 out.unavailable = true
-                out.skipped += plan.items[at...].map { TrashSkip(name: $0.name, reason: Self.unavailableText) }
+                out.skipped += plan.items[at...].map { TrashSkip(name: $0.name, reason: Self.noTrashReason) }
                 break
             } catch {
-                out.skipped.append(TrashSkip(name: item.name, reason: "Couldn't move it: \(error.localizedDescription)"))
+                out.skipped.append(TrashSkip(name: item.name, reason: error.localizedDescription))
                 continue
             }
             // Lost a race with another change: put it straight back.
@@ -189,9 +208,8 @@ final class TrashService {
                     out.skipped.append(TrashSkip(name: item.name, reason: Self.changedReason))
                 } catch {
                     report("couldn't move \(resulting.path) back", error)
-                    out.skipped.append(TrashSkip(
-                        name: item.name,
-                        reason: "\(Self.changedReason). It's in the Trash; Grain couldn't move it back."))
+                    out.skipped.append(TrashSkip(name: item.name, reason: Self.notMovedBackReason,
+                                                 inTrashAt: resulting.path(percentEncoded: false)))
                 }
                 continue
             }
@@ -201,7 +219,7 @@ final class TrashService {
                                          source: source))
         }
         if out.moved.isEmpty {
-            if out.unavailable, out.skipped.allSatisfy({ $0.reason == Self.unavailableText }) {
+            if out.unavailable, out.skipped.allSatisfy({ $0.reason == Self.noTrashReason }) {
                 toasts.info(Self.unavailableText)
             } else {
                 showSkipped(out.skipped, after: false)
@@ -234,14 +252,49 @@ final class TrashService {
         return out
     }
 
-    /// "{k} items changed since the scan and were skipped", after the
-    /// trash's own toast when there is one.
+    /// The skipped items' toasts, after the trash's own toast when there is
+    /// one (`skippedTexts`).
     private func showSkipped(_ skipped: [TrashSkip], after: Bool) {
-        guard !skipped.isEmpty else { return }
-        let text = skipped.count == 1
-            ? "1 item changed since the scan and was skipped"
-            : "\(skipped.count) items changed since the scan and were skipped"
-        if after { toasts.enqueue(Toast(text)) } else { toasts.info(text) }
+        for (i, text) in Self.skippedTexts(skipped).enumerated() {
+            if i == 0, !after { toasts.info(text) } else { toasts.enqueue(Toast(text)) }
+        }
+    }
+
+    /// What the toasts say about `skipped`, each by its real reason:
+    /// - an item left in the Trash (it changed during the move and couldn't
+    ///   be moved back) gets a toast of its own, first, naming where it is;
+    /// - the rest in one toast: all changed since the scan, the plan's
+    ///   "{k} items changed since the scan and were skipped"; one item,
+    ///   "Couldn't move {name} · {reason}"; several of one reason, "{k}
+    ///   items were skipped · {reason}"; mixed, each reason with its count.
+    static func skippedTexts(_ skipped: [TrashSkip]) -> [String] {
+        var texts = skipped.compactMap { s in
+            s.inTrashAt.map { "\(s.name) is still in the Trash · It changed as it was moved, and Grain couldn't "
+                + "move it back. It's at \($0)" }
+        }
+        let rest = skipped.filter { $0.inTrashAt == nil }
+        guard let first = rest.first else { return texts }
+        var reasons: [(String, Int)] = []
+        for s in rest {
+            if let at = reasons.firstIndex(where: { $0.0 == s.reason }) {
+                reasons[at].1 += 1
+            } else {
+                reasons.append((s.reason, 1))
+            }
+        }
+        if reasons.count == 1, first.reason == changedReason {
+            texts.append(rest.count == 1
+                ? "1 item changed since the scan and was skipped"
+                : "\(rest.count) items changed since the scan and were skipped")
+        } else if rest.count == 1 {
+            texts.append("Couldn't move \(first.name) · \(first.reason)")
+        } else if reasons.count == 1 {
+            texts.append("\(rest.count) items were skipped · \(first.reason)")
+        } else {
+            let each = reasons.map { "\($0.0) (\($0.1))" }.joined(separator: ", ")
+            texts.append("\(rest.count) items were skipped · \(each)")
+        }
+        return texts
     }
 
     // MARK: - Put back
@@ -261,8 +314,8 @@ final class TrashService {
                 guard let id = try? mover.identity(trashed), id.dev == dev, id.inode == inode else {
                     return "No longer in the Trash"
                 }
-                guard (try? mover.identity(original.deletingLastPathComponent())) != nil else {
-                    return "The original folder no longer exists"
+                guard mover.isFolder(original.deletingLastPathComponent()) else {
+                    return Self.noFolderReason
                 }
                 do {
                     try mover.move(trashed, to: original)
@@ -283,15 +336,16 @@ final class TrashService {
             } catch {
                 report("couldn't record the Put back", error)
             }
+            // Each item is read again where it is now, by itself: not its
+            // whole folder (which could be the home folder).
             var rescan = false
             var seen = Set<String>()
             for e in out.putBack {
-                let parent = (e.originalPath as NSString).deletingLastPathComponent
-                guard seen.insert(parent).inserted else { continue }
+                guard seen.insert(e.originalPath).inserted else { continue }
                 do {
-                    if try await engine.refreshFolder(path: parent) == .rescanNeeded { rescan = true }
+                    if try await engine.refreshFolder(path: e.originalPath) == .rescanNeeded { rescan = true }
                 } catch {
-                    report("couldn't read \(parent) again", error)
+                    report("couldn't read \(e.originalPath) again", error)
                 }
             }
             let freed = out.putBack.reduce(UInt64(0)) { $0 &+ $1.reclaimable }

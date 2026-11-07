@@ -14,11 +14,11 @@ private var utc: Calendar {
 /// 2026-11-06 15:00 UTC.
 private let now = Date(timeIntervalSince1970: 1_793_977_200)
 
-private func entry(_ id: String, hoursAgo: Double, bytes: UInt64 = 1_000_000_000, source: String = "Disk map",
-                   name: String? = nil, putBack: Bool = false) -> HistoryEntry {
+private func entry(_ id: String, hoursAgo: Double, bytes: UInt64 = 1_000_000_000, frees: UInt64? = nil,
+                   source: String = "Disk map", name: String? = nil, putBack: Bool = false) -> HistoryEntry {
     let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
     return HistoryEntry(id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name ?? id).mov",
-                        trashPath: "/Users/me/.Trash/\(name ?? id).mov", bytes: bytes, reclaimable: bytes, dev: 1,
+                        trashPath: "/Users/me/.Trash/\(name ?? id).mov", bytes: bytes, reclaimable: frees ?? bytes, dev: 1,
                         inode: 7, putBackAt: putBack ? t + 60 : nil)
 }
 
@@ -81,6 +81,19 @@ private func model(_ entries: [HistoryEntry], inTrash: Set<String>? = nil) -> Hi
     #expect(m.bySource.map { $0.0 } == ["Disk map", "List", "Gallery"])
     #expect(m.bySource.map { $0.1 } == [16, 7, 3])
     #expect(m.freedTotal == 26)
+}
+
+@Test func freedCountsWhatTheTrashFreesNotTheSize() {
+    // A clone (frees 1 of its 10) and a hard-linked file (frees nothing).
+    let m = model([
+        entry("clone", hoursAgo: 1, bytes: 10, frees: 1, source: "Gallery"),
+        entry("link", hoursAgo: 2, bytes: 20, frees: 0),
+        entry("plain", hoursAgo: 3, bytes: 5),
+    ])
+    #expect(m.freedTotal == 6)
+    #expect(HistoryModel.freed(m.entries) == 6)
+    #expect(m.byMonth.last?.1 == 6)
+    #expect(m.bySource.map { $0.1 } == [5, 1])
 }
 
 extension WindowRenderTests {

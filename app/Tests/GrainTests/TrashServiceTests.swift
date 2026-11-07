@@ -65,7 +65,7 @@ private func fixture(_ names: [String], bytes: UInt64 = 1_000_000_000) -> Fixtur
     mover.onCall = { log.append($0) }
     script(fake, mover: mover, names: names, bytes: bytes)
     let toasts = ToastCenter()
-    let settings = SettingsStore(defaults: UserDefaults(suiteName: "grain-test-\(UUID().uuidString)")!)
+    let settings = SettingsStore(defaults: ScratchDefaults())
     let changes = Changes()
     let service = TrashService(engine: EngineClient(engine: fake), mover: mover, toasts: toasts, settings: settings) {
         changes.all.append($0)
@@ -164,6 +164,55 @@ private func waitFor(_ condition: () -> Bool) async {
     #expect(out.skipped == [TrashSkip(name: "b.mov", reason: "Changed since the scan")])
 }
 
+@Test @MainActor func anItemThatCouldntBeMovedBackSaysItIsInTheTrash() async {
+    let f = fixture(["a.mov", "b.mov"])
+    f.mover.swapInodeOnTrash = [path("b.mov")]
+    f.mover.failMove = true
+    let out = await f.service.trash(nodes(2), source: "Disk map")
+    #expect(out.moved.map(\.originalPath) == [path("a.mov")])
+    #expect(out.skipped == [TrashSkip(name: "b.mov", reason: TrashService.notMovedBackReason,
+                                      inTrashAt: "\(FakeMover.trashDir)/b.mov")])
+    #expect(f.toasts.current?.text == "Moved a.mov to Trash · 1.0 GB")
+    f.toasts.dismiss()
+    // Its own toast, saying plainly where it is: never "changed and skipped".
+    #expect(f.toasts.current?.title == "b.mov is still in the Trash")
+    #expect(f.toasts.current?.detail?.hasSuffix("It's at /Trash/b.mov") == true)
+    f.toasts.dismiss()
+    #expect(f.toasts.current == nil)
+}
+
+@Test @MainActor func skippedToastsSayTheRealReason() {
+    typealias S = TrashService
+    func skip(_ name: String, _ reason: String) -> TrashSkip { TrashSkip(name: name, reason: reason) }
+    #expect(S.skippedTexts([]).isEmpty)
+    // Changed since the scan: the plan's wording, singular and plural.
+    #expect(S.skippedTexts([skip("a", S.changedReason)]) == ["1 item changed since the scan and was skipped"])
+    #expect(S.skippedTexts([skip("a", S.changedReason), skip("b", S.changedReason)])
+        == ["2 items changed since the scan and were skipped"])
+    // One item: its name and its own reason.
+    #expect(S.skippedTexts([skip("b.mov", "Grain never touches this")])
+        == ["Couldn't move b.mov · Grain never touches this"])
+    #expect(S.skippedTexts([skip("x", "Managed by macOS")]) == ["Couldn't move x · Managed by macOS"])
+    #expect(S.skippedTexts([skip("c", "Not downloaded")]) == ["Couldn't move c · Not downloaded"])
+    #expect(S.skippedTexts([skip("d", "No longer there")]) == ["Couldn't move d · No longer there"])
+    #expect(S.skippedTexts([skip("e", "You don't have permission.")])
+        == ["Couldn't move e · You don't have permission."])
+    #expect(S.skippedTexts([skip("f", S.noTrashReason)]) == ["Couldn't move f · Its disk has no Trash"])
+    // Several of one reason, then mixed reasons with their counts.
+    #expect(S.skippedTexts([skip("a", "No longer there"), skip("b", "No longer there")])
+        == ["2 items were skipped · No longer there"])
+    #expect(S.skippedTexts([skip("a", S.changedReason), skip("b", "Grain never touches this"),
+                            skip("c", S.changedReason)])
+        == ["3 items were skipped · Changed since the scan (2), Grain never touches this (1)"])
+    // Left in the Trash: its own toast first, then the rest.
+    let stuck = TrashSkip(name: "b.mov", reason: S.notMovedBackReason, inTrashAt: "/Users/me/.Trash/b.mov")
+    let texts = S.skippedTexts([skip("a", S.changedReason), stuck])
+    #expect(texts.count == 2)
+    #expect(texts[0].hasPrefix("b.mov is still in the Trash · "))
+    #expect(texts[0].hasSuffix("It's at /Users/me/.Trash/b.mov"))
+    #expect(texts[1] == "1 item changed since the scan and was skipped")
+}
+
 @Test @MainActor func undoPutsBackAndRefreshes() async {
     let f = fixture(["a.mov"])
     let refreshed = CallLog()
@@ -183,7 +232,8 @@ private func waitFor(_ condition: () -> Bool) async {
     #expect(f.mover.exists(path("a.mov")))
     #expect(!f.mover.exists("\(FakeMover.trashDir)/a.mov"))
     #expect(f.log.all.suffix(2) == ["recordPutBack", "refreshFolder"])
-    #expect(refreshed.all == ["/Users/me/Movies"])
+    // The item alone is read again, not its folder.
+    #expect(refreshed.all == [path("a.mov")])
     #expect(f.toasts.current?.text == "Put back where it was")
     #expect(f.toasts.current?.undo == nil)
     #expect(f.changes.all.count == 2)
@@ -216,6 +266,14 @@ private func waitFor(_ condition: () -> Bool) async {
     var homeless = entry
     homeless.originalPath = "/Users/gone/folder/a.mov"
     #expect(await f.service.putBack([homeless]).refused.map(\.reason) == ["The original folder no longer exists"])
+
+    // A symlink stands where its folder was: the move would follow it.
+    let linked = fixture(["l.mov"])
+    let trashed = await linked.service.trash(nodes(1), source: "Disk map").entries[0]
+    linked.mover.symlinks = ["/Users/me/Movies"]
+    #expect(await linked.service.putBack([trashed]).refused.map(\.reason) == ["The original folder no longer exists"])
+    #expect(linked.mover.exists("\(FakeMover.trashDir)/l.mov"), "still in the Trash")
+    #expect(!linked.mover.calls.contains("move"))
 }
 
 @Test @MainActor func trashOnADiskWithoutATrashChangesNothing() async {

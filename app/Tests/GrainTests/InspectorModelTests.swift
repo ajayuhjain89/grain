@@ -268,7 +268,7 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
         guard asked == node else { throw FfiError.Changed(path: "") }
         return file.path(percentEncoded: false)
     }
-    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake))
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake), settings: .scratch())
     var selected: [URL] = []
     await model.reveal(node, name: "clip.mov") { selected = $0 }
     #expect(selected.map(\.standardizedFileURL) == [file.standardizedFileURL])

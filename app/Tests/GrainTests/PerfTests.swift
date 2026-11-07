@@ -73,7 +73,7 @@ extension PerfBudgetTests.PerfTests {
         for _ in 0..<3 {
             let clock = ContinuousClock()
             let start = clock.now
-            let app = AppModel(launchArgs: LaunchArgs([:], release: false))
+            let app = AppModel(launchArgs: LaunchArgs([:], release: false), settings: .scratch())
             await app.launch()
             #expect(app.phase == .ready)
             let engine = try #require(app.engine)

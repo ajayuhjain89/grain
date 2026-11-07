@@ -332,7 +332,7 @@ struct HistoryItemDetail: View {
     }
 
     var body: some View {
-        let share = model.freedTotal == 0 ? 0 : min(1, Double(entry.bytes) / Double(model.freedTotal))
+        let share = model.freedTotal == 0 ? 0 : min(1, Double(entry.reclaimable) / Double(model.freedTotal))
         VStack(alignment: .leading, spacing: 0) {
             Text(HistoryModel.name(entry)).auditText()
                 .font(.system(size: 15, weight: .semibold))

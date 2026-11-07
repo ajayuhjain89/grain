@@ -5,12 +5,9 @@ import Testing
 @preconcurrency import GrainFFI
 @testable import Grain
 
-/// A UserDefaults of its own, emptied, for one test.
+/// A UserDefaults of its own, emptied, for one test (removed after it).
 private func freshStore() -> UserDefaults {
-    let name = "grain-tests-\(UUID().uuidString)"
-    let store = UserDefaults(suiteName: name)!
-    store.removePersistentDomain(forName: name)
-    return store
+    ScratchDefaults()
 }
 
 @Test func specFromChoices() {

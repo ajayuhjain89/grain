@@ -119,7 +119,7 @@ import Testing
         let engine = try HeldScanEngine(dataDir: data, fixture: fixture)
         let app = AppModel(launchArgs: LaunchArgs(["GrainDataDir": data.path, "GrainFixture": fixture.path],
                                                   release: false),
-                           engine: EngineClient(engine: engine))
+                           engine: EngineClient(engine: engine), settings: .scratch())
         await app.launch()
         for _ in 0..<1_500 where app.phase != .ready { try await Task.sleep(for: .milliseconds(20)) }
         #expect(app.phase == .ready)
@@ -264,7 +264,7 @@ enum AuditFixture {
             let fixture = try await MapFixtures.sharedFixture()
             let data = TestDirs.temp()
             let app = AppModel(launchArgs: LaunchArgs(["GrainDataDir": data.path, "GrainFixture": fixture.path],
-                                                      release: false))
+                                                      release: false), settings: .scratch())
             await app.launch()
             return try await AuditScene.make(app: app, onboardingData: TestDirs.temp())
         }

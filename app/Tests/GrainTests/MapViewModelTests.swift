@@ -110,6 +110,30 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     #expect(layoutCalls(fake) == 2)
 }
 
+@Test @MainActor func aResizeDuringAZoomNeverShowsTheParentUnderTheChild() async {
+    let script = Script()
+    let (vm, fake) = await model(script: script)
+    script.gate = DispatchSemaphore(value: 0)
+    // The zoom's layout is in flight; then the window is resized, whose
+    // layout of the root is fetched after it.
+    let zoom = Task { @MainActor in await vm.zoom(into: typeRoot[0]) }
+    await Task.yield()
+    let wider = CGSize(width: canvasSize.width + 200, height: canvasSize.height)
+    let resize = Task { @MainActor in await vm.setCanvasSize(wider) }
+    await Task.yield()
+    let gate = script.gate
+    script.gate = nil
+    gate?.signal()
+    gate?.signal()
+    await zoom.value
+    await resize.value
+    // The child level shows, with its own blocks, laid out again at the
+    // new size; the root's late layout was dropped.
+    #expect(vm.path.map(\.view) == [100])
+    #expect(vm.blocks.map(\.key) == videos.map(\.key))
+    #expect(fake.calls.filter { $0.method == "layout" }.count == 4)
+}
+
 @Test @MainActor func zoomOutReturnsTheBlockToItsOriginalRect() async {
     let (vm, _) = await model()
     let before = vm.renderBlocks(at: MapAnimator.now() + 10).first { $0.key == 1001 }!.rect

@@ -34,7 +34,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
     fake.startScanHandler = { _, _ in ScanTask(noPointer: .init()) }
     fake.diskHandler = { estimate }
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
-                         probe: FullDiskAccess())
+                         probe: FullDiskAccess(), settings: .scratch())
     await model.scanTapped()
     return model
 }
@@ -61,7 +61,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
 
 @Test @MainActor func rescanHelpText() {
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
-                         probe: FullDiskAccess())
+                         probe: FullDiskAccess(), settings: .scratch())
     let start = Date()
     var now = start
     let sidebar = SidebarModel(app: model, now: { now })
@@ -78,7 +78,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
 @Test @MainActor func barSegmentsAreSharesOfCapacity() async {
     let bytes = categories([.videos: 100_000_000_000, .photos: 248_500_000_000, .other: 9_940_000_000])
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
-                         probe: FullDiskAccess())
+                         probe: FullDiskAccess(), settings: .scratch())
     let sidebar = SidebarModel(app: model)
     #expect(sidebar.barSegments.isEmpty)
     model.scanFinished(summary(disk(categoryBytes: bytes)))
@@ -104,7 +104,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
 
 @Test @MainActor func selectionStartsOnTheDisk() {
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
-                         probe: FullDiskAccess())
+                         probe: FullDiskAccess(), settings: .scratch())
     let sidebar = SidebarModel(app: model)
     #expect(sidebar.selection == .disk)
     sidebar.selection = .history
@@ -115,7 +115,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
     let bytes = categories([.videos: 160_000_000_000, .developer: 190_000_000_000, .photos: 110_000_000_000,
                             .systemInternals: 80_000_000_000, .projects: 60_000_000_000, .other: 9_000_000_000])
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
-                         probe: FullDiskAccess())
+                         probe: FullDiskAccess(), settings: .scratch())
     model.scanFinished(summary(disk(categoryBytes: bytes)))
     let sidebar = SidebarModel(app: model)
     for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {

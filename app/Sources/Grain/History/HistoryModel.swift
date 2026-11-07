@@ -157,7 +157,7 @@ final class HistoryModel {
             let bytes = entries.filter { e in
                 let d = Self.date(e)
                 return e.putBackAt == nil && d >= start && d < end
-            }.reduce(UInt64(0)) { $0 &+ $1.bytes }
+            }.reduce(UInt64(0)) { $0 &+ $1.reclaimable }
             return (f.string(from: start), bytes)
         }
     }
@@ -166,12 +166,15 @@ final class HistoryModel {
     var bySource: [(String, UInt64)] {
         var sums: [String: UInt64] = [:]
         for e in entries where e.putBackAt == nil {
-            sums[e.source, default: 0] &+= e.bytes
+            sums[e.source, default: 0] &+= e.reclaimable
         }
         return sums.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map { ($0.key, $0.value) }
     }
 
+    /// What trashes not put back free: the clone- and hard-link-aware
+    /// `reclaimable` ("Frees"), as the map's Free block grows by, not the
+    /// items' allocated size.
     static func freed(_ entries: [HistoryEntry]) -> UInt64 {
-        entries.filter { $0.putBackAt == nil }.reduce(UInt64(0)) { $0 &+ $1.bytes }
+        entries.filter { $0.putBackAt == nil }.reduce(UInt64(0)) { $0 &+ $1.reclaimable }
     }
 }

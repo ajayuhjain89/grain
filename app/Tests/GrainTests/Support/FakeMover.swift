@@ -12,6 +12,10 @@ final class FakeMover: FileMover, @unchecked Sendable {
     var swapInodeOnTrash: Set<String> = []
     /// `trash` fails as on a volume without a Trash.
     var noTrash = false
+    /// `move` fails (a move straight back can't be done).
+    var failMove = false
+    /// Paths that are symlinks (to a folder): `isFolder` says no.
+    var symlinks: Set<String> = []
     /// Told each call as it is logged (to interleave with the engine's).
     var onCall: (@Sendable (String) -> Void)?
 
@@ -59,12 +63,29 @@ final class FakeMover: FileMover, @unchecked Sendable {
 
     func move(_ from: URL, to: URL) throws {
         log("move")
+        if failMove { throw CocoaError(.fileWriteNoPermission) }
         try lock.withLock {
             let src = from.path(percentEncoded: false), dst = to.path(percentEncoded: false)
             guard files[dst] == nil, let id = files.removeValue(forKey: src) else {
                 throw CocoaError(.fileWriteFileExists)
             }
             files[dst] = id
+        }
+    }
+
+    func isFolder(_ url: URL) -> Bool {
+        log("isFolder")
+        var path = url.path(percentEncoded: false)
+        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        guard !lock.withLock({ symlinks.contains(path) }) else { return false }
+        return (try? identityUnlogged(path)) != nil
+    }
+
+    private func identityUnlogged(_ path: String) throws -> (dev: Int64, inode: UInt64) {
+        try lock.withLock {
+            if let id = files[path] { return id }
+            if files.keys.contains(where: { $0.hasPrefix(path + "/") }) { return (1, 1) }
+            throw CocoaError(.fileNoSuchFile)
         }
     }
 }

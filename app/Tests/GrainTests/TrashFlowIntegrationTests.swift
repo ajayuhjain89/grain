@@ -63,7 +63,7 @@ extension WindowRenderTests {
         }
         try await Task.detached { try FixtureBuilder.build(at: root) }.value
         let engine = try EngineClient(config: EngineConfig(dataDir: data.path, fixtureRoot: root.path))
-        let settings = SettingsStore(defaults: UserDefaults(suiteName: "grain-test-\(UUID().uuidString)")!)
+        let settings = SettingsStore(defaults: ScratchDefaults())
         let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: engine, probe: Granted(),
                              settings: settings)
         await model.launch()

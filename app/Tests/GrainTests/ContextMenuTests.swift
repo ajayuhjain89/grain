@@ -93,7 +93,7 @@ private final class Requests: @unchecked Sendable {
 private func appModel(path: String) -> (AppModel, SettingsStore, FakeEngine) {
     let fake = FakeEngine()
     fake.nodePathHandler = { _ in path }
-    let settings = SettingsStore(defaults: UserDefaults(suiteName: "grain-test-\(UUID().uuidString)")!)
+    let settings = SettingsStore(defaults: ScratchDefaults())
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
                          probe: GrantedProbe(), settings: settings)
     return (model, settings, fake)
@@ -117,6 +117,16 @@ private func appModel(path: String) -> (AppModel, SettingsStore, FakeEngine) {
     await model.exclude(node, name: "old")
     #expect(settings.excludedFolders == ["/Users/me/Projects/old"])
     #expect(model.toasts.current?.undo == nil)
+}
+
+@Test @MainActor func copyPathAndExcludeUseThePathFinderShows() async {
+    #expect(AppModel.shownPath("/System/Volumes/Data/Users/me/a.mov") == "/Users/me/a.mov")
+    #expect(AppModel.shownPath("/System/Volumes/Data") == "/")
+    #expect(AppModel.shownPath("/System/Volumes/DataX/a") == "/System/Volumes/DataX/a")
+    #expect(AppModel.shownPath("/Users/me/a.mov") == "/Users/me/a.mov")
+    let (model, settings, _) = appModel(path: "/System/Volumes/Data/Users/me/VMs")
+    await model.exclude(node, name: "VMs")
+    #expect(settings.excludedFolders == ["/Users/me/VMs"])
 }
 
 @Test @MainActor func excludedFoldersGoIntoTheNextScan() async {
