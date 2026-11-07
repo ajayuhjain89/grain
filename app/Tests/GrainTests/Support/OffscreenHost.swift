@@ -56,6 +56,9 @@ final class OffscreenHost<V: View> {
 
     /// Take the window down (the tests' `defer`).
     func close() {
+        // The state's views go first: a hosting view outlives its window
+        // while its tasks finish, and a map in it would go on drawing.
+        (host as? NSHostingView<AnyView>)?.rootView = AnyView(EmptyView())
         window.orderOut(nil)
         window.contentView = nil
         window.close()

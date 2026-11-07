@@ -27,6 +27,7 @@ struct MapCanvas: View {
                 if endsLaunch, !blocks.isEmpty, Signposts.shared.mapFrameDrawn() { Signposts.shared.onLaunch?() }
                 #if DEBUG
                 UIAudit.shared.record(frame: frame, screen: UIAudit.shared.screen)
+                UIAudit.shared.frameDrawn(theme)
                 #endif
             }
         }

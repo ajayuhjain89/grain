@@ -617,3 +617,44 @@ Keyboard, focus, VoiceOver and the right-click menu need real events, so by hand
 6. With the mouse untouched: from launch, reach a fixture file by keyboard (arrows, Return, ⌘2, arrows),
    ⌘⌫ to move it to the Trash (a fixture file only), then Undo from the toast with the keyboard (Tab to the
    toast's Undo, Space). The file is back in the fixture folder.
+
+## Task 42 (milestone acceptance, by hand)
+
+Automated part: `make lint && make test && scripts/app-lint.sh && make dmg && lipo … && codesign --verify …
+&& scripts/smoke-launch.sh && scripts/ui-audit.sh` (results in docs/m2-results.md). By hand, on
+`build.noindex/Grain.app` with Full Disk Access granted to it (System Settings › Privacy & Security › Full Disk
+Access › + › build.noindex/Grain.app; re-grant after an ad-hoc rebuild), against the real disk. Record each
+result in docs/m2-results.md (the "pending — human check" rows):
+
+1. First launch with no snapshot: quit Grain, move `~/Library/Application Support/Grain/snapshots/` aside
+   (rename it to `snapshots-keep`; put it back at the end), open the app. Onboarding shows; click
+   "Scan Macintosh HD". The scan animation plays: the ring in the inspector, blocks growing out of the empty
+   outline, the 3 pt bottom lines on blocks being read, then the settle into the real map. Note the scan time
+   (the inspector's elapsed time, or a stopwatch).
+2. Explore: zoom 3 levels in each lens (Type, App, Age); switch each colour mode (Arrange › Type, Age,
+   Safety); turn on a filter (Size at least 1 GB): blocks that fail dim in place, nothing moves; ⌘2 on a big
+   folder (`~/Library` or a `node_modules`): the list scrolls smoothly; open a gallery (Photos or Videos level
+   of files); Space opens Quick Look, ←/→ move through files; ⌘K, type a file name, Return: the map flies to
+   it and ends with the pulse ring.
+3. In Terminal: `mkfile 50m ~/Downloads/grain-m2-test.bin`. Rescan (⌘R), find it (⌘K "grain-m2-test"),
+   right-click its block › Move to Trash. It is in Finder's Trash, and Finder's own "Put Back" is offered on it
+   (right-click it in the Trash). Only this file.
+4. Click Undo in the toast: the file is back in ~/Downloads. Move it to the Trash again, then Over time ›
+   Cleanup history › Put back on its row: it is back in ~/Downloads, and
+   `~/Library/Application Support/Grain/history.jsonl` has four lines for it (trash, put back, trash, put
+   back). Then delete the test file yourself (`rm ~/Downloads/grain-m2-test.bin`).
+5. A selection over the confirmation threshold shows the confirmation sheet, and Cancel leaves everything in
+   place. On the fixture, not real data (its sizes are scaled down, so lower the threshold from 10 GB to 1 MB
+   for this run only): `build.noindex/Grain-Audit.app/Contents/MacOS/Grain -GrainFixture
+   "$PWD/build.noindex/audit-fixture" -GrainDataDir /tmp/grain-confirm -confirmAboveBytes 1000000`. Zoom into
+   Videos, select two folders' worth of files in a gallery (⌘-click), press ⌘⌫: the sheet "Move … to the
+   Trash?" shows; click Cancel: no toast, nothing moved (the files are still in build.noindex/audit-fixture).
+6. Quit (⌘Q) and relaunch with `build.noindex/Grain.app/Contents/MacOS/Grain -GrainPerfReport
+   /tmp/grain-perf.json`: the map is usable from the snapshot at once and the context line shows its age
+   ("Last scanned …" once it is over an hour old); `launch_ms` in /tmp/grain-perf.json < 3000.
+7. Settings › Appearance › Theme: Dark, then Light, both during a scan (⌘R) and at rest: no stale colours
+   anywhere (map blocks, labels, sidebar, inspector, toolbar, toasts).
+8. The Task 40 keyboard, focus and right-click checklist (this file, "Task 40"), in both themes.
+
+Put `snapshots-keep` back as `snapshots` if step 1's scan should not replace it (the new scan's snapshot is
+equivalent; either is fine).

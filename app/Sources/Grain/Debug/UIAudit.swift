@@ -81,6 +81,20 @@ final class UIAudit {
         }
     }
 
+    /// The themes of the map frames drawn since `clearFrames()`, in order
+    /// (the in-app pass watches a theme switch play out).
+    private(set) var frames: [ThemeID] = []
+
+    /// A map frame was drawn in `theme`.
+    func frameDrawn(_ theme: ThemeID) {
+        guard isEnabled else { return }
+        frames.append(theme)
+    }
+
+    func clearFrames() {
+        frames = []
+    }
+
     /// A probed `Text` (`.auditText()`) was laid out. A text is judged by
     /// its last layout when the screen is drained: a frame on its way to
     /// its final size (a label that just changed) doesn't count.
