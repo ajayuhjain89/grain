@@ -254,3 +254,84 @@ private let onMap = TrashKey.Context(mainWindowIsKey: true, editingText: false, 
     #expect(!TrashKey.isCommandDelete(try key(51, [.command, .option])))
     #expect(!TrashKey.isCommandDelete(try key(40, .command)))
 }
+
+// MARK: - real key events (hand check, bug 1)
+
+@MainActor
+private func waitUntil(_ timeout: Duration, _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return true
+}
+
+/// A borderless window that can be key, like the app's main window.
+private final class KeyableWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
+/// Asks the harness for the map's focus (what a click on the map does), and
+/// reads it back.
+@MainActor @Observable private final class FocusProbe {
+    var want = false
+    var has = false
+}
+
+/// The map with its own focus, as `MapArea` holds it.
+private struct FocusedMapHarness: View {
+    let map: MapViewModel
+    let probe: FocusProbe
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        MapView(map: map, capacity: 2_000_000_000, focus: $focused)
+            .onChange(of: probe.want) { _, v in focused = v }
+            .onChange(of: focused) { _, v in probe.has = v }
+    }
+}
+
+extension WindowRenderTests {
+    /// A key press sent to the test's own window (in-process, never a
+    /// system-wide event).
+    @MainActor private func press(_ window: NSWindow, keyCode: UInt16, character: Int,
+                                  flags: NSEvent.ModifierFlags = [.numericPad, .function]) {
+        let s = String(UnicodeScalar(UInt16(character))!)
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            window.sendEvent(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, characters: s,
+                                              charactersIgnoringModifiers: s, isARepeat: false, keyCode: keyCode)!)
+        }
+    }
+
+    /// Hand check bug 1: once the map has SwiftUI focus (a click sets it),
+    /// real AppKit arrow and Return events reach its handler: ↓ focuses the
+    /// first block, → the next, Return zooms. The click itself can't be
+    /// sent from a test (an inactive app's window takes no first click), so
+    /// the click half is a manual check (docs/m2-unverified.md).
+    @Test @MainActor func realArrowAndReturnEventsReachTheFocusedMap() async throws {
+        let vm = await keyboardMap()
+        let probe = FocusProbe()
+        let host = NSHostingView(rootView: FocusedMapHarness(map: vm, probe: probe))
+        host.frame = CGRect(origin: .zero, size: canvas)
+        let window = KeyableWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setFrameOrigin(CGPoint(x: -20_000, y: -20_000))
+        window.orderBack(nil)
+        window.makeKey()
+        defer { window.orderOut(nil) }
+        // (`isKeyWindow` stays false in an inactive test process; the
+        // window still routes the events sent to it.)
+        probe.want = true
+        #expect(await waitUntil(.seconds(5)) { probe.has })
+        press(window, keyCode: 125, character: NSDownArrowFunctionKey)
+        #expect(await waitUntil(.seconds(5)) { vm.focusedBlock?.key == 1001 })
+        press(window, keyCode: 124, character: NSRightArrowFunctionKey)
+        #expect(await waitUntil(.seconds(5)) { vm.focusedBlock?.key == 1002 })
+        press(window, keyCode: 36, character: 13, flags: [])
+        #expect(await waitUntil(.seconds(5)) { vm.path.map(\.view) == [101] })
+    }
+}

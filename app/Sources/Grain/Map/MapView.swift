@@ -54,7 +54,12 @@ struct MapView: View {
                 // In a gutter, the nearest block's menu.
                 if let b = map.menuBlock { menu(b) }
             }
-            .focusable()
+            // `.edit`: a click focuses the map even with macOS Keyboard
+            // navigation off (the default). Plain `.focusable()` is an
+            // "activate" interaction there, which takes focus from clicks
+            // only with Keyboard navigation on, so a click left the map
+            // unfocused and the arrows and Return passed by it.
+            .focusable(interactions: .edit)
             .modifier(MapFocus(focus: focus))
             .focusEffectDisabled()
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { press in
