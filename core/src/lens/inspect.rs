@@ -429,9 +429,7 @@ fn chain_below(sums: &Sums, scope: &Scope, node: NodeId) -> (Vec<View>, Vec<Node
         index.root()
     } else {
         let proj = projected(ctx, scope);
-        frontier_folder(ctx, &|id: NodeId| {
-            proj.get(id.index()).copied().unwrap_or(0)
-        })
+        frontier_folder(ctx, &|id: NodeId| proj.get(ctx.index, id))
     };
     let lineage = index.lineage(node);
     let folders = match lineage.iter().position(|&a| a == top) {

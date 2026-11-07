@@ -31,12 +31,14 @@ pub mod owners;
 pub mod pages;
 pub mod projection;
 
-pub use filter::{matches, safety_of, Filter};
+pub use filter::{matches, safety_known, safety_of, Filter};
 pub use owners::{owner_scope, Owner};
-pub use projection::{contained_categories, projected, ProjectionCache};
+pub use projection::{
+    contained_categories, file_table, projected, warm, FileTable, Projection, ProjectionCache,
+};
 
 use crate::accounting::Accounting;
-use crate::classify::{self, group_name, normalize_home, Category};
+use crate::classify::{group_name, normalize_home, Category};
 use crate::index::derived::Derived;
 use crate::index::{flags, Index, Node, NodeId};
 use std::cell::OnceCell;
@@ -496,10 +498,12 @@ impl<'c, 'a> Sums<'c, 'a> {
     /// File bytes per age bucket and category.
     pub(crate) fn ages(&self) -> &AgeSums {
         self.ages
-            .get_or_init(|| self.ctx.cache.ages_or(|| self.count_ages()))
+            .get_or_init(|| self.ctx.cache.ages_or(|| file_table(self.ctx).ages))
     }
 
-    fn count_ages(&self) -> AgeSums {
+    /// What [`FileTable`] counts per age: the reference for its tests.
+    #[cfg(test)]
+    pub(crate) fn count_ages(&self) -> AgeSums {
         let mut sums = [[0u64; 17]; AGE_BUCKETS];
         let (index, now) = (self.ctx.index, self.ctx.now);
         for id in index.ids() {
@@ -534,10 +538,12 @@ impl<'c, 'a> Sums<'c, 'a> {
     /// File bytes per category and group.
     pub(crate) fn groups(&self) -> &GroupSums {
         self.groups
-            .get_or_init(|| self.ctx.cache.groups_or(|| self.count_groups()))
+            .get_or_init(|| self.ctx.cache.groups_or(|| file_table(self.ctx).groups))
     }
 
-    fn count_groups(&self) -> GroupSums {
+    /// What [`FileTable`] counts per group: the reference for its tests.
+    #[cfg(test)]
+    pub(crate) fn count_groups(&self) -> GroupSums {
         let mut sums = [[0u64; GROUP_SLOTS]; 17];
         let index = self.ctx.index;
         for id in index.ids() {
@@ -553,6 +559,19 @@ impl<'c, 'a> Sums<'c, 'a> {
             }
         }
         sums
+    }
+
+    /// [`crate::classify::category_totals`] of the index, from its [`FileTable`]:
+    /// the categories with file bytes, largest first, ties by category.
+    pub(crate) fn category_totals(&self) -> Vec<(Category, u64)> {
+        let table = file_table(self.ctx);
+        let mut totals: Vec<(Category, u64)> = Category::ALL
+            .iter()
+            .map(|&c| (c, table.categories[c.index()]))
+            .filter(|&(_, bytes)| bytes > 0)
+            .collect();
+        totals.sort_by_key(|&(c, bytes)| (Reverse(bytes), c));
+        totals
     }
 
     /// A category's file bytes, plus the swap volume for System internals.
@@ -591,7 +610,7 @@ fn type_root(sums: &Sums) -> Vec<Entry> {
     let ctx = sums.ctx;
     let mut entries: Vec<Entry> = Vec::new();
     let mut has_si = false;
-    for (c, bytes) in classify::category_totals(ctx.index) {
+    for (c, bytes) in sums.category_totals() {
         let bytes = if c == Category::SystemInternals {
             has_si = true;
             bytes.saturating_add(ctx.disk.vm)
@@ -663,7 +682,7 @@ fn category_children(sums: &Sums, c: Category, names: Names) -> Children {
 /// The frontier of `scope`: see the module docs.
 pub(crate) fn frontier(ctx: &LensCtx, scope: &Scope, names: Names) -> Children {
     let proj = projected(ctx, scope);
-    let bytes = |id: NodeId| proj.get(id.index()).copied().unwrap_or(0);
+    let bytes = |id: NodeId| proj.get(ctx.index, id);
     let at = frontier_folder(ctx, &bytes);
     let context = match names {
         Names::Resolve => shown_path(ctx, at),
@@ -735,7 +754,7 @@ fn folder(ctx: &LensCtx, node: NodeId, scope: &Scope, names: Names) -> Children 
         return node_entries(ctx, node, scope, bytes, None, names);
     }
     let proj = projected(ctx, scope);
-    let bytes = |id: NodeId| proj.get(id.index()).copied().unwrap_or(0);
+    let bytes = |id: NodeId| proj.get(ctx.index, id);
     node_entries(ctx, node, scope, bytes, None, names)
 }
 
@@ -794,10 +813,7 @@ pub(crate) fn entry_with(sums: &Sums, view: &View) -> Entry {
                 None => 0,
                 Some(_) if !ctx.index.is_live(*node) => 0,
                 Some(n) if scope.is_all() => all_bytes(n),
-                Some(_) => projected(ctx, scope)
-                    .get(node.index())
-                    .copied()
-                    .unwrap_or(0),
+                Some(_) => projected(ctx, scope).get(ctx.index, *node),
             };
             Entry {
                 view: Some(view.clone()),
@@ -989,46 +1005,10 @@ pub(crate) mod testing {
         c.entries.iter().map(|e| e.bytes).sum()
     }
 
-    /// About `nodes` nodes: folders of 8 to 23 children, nested 6 deep below
-    /// 64 top-level folders, one in eight children a folder; categories and
-    /// groups spread over all 17 and 26.
+    /// About `nodes` nodes, every category and group in every folder: see
+    /// [`crate::testkit::generated_index`].
     pub(crate) fn generated(nodes: usize) -> Index {
-        let mut b = IndexBuilder::new(Path::new("/System/Volumes/Data"));
-        let mut state: u64 = 42;
-        let mut next = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            state >> 33
-        };
-        let mut folders = vec![b.root()];
-        let mut count = 1;
-        let mut i = 0;
-        while count < nodes {
-            let parent = folders[i % folders.len()];
-            i += 1;
-            let kids = 8 + next() % 16;
-            for k in 0..kids {
-                let is_dir = folders.len() < nodes / 8 && k % 8 == 0;
-                let kind = if is_dir { ObjType::Dir } else { ObjType::File };
-                let name = format!("n{count:07}");
-                let size = 1_000 + next() % 4_000_000;
-                let mtime = 1_700_000_000 - (next() % 100_000_000) as i64;
-                let id = b.add(parent, &entry(name.as_bytes(), kind, size, mtime), 0);
-                if is_dir {
-                    folders.push(id);
-                }
-                count += 1;
-            }
-        }
-        let mut index = b.finish();
-        let ids: Vec<NodeId> = index.ids().collect();
-        for (k, id) in ids.into_iter().enumerate() {
-            let node = index.node_mut(id);
-            node.category = Category::ALL[k % 17] as u8;
-            node.group = (k % 26) as u8;
-        }
-        index
+        crate::testkit::generated_index(nodes)
     }
 }
 
@@ -1373,16 +1353,25 @@ mod tests {
         assert!(Arc::ptr_eq(&pc, &projected(&ctx, &c)));
         let pa2 = projected(&ctx, &a);
         assert!(!Arc::ptr_eq(&pa, &pa2));
-        assert_eq!(pa, pa2);
+        let every = |p: &projection::Projection| {
+            w.index
+                .ids()
+                .map(|id| p.get(&w.index, id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(every(&pa), every(&pa2));
         // Clearing drops both.
         w.cache.clear();
         assert!(!Arc::ptr_eq(&pa2, &projected(&ctx, &a)));
         // The values: the scope's file bytes rolled up to the root.
-        let root = w.index.root().index();
-        assert_eq!(pa[root], 40 * MB);
-        assert_eq!(pb[root], 50 * MB);
-        assert_eq!(pc[root], 30 * MB);
-        assert_eq!(projected(&ctx, &Scope::all())[root], w.disk.scanned);
+        let root = w.index.root();
+        assert_eq!(pa.get(&w.index, root), 40 * MB);
+        assert_eq!(pb.get(&w.index, root), 50 * MB);
+        assert_eq!(pc.get(&w.index, root), 30 * MB);
+        assert_eq!(
+            projected(&ctx, &Scope::all()).get(&w.index, root),
+            w.disk.scanned
+        );
     }
 
     #[test]

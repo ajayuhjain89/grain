@@ -53,7 +53,7 @@ pub mod flags {
 }
 
 /// Sentinel for "no node" in the `u32` link fields.
-const NONE: u32 = u32::MAX;
+pub(crate) const NONE: u32 = u32::MAX;
 
 /// The prefix macOS puts in front of the user-visible tree on the Data volume.
 const DATA_VOLUME: &str = "/System/Volumes/Data";

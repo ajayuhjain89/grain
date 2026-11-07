@@ -119,6 +119,21 @@ pub fn safety_of(ctx: &LensCtx, e: &Entry) -> Option<Safety> {
     entry_safety(ctx, e)
 }
 
+/// Whether [`safety_of`] `e` is known without listing a level: a node's,
+/// a synthetic leaf's, a folder's, or a virtual level's already cached.
+pub fn safety_known(ctx: &LensCtx, e: &Entry) -> bool {
+    match (e.node, &e.view) {
+        (Some(_), _) | (None, None) => true,
+        (None, Some(v)) => match v {
+            View::MacOs
+            | View::SyntheticLeaf(_)
+            | View::Folder { .. }
+            | View::Owner(Owner::App(_)) => true,
+            _ => ctx.cache.safety_of(v).is_some(),
+        },
+    }
+}
+
 /// `e`'s safety level: its node's, else its view's ([`view_safety`]).
 pub(crate) fn entry_safety(ctx: &LensCtx, e: &Entry) -> Option<Safety> {
     match (e.node, &e.view) {

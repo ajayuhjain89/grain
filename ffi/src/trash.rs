@@ -181,11 +181,13 @@ fn schedule_save(shared: &Arc<Shared>) {
 }
 
 /// After `loaded`'s index changed in place, under its write lock: rederive,
-/// bump the version and drop every cache.
-fn after_change(loaded: &Loaded, content: &mut Content) {
+/// bump the version, drop every cache and warm the lens cache again (the
+/// next layout is a level's first).
+fn after_change(shared: &Shared, loaded: &Loaded, content: &mut Content) {
     content.changed();
     loaded.projections.clear();
     loaded.caches.clear();
+    crate::engine::warm(shared, &loaded.projections, content);
 }
 
 fn refusal(node: NodeRef, name: String, code: RefusalCode, message: &str) -> Refusal {
@@ -490,7 +492,7 @@ fn record_trashed(
         }
         let (detached, _) = content.index.detach_all(&ids);
         if !detached.is_empty() {
-            after_change(&loaded, &mut content);
+            after_change(shared, &loaded, &mut content);
             let save = content.source.snapshot.is_some();
             drop(content);
             if save {
@@ -535,7 +537,7 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
             any |= content.trashed.remove(id).is_some();
         }
         if any {
-            after_change(&loaded, &mut content);
+            after_change(shared, &loaded, &mut content);
         }
     }
     marked
@@ -626,7 +628,7 @@ fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
             safety::apply_subtree(&mut content.index, target);
         }
     }
-    after_change(&loaded, &mut content);
+    after_change(shared, &loaded, &mut content);
     let save = content.source.snapshot.is_some();
     drop(content);
     crate::search::start_build(shared, &loaded);

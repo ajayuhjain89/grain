@@ -161,7 +161,11 @@ pub(crate) fn in_photos_library(index: &Index, id: NodeId) -> bool {
 /// Whether live folder `id` has a live child folder holding bytes:
 /// `bytes` gives a node's bytes in the level's scope (a projection), or
 /// `None` for every byte.
-pub(crate) fn has_subfolder_with_bytes(index: &Index, id: NodeId, bytes: Option<&[u64]>) -> bool {
+pub(crate) fn has_subfolder_with_bytes(
+    index: &Index,
+    id: NodeId,
+    bytes: Option<&grain_core::lens::Projection>,
+) -> bool {
     if !is_dir(index, id) {
         return false;
     }
@@ -170,7 +174,7 @@ pub(crate) fn has_subfolder_with_bytes(index: &Index, id: NodeId, bytes: Option<
             return false;
         };
         let held = match bytes {
-            Some(proj) => proj.get(c.index()).copied().unwrap_or(0),
+            Some(proj) => proj.get(index, c),
             None => node.allocated,
         };
         node.is_dir() && held > 0

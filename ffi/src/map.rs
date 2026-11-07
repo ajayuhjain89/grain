@@ -17,12 +17,11 @@ use grain_core::classify::Category;
 use grain_core::index::NodeId;
 use grain_core::layout::{self as treemap, BlockKind, Item, LayoutOptions};
 use grain_core::lens::{
-    self, age_bucket, inspect as core_inspect, owner_scope, pages, projected, safety_of, Entry,
-    Filter, LensCtx, Owner, Scope, Synthetic, View,
+    self, age_bucket, inspect as core_inspect, owner_scope, pages, projected, safety_known,
+    safety_of, Entry, Filter, LensCtx, Owner, Scope, Synthetic, View,
 };
 use grain_core::safety::Safety;
 use grain_core::units::fmt_bytes;
-use rayon::prelude::*;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -529,18 +528,49 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
     Ok(out)
 }
 
-/// Compute the safety of `entries`' virtual levels, in parallel. Each lists
-/// its level for the largest child (a projection, about 7 ms on a whole
-/// disk) and is cached per index, so this costs once per index: about 13
-/// projections at the Type root.
+/// Compute the safety of `entries`' virtual levels. Each lists its level
+/// for the largest child (a projection from the index's file table, a
+/// fraction of a millisecond to a few on a whole disk) and is cached per
+/// index, so this costs once per index. Not on rayon's pool: right after a
+/// load the name index builds on every pool thread, and a layout waiting for
+/// a free one took up to 30 ms with nothing to compute (bug 11). Many
+/// levels (a category of many groups) are split over a few scoped threads,
+/// run at this thread's QoS (the app's engine queue is user-initiated).
 fn warm_safety(cx: &Cx, entries: &[Entry]) {
-    entries
-        .par_iter()
-        .filter(|e| e.node.is_none())
-        .for_each(|e| {
+    let cold: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| e.node.is_none() && !safety_known(&cx.ctx, e))
+        .collect();
+    if cold.len() <= WARM_ALONE {
+        for e in cold {
             safety_of(&cx.ctx, e);
-        });
+        }
+        return;
+    }
+    let chunk = cold.len().div_ceil(WARM_THREADS);
+    let qos = grain_core::qos::current();
+    std::thread::scope(|scope| {
+        let mut chunks = cold.chunks(chunk);
+        let mine = chunks.next();
+        for part in chunks {
+            let ctx = &cx.ctx;
+            scope.spawn(move || {
+                qos.apply();
+                for e in part {
+                    safety_of(ctx, e);
+                }
+            });
+        }
+        for e in mine.into_iter().flatten() {
+            safety_of(&cx.ctx, e);
+        }
+    });
 }
+
+/// Up to this many cold virtual levels are warmed on the calling thread.
+const WARM_ALONE: usize = 4;
+/// The threads [`warm_safety`] uses for more, the calling one included.
+const WARM_THREADS: usize = 4;
 
 /// `e` as a view a "N more" block can hold: its level, or for a file the
 /// file seen whole (its bytes in any scope it is listed in are all of it).

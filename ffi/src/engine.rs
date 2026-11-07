@@ -310,6 +310,21 @@ impl Loaded {
     }
 }
 
+/// Read `content`'s index into `cache` for the lens functions (one pass,
+/// about 15 ms at 2.66M nodes), so a level's first layout after a load or a
+/// change finds it: without it, that layout's projections and per-index
+/// sums each read every node (bug 11: 90–135 ms at the root).
+pub(crate) fn warm(shared: &Shared, cache: &ProjectionCache, content: &Content) {
+    grain_core::lens::warm(&LensCtx {
+        index: &content.index,
+        derived: &content.derived,
+        disk: &content.disk,
+        home: shared.home.as_deref(),
+        now: content.now,
+        cache,
+    });
+}
+
 /// What the scan saw, for saving and refreshing.
 #[derive(Debug, Clone)]
 pub(crate) struct Source {
@@ -533,6 +548,8 @@ impl Shared {
     /// built yet: the caller starts that ([`crate::search::start_build`])
     /// once the new generation is announced.
     pub(crate) fn install(&self, content: Content) -> Arc<Loaded> {
+        let projections = ProjectionCache::default();
+        warm(self, &projections, &content);
         let mut state = write(&self.state);
         // Read under the state lock, so ids handed out by the old generation
         // after this point are still below every id of the new one... except
@@ -545,7 +562,7 @@ impl Shared {
             content: RwLock::new(content),
             search: RwLock::new(None),
             views: Mutex::new(ViewRegistry::new(first)),
-            projections: ProjectionCache::default(),
+            projections,
             caches: Caches::new(),
             prefetch: Mutex::new(PrefetchQueue::default()),
         });

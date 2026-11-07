@@ -8,6 +8,7 @@ pub mod error;
 pub mod index;
 pub mod layout;
 pub mod lens;
+pub mod qos;
 pub mod safety;
 pub mod scan;
 pub mod search;
