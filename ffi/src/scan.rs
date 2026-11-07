@@ -181,7 +181,15 @@ fn start_scan(
     let walk = Walk { opts, whole_volume };
     let cancel = CancelToken::new();
     let (worker, token) = (Arc::clone(shared), cancel.clone());
-    let thread = spawn_named("grain-scan", move || run(&worker, walk, &*listener, &token))?;
+    // Trashes from now on are applied to this scan's index too.
+    *lock(&shared.during_scan) = Some(Vec::new());
+    let thread = match spawn_named("grain-scan", move || run(&worker, walk, &*listener, &token)) {
+        Ok(t) => t,
+        Err(e) => {
+            *lock(&shared.during_scan) = None;
+            return Err(e);
+        }
+    };
     *running = Some(cancel.clone());
     #[cfg(not(feature = "test-hooks"))]
     drop(thread);
@@ -245,7 +253,7 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
         if cancel.is_cancelled() {
             return Err(FfiError::Cancelled);
         }
-        let loaded = shared.install(content);
+        let loaded = crate::trash::install_scanned(shared, content);
         let summary = {
             let c = read(&loaded.content);
             ScanSummary {
@@ -260,6 +268,8 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
         Ok((loaded, summary))
     }));
     // Over: a new scan may start, even from inside the callback below.
+    // (Installed, the queue is already gone; failed, nothing needs it.)
+    *lock(&shared.during_scan) = None;
     *lock(&shared.scan) = None;
     match outcome {
         Ok((loaded, summary)) => {

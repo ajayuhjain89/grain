@@ -13,6 +13,10 @@ pub enum GrainError {
     Protected(PathBuf),
     #[error("cancelled")]
     Cancelled,
+    /// The index can't take more nodes (see [`crate::index::Index::replace_children`]):
+    /// only a full rescan, which builds a new index, can go on.
+    #[error("the index is full: {}", .0.display())]
+    IndexFull(PathBuf),
     #[error("I/O error on {}: {source}", .path.display())]
     Io {
         path: PathBuf,

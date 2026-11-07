@@ -1080,7 +1080,7 @@ fn record_trashed_detaches_and_appends_history() {
     assert_eq!(history[0].source, "Map");
     assert_eq!(history[0].put_back_at, None);
     assert!(data.path().join("history.jsonl").exists());
-    assert_eq!(engine.freed_since().unwrap(), entry.bytes);
+    assert_eq!(engine.freed_since().unwrap(), entry.reclaimable);
     // The search never offers it again.
     let hits = engine.search("clip".into(), 10, None).unwrap();
     assert!(hits.hits.iter().all(|h| h.name != "clip.mov"), "{hits:?}");
@@ -1407,4 +1407,139 @@ fn lock_reasons_cover_protected_items_inside_a_photos_library() {
         .find(|r| r.name == "readme.txt")
         .expect("readme");
     assert_eq!(readme.lock_reason, None);
+}
+
+/// Whether a search finds a node named `name` (search must be ready).
+fn found(engine: &Engine, name: &str) -> usize {
+    let hits = engine.search(name.into(), 20, None).unwrap();
+    hits.hits.iter().filter(|h| h.name == name).count()
+}
+
+/// Start a scan held before it ends (`debug_hold_scan`): it can't install
+/// its index until [`finish_held_scan`].
+fn start_held_scan(engine: &Engine) -> Arc<Recorder> {
+    engine.debug_hold_scan(true).unwrap();
+    let rec = Arc::new(Recorder::default());
+    engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .unwrap();
+    rec
+}
+
+fn finish_held_scan(engine: &Engine, rec: &Recorder) -> ScanSummary {
+    engine.debug_hold_scan(false).unwrap();
+    match rec.wait(Duration::from_secs(30)).pop() {
+        Some(Event::Finished(s)) => s,
+        other => panic!("scan ended with {other:?}"),
+    }
+}
+
+/// `node`'s trash, as Swift records it, without moving anything on disk:
+/// the item stays where it was, so a scan running now certainly reads it
+/// there (as when the walker passed its folder before the move).
+fn record_without_moving(
+    engine: &Engine,
+    node: NodeRef,
+    trash_path: &Path,
+) -> grain_ffi::HistoryEntry {
+    let plan = engine.plan_trash(vec![node]).unwrap();
+    let item = &plan.items[0];
+    let v = engine.verify_target(node).unwrap();
+    engine
+        .record_trashed(vec![TrashedItem {
+            node,
+            original_path: v.path.clone(),
+            trash_path: trash_path.to_string_lossy().into_owned(),
+            bytes: item.bytes,
+            reclaimable: item.reclaimable,
+            dev: v.dev,
+            inode: v.inode,
+            source: "Map".into(),
+        }])
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn put_back_reads_only_the_item_again_and_keeps_its_siblings() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let before = engine.disk().unwrap();
+    let still = node_named(&engine, "still.png");
+    let media = folder_view_of(&engine, g, "clip.mov");
+    let trash = trash_dir();
+    let entry = trash_one(&engine, node_named(&engine, "clip.mov"), trash.path());
+    let index_bytes = engine.memory_report().unwrap().index_bytes;
+    std::fs::rename(&entry.trash_path, &entry.original_path).unwrap();
+    engine.record_put_back(vec![entry.id.clone()]).unwrap();
+    engine.refresh_folder(entry.original_path.clone()).unwrap();
+    // Back in the index, with every number as before.
+    let after = engine.disk().unwrap();
+    assert_eq!(
+        (after.files, after.category_bytes.clone(), after.free),
+        (before.files, before.category_bytes, before.free)
+    );
+    assert!(block_names(&engine, media).contains(&"clip.mov".to_string()));
+    // Its folder wasn't read again: the sibling is the same node, and the
+    // index grew by the one item (a node and a name), not by a copy of the
+    // folder.
+    assert_eq!(engine.debug_generation().unwrap(), g);
+    assert_eq!(engine.inspect_node(still).unwrap().title, "still.png");
+    assert!(engine.verify_target(still).is_ok());
+    let grown = engine.memory_report().unwrap().index_bytes - index_bytes;
+    assert!(grown < 1_000, "the index grew by {grown} bytes");
+}
+
+#[test]
+fn a_trash_during_a_rescan_stays_out_of_the_new_index() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let clean = engine.disk().unwrap();
+    let clip = node_named(&engine, "clip.mov");
+    let rec = start_held_scan(&engine);
+    // Trashed from the previous index while the rescan runs.
+    let trash = trash_dir();
+    let entry = record_without_moving(&engine, clip, &trash.path().join("clip.mov"));
+    let summary = finish_held_scan(&engine, &rec);
+    assert_eq!(summary.generation, 2);
+    // Not resurrected by the rescan's index, and still counted as free.
+    wait_for_search(&engine);
+    assert_eq!(found(&engine, "clip.mov"), 0);
+    let disk = engine.disk().unwrap();
+    assert_eq!(disk.files, clean.files - 1);
+    assert_eq!(disk.free, clean.free + entry.reclaimable);
+    assert_eq!(summary.disk.free, disk.free, "the summary says the same");
+    assert_eq!(summary.disk.files, disk.files);
+    // A Put back of it in the new index frees nothing twice.
+    engine.record_put_back(vec![entry.id]).unwrap();
+    assert_eq!(engine.disk().unwrap().free, clean.free);
+}
+
+#[test]
+fn a_put_back_during_a_rescan_is_in_the_new_index_once() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let clean = engine.disk().unwrap();
+    let trash = trash_dir();
+    let entry = trash_one(&engine, node_named(&engine, "clip.mov"), trash.path());
+    let rec = start_held_scan(&engine);
+    // Put back while the rescan runs (it may have read Media before).
+    std::fs::rename(&entry.trash_path, &entry.original_path).unwrap();
+    engine.record_put_back(vec![entry.id.clone()]).unwrap();
+    engine.refresh_folder(entry.original_path.clone()).unwrap();
+    finish_held_scan(&engine, &rec);
+    wait_for_search(&engine);
+    assert_eq!(found(&engine, "clip.mov"), 1);
+    // (Free isn't compared: fixture mode's container is made from what the
+    // walk read, which depends on whether it passed Media before the move.)
+    assert_eq!(engine.disk().unwrap().files, clean.files);
 }

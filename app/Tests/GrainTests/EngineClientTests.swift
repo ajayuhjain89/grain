@@ -161,6 +161,30 @@ private func onScanThread(_ body: @escaping @Sendable () -> Void) {
     await #expect(throws: io) { try await client.refreshFolder(path: "/fixture/a") }
 }
 
+@Test func aPutBacksRefreshNeverHoldsUpTheMapsCalls() async throws {
+    let fake = FakeEngine()
+    let client = EngineClient(engine: fake)
+    let release = DispatchSemaphore(value: 0)
+    let order = Locked<[String]>([])
+    let started = DispatchSemaphore(value: 0)
+    fake.refreshFolderHandler = { _ in
+        started.signal()
+        // Bounded, so a regression fails the order check below instead of
+        // hanging the suite.
+        _ = release.wait(timeout: .now() + 30)
+        order.mutate { $0.append("refresh done") }
+    }
+    let refresh = Task { try await client.refreshFolder(path: "/fixture/a.mov") }
+    await withCheckedContinuation { c in DispatchQueue.global().async { started.wait(); c.resume() } }
+    // While the refresh reads the disk, the map's calls still run.
+    _ = try await client.layout(req: layoutRequest())
+    _ = try? await client.inspect(view: 1)
+    order.mutate { $0.append("map calls done") }
+    release.signal()
+    #expect(try await refresh.value == .refreshed)
+    #expect(order.value == ["map calls done", "refresh done"])
+}
+
 @Test func theRealEngineWorksThroughTheClient() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let client = try EngineClient(config: EngineConfig(dataDir: dir.path, fixtureRoot: nil))

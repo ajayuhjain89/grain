@@ -66,6 +66,12 @@ pub struct ScanOptions {
     /// when the root is on the Data volume an excluded path such as
     /// `/Users/me/Library` also matches `/System/Volumes/Data/Users/me/Library`.
     pub excluded: Vec<PathBuf>,
+    /// Read only the root's entry with this name (and everything below it),
+    /// not the root's other entries: the root's node then totals that one
+    /// entry. A Put back reads the item that came back this way, not its
+    /// whole folder (see [`crate::index::Index::attach_children`]). `None`
+    /// reads every entry.
+    pub only: Option<std::ffi::OsString>,
 }
 
 impl ScanOptions {
@@ -75,6 +81,7 @@ impl ScanOptions {
             root: root.as_ref().to_path_buf(),
             one_device: true,
             excluded: Vec::new(),
+            only: None,
         }
     }
 }

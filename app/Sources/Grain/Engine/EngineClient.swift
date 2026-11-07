@@ -4,9 +4,11 @@ import Dispatch
 @preconcurrency import GrainFFI
 
 /// The app's way to the Rust engine: every call runs off the main thread on
-/// one of two serial queues, and resumes the caller from there.
+/// one of three serial queues, and resumes the caller from there.
 /// - `interactive`: layout, children, inspect, trash and everything else.
 /// - `search`: search only, so a slow query never holds up the map.
+/// - `refresh`: reading a Put back's item again from disk, so a big one
+///   never holds up the map (the engine takes its lock only to attach it).
 final class EngineClient: EngineAPI {
     /// The engine (the UniFFI `Engine`, or a fake in tests). Its methods
     /// are thread-safe; it is only reached through the queues below and
@@ -14,6 +16,7 @@ final class EngineClient: EngineAPI {
     nonisolated(unsafe) let engine: any EngineProtocol
     private let interactive = DispatchQueue(label: "dev.grain.engine.interactive", qos: .userInitiated)
     private let searchQueue = DispatchQueue(label: "dev.grain.engine.search", qos: .userInitiated)
+    private let refreshQueue = DispatchQueue(label: "dev.grain.engine.refresh", qos: .utility)
 
     init(engine: any EngineProtocol) {
         self.engine = engine
@@ -131,7 +134,7 @@ final class EngineClient: EngineAPI {
     }
 
     func refreshFolder(path: String) async throws -> RefreshOutcome {
-        try await call { engine in
+        try await run(on: refreshQueue) { engine in
             do {
                 try engine.refreshFolder(path: path)
                 return .refreshed

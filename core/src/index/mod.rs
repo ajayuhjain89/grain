@@ -701,8 +701,8 @@ impl Index {
     /// Errors, with nothing changed: [`GrainError::Changed`] when
     /// `fresh.root_path()` is not `parent`'s path (or `parent` is not live,
     /// or not a folder), or `fresh.root_dev()` is not [`Index::root_dev`]
-    /// (another volume is mounted there now); [`GrainError::Io`] when the
-    /// index would exceed its node limit.
+    /// (another volume is mounted there now); [`GrainError::IndexFull`] when
+    /// the index would exceed its node limit.
     pub fn replace_children(&mut self, parent: NodeId, fresh: Index) -> Result<()> {
         let fresh_root = fresh.root_path();
         if self.try_path(parent).as_deref() != Some(fresh_root.as_path())
@@ -715,10 +715,7 @@ impl Index {
         let base = self.nodes.len();
         let added = fresh.nodes.len().saturating_sub(1);
         if base.saturating_add(added) >= (NONE - 1) as usize {
-            return Err(GrainError::Io {
-                path: fresh_root,
-                source: std::io::Error::other("the index is full"),
-            });
+            return Err(GrainError::IndexFull(fresh_root));
         }
 
         let old: Vec<NodeId> = self.children(parent).collect();
@@ -765,6 +762,87 @@ impl Index {
         self.adjust_ancestors(parent, old_sizes, false);
         self.adjust_ancestors(parent, new_sizes, true);
         Ok(())
+    }
+
+    /// Add the children of `fresh`, a scan rooted at the folder `parent`'s
+    /// own path that read only some of its entries (a Put back reads the one
+    /// item that came back, [`crate::scan::ScanOptions::only`]), to
+    /// `parent`'s children. A live child of `parent` with the name of one of
+    /// `fresh`'s is detached first (it is replaced). `parent` keeps its other
+    /// children, its id and its place; it takes its modification time from
+    /// `fresh`'s root, and its totals and its ancestors' grow by `fresh`'s.
+    /// `fresh`'s nodes are appended as [`Index::replace_children`] appends
+    /// them (ids rebased, names re-pushed, [`flags::IN_PACKAGE`] inherited),
+    /// so every existing [`NodeId`] stays valid. Returns the ids of the
+    /// children added, to classify ([`crate::classify::apply_subtree`] and
+    /// [`crate::safety::apply_subtree`] on each).
+    ///
+    /// Errors, with nothing changed: [`GrainError::Changed`] as for
+    /// [`Index::replace_children`], and also when `fresh`'s root is another
+    /// folder than `parent` (its inode differs); [`GrainError::IndexFull`]
+    /// when the index would exceed its node limit.
+    pub fn attach_children(&mut self, parent: NodeId, fresh: Index) -> Result<Vec<NodeId>> {
+        let fresh_root = fresh.root_path();
+        if self.try_path(parent).as_deref() != Some(fresh_root.as_path())
+            || !self.node(parent).is_dir()
+            || fresh.nodes.is_empty()
+            || fresh.root_dev() != self.root_dev()
+            || fresh.nodes[0].inode != self.node(parent).inode
+        {
+            return Err(GrainError::Changed(fresh_root));
+        }
+        let base = self.nodes.len();
+        let added = fresh.nodes.len().saturating_sub(1);
+        if base.saturating_add(added) >= (NONE - 1) as usize {
+            return Err(GrainError::IndexFull(fresh_root));
+        }
+        let fresh_tops: Vec<NodeId> = fresh.children(fresh.root()).collect();
+        let replaced: Vec<NodeId> = self
+            .children(parent)
+            .filter(|&c| fresh_tops.iter().any(|&t| fresh.name(t) == self.name(c)))
+            .collect();
+        self.detach_all(&replaced);
+
+        let map = |f: u32| match f {
+            NONE => NONE,
+            0 => parent.0,
+            f => (base + f as usize - 1) as u32,
+        };
+        let inherited = if self.node(parent).flags & (flags::PACKAGE | flags::IN_PACKAGE) != 0 {
+            flags::IN_PACKAGE
+        } else {
+            0
+        };
+        self.nodes.reserve(added);
+        for n in &fresh.nodes[1..] {
+            let name = self.names.push(fresh.names.get(n.name));
+            self.nodes.push(Node {
+                parent: map(n.parent),
+                first_child: map(n.first_child),
+                next_sibling: map(n.next_sibling),
+                name,
+                flags: n.flags | inherited,
+                ..n.clone()
+            });
+        }
+        // The fresh children go after the kept ones, in their order.
+        let first_new = map(fresh.nodes[0].first_child);
+        if first_new != NONE {
+            match self.links(parent).last() {
+                Some(tail) => self.nodes[tail.index()].next_sibling = first_new,
+                None => self.nodes[parent.index()].first_child = first_new,
+            }
+        }
+        let fr = &fresh.nodes[0];
+        let sizes = (fr.allocated, fr.logical, fr.private);
+        let mtime = fr.mtime;
+        let p = &mut self.nodes[parent.index()];
+        p.allocated = p.allocated.saturating_add(sizes.0);
+        p.logical = p.logical.saturating_add(sizes.1);
+        p.private = p.private.saturating_add(sizes.2);
+        p.mtime = mtime;
+        self.adjust_ancestors(parent, sizes, true);
+        Ok(fresh_tops.iter().map(|t| NodeId(map(t.0))).collect())
     }
 
     /// Up to `limit` children of `id`, ordered by `key` (see [`SortKey`]).
@@ -1183,6 +1261,98 @@ mod tests {
         assert!(matches!(
             ix.replace_children(x, fresh),
             Err(GrainError::Changed(p)) if p == x_path
+        ));
+        assert_eq!((live_nodes(&ix), ix.len()), (before, len));
+    }
+
+    /// A scan of the folder `dir` that reads only its entry `name`.
+    fn scan_only(dir: &Path, name: &str) -> Index {
+        use crate::scan::{scan, CancelToken, NoProgress, ScanOptions};
+        let mut opts = ScanOptions::new(dir);
+        opts.only = Some(name.into());
+        scan(&opts, &NoProgress, &CancelToken::new())
+            .expect("scan")
+            .index
+    }
+
+    #[test]
+    fn attach_children_adds_one_item_back_and_keeps_its_siblings() {
+        let mut f = crate::testkit::Fixture::new();
+        f.file("x/keep.bin", 40_000)
+            .file("x/back/a.bin", 30_000)
+            .file("x/back/deep/b.bin", 5_000)
+            .file("x/other.bin", 9_000)
+            .file("y.bin", 7_000);
+        let mut ix = scan_of(f.root());
+        let root = ix.root_path();
+        let x_path = root.join("x");
+        let x = ix.find(&x_path).unwrap();
+        let keep = ix.find(&x_path.join("keep.bin")).unwrap();
+        let back = ix.find(&x_path.join("back")).unwrap();
+        // Trashed (detached here, moved away on disk), then put back.
+        ix.detach(back).unwrap();
+        let away = root.join("y.away");
+        fs::rename(x_path.join("back"), &away).unwrap();
+        fs::rename(&away, x_path.join("back")).unwrap();
+        let len = ix.len();
+
+        let fresh = scan_only(&x_path, "back");
+        // Only the one item was read: the root totals it alone.
+        assert_eq!(fresh.children(fresh.root()).count(), 1);
+        let fresh_len = fresh.len();
+        let added = ix.attach_children(x, fresh).unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(
+            ix.len(),
+            len + fresh_len - 1,
+            "the item's nodes, no copy of the folder"
+        );
+        assert_eq!(live_nodes(&ix), live_nodes(&scan_of(f.root())));
+        // The siblings are the same nodes: their ids still name them.
+        assert!(ix.is_live(keep) && ix.is_live(x));
+        assert_eq!(ix.find(&x_path.join("keep.bin")), Some(keep));
+        assert_eq!(ix.find(&x_path.join("back")), Some(added[0]));
+        assert!(!ix.is_live(back));
+        // Folder sizes match a full scan all the way up.
+        let full = scan_of(f.root());
+        assert_eq!(
+            ix.node(x).allocated,
+            full.node(full.find(&x_path).unwrap()).allocated
+        );
+        assert_eq!(
+            ix.node(ix.root()).allocated,
+            full.node(full.root()).allocated
+        );
+        crate::safety::recheck(&ix, x).expect("its folder passes after the Put back");
+        crate::safety::recheck(&ix, added[0]).expect("the item passes");
+        assert!(ix.validate().is_ok());
+
+        // Attaching it again replaces it (a live same-name child goes).
+        let again = ix.attach_children(x, scan_only(&x_path, "back")).unwrap();
+        assert!(!ix.is_live(added[0]) && ix.is_live(again[0]));
+        assert_eq!(live_nodes(&ix), live_nodes(&full));
+        assert!(ix.validate().is_ok());
+    }
+
+    #[test]
+    fn attach_children_refuses_another_folder_and_changes_nothing() {
+        let mut f = crate::testkit::Fixture::new();
+        f.file("x/a.bin", 1_000).file("z/b.bin", 1_000);
+        let mut ix = scan_of(f.root());
+        let root = ix.root_path();
+        let x = ix.find(&root.join("x")).unwrap();
+        let (before, len) = (live_nodes(&ix), ix.len());
+        assert!(matches!(
+            ix.attach_children(x, scan_only(&root.join("z"), "b.bin")),
+            Err(GrainError::Changed(_))
+        ));
+        // Another folder at the same path (another inode).
+        fs::rename(root.join("x"), root.join("x.old")).unwrap();
+        fs::create_dir(root.join("x")).unwrap();
+        fs::write(root.join("x/c.bin"), vec![1u8; 100]).unwrap();
+        assert!(matches!(
+            ix.attach_children(x, scan_only(&root.join("x"), "c.bin")),
+            Err(GrainError::Changed(_))
         ));
         assert_eq!((live_nodes(&ix), ix.len()), (before, len));
     }

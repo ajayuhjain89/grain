@@ -89,6 +89,8 @@ impl From<GrainError> for FfiError {
             GrainError::Changed(p) => FfiError::Changed { path: shown(&p) },
             GrainError::Protected(p) => FfiError::Protected { path: shown(&p) },
             GrainError::Cancelled => FfiError::Cancelled,
+            // Only a new index (a full rescan) has room again.
+            GrainError::IndexFull(p) => FfiError::RescanNeeded { path: shown(&p) },
             GrainError::Io { path, source } => FfiError::Io {
                 path: shown(&path),
                 message: source.to_string(),
@@ -162,6 +164,15 @@ mod tests {
             }
         );
         assert_eq!(FfiError::from(GrainError::Cancelled), FfiError::Cancelled);
+        // A full index is its own kind: the app rescans (no text matching).
+        assert_eq!(
+            FfiError::from(GrainError::IndexFull(PathBuf::from(
+                "/System/Volumes/Data/Users/me"
+            ))),
+            FfiError::RescanNeeded {
+                path: "/Users/me".into()
+            }
+        );
         let io = GrainError::Io {
             path: p,
             source: std::io::Error::other("disk on fire"),

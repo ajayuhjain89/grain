@@ -644,6 +644,11 @@ pub(super) fn run(
     walker.before_read(&root);
     let mut listing = read_dir_detailed(&root).map_err(|e| root_error(&root, e))?;
     walker.adjust_listing(&root, &mut listing);
+    if let Some(only) = &opts.only {
+        let only = only.as_bytes();
+        listing.entries.retain(|e| e.name == only);
+        listing.errored.retain(|(name, _)| name == only);
+    }
 
     let (walked, collected) = std::thread::scope(|threads| {
         let collector = Collector::new(&root, root_dev, sink, &counts);

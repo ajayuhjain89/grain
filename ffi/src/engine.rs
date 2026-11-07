@@ -61,6 +61,11 @@ pub(crate) struct Shared {
     pub(crate) home: Option<String>,
     /// The running scan's cancel token; `None` when no scan runs.
     pub(crate) scan: Mutex<Option<CancelToken>>,
+    /// The trashes and Put backs recorded while a scan runs (`Some` from its
+    /// start until its index is installed or it fails), applied to its
+    /// index before it replaces the one they changed. Lock order: this,
+    /// then `state`.
+    pub(crate) during_scan: Mutex<Option<Vec<crate::trash::ScanChange>>>,
     /// The debounced snapshot save after a trash or a refresh.
     pub(crate) saver: Arc<crate::trash::Debounce>,
     /// Test hook: progress blocks until the scan is cancelled.
@@ -694,7 +699,7 @@ impl Shared {
 }
 
 /// Fixture mode's disk: twice the scan, half of it free.
-fn fixture_container(scanned: u64) -> Container {
+pub(crate) fn fixture_container(scanned: u64) -> Container {
     Container {
         capacity: scanned.saturating_mul(2),
         free: scanned,
@@ -759,6 +764,7 @@ impl Engine {
                     next_view: AtomicU64::new(FIRST_VIEW),
                     home: classify::home_from_env(),
                     scan: Mutex::new(None),
+                    during_scan: Mutex::new(None),
                     saver: Arc::default(),
                     #[cfg(feature = "test-hooks")]
                     hold_scan: AtomicBool::new(false),
