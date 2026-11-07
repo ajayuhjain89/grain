@@ -21,8 +21,6 @@ test-hooks = []
 grain-core = { path = "../core" }
 uniffi = { version = "=0.28.3", features = ["cli"] }
 thiserror = { workspace = true }
-# The safety levels of a level's virtual entries, computed in parallel.
-rayon = { workspace = true }
 # `statvfs` for the disk's size when `diskutil` fails.
 nix = { workspace = true, features = ["fs"] }
 
@@ -30,7 +28,8 @@ nix = { workspace = true, features = ["fs"] }
 grain-core = { path = "../core", features = ["testkit"] }
 tempfile = { workspace = true }
 
-# Both test files call the `test-hooks` exports, so they build only with it:
+# The test files call the `test-hooks` exports (level_load sits with them), so
+# they build only with it:
 # `cargo test --workspace --all-features` (and `make test`'s
 # `--features test-hooks`) runs them, and a plain
 # `cargo clippy --workspace --all-targets` skips them instead of failing.
@@ -42,4 +41,9 @@ required-features = ["test-hooks"]
 [[test]]
 name = "real_disk"
 path = "tests/real_disk.rs"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "level_load"
+path = "tests/level_load.rs"
 required-features = ["test-hooks"]

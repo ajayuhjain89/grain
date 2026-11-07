@@ -1,0 +1,180 @@
+//! A level's first layout (spec §5: re-layout 4 ms, zoom start 16 ms; hand
+//! check bug 11): the `Engine.layout` of a level the engine hasn't listed
+//! since the index changed, right after a load, with the name index building
+//! on every core as it does in the app. Release timings, so `make perf` runs
+//! them alone:
+//!
+//! `cargo test --release -p grain-ffi --features test-hooks --test level_load -- --ignored --nocapture --test-threads 1`
+//!
+//! The generated-tree check always runs there; the real one only with
+//! `GRAIN_PERF_REAL=1`, on a copy of this Mac's snapshot (the real one is
+//! only read).
+
+use grain_ffi::{Engine, EngineConfig, FilterSpec, LayoutRequest, Lens, MapBlock, MapBlockKind};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// The budget: a level's first layout is part of a zoom (spec §5's 16 ms
+/// zoom start) or the launch.
+const BUDGET_MS: f64 = 16.0;
+/// How many fresh loads (each a new generation, nothing cached).
+const LOADS: usize = 5;
+/// How many levels down the largest blocks each load walks.
+const DEPTH: usize = 6;
+
+fn request(view: u64, root: bool) -> LayoutRequest {
+    LayoutRequest {
+        view,
+        w: 1040.0,
+        h: 680.0,
+        show_free: root,
+        filter: FilterSpec::default(),
+    }
+}
+
+extern "C" {
+    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+}
+
+/// Run the calling thread at the QoS the app's engine queue asks for
+/// (`EngineClient`'s interactive queue: `.userInitiated`), above the name
+/// index build's threads, as in the app.
+fn as_the_app_asks() {
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    // SAFETY: sets the calling thread's own QoS class; no pointers.
+    let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) };
+    assert_eq!(status, 0, "pthread_set_qos_class_self_np");
+}
+
+fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
+    let t = Instant::now();
+    let v = f();
+    (v, t.elapsed().as_secs_f64() * 1e3)
+}
+
+fn p95(samples: &mut [f64]) -> f64 {
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let at = ((samples.len() as f64) * 0.95).ceil() as usize;
+    samples[at.clamp(1, samples.len()) - 1]
+}
+
+/// The first layout of each lens root and of `DEPTH` levels down the
+/// largest blocks that open, after each of `LOADS` loads, as the app asks
+/// for them (a zoom waits for nothing else). Returns every sample, in ms.
+fn first_loads(engine: &Engine, what: &str) -> Vec<f64> {
+    as_the_app_asks();
+    let mut samples = Vec::new();
+    for load in 0..LOADS {
+        let (info, ms) = timed(|| engine.load_snapshot().unwrap().expect("a snapshot"));
+        eprintln!("{what}: load {load}: {} nodes in {ms:.0} ms", info.nodes);
+        let root = engine.root_view(Lens::Type).unwrap();
+        let (mut blocks, ms) = timed(|| engine.layout(request(root, true)).unwrap());
+        eprintln!(
+            "{what}:   Type root first layout {ms:.1} ms ({} blocks)",
+            blocks.len()
+        );
+        samples.push(ms);
+        let mut path = Vec::new();
+        for _ in 0..DEPTH {
+            let Some(next) = largest_opening(&blocks) else {
+                break;
+            };
+            let (b, ms) = timed(|| engine.layout(request(next.view, false)).unwrap());
+            eprintln!(
+                "{what}:   {} first layout {ms:.1} ms ({} blocks)",
+                next.name,
+                b.len()
+            );
+            samples.push(ms);
+            path.push(next.name.clone());
+            blocks = b;
+        }
+        for lens in [Lens::App, Lens::Age] {
+            let view = engine.root_view(lens).unwrap();
+            let (_, ms) = timed(|| engine.layout(request(view, true)).unwrap());
+            eprintln!("{what}:   {lens:?} root first layout {ms:.1} ms");
+            samples.push(ms);
+        }
+    }
+    samples
+}
+
+fn largest_opening(blocks: &[MapBlock]) -> Option<MapBlock> {
+    blocks
+        .iter()
+        .filter(|b| {
+            b.view >= 100 && matches!(b.kind, MapBlockKind::Item | MapBlockKind::More { .. })
+        })
+        .max_by_key(|b| b.bytes)
+        .cloned()
+}
+
+fn judge(what: &str, mut samples: Vec<f64>) {
+    let n = samples.len();
+    let p = p95(&mut samples);
+    eprintln!(
+        "perf level load ({what}) p95: {p:.1} ms, max {:.1} ms over {n} first layouts",
+        samples[n - 1]
+    );
+    assert!(
+        p < BUDGET_MS,
+        "{what}: level load p95 {p:.1} ms ≥ {BUDGET_MS} ms"
+    );
+}
+
+#[test]
+#[ignore = "release timing: make perf"]
+fn first_level_load_generated() {
+    let data = tempfile::tempdir().unwrap();
+    let index = grain_core::testkit::generated_index(2_660_000);
+    let file = data.path().join("snapshots/fixture.bin");
+    grain_core::index::snapshot::save(&index, 0, &file).unwrap();
+    drop(index);
+    let fixture = data.path().join("fixture");
+    std::fs::create_dir_all(&fixture).unwrap();
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: Some(fixture.to_string_lossy().into_owned()),
+    })
+    .unwrap();
+    let samples = first_loads(&engine, "generated");
+    judge("generated 2.66M nodes", samples);
+}
+
+/// The real snapshot folder.
+fn snapshots() -> PathBuf {
+    let home = std::env::var("HOME").expect("HOME");
+    PathBuf::from(home).join("Library/Application Support/Grain/snapshots")
+}
+
+fn copy_snapshots(to: &Path) -> usize {
+    let dir = to.join("snapshots");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut copied = 0;
+    for e in std::fs::read_dir(snapshots()).expect("a snapshot folder") {
+        let e = e.unwrap();
+        if e.path().extension().is_some_and(|x| x == "bin") {
+            std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+            copied += 1;
+        }
+    }
+    copied
+}
+
+#[test]
+#[ignore = "release timing on this Mac's snapshot: GRAIN_PERF_REAL=1 make perf"]
+fn first_level_load_real() {
+    if std::env::var("GRAIN_PERF_REAL").as_deref() != Ok("1") {
+        eprintln!("skipped: needs this Mac's real snapshot (GRAIN_PERF_REAL=1)");
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    assert!(copy_snapshots(data.path()) > 0, "no snapshot to copy");
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: None,
+    })
+    .unwrap();
+    let samples = first_loads(&engine, "real");
+    judge("real snapshot", samples);
+}

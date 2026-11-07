@@ -84,7 +84,11 @@ endif
 # scans take every core; and a debug build's draw time moves with the rest of
 # the machine (4 to 7 ms for one draw under load) while an optimized one stays
 # near 3 ms. Its own build folder, so the debug test build stays incremental;
-# DEBUG is defined because the tests use the debug fixture builder.
+# DEBUG is defined because the tests use the debug fixture builder. First the
+# engine's level-load budget (ffi/tests/level_load.rs: a level's first layout
+# on a generated 2.66M-node tree, and with GRAIN_PERF_REAL=1 on this Mac's
+# snapshot), optimized and alone too.
 perf:
+	cargo test --release -p grain-ffi --features test-hooks --test level_load -- --ignored --nocapture --test-threads 1
 	scripts/swift-test.sh --package-path app --scratch-path build.noindex/swift-perf -c release \
 		-Xswiftc -enable-testing -Xswiftc -DDEBUG --filter PerfBudgetTests
