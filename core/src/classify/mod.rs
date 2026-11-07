@@ -10,16 +10,28 @@
 //!
 //! 1. Below another account's home (`/Users/<x>`, not the current user, not
 //!    `Shared`) everything is [`Category::OtherAccounts`].
-//! 2. A path rule matching the node's own path; the longest prefix wins.
+//! 2. A path rule matching the node's own path; the longest prefix wins. A
+//!    hidden folder directly in a home (`~/.claude`) that no rule claims is
+//!    Developer › Editors and tools.
 //! 3. A project marker among the node's children (see [`apply`] for the
 //!    conditions).
-//! 4. A package-type rule, where nothing is inherited.
-//! 5. The parent's classification, when the parent matched a folder rule.
-//! 6. The file extension ([`classify_ext`]).
+//! 4. A model file or package (`.onnx`, `.gguf`, `.safetensors`, ...):
+//!    Developer › AI models, where nothing or only a weak rule is inherited.
+//! 5. A package-type rule, where nothing or only a weak rule is inherited.
+//! 6. The parent's classification, when the parent matched a folder rule;
+//!    below a weak rule only for folders and for files whose extension is
+//!    not a known one.
+//! 7. The file extension ([`classify_ext`]).
 //!
 //! Path rules are absolute and more specific than any inheritance. Package and
 //! marker rules never override an inherited folder rule: simulator devices
 //! contain `.app` bundles, `~/.cargo/registry` is full of `Cargo.toml`.
+//!
+//! Weak rules (app data in `~/Library`, the rest of `~/.cache`, hidden home
+//! folders, `/private/tmp`) are broad: they claim what used to be Other, and
+//! leave a photo in a Telegram container a photo, a model in `~/.cache` an
+//! AI model and a bundle the package it is (an `.app` in app data stays app
+//! data, all of it).
 //!
 //! [`Category::MacOS`] and [`Category::Unattributed`] are not assigned here;
 //! they come from disk accounting.
@@ -57,12 +69,12 @@ pub enum Category {
 /// Version of the classification rules a snapshot was classified with.
 /// Bump it whenever `classify/rules.rs` or the decisions in
 /// `safety::safety_for_in` change, so stored snapshots are classified again.
-pub const RULES_VERSION: u32 = 1;
+pub const RULES_VERSION: u32 = 2;
 
 /// FNV-1a (64-bit) of `classify/rules.rs` as of [`RULES_VERSION`]. A test
 /// fails when the file changes, as a reminder to bump the version.
 #[cfg(test)]
-const RULES_SOURCE_HASH: u64 = 15_880_009_294_289_817_322;
+const RULES_SOURCE_HASH: u64 = 14_708_179_303_661_463_574;
 
 /// FNV-1a, 64-bit.
 #[cfg(test)]
@@ -158,13 +170,14 @@ impl ProjectPart {
 
 /// The result of a path rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Classification {
+pub struct Classification<'a> {
     pub category: Category,
     /// Group label, see [`group_name`].
     pub group: Option<&'static str>,
     /// Who owns the bytes (`Docker`, `Xcode`, `Your projects`). For apps the
-    /// owner is the app name, see [`app_name`].
-    pub owner: Option<&'static str>,
+    /// owner is the app name, see [`app_name`]; for app data the app the
+    /// path names, see [`app_data_owner`].
+    pub owner: Option<&'a str>,
     pub project_part: Option<ProjectPart>,
 }
 
@@ -186,6 +199,8 @@ pub mod groups {
     pub const EDITORS_AND_TOOLS: u8 = rules::EDITORS_AND_TOOLS;
     pub const SWAP: u8 = rules::SWAP;
     pub const APP_CACHES: u8 = rules::APP_CACHES;
+    pub const APP_DATA: u8 = rules::APP_DATA;
+    pub const SYSTEM_DATABASES: u8 = rules::SYSTEM_DATABASES;
     pub const ICLOUD_DRIVE: u8 = rules::ICLOUD_DRIVE;
     pub const PHOTOS_LIBRARY: u8 = rules::PHOTOS_LIBRARY;
 }
@@ -306,9 +321,28 @@ pub(crate) fn ends_with_ci(name: &[u8], suffix: &[u8]) -> bool {
     name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-/// The best path rule for `path` and the length of the prefix it matched.
-fn match_rule(path: &[u8], home: Option<&str>) -> Option<(&'static rules::Rule, usize)> {
+/// The best path rule for `path` and the length of the prefix it matched:
+/// the longest prefix in [`rules::RULES`], else, for a hidden folder directly
+/// in a home (`~/.<name>`, or anything below one) and `is_dir` saying whether
+/// `path` itself is a folder, [`rules::HIDDEN_HOME`].
+fn match_rule(
+    path: &[u8],
+    home: Option<&str>,
+    is_dir: bool,
+) -> Option<(&'static rules::Rule, usize)> {
     let rest = home_rest(path, home);
+    table_rule(path, rest).or_else(|| {
+        let rest = rest?;
+        let top = rest.iter().position(|&b| b == b'/');
+        let top_len = top.unwrap_or(rest.len());
+        let hidden = rest.first() == Some(&b'.') && top_len > 1 && (top.is_some() || is_dir);
+        hidden.then(|| (&rules::HIDDEN_HOME, path.len() - rest.len() + top_len))
+    })
+}
+
+/// The longest prefix in [`rules::RULES`] matching `path`, whose part below a
+/// home is `rest`, and its length.
+fn table_rule(path: &[u8], rest: Option<&[u8]>) -> Option<(&'static rules::Rule, usize)> {
     let mut best: Option<(&'static rules::Rule, usize)> = None;
     for rule in rules::RULES {
         let len = if rule.is_home() {
@@ -345,7 +379,7 @@ fn photos_library_len(path: &[u8], is_dir: bool) -> Option<usize> {
     None
 }
 
-fn path_class(category: Category, group: u8, owner: Option<&'static str>) -> Classification {
+fn path_class(category: Category, group: u8, owner: Option<&str>) -> Classification<'_> {
     Classification {
         category,
         group: group_name(group),
@@ -354,7 +388,7 @@ fn path_class(category: Category, group: u8, owner: Option<&'static str>) -> Cla
     }
 }
 
-fn project_class() -> Classification {
+fn project_class() -> Classification<'static> {
     path_class(Category::Projects, rules::NONE, Some(rules::PROJECT_OWNER))
 }
 
@@ -370,7 +404,7 @@ pub fn classify_path(
     display_path: &str,
     is_dir: bool,
     has_project_marker: bool,
-) -> Option<Classification> {
+) -> Option<Classification<'_>> {
     let home = home_from_env();
     classify_path_with_home(
         display_path,
@@ -380,24 +414,172 @@ pub fn classify_path(
     )
 }
 
-pub(crate) fn classify_path_with_home(
-    display_path: &str,
+pub(crate) fn classify_path_with_home<'a>(
+    display_path: &'a str,
     is_dir: bool,
     has_project_marker: bool,
     home: Option<&str>,
-) -> Option<Classification> {
+) -> Option<Classification<'a>> {
     let path = display_path.as_bytes();
-    let table = match_rule(path, home);
+    let table = match_rule(path, home, is_dir);
     let photos = photos_library_len(path, is_dir);
     if let Some(len) = photos {
         if table.is_none_or(|(_, l)| len >= l) {
             return Some(path_class(Category::Photos, rules::PHOTOS_LIBRARY, None));
         }
     }
-    if let Some((rule, _)) = table {
-        return Some(path_class(rule.category, rule.group, rule.owner));
+    if let Some((rule, len)) = table {
+        let owner = match rule.group {
+            rules::APP_DATA => app_data_item(display_path, rule, len),
+            _ => rule.owner,
+        };
+        return Some(path_class(rule.category, rule.group, owner));
     }
     (is_dir && has_project_marker && !is_home_like(path, home)).then(project_class)
+}
+
+/// The app that the app data at `display_path` belongs to: for
+/// `~/Library/Application Support/<X>`, `/Library/Application Support/<X>`,
+/// `~/Library/Containers/<X>`, `~/Library/Group Containers/<X>` and the other
+/// app data folders, [`readable_app_name`] of `<X>`; for anything else in
+/// `~/Library`, of the folder below its first folder
+/// (`~/Library/<area>/<X>`). `None` for the folders above `<X>` and for a
+/// path that is not app data (a more specific rule claims it, or none does).
+pub fn app_data_owner(display_path: &str) -> Option<&str> {
+    let home = home_from_env();
+    app_data_owner_with_home(display_path, normalize_home(home.as_deref()))
+}
+
+pub(crate) fn app_data_owner_with_home<'a>(
+    display_path: &'a str,
+    home: Option<&str>,
+) -> Option<&'a str> {
+    let (rule, len) = match_rule(display_path.as_bytes(), home, false)?;
+    (rule.group == rules::APP_DATA)
+        .then(|| app_data_item(display_path, rule, len))
+        .flatten()
+}
+
+/// The owner of app data at `display_path` that app data rule `rule`
+/// matched with a prefix of `len` bytes; see [`app_data_owner`].
+fn app_data_item<'a>(display_path: &'a str, rule: &rules::Rule, len: usize) -> Option<&'a str> {
+    // `len` ends at a component boundary (a '/' or the end), so on a char
+    // boundary.
+    let below = display_path.get(len..)?.trim_start_matches('/');
+    let mut comps = below.split('/').filter(|c| !c.is_empty());
+    if rule.prefix == rules::LIBRARY {
+        comps.next();
+    }
+    comps
+        .next()
+        .map(readable_app_name)
+        .filter(|n| !n.is_empty())
+}
+
+/// File suffixes that app data names carry after the app's bundle id.
+const APP_DATA_SUFFIXES: [&str; 3] = [".plist", ".savedState", ".binarycookies"];
+
+/// Trailing bundle id components that name a part of an app, not the app
+/// (`com.apple.Safari.WebApp`, `group.net.whatsapp.WhatsApp.shared`).
+const BUNDLE_PART_SUFFIXES: [&str; 8] = [
+    "WebApp",
+    "shared",
+    "helper",
+    "extension",
+    "agent",
+    "xpc",
+    "daemon",
+    "launcher",
+];
+
+/// A readable app name for a folder or file name in an app data folder, a
+/// part of `raw`: a name that is not a bundle id stays as it is (`Claude`,
+/// `zoom.us`); a bundle id (`com.apple.Safari`) becomes its last component
+/// (`Safari`), after dropping a team id or `group.` prefix
+/// (`6N38VWS5BX.ru.keepcoder.Telegram` is `Telegram`), a file suffix
+/// (`.plist`, `.savedState`, `.binarycookies`) and trailing part names
+/// (`com.apple.Safari.WebApp` is `Safari`). A bundle id is three or more
+/// dot-separated components whose first is 2 to 6 lower-case letters.
+pub fn readable_app_name(raw: &str) -> &str {
+    let mut name = raw;
+    for suffix in APP_DATA_SUFFIXES {
+        if let Some(stem) = name.strip_suffix(suffix).filter(|s| !s.is_empty()) {
+            name = stem;
+            break;
+        }
+    }
+    if let Some((first, rest)) = name.split_once('.') {
+        let team_id = first.len() == 10
+            && first
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        if (team_id || first == "group") && !rest.is_empty() {
+            name = rest;
+        }
+    }
+    let first = name.split('.').next().unwrap_or_default();
+    let reverse_dns = name.split('.').count() >= 3
+        && (2..=6).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_lowercase());
+    if !reverse_dns {
+        return name;
+    }
+    let mut comps: Vec<&str> = name.split('.').collect();
+    while comps.len() > 3
+        && comps.last().is_some_and(|c| {
+            BUNDLE_PART_SUFFIXES
+                .iter()
+                .any(|s| c.eq_ignore_ascii_case(s))
+        })
+    {
+        comps.pop();
+    }
+    comps.last().copied().unwrap_or(name)
+}
+
+/// The path rule claiming the folder at display path `dir`, for the live
+/// per-category bytes of a scan: its category and whether it is weak (see
+/// [`live_file_category`]). `None` when no rule does.
+pub(crate) fn folder_rule_with_home(dir: &str, home: Option<&str>) -> Option<(Category, bool)> {
+    let home = normalize_home(home);
+    let path = dir.as_bytes();
+    let photos = photos_library_len(path, true);
+    let table = match_rule(path, home, true);
+    if let Some(len) = photos {
+        if table.is_none_or(|(_, l)| len >= l) {
+            return Some((Category::Photos, false));
+        }
+    }
+    table.map(|(rule, _)| (rule.category, rule.weak))
+}
+
+/// A listed file's live category, as [`apply`] decides it for a file
+/// directly in a folder claimed by `rule` (see [`folder_rule_with_home`]):
+/// a strong rule's category; else a model file is Developer, a known
+/// extension its category, and anything else the weak rule's category or
+/// Other.
+pub(crate) fn live_file_category(rule: Option<(Category, bool)>, name: &[u8]) -> Category {
+    match rule {
+        Some((category, false)) => category,
+        _ if is_model(name) => Category::Developer,
+        weak => match classify_ext(name) {
+            Category::Other => weak.map_or(Category::Other, |(c, _)| c),
+            category => category,
+        },
+    }
+}
+
+/// `path` is claimed by a rule with [`rules::Rule::keep_review`]: its group's
+/// usual Safe level does not apply.
+pub(crate) fn keeps_review(path: &[u8], home: Option<&str>) -> bool {
+    table_rule(path, home_rest(path, home)).is_some_and(|(rule, _)| rule.keep_review)
+}
+
+/// `name` has a model file or package extension ([`rules::MODEL_EXTENSIONS`]).
+fn is_model(name: &[u8]) -> bool {
+    rules::MODEL_EXTENSIONS
+        .iter()
+        .any(|e| ends_with_ci(name, e.as_bytes()))
 }
 
 /// The `<Name>` of the first `<Name>.app` below `/Applications` or
@@ -465,6 +647,8 @@ struct Ctx {
     flow: Flow,
     /// Length of the display path of the enclosing `*.photoslibrary`, 0 if none.
     photos_len: usize,
+    /// The folder rule passed down is [`rules::Rule::weak`].
+    weak: bool,
 }
 
 impl Ctx {
@@ -474,6 +658,7 @@ impl Ctx {
         part: 0,
         flow: Flow::Plain,
         photos_len: 0,
+        weak: false,
     };
 
     fn folder(category: Category, group: u8, photos_len: usize) -> Ctx {
@@ -483,7 +668,14 @@ impl Ctx {
             part: 0,
             flow: Flow::Folder,
             photos_len,
+            weak: false,
         }
+    }
+
+    /// Nothing claims the children but their own rules, a weak folder rule
+    /// at most: a model file, a known extension or a package type wins.
+    fn open(&self) -> bool {
+        self.flow == Flow::Plain || (self.flow == Flow::Folder && self.weak)
     }
 }
 
@@ -588,13 +780,16 @@ fn decide(
     // A rule that matched an ancestor is already in `parent` (and a project
     // may deliberately sit on top of it), so only a rule that starts at this
     // node counts, or any rule when nothing is inherited (the scan root).
-    let table = match_rule(info.path, home)
+    let table = match_rule(info.path, home, info.is_dir)
         .filter(|&(_, len)| len == info.path.len() || parent.flow == Flow::Plain);
     if photos_len > 0 && table.is_none_or(|(_, l)| photos_len >= l) {
         return Ctx::folder(Category::Photos, rules::PHOTOS_LIBRARY, photos_len);
     }
     if let Some((rule, _)) = table {
-        return Ctx::folder(rule.category, rule.group, photos_len);
+        return Ctx {
+            weak: rule.weak,
+            ..Ctx::folder(rule.category, rule.group, photos_len)
+        };
     }
     if info.is_dir
         && info.node_flags & flags::IN_PACKAGE == 0
@@ -609,14 +804,37 @@ fn decide(
             part: 0,
             flow: Flow::ProjectRoot,
             photos_len,
+            weak: false,
         };
     }
-    if parent.flow == Flow::Plain && info.is_dir && info.node_flags & flags::PACKAGE != 0 {
+    if parent.open() && is_model(info.name) {
+        return Ctx::folder(Category::Developer, rules::AI_MODELS, photos_len);
+    }
+    if parent.open() && info.is_dir && info.node_flags & flags::PACKAGE != 0 {
         if let Some(ctx) = package_ctx(info.name, photos_len) {
-            return ctx;
+            // A bundle in app data stays app data, but all of it.
+            return if parent.weak && ctx.category == parent.category {
+                Ctx::folder(parent.category, parent.group, photos_len)
+            } else {
+                ctx
+            };
         }
     }
     match parent.flow {
+        Flow::Folder if parent.weak && !info.is_dir => match classify_ext(info.name) {
+            Category::Other => Ctx {
+                photos_len,
+                ..*parent
+            },
+            category => Ctx {
+                category,
+                group: rules::NONE,
+                part: 0,
+                flow: Flow::Plain,
+                photos_len,
+                weak: false,
+            },
+        },
         Flow::Folder => Ctx {
             photos_len,
             ..*parent
@@ -644,6 +862,7 @@ fn decide(
             part: 0,
             flow: Flow::Plain,
             photos_len,
+            weak: false,
         },
     }
 }
@@ -1230,9 +1449,9 @@ mod tests {
     fn path_rules_respect_component_boundaries_and_none_matches() {
         let home = Some("/Users/me");
         for path in [
-            "/Users/me/Library/Cachesx/y",
+            "/Users/me/Libraryx/Caches/y",
             "/Users/me/.ollamaX",
-            "/private/var/vmx",
+            "/private/varx/vm",
             "/Applicationsx/a",
             "/Users/me/Documents/report.pdf",
             "/Users/me",
@@ -1244,6 +1463,10 @@ mod tests {
                 "{path}"
             );
         }
+        // A name that only starts like a rule's falls to the broader rule.
+        let group = |p| classify_path_with_home(p, false, false, home).and_then(|c| c.group);
+        assert_eq!(group("/Users/me/Library/Cachesx/y"), Some("App data"));
+        assert_eq!(group("/private/var/vmx"), Some("System databases"));
     }
 
     #[test]
@@ -1520,6 +1743,8 @@ mod tests {
             "Messages attachments",
             "Mail",
             "WhatsApp",
+            "App data",
+            "System databases",
         ];
         // Ids 1..=len are exactly these names in order, and the next id is unknown.
         let names: Vec<&str> = (1..=expected.len() as u8)
@@ -2237,5 +2462,445 @@ mod tests {
             })
             .collect();
         assert_eq!(first, second);
+    }
+
+    // ---- Rules version 2: app data, developer tools, system folders. ----
+
+    type RuleOf<'a> = Option<(Category, Option<&'static str>, Option<&'a str>)>;
+
+    /// (category, group, owner) of the path rule for `path`, as `/Users/me`.
+    fn rule_of(path: &str, is_dir: bool) -> RuleOf<'_> {
+        classify_path_with_home(path, is_dir, false, Some(ME))
+            .map(|c| (c.category, c.group, c.owner))
+    }
+
+    /// (category, group) of the path rule for the file `path`.
+    fn group_of(path: &str) -> Option<(Category, Option<&'static str>)> {
+        rule_of(path, false).map(|(c, g, _)| (c, g))
+    }
+
+    #[test]
+    fn app_data_folders_are_apps_owned_by_the_app() {
+        let app = |owner| Some((Category::Apps, Some("App data"), Some(owner)));
+        for (path, want) in [
+            (
+                "/Users/me/Library/Application Support/Claude/vm/rootfs.img",
+                app("Claude"),
+            ),
+            (
+                "/Users/me/Library/Application Support/Claude",
+                app("Claude"),
+            ),
+            (
+                "/Users/me/Library/Application Support/zoom.us/data",
+                app("zoom.us"),
+            ),
+            (
+                "/Users/me/Library/Application Support/net.imput.helium/x",
+                app("helium"),
+            ),
+            (
+                "/Users/me/Library/Containers/com.apple.Safari/Data/x",
+                app("Safari"),
+            ),
+            (
+                "/Users/me/Library/Containers/com.apple.Safari.WebApp/Data",
+                app("Safari"),
+            ),
+            (
+                "/Users/me/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/x",
+                app("Telegram"),
+            ),
+            (
+                "/Users/me/Library/Group Containers/group.com.apple.SiriTTS/x",
+                app("SiriTTS"),
+            ),
+            (
+                "/Users/me/Library/Saved Application State/com.google.Chrome.savedState/w",
+                app("Chrome"),
+            ),
+            ("/Users/me/Library/WebKit/com.apple.Safari/x", app("Safari")),
+            (
+                "/Users/me/Library/HTTPStorages/com.spotify.client",
+                app("client"),
+            ),
+            (
+                "/Users/me/Library/Preferences/com.apple.Safari.plist",
+                app("Safari"),
+            ),
+            ("/Library/Application Support/Google/x", app("Google")),
+            // Anything else in ~/Library: the first folder below its area.
+            ("/Users/me/Library/Foo/Bar/baz", app("Bar")),
+            // Other accounts' homes are matched like any home.
+            ("/Users/ana/Library/Application Support/Zed/x", app("Zed")),
+        ] {
+            assert_eq!(rule_of(path, false), want, "{path}");
+        }
+        // The area folders themselves have no owner.
+        let area = Some((Category::Apps, Some("App data"), None));
+        assert_eq!(rule_of("/Users/me/Library/Application Support", true), area);
+        assert_eq!(rule_of("/Users/me/Library/Foo", true), area);
+        assert_eq!(rule_of("/Users/me/Library", true), area);
+        let owner = |p| app_data_owner_with_home(p, Some(ME));
+        assert_eq!(
+            owner("/Users/me/Library/Containers/com.apple.geod/x"),
+            Some("geod")
+        );
+        assert_eq!(owner("/Users/me/Library/Caches/com.apple.geod"), None);
+        assert_eq!(owner("/Users/me/Documents/x"), None);
+        assert_eq!(owner("/Users/me/Library/Containers"), None);
+    }
+
+    #[test]
+    fn readable_app_names_from_folder_names_and_bundle_ids() {
+        for (raw, want) in [
+            ("Claude", "Claude"),
+            ("Google", "Google"),
+            ("zoom.us", "zoom.us"),
+            ("com.apple.Safari", "Safari"),
+            ("com.apple.Safari.WebApp", "Safari"),
+            ("6N38VWS5BX.ru.keepcoder.Telegram", "Telegram"),
+            ("JQ525L2MZD.com.adobe.GrowthSDK", "GrowthSDK"),
+            ("group.net.whatsapp.WhatsApp.shared", "WhatsApp"),
+            ("group.com.apple.notes", "notes"),
+            ("UBF8T346G9.Office", "Office"),
+            ("com.apple.mediaanalysisd", "mediaanalysisd"),
+            ("net.imput.helium", "helium"),
+            ("com.google.Chrome.savedState", "Chrome"),
+            ("com.apple.Safari.plist", "Safari"),
+            ("com.apple.Safari.binarycookies", "Safari"),
+            ("Some App 2.0.1", "Some App 2.0.1"),
+            ("", ""),
+        ] {
+            assert_eq!(readable_app_name(raw), want, "{raw}");
+        }
+    }
+
+    #[test]
+    fn specific_rules_beat_app_data() {
+        let sys_db = (Category::SystemInternals, Some("System databases"));
+        for (path, want) in [
+            (
+                "/Users/me/Library/Containers/com.docker.docker/Data/Docker.raw",
+                (Category::Developer, Some("Docker")),
+            ),
+            (
+                "/Users/me/Library/Containers/net.whatsapp.WhatsApp/Data/x",
+                (Category::Messages, Some("WhatsApp")),
+            ),
+            (
+                "/Users/me/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/Message/x",
+                (Category::Messages, Some("WhatsApp")),
+            ),
+            (
+                "/Users/me/Library/Application Support/MobileSync/Backup/1/x",
+                (Category::Backups, Some("iPhone and iPad backups")),
+            ),
+            (
+                "/Users/me/Library/Caches/com.app/x",
+                (Category::CachesTemp, Some("App caches")),
+            ),
+            (
+                "/Users/me/Library/Logs/x.log",
+                (Category::SystemInternals, Some("Logs and diagnostics")),
+            ),
+            (
+                "/Users/me/Library/Mail/V10/x",
+                (Category::Messages, Some("Mail")),
+            ),
+            (
+                "/Users/me/Library/Messages/chat.db",
+                (Category::Messages, None),
+            ),
+            (
+                "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/a",
+                (Category::Cloud, Some("iCloud Drive")),
+            ),
+            (
+                "/Users/me/Library/Developer/Xcode/DerivedData/a",
+                (Category::Developer, Some("Xcode")),
+            ),
+            (
+                "/Users/me/Library/Developer/Toolchains/swift.xctoolchain",
+                (Category::Developer, Some("Xcode")),
+            ),
+            (
+                "/Users/me/Library/Application Support/Logic/Samples/a",
+                (Category::Audio, None),
+            ),
+            (
+                "/Library/Application Support/Logic/EXS Factory Samples/a",
+                (Category::Audio, None),
+            ),
+            (
+                "/Library/Application Support/GarageBand/a",
+                (Category::Audio, None),
+            ),
+            ("/Library/Audio/Apple Loops/a", (Category::Audio, None)),
+            ("/Users/me/Library/Audio/Sounds/a", (Category::Audio, None)),
+            ("/Users/me/Library/Metadata/CoreSpotlight/index", sys_db),
+            ("/Users/me/Library/Biome/streams/x", sys_db),
+            ("/Users/me/Library/DuetExpertCenter/streams/x", sys_db),
+        ] {
+            assert_eq!(group_of(path), Some(want), "{path}");
+        }
+    }
+
+    #[test]
+    fn developer_tool_folders() {
+        let dev = |g| Some((Category::Developer, Some(g)));
+        for (path, want) in [
+            ("/opt/homebrew/Caskroom/miniconda/base/x", dev("Toolchains")),
+            ("/opt/homebrew/Cellar/openjdk/1/x", dev("Toolchains")),
+            ("/usr/local/Homebrew/Library/x", dev("Toolchains")),
+            ("/usr/local/Cellar/x", dev("Toolchains")),
+            ("/usr/local/Caskroom/x", dev("Toolchains")),
+            (
+                "/Library/Developer/CommandLineTools/usr/lib/x",
+                dev("Toolchains"),
+            ),
+            (
+                "/Library/Frameworks/Python.framework/Versions/3.13/x",
+                dev("Toolchains"),
+            ),
+            (
+                "/Library/Java/JavaVirtualMachines/temurin-21.jdk/x",
+                dev("Toolchains"),
+            ),
+            ("/Users/me/Library/pnpm/store/v3/x", dev("Package managers")),
+            ("/Users/me/.cache/uv/archive-v0/x", dev("Package managers")),
+            ("/Users/me/.cache/pip/http/x", dev("Package managers")),
+            ("/Users/me/.cache/huggingface/hub/x", dev("AI models")),
+            ("/Users/me/.npm/x", dev("Package managers")),
+            ("/Users/me/.rustup/x", dev("Toolchains")),
+            // Hidden folders directly in a home.
+            (
+                "/Users/me/.claude/projects/x.jsonl",
+                dev("Editors and tools"),
+            ),
+            ("/Users/me/.gemini/antigravity/x", dev("Editors and tools")),
+            ("/Users/me/.local/share/claude/x", dev("Editors and tools")),
+            ("/Users/me/.cargo/bin/cargo", dev("Editors and tools")),
+            // Existing rules keep winning over the hidden folder fallback.
+            (
+                "/Users/me/.Trash/a",
+                Some((Category::CachesTemp, Some("Trash"))),
+            ),
+            // Anything else in ~/.cache is an app cache.
+            (
+                "/Users/me/.cache/codex-runtimes/x",
+                Some((Category::CachesTemp, Some("App caches"))),
+            ),
+            // Hidden files in a home, hidden folders deeper down and outside
+            // homes are not claimed.
+            ("/Users/me/.zshrc", None),
+            ("/Users/me/code/.venv/x", None),
+            ("/Users/Shared/.x/y", None),
+            ("/.x/y", None),
+        ] {
+            assert_eq!(group_of(path), want, "{path}");
+        }
+        let dir = |p| rule_of(p, true).map(|(c, g, _)| (c, g));
+        assert_eq!(dir("/Users/me/.claude"), dev("Editors and tools"));
+        assert_eq!(
+            dir("/Users/me/.Trash"),
+            Some((Category::CachesTemp, Some("Trash")))
+        );
+    }
+
+    #[test]
+    fn system_folders_and_temp() {
+        let sys = |g| Some((Category::SystemInternals, Some(g)));
+        let temp = Some((Category::CachesTemp, Some("Temporary files")));
+        for (path, want) in [
+            (
+                "/private/var/db/diagnostics/Persist/x.tracev3",
+                sys("Logs and diagnostics"),
+            ),
+            (
+                "/private/var/db/uuidtext/dsc/x",
+                sys("Logs and diagnostics"),
+            ),
+            ("/private/var/db/foo/x", sys("System databases")),
+            ("/private/var/protected/x", sys("System databases")),
+            ("/private/var/vm/sleepimage", sys("Swap and sleep image")),
+            ("/private/var/log/system.log", sys("Logs and diagnostics")),
+            ("/private/var/folders/zz/x", temp),
+            ("/private/tmp/claude-501/x", temp),
+            ("/Library/Logs/CrashReporter/x", sys("Logs and diagnostics")),
+        ] {
+            assert_eq!(group_of(path), want, "{path}");
+        }
+    }
+
+    #[test]
+    fn broad_new_rules_yield_to_known_extensions() {
+        const TG: &str = "Users/me/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram";
+        const FOO: &str = "Users/me/Library/Application Support/Foo";
+        let mut t = Tree::new();
+        t.file(
+            "Users/me/Library/Application Support/Claude/vm/rootfs.img",
+            10,
+        )
+        .file(&format!("{TG}/media/a.jpg"), 5)
+        .file(&format!("{TG}/media/b.mp4"), 5)
+        .file("Users/me/.claude/projects/notes.md", 1)
+        .file("Users/me/.claude/projects/x.jsonl", 1)
+        .file("Users/me/.cache/foo/thumb.png", 1)
+        .file("Users/me/.cache/foo/blob", 1)
+        .file("private/tmp/clip.mov", 1)
+        .file("private/tmp/x.bin", 1)
+        // Strong rules keep everything below them.
+        .file("opt/homebrew/share/doc/readme.md", 1)
+        .file("Users/me/Library/Caches/com.app/thumb.jpg", 1)
+        .file("Library/Application Support/Logic/a.png", 1)
+        .package(&format!("{FOO}/Helper.app"))
+        .file(&format!("{FOO}/Helper.app/Contents/icon.png"), 1)
+        .package(&format!("{FOO}/Deck.key"))
+        .file(&format!("{FOO}/Deck.key/Data/a.png"), 1);
+        let index = t.classified();
+        let at = |p: &str| class(&index, &format!("/{p}"));
+        let app_data = (Category::Apps, Some("App data"), None);
+        assert_eq!(
+            at("Users/me/Library/Application Support/Claude/vm/rootfs.img"),
+            app_data
+        );
+        assert_eq!(at(&format!("{TG}/media/a.jpg")).0, Category::Photos);
+        assert_eq!(at(&format!("{TG}/media/b.mp4")).0, Category::Videos);
+        assert_eq!(
+            at("Users/me/.claude/projects/notes.md").0,
+            Category::Documents
+        );
+        assert_eq!(
+            at("Users/me/.claude/projects/x.jsonl"),
+            (Category::Developer, Some("Editors and tools"), None)
+        );
+        assert_eq!(at("Users/me/.cache/foo/thumb.png").0, Category::Photos);
+        assert_eq!(
+            at("Users/me/.cache/foo/blob"),
+            (Category::CachesTemp, Some("App caches"), None)
+        );
+        assert_eq!(at("private/tmp/clip.mov").0, Category::Videos);
+        assert_eq!(
+            at("private/tmp/x.bin"),
+            (Category::CachesTemp, Some("Temporary files"), None)
+        );
+        assert_eq!(
+            at("opt/homebrew/share/doc/readme.md"),
+            (Category::Developer, Some("Toolchains"), None)
+        );
+        assert_eq!(
+            at("Users/me/Library/Caches/com.app/thumb.jpg").0,
+            Category::CachesTemp
+        );
+        assert_eq!(
+            at("Library/Application Support/Logic/a.png").0,
+            Category::Audio
+        );
+        // A bundle in app data stays app data, all of it; another package
+        // type is what it is.
+        assert_eq!(at(&format!("{FOO}/Helper.app/Contents/icon.png")), app_data);
+        assert_eq!(
+            at(&format!("{FOO}/Deck.key/Data/a.png")).0,
+            Category::Documents
+        );
+    }
+
+    #[test]
+    fn model_files_are_ai_models_unless_a_stronger_rule_claims_them() {
+        let mut t = Tree::new();
+        t.file("Users/me/.cache/lattice/models/m.onnx", 10)
+            .file("Users/me/.cache/lattice/models/m.onnx_data", 10)
+            .file("Users/me/.cache/lattice/models/tokenizer.json", 1)
+            .file("Users/me/Downloads/llama.GGUF", 10)
+            .file("Users/me/.claude/x.safetensors", 1)
+            .file("Users/me/Library/Application Support/Foo/m.mlmodel", 1)
+            .file("Users/me/Library/Caches/com.app/m.onnx", 1)
+            .file("opt/homebrew/share/m.onnx", 1)
+            .file("Users/me/code/app/Cargo.toml", 1)
+            .file("Users/me/code/app/models/m.onnx", 1)
+            .package("Users/me/Downloads/Net.mlpackage")
+            .file("Users/me/Downloads/Net.mlpackage/Data/weights.bin", 5);
+        let index = t.classified();
+        let ai = (Category::Developer, Some("AI models"), None);
+        for p in [
+            "/Users/me/.cache/lattice/models/m.onnx",
+            "/Users/me/.cache/lattice/models/m.onnx_data",
+            "/Users/me/Downloads/llama.GGUF",
+            "/Users/me/.claude/x.safetensors",
+            "/Users/me/Library/Application Support/Foo/m.mlmodel",
+            "/Users/me/Downloads/Net.mlpackage/Data/weights.bin",
+        ] {
+            assert_eq!(class(&index, p), ai, "{p}");
+        }
+        assert_eq!(
+            cat(&index, "/Users/me/.cache/lattice/models/tokenizer.json"),
+            Category::CachesTemp
+        );
+        assert_eq!(
+            cat(&index, "/Users/me/Library/Caches/com.app/m.onnx"),
+            Category::CachesTemp
+        );
+        assert_eq!(
+            class(&index, "/opt/homebrew/share/m.onnx"),
+            (Category::Developer, Some("Toolchains"), None)
+        );
+        assert_eq!(
+            cat(&index, "/Users/me/code/app/models/m.onnx"),
+            Category::Projects
+        );
+    }
+
+    #[test]
+    fn projects_still_start_in_private_tmp() {
+        let mut t = Tree::new();
+        t.file("private/tmp/work/app/Cargo.toml", 1)
+            .file("private/tmp/work/app/target/x", 1);
+        let index = t.classified();
+        assert_eq!(cat(&index, "/private/tmp/work/app"), Category::Projects);
+        assert_eq!(
+            class(&index, "/private/tmp/work/app/target/x").2,
+            Some(ProjectPart::BuildOutput)
+        );
+        assert_eq!(cat(&index, "/private/tmp/work"), Category::CachesTemp);
+    }
+
+    #[test]
+    fn live_rules_follow_weak_rules_like_apply() {
+        let me = Some(ME);
+        let claude = folder_rule_with_home("/Users/me/Library/Application Support/Claude/vm", me);
+        assert_eq!(live_file_category(claude, b"rootfs.img"), Category::Apps);
+        assert_eq!(live_file_category(claude, b"a.jpg"), Category::Photos);
+        assert_eq!(live_file_category(claude, b"m.onnx"), Category::Developer);
+        let caches = folder_rule_with_home("/Users/me/Library/Caches/x", me);
+        assert_eq!(live_file_category(caches, b"a.jpg"), Category::CachesTemp);
+        assert_eq!(live_file_category(caches, b"m.onnx"), Category::CachesTemp);
+        assert_eq!(live_file_category(None, b"m.gguf"), Category::Developer);
+        assert_eq!(live_file_category(None, b"notes"), Category::Other);
+    }
+
+    #[test]
+    fn keep_review_marks_the_new_rules_in_safe_groups() {
+        let me = Some(ME);
+        for p in [
+            "/Users/me/.cache/foo/x",
+            "/Users/me/.cache/uv/x",
+            "/Users/me/.cache/pip/x",
+            "/Users/me/Library/pnpm/store/x",
+            "/Library/Logs/x",
+        ] {
+            assert!(keeps_review(p.as_bytes(), me), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Caches/x",
+            "/Users/me/Library/Caches/pip/x",
+            "/Users/me/.npm/x",
+            "/Users/me/Library/Logs/x",
+            "/private/var/log/x",
+            "/Users/me/.cache/huggingface/x",
+            "/Users/me/Documents/x",
+        ] {
+            assert!(!keeps_review(p.as_bytes(), me), "{p}");
+        }
     }
 }

@@ -77,7 +77,11 @@ fn parts(sums: &Sums, view: &View, out: &mut Vec<Part>) {
         View::Root(_) => out.push(Part::All(Scope::all())),
         View::Category(c) => out.push(Part::All(Scope::category(*c))),
         View::Group(c, g) => out.push(Part::All(Scope::group(*c, *g))),
-        View::Owner(Owner::App(id)) => out.push(Part::Under(*id, Scope::all())),
+        View::Owner(Owner::App(id)) => out.extend(
+            super::owners::app_members(sums, *id)
+                .into_iter()
+                .map(|(m, scope)| Part::Under(m, scope)),
+        ),
         View::Owner(Owner::OtherApps) => {
             let scope = Scope::category(Category::Apps);
             for e in list(sums.ctx, view, Names::Defer).entries {

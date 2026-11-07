@@ -33,9 +33,11 @@ pub(super) const FINAL_CUT: u8 = 22;
 pub(super) const MESSAGES_ATTACHMENTS: u8 = 23;
 pub(super) const MAIL: u8 = 24;
 pub(super) const WHATSAPP: u8 = 25;
+pub(super) const APP_DATA: u8 = 26;
+pub(super) const SYSTEM_DATABASES: u8 = 27;
 
 /// Every group label, indexed by group id. Index 0 is "no group".
-pub(super) const GROUPS: [&str; 26] = [
+pub(super) const GROUPS: [&str; 28] = [
     "",
     "Docker",
     "Xcode",
@@ -62,6 +64,8 @@ pub(super) const GROUPS: [&str; 26] = [
     "Messages attachments",
     "Mail",
     "WhatsApp",
+    "App data",
+    "System databases",
 ];
 
 /// The owner shown for anything inside a project.
@@ -74,6 +78,15 @@ pub(super) struct Rule {
     pub category: Category,
     pub group: u8,
     pub owner: Option<&'static str>,
+    /// A broad rule that only claims what nothing else does: below it a file
+    /// with a known extension keeps that extension's category, a model file
+    /// is an AI model, and a package keeps its package type. Strong rules
+    /// claim everything below them.
+    pub weak: bool,
+    /// The group's usual Safe level does not apply here: the space stays
+    /// Review, as it was before this rule existed (see
+    /// `safety::safety_for`).
+    pub keep_review: bool,
 }
 
 impl Rule {
@@ -94,12 +107,61 @@ const fn rule(
         category,
         group,
         owner,
+        weak: false,
+        keep_review: false,
     }
 }
 
 const fn dev(prefix: &'static str, group: u8) -> Rule {
     rule(prefix, Category::Developer, group, None)
 }
+
+/// `r`, made [`Rule::weak`].
+const fn weak(r: Rule) -> Rule {
+    Rule { weak: true, ..r }
+}
+
+/// `r`, with [`Rule::keep_review`].
+const fn review(r: Rule) -> Rule {
+    Rule {
+        keep_review: true,
+        ..r
+    }
+}
+
+/// App data: weak, owned by the app the path names (see
+/// `super::app_data_owner`).
+const fn app_data(prefix: &'static str) -> Rule {
+    weak(rule(prefix, Category::Apps, APP_DATA, None))
+}
+
+const fn system(prefix: &'static str, group: u8) -> Rule {
+    rule(prefix, Category::SystemInternals, group, None)
+}
+
+const fn audio(prefix: &'static str) -> Rule {
+    rule(prefix, Category::Audio, NONE, None)
+}
+
+/// The home rule whose app data areas are named by their first component
+/// (`~/Library/<area>/<app>`), unlike the other app data rules
+/// (`<prefix>/<app>`).
+pub(super) const LIBRARY: &str = "Library";
+
+/// The fallback for a hidden folder directly in a home (`~/.<name>`) that no
+/// rule in [`RULES`] claims; see `super::match_rule`.
+pub(super) const HIDDEN_HOME: Rule = weak(dev("", EDITORS_AND_TOOLS));
+
+/// Extensions (lower case, with the dot) of machine learning model files and
+/// packages: Developer › AI models wherever no strong rule claims them.
+pub(super) const MODEL_EXTENSIONS: [&str; 6] = [
+    ".onnx",
+    ".onnx_data",
+    ".gguf",
+    ".safetensors",
+    ".mlmodel",
+    ".mlpackage",
+];
 
 /// All path rules. Order does not matter: the longest matching prefix wins.
 pub(super) const RULES: &[Rule] = &[
@@ -204,6 +266,66 @@ pub(super) const RULES: &[Rule] = &[
     // Apps. The owner is the app name, see `super::app_name`.
     rule("/Applications", Category::Apps, NONE, None),
     rule("Applications", Category::Apps, NONE, None),
+    // Rules version 2.
+    // App data. The owner is the app the path names, see
+    // `super::app_data_owner`; `LIBRARY` is the fallback for the rest of
+    // `~/Library`.
+    app_data(LIBRARY),
+    app_data("Library/Application Support"),
+    app_data("Library/Containers"),
+    app_data("Library/Group Containers"),
+    app_data("Library/Saved Application State"),
+    app_data("Library/WebKit"),
+    app_data("Library/HTTPStorages"),
+    app_data("Library/Preferences"),
+    app_data("/Library/Application Support"),
+    rule("Library/Messages", Category::Messages, NONE, None),
+    rule(
+        "Library/Group Containers/group.net.whatsapp.WhatsApp.shared",
+        Category::Messages,
+        WHATSAPP,
+        None,
+    ),
+    // Developer tools.
+    rule(
+        "Library/Developer",
+        Category::Developer,
+        XCODE,
+        Some("Xcode"),
+    ),
+    dev("/opt/homebrew", TOOLCHAINS),
+    dev("/usr/local/Homebrew", TOOLCHAINS),
+    dev("/usr/local/Cellar", TOOLCHAINS),
+    dev("/usr/local/Caskroom", TOOLCHAINS),
+    dev("/Library/Developer", TOOLCHAINS),
+    dev("/Library/Frameworks/Python.framework", TOOLCHAINS),
+    dev("/Library/Java", TOOLCHAINS),
+    review(dev("Library/pnpm", PACKAGE_MANAGERS)),
+    review(dev(".cache/uv", PACKAGE_MANAGERS)),
+    review(dev(".cache/pip", PACKAGE_MANAGERS)),
+    weak(review(rule(
+        ".cache",
+        Category::CachesTemp,
+        APP_CACHES,
+        None,
+    ))),
+    // System folders.
+    system("/private/var", SYSTEM_DATABASES),
+    system("/private/var/db", SYSTEM_DATABASES),
+    system("/private/var/db/diagnostics", LOGS),
+    system("/private/var/db/uuidtext", LOGS),
+    review(system("/Library/Logs", LOGS)),
+    system("Library/Metadata/CoreSpotlight", SYSTEM_DATABASES),
+    system("Library/Biome", SYSTEM_DATABASES),
+    system("Library/DuetExpertCenter", SYSTEM_DATABASES),
+    weak(rule("/private/tmp", Category::CachesTemp, TEMPORARY, None)),
+    // Audio: Logic and GarageBand sounds, sample libraries.
+    audio("/Library/Application Support/Logic"),
+    audio("/Library/Application Support/GarageBand"),
+    audio("Library/Application Support/Logic"),
+    audio("Library/Application Support/GarageBand"),
+    audio("/Library/Audio"),
+    audio("Library/Audio"),
 ];
 
 /// Names that make a directory a project root (besides `*.xcodeproj`).

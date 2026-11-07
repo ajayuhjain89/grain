@@ -440,7 +440,8 @@ pub struct SettingsView {
     /// known, other System volumes are left out.
     pub macos: u64,
     /// System internals without [`MACOS_GROUP`], Caches and temp without the
-    /// Trash, the [`SYSTEM_DATA_DEVELOPER_GROUPS`], Other, Other accounts, the
+    /// Trash, the [`SYSTEM_DATA_DEVELOPER_GROUPS`], Apps › App data, Other,
+    /// Other accounts, the
     /// VM volume (roles in [`SYSTEM_DATA_ROLES`]), and everything on the Data
     /// volume the scan did not see.
     pub system_data: u64,
@@ -473,7 +474,8 @@ pub struct Accounting {
 ///   Recovery, Update), each counted once, + the [`MACOS_GROUP`] bytes
 ///   (Apple Intelligence on the Data volume).
 /// - `system_data` = System internals without [`MACOS_GROUP`] + Caches and
-///   temp without the Trash + the [`SYSTEM_DATA_DEVELOPER_GROUPS`] + Other +
+///   temp without the Trash + the [`SYSTEM_DATA_DEVELOPER_GROUPS`] + Apps ›
+///   App data (Other before rules version 2) + Other +
 ///   Other accounts + the VM volume + unattributed.
 /// - `everything_else` = `capacity - free - macos - system_data`.
 ///
@@ -531,6 +533,7 @@ pub fn account(
             category(Category::CachesTemp).saturating_sub(group(Category::CachesTemp, "Trash")),
         )
         .saturating_add(developer)
+        .saturating_add(group(Category::Apps, "App data"))
         .saturating_add(category(Category::Other))
         .saturating_add(category(Category::OtherAccounts))
         .saturating_add(vm)
