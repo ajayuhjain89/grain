@@ -24,7 +24,7 @@ struct OnboardingView: View {
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
             .padding(.top, 28)
-            Text(Self.note)
+            Text(Self.note).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
                 .multilineTextAlignment(.center)
@@ -35,7 +35,7 @@ struct OnboardingView: View {
                 .controlSize(.regular)
                 .padding(.top, 12)
             if let error = model.scanError {
-                Text(error)
+                Text(error).auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
                     .padding(.top, 12)

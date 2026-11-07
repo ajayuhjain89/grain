@@ -39,7 +39,7 @@ struct FilterBadge: View {
     let count: Int
 
     var body: some View {
-        Text("\(count)")
+        Text("\(count)").auditText()
             .font(.system(size: 9, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(.white)
@@ -100,7 +100,7 @@ struct FilterPopover: View {
             }
             Toggle(isOn: $model.hideProtected) {
                 // Wraps rather than truncating (§28).
-                Text("Hide items macOS protects or manages")
+                Text("Hide items macOS protects or manages").auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct FilterPopover: View {
                 Button("Clear all", action: model.clear)
                     .buttonStyle(InspectorButtonStyle())
                 Spacer()
-                Text("⌥⌘F clears")
+                Text("⌥⌘F clears").auditText()
                     .font(.system(size: 11))
                     .foregroundStyle(Tokens.ink3)
             }
@@ -133,7 +133,7 @@ struct FilterPopover: View {
     }
 
     private func header(_ title: String) -> some View {
-        Text(title)
+        Text(title).auditText()
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(Tokens.ink3)
             .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
@@ -151,7 +151,7 @@ struct OptionChip: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            Text(title).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(selected ? Color.white : Tokens.ink)
                 .padding(.vertical, 4)

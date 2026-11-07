@@ -1,0 +1,563 @@
+#if DEBUG
+import AppKit
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// Where the map screen hands its models to the UI audit (DEBUG only): the
+/// audit drives the real screen through them, as a user would.
+@MainActor
+final class AuditHooks {
+    static let shared = AuditHooks()
+    weak var map: MapViewModel?
+    weak var inspector: InspectorModel?
+    weak var search: SearchModel?
+    /// The map canvas's frame in its window's content view (top-left
+    /// origin), for the pixel checks.
+    var canvasFrame: CGRect = .zero
+
+    func reset() {
+        map = nil
+        inspector = nil
+        search = nil
+        canvasFrame = .zero
+    }
+}
+
+/// An inspector content kind the audit renders (Task 40).
+enum AuditInspectorKind: String, CaseIterable, Sendable {
+    case scanning, diskSummary
+    case category, group, owner, ageBucket, folder, file, protectedFile, managed, more, macOSVolume, unattributed,
+         vmLeaf
+    case history, historyItem
+}
+
+enum AuditSettingsTab: String, CaseIterable, Sendable {
+    case general, scanning, appearance
+}
+
+/// What one audited state shows.
+enum AuditSurface: Hashable, Sendable {
+    /// The map at the root for a lens and a colour mode.
+    case mapRoot(Lens, ColorMode)
+    /// Inside the Type root's block `n` (largest first).
+    case inside(Int)
+    /// One level below that block: inside its largest block that opens.
+    case below(Int)
+    /// The Type root with block `n` hovered.
+    case hovered(Int)
+    case listRoot, listFolder, gallery
+    case inspector(AuditInspectorKind)
+    case filterPopover
+    case search(String)
+    case confirm, undoToast, infoToast
+    case history(entries: Bool)
+    case settings(AuditSettingsTab)
+    case onboarding, partialAccess
+}
+
+/// One state of the UI audit: a surface at a window width.
+struct AuditState: Hashable, Sendable, CustomStringConvertible {
+    var surface: AuditSurface
+    var width: CGFloat
+
+    /// The window widths every window-wide state is audited at: the
+    /// overlaid inspector, the docked 300 pt one and the 340 pt one.
+    static let widths: [CGFloat] = [1000, 1280, 1600]
+    static let height: CGFloat = 800
+    /// The fixture's Type root has 7 blocks that open (Other, Photos,
+    /// Videos, Projects, Archives, Documents, Audio) at every width.
+    static let rootBlocks = 7
+    /// A query with no hits.
+    static let noMatches = "zzqxv"
+
+    /// Every audited state.
+    static let all: [AuditState] = {
+        var surfaces: [AuditSurface] = []
+        for lens in [Lens.type, .app, .age] {
+            for mode in ColorMode.allCases { surfaces.append(.mapRoot(lens, mode)) }
+        }
+        for n in 0..<rootBlocks { surfaces += [.inside(n), .below(n), .hovered(n)] }
+        surfaces += [.listRoot, .listFolder, .gallery]
+        surfaces += AuditInspectorKind.allCases.map(AuditSurface.inspector)
+        surfaces += [.search("screen"), .search(noMatches), .confirm, .undoToast, .infoToast,
+                     .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
+        var out: [AuditState] = []
+        for s in surfaces {
+            for w in widths { out.append(AuditState(surface: s, width: w)) }
+        }
+        out.append(AuditState(surface: .filterPopover, width: 360))
+        out += AuditSettingsTab.allCases.map { AuditState(surface: .settings($0), width: 520) }
+        return out
+    }()
+
+    var name: String {
+        let w = "@\(Int(width))"
+        switch surface {
+        case let .mapRoot(lens, mode): return "map-\(lens)-\(mode)\(w)"
+        case let .inside(n): return "inside-\(n)\(w)"
+        case let .below(n): return "below-\(n)\(w)"
+        case let .hovered(n): return "hovered-\(n)\(w)"
+        case .listRoot: return "list-root\(w)"
+        case .listFolder: return "list-folder\(w)"
+        case .gallery: return "gallery\(w)"
+        case let .inspector(kind): return "inspector-\(kind.rawValue)\(w)"
+        case .filterPopover: return "filter-popover"
+        case let .search(q): return "search-\(q == Self.noMatches ? "none" : q)\(w)"
+        case .confirm: return "confirm\(w)"
+        case .undoToast: return "toast-undo\(w)"
+        case .infoToast: return "toast-info\(w)"
+        case let .history(entries): return "history-\(entries ? "entries" : "empty")\(w)"
+        case let .settings(tab): return "settings-\(tab.rawValue)"
+        case .onboarding: return "onboarding\(w)"
+        case .partialAccess: return "partial-access\(w)"
+        }
+    }
+
+    var description: String { name }
+
+    /// The rendered size: a window, an inspector panel, or a fixed-size
+    /// surface.
+    var size: CGSize {
+        switch surface {
+        case .inspector: CGSize(width: InspectorPlacement(windowWidth: width).width, height: Self.height)
+        case .filterPopover: CGSize(width: 360, height: 420)
+        case .settings: CGSize(width: 520, height: 380)
+        default: CGSize(width: width, height: Self.height)
+        }
+    }
+
+    /// Whether the state draws the map canvas (its frame is checked).
+    var drawsMap: Bool {
+        switch surface {
+        case .mapRoot, .inside, .below, .hovered, .search, .confirm, .undoToast, .infoToast, .partialAccess: true
+        default: false
+        }
+    }
+}
+
+/// The main window as `MainWindow` lays it out (the sidebar, then the
+/// detail), without the split view's own chrome, for the audit.
+struct AuditWindow<Detail: View>: View {
+    let sidebar: SidebarModel
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        HStack(spacing: 0) {
+            SidebarView(model: sidebar)
+                .frame(width: 228)
+                .frame(maxHeight: .infinity)
+                .background(Tokens.glass)
+            Rectangle().fill(Tokens.line).frame(width: 0.5)
+            detail()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Tokens.sheet)
+        }
+    }
+}
+
+/// The audit's world: the app scanned over the fixture with the real
+/// engine, and what each state is built from. The offscreen tests and the
+/// in-app pass share it.
+@MainActor
+final class AuditScene {
+    let app: AppModel
+    let sidebar: SidebarModel
+    let engine: any EngineAPI
+    let disk: DiskInfo
+    /// The app with no snapshot: onboarding.
+    let onboarding: AppModel
+
+    /// The inspector states' models, made by `prepare`.
+    private var inspector: InspectorModel?
+    private var scan: ScanAnimationModel?
+    private var synthetic: DetailLayout?
+    private var history: HistoryModel?
+
+    /// A scene over `app`, once its fixture scan has finished.
+    static func make(app: AppModel, onboardingData: URL) async throws -> AuditScene {
+        struct NotReady: Error {}
+        for _ in 0..<1_500 where app.phase != .ready || app.engine == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard app.phase == .ready, let engine = app.engine, let disk = app.disk else { throw NotReady() }
+        let empty = try EngineClient(config: EngineConfig(dataDir: onboardingData.path, fixtureRoot: nil))
+        let onboarding = AppModel(launchArgs: LaunchArgs(["GrainDataDir": onboardingData.path], release: false),
+                                  engine: empty, probe: NoAccess())
+        await onboarding.launch()
+        return AuditScene(app: app, engine: engine, disk: disk, onboarding: onboarding)
+    }
+
+    private init(app: AppModel, engine: any EngineAPI, disk: DiskInfo, onboarding: AppModel) {
+        self.app = app
+        self.engine = engine
+        self.disk = disk
+        self.onboarding = onboarding
+        sidebar = SidebarModel(app: app)
+    }
+
+    // MARK: - the views
+
+    /// The view `state` shows. The map screen's states drive the real
+    /// `MapArea` once it is up (`prepare`).
+    func view(for state: AuditState) -> AnyView {
+        let width = state.width
+        switch state.surface {
+        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .search, .undoToast, .infoToast,
+             .partialAccess:
+            return AnyView(AuditWindow(sidebar: sidebar) { MapArea(model: self.app, windowWidth: width) })
+        case .confirm:
+            let ask = TrashConfirmation(bytes: 10_400_000_000,
+                                        names: ["Screen recordings", "Downloaded video", "Docker", "Images"])
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                MapArea(model: self.app, windowWidth: width)
+                    .overlay { ConfirmSheet(confirmation: ask) { _ in } }
+            })
+        case .inspector:
+            return AnyView(AuditInspectorPanel(scene: self, width: width))
+        case .filterPopover:
+            let filters = FilterModel()
+            filters.minBytes = 1_000_000_000
+            return AnyView(FilterPopover(model: filters, present: [.videos, .photos, .projects, .archives, .other])
+                .frame(width: 360, height: 420, alignment: .top)
+                .background(Tokens.pop))
+        case let .history(entries):
+            if entries {
+                let model = Self.historyModel()
+                return AnyView(AuditWindow(sidebar: sidebar) {
+                    HStack(spacing: 0) {
+                        HistoryPage(model: model, putBack: { _ in })
+                        InspectorPanel(placement: InspectorPlacement(windowWidth: width)) {
+                            HistoryInspector(model: model)
+                        }
+                    }
+                })
+            }
+            return AnyView(AuditWindow(sidebar: sidebar) { HistoryScreen(app: self.app, windowWidth: width) })
+        case let .settings(tab):
+            let settings = app.settings
+            let page: AnyView = switch tab {
+            case .general: AnyView(GeneralSettings(settings: settings))
+            case .scanning: AnyView(ScanningSettings(settings: settings, toasts: app.toasts))
+            case .appearance: AnyView(AppearanceSettings(settings: settings))
+            }
+            return AnyView(page.frame(width: 520, height: 380, alignment: .top).background(Tokens.sheet))
+        case .onboarding:
+            return AnyView(AuditWindow(sidebar: SidebarModel(app: onboarding)) {
+                OnboardingView(model: self.onboarding)
+            })
+        }
+    }
+
+    /// The inspector panel's content for an inspector state.
+    @ViewBuilder fileprivate func inspectorContent() -> some View {
+        if let scan {
+            ScanInspectorView(scan: scan)
+                .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
+        } else if let synthetic {
+            ScrollView {
+                DetailView(layout: synthetic)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
+            }
+        } else if let history {
+            HistoryInspector(model: history)
+        } else if let inspector {
+            InspectorView(inspector: inspector, scan: nil)
+        }
+    }
+
+    /// The inspector model of the state shown, if it has one.
+    var shownInspector: InspectorModel? { inspector ?? AuditHooks.shared.inspector }
+
+    // MARK: - driving a state
+
+    /// Before the view is made: the models an inspector state shows.
+    func setUp(_ state: AuditState) async throws {
+        inspector = nil
+        scan = nil
+        synthetic = nil
+        history = nil
+        AuditHooks.shared.reset()
+        if case let .inspector(kind) = state.surface { try await makeInspector(kind) }
+    }
+
+    /// Once the view is up: bring the state about through the real models
+    /// (zoom, hover, a lens, the search palette, a toast). `settle` lets
+    /// SwiftUI catch up.
+    func prepare(_ state: AuditState, settle: () async -> Void) async throws {
+        switch state.surface {
+        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .search, .undoToast, .infoToast,
+             .partialAccess, .confirm:
+            let map = try await mapReady(settle)
+            try await drive(state.surface, map: map, settle: settle)
+            // Every move played out (a level's reveal, a crossfade): the
+            // audit looks at the screen at rest.
+            for _ in 0..<100 where map.animator.isAnimating { await settle() }
+        case .history(entries: false):
+            sidebar.selection = .history
+        default:
+            break
+        }
+        await settle()
+    }
+
+    /// Undo what `prepare` changed in the shared app.
+    func tearDown(_ state: AuditState) {
+        AuditHooks.shared.map?.filters.clear()
+        app.toasts.dismiss()
+        sidebar.selection = .disk
+        if case .partialAccess = state.surface { app.auditSetSkipped(0) }
+        AuditHooks.shared.reset()
+    }
+
+    /// Wait for the map screen's map to be laid out.
+    private func mapReady(_ settle: () async -> Void) async throws -> MapViewModel {
+        struct NoMap: Error {}
+        for _ in 0..<200 {
+            if let map = AuditHooks.shared.map, map.hasLayout, map.canvasSize != .zero,
+               AuditHooks.shared.inspector != nil {
+                return map
+            }
+            await settle()
+        }
+        throw NoMap()
+    }
+
+    private func drive(_ surface: AuditSurface, map: MapViewModel, settle: () async -> Void) async throws {
+        struct Missing: Error, CustomStringConvertible {
+            let description: String
+        }
+        func root(_ n: Int) throws -> MapBlock {
+            let opens = map.blocks.filter(\.kind.opens)
+            guard n < opens.count else { throw Missing(description: "root block \(n) of \(opens.count)") }
+            return opens[n]
+        }
+        switch surface {
+        case let .mapRoot(lens, mode):
+            await map.setLens(lens)
+            map.setColorMode(mode)
+        case let .inside(n):
+            await map.zoom(into: try root(n))
+        case let .below(n):
+            await map.zoom(into: try root(n))
+            await settle()
+            if let child = map.blocks.first(where: { $0.kind.opens && $0.view != 0 }) {
+                await map.zoom(into: child)
+            }
+        case let .hovered(n):
+            let b = try root(n)
+            let r = map.canvasRect(b)
+            map.hover(at: CGPoint(x: r.midX, y: r.midY))
+            AuditHooks.shared.inspector?.hover(b)
+            await AuditHooks.shared.inspector?.idle()
+        case .listRoot:
+            app.commands.perform(.list)
+        case .listFolder:
+            await map.zoom(into: try root(0))
+            app.commands.perform(.list)
+        case .gallery:
+            // Down the largest blocks that open to a level of files.
+            for _ in 0..<6 where map.levelKind != .files {
+                guard let next = map.blocks.first(where: { $0.kind.opens && $0.view != 0 }) else { break }
+                await map.zoom(into: next)
+                await settle()
+            }
+            if map.levelKind != .files { throw Missing(description: "a level of files") }
+        case let .search(query):
+            guard let search = AuditHooks.shared.search else { throw Missing(description: "the search model") }
+            search.open()
+            search.query = query
+            await search.pending?.value
+        case .undoToast:
+            app.toasts.show(Toast("Moved Screen recordings to Trash · 52 GB", kind: .trash, undo: {}))
+            app.toasts.pause()
+        case .infoToast:
+            app.toasts.info("Path copied", kind: .copy)
+            app.toasts.pause()
+        case .partialAccess:
+            app.auditSetSkipped(3)
+        default:
+            break
+        }
+    }
+
+    // MARK: - inspector states
+
+    private func makeInspector(_ kind: AuditInspectorKind) async throws {
+        struct Missing: Error, CustomStringConvertible {
+            let description: String
+        }
+        let model = InspectorModel(engine: engine)
+        model.disk = disk
+        // A map off screen, to walk the levels with.
+        let map = MapViewModel(engine: engine, reduceMotion: true)
+        map.disk = disk
+        await map.setCanvasSize(CGSize(width: 1000, height: 700))
+        func show(_ block: MapBlock?) async throws {
+            guard let block else { throw Missing(description: "a block for \(kind)") }
+            model.setLevel(path: map.path, lens: map.lens)
+            model.hover(block)
+            await model.idle()
+        }
+        func zoomFirst(where test: (MapBlock) -> Bool) async throws {
+            guard let b = map.blocks.first(where: test) else { throw Missing(description: "a level for \(kind)") }
+            await map.zoom(into: b)
+        }
+        switch kind {
+        case .scanning:
+            let scan = ScanAnimationModel(expected: disk.categoryBytes, capacity: disk.capacity, engine: engine,
+                                          reduceMotion: true)
+            let read = disk.categoryBytes.map { $0 * 3 / 10 }
+            scan.apply(ScanProgressInfo(files: disk.files * 3 / 10, bytes: read.reduce(0, +),
+                                        current: "~/Library/Developer/Xcode/DerivedData/Storefront-abc/Build",
+                                        categoryBytes: read, topLevelDone: 3, topLevelTotal: 9, elapsedMs: 900))
+            self.scan = scan
+            return
+        case .diskSummary:
+            model.setLevel(path: [], lens: .type)
+        case .category:
+            try await show(map.blocks.first(where: \.kind.opens))
+        case .group:
+            await map.setLens(.app)
+            try await show(map.blocks.first(where: \.kind.opens))
+        case .owner:
+            await map.setLens(.app)
+            try await zoomFirst { $0.kind.opens && $0.view != 0 }
+            try await show(map.blocks.first(where: \.kind.opens))
+        case .ageBucket:
+            await map.setLens(.age)
+            try await show(map.blocks.first(where: \.kind.opens))
+        case .folder:
+            try await zoomFirst { $0.category == GrainCategory.projects.rawValue }
+            try await show(map.blocks.first { $0.view != 0 && $0.node != nil })
+        case .file:
+            try await zoomFirst { $0.category == GrainCategory.archives.rawValue }
+            try await show(map.blocks.first { $0.view == 0 && $0.node != nil })
+        case .protectedFile, .managed, .more, .macOSVolume, .unattributed, .vmLeaf:
+            // Not in the fixture (its categories come from extensions
+            // only): a real file's detail made over into the kind.
+            try await zoomFirst { $0.category == GrainCategory.archives.rawValue }
+            guard let file = map.blocks.first(where: { $0.view == 0 && $0.node != nil }), let node = file.node else {
+                throw Missing(description: "a file")
+            }
+            let detail = try await engine.inspectNode(node: node)
+            synthetic = Self.synthetic(kind, from: file, detail: detail, capacity: disk.capacity)
+            return
+        case .history, .historyItem:
+            let h = Self.historyModel()
+            if kind == .historyItem { h.hovered = h.entries.first }
+            history = h
+            return
+        }
+        inspector = model
+    }
+
+    /// `detail` of a real file, made over into a kind the fixture lacks,
+    /// with the engine's own wording for it.
+    static func synthetic(_ kind: AuditInspectorKind, from block: MapBlock, detail: Detail,
+                          capacity: UInt64) -> DetailLayout {
+        var b = block, d = detail
+        var path = "Archives"
+        switch kind {
+        case .protectedFile:
+            b.name = "Photos Library.photoslibrary"
+            b.safety = GrainSafety.protected.rawValue
+            b.locked = true
+            d.safetyLine = "Grain never touches this"
+            d.trashBlock = "Protected"
+            d.canTrash = false
+            path = "Photos"
+        case .managed:
+            b.name = "Sleep image"
+            b.safety = GrainSafety.managed.rawValue
+            b.locked = true
+            d.safetyLine = "Frees itself when needed"
+            d.trashBlock = "Managed by macOS"
+            d.canTrash = false
+            path = "System internals"
+        case .more:
+            b.kind = .more(count: 12)
+            b.name = "12 more"
+            b.view = 9_999
+            d.biggest = []
+            path = "Archives"
+        case .macOSVolume:
+            b.name = "Preboot"
+            b.category = GrainCategory.macOS.rawValue
+            b.safety = GrainSafety.managed.rawValue
+            b.locked = true
+            d.safetyLine = "Frees itself when needed"
+            d.trashBlock = "Managed by macOS"
+            d.canTrash = false
+            d.showAge = false
+            path = "macOS"
+        case .unattributed:
+            b.name = "Unattributed"
+            b.category = GrainCategory.unattributed.rawValue
+            b.safety = 0
+            d.safetyLine = ""
+            d.canTrash = false
+            d.showAge = false
+            d.inside = []
+            d.biggest = []
+            path = "Category"
+        case .vmLeaf:
+            b.name = "Swap"
+            b.category = GrainCategory.systemInternals.rawValue
+            b.safety = GrainSafety.managed.rawValue
+            b.locked = true
+            d.safetyLine = "Frees itself when needed"
+            d.trashBlock = "Managed by macOS"
+            d.canTrash = false
+            d.showAge = false
+            path = "System internals"
+        default:
+            break
+        }
+        d.title = b.name
+        d.category = b.category
+        d.safety = b.safety
+        d.path = path
+        return DetailLayout(header: DetailHeader(block: b, capacity: capacity, path: path), detail: d)
+    }
+
+    /// Cleanup history with a few trashes: still in the Trash, put back,
+    /// emptied, from each source.
+    static func historyModel() -> HistoryModel {
+        let now = Date()
+        func entry(_ id: String, hoursAgo: Double, bytes: UInt64, source: String, name: String,
+                   putBack: Bool = false) -> HistoryEntry {
+            let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
+            return HistoryEntry(id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name)",
+                                trashPath: "/Users/me/.Trash/\(name)", bytes: bytes, reclaimable: bytes, dev: 1,
+                                inode: 7, putBackAt: putBack ? t + 60 : nil)
+        }
+        let entries = [
+            entry("a", hoursAgo: 1, bytes: 4_200_000_000, source: "Disk map",
+                  name: "Screen Recording 2024-03-02 at 10.41.22.mov"),
+            entry("b", hoursAgo: 3, bytes: 812_000_000, source: "Gallery", name: "IMG_2041.heic", putBack: true),
+            entry("c", hoursAgo: 20, bytes: 21_000_000_000, source: "List", name: "Old projects"),
+            entry("d", hoursAgo: 16 * 24, bytes: 2_000_000_000, source: "Disk map", name: "Wedding edit.fcpbundle"),
+        ]
+        return HistoryModel(entries: entries, inTrash: ["a", "d"])
+    }
+}
+
+/// An inspector state: the panel alone, as wide as it docks (or overlays)
+/// at the state's window width.
+private struct AuditInspectorPanel: View {
+    let scene: AuditScene
+    let width: CGFloat
+
+    var body: some View {
+        InspectorPanel(placement: InspectorPlacement(windowWidth: width)) {
+            scene.inspectorContent()
+        }
+    }
+}
+
+/// Onboarding's probe: Full Disk Access not granted.
+private struct NoAccess: AccessProbe {
+    func hasFullDiskAccess() -> Bool { false }
+}
+#endif

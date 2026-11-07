@@ -41,7 +41,7 @@ private struct SectionHeader: View {
     var top: CGFloat = 20
 
     var body: some View {
-        Text(title)
+        Text(title).auditText()
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(Tokens.ink3)
             .padding(.top, top)
@@ -69,7 +69,7 @@ struct SidebarRow: View {
                 .font(.system(size: 16))
                 .foregroundStyle(selected ? Tokens.accent : Tokens.ink2)
                 .frame(width: 18)
-            Text(title)
+            Text(title).auditText()
                 .font(.system(size: 13))
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(1)

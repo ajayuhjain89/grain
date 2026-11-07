@@ -14,7 +14,7 @@ struct FilterChips: View {
                     ActiveFilterChip(text: chip.text) { model.remove(chip.id) }
                 }
                 if dimsInPlace {
-                    Text("Items that don't match are dimmed, not moved")
+                    Text("Items that don't match are dimmed, not moved").auditText()
                         .font(.system(size: 11))
                         .foregroundStyle(Tokens.ink3)
                         .frame(minHeight: 20)
@@ -34,7 +34,7 @@ struct ActiveFilterChip: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(text)
+            Text(text).auditText()
                 .font(.system(size: 11, weight: .medium))
             Button(action: remove) {
                 Image(systemName: "xmark")

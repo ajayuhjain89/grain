@@ -79,17 +79,17 @@ struct ScanningSettings: View {
             }
             SettingsGroup {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Excluded folders")
+                    Text("Excluded folders").auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink)
                     if settings.excludedFolders.isEmpty {
-                        Text("None")
+                        Text("None").auditText()
                             .font(.system(size: 11))
                             .foregroundStyle(Tokens.ink3)
                     }
                     ForEach(settings.excludedFolders, id: \.self) { path in
                         HStack(spacing: 8) {
-                            Text(path)
+                            Text(path).auditText(allowsTruncation: true)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(Tokens.ink2)
                                 .lineLimit(1)
@@ -113,7 +113,7 @@ struct ScanningSettings: View {
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text("Changes apply from the next scan.")
+            Text("Changes apply from the next scan.").auditText()
                 .font(.system(size: 11))
                 .foregroundStyle(Tokens.ink3)
         }
@@ -236,11 +236,11 @@ private struct SettingsRow<Control: View>: View {
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(title).auditText()
                     .font(.system(size: 13))
                     .foregroundStyle(Tokens.ink)
                 if let detail {
-                    Text(detail)
+                    Text(detail).auditText()
                         .font(.system(size: 11))
                         .foregroundStyle(Tokens.ink3)
                 }

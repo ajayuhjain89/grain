@@ -124,11 +124,11 @@ struct ChildListView: View {
         }
         .overlay {
             if model.isEmptyFiltered {
-                Text("Nothing matches these filters.")
+                Text("Nothing matches these filters.").auditText()
                     .font(.system(size: 13))
                     .foregroundStyle(Tokens.ink3)
             } else if let error = model.error {
-                Text(error)
+                Text(error).auditText()
                     .font(.system(size: 13))
                     .foregroundStyle(Tokens.ink3)
             }
@@ -272,18 +272,20 @@ private struct NameCell: View {
                     .fill(Color(nsColor: square(row).nsColor))
                     .frame(width: 10, height: 10)
                 // The name keeps its room; the context gives way first.
-                Text(row.name)
+                Text(row.name).auditText(allowsTruncation: true)
                     .font(.system(size: 12))
                     .foregroundStyle(selected ? Color.white : Tokens.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(row.name)
                     .layoutPriority(1)
                 if let context = row.context {
-                    Text("· \(context)")
+                    Text("· \(context)").auditText(allowsTruncation: true)
                         .font(.system(size: 12))
                         .foregroundStyle(selected ? Color.white : Tokens.ink3)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(context)
                         .padding(.leading, -3)
                 }
                 if row.locked {
@@ -363,7 +365,7 @@ private struct NumberCell: View {
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        Text(text ?? "")
+        Text(text ?? "").auditText()
             .font(.system(size: 12, weight: strong ? .medium : .regular))
             .monospacedDigit()
             .tracking(-0.24)

@@ -53,32 +53,32 @@ struct ConfirmSheet: View {
                 .frame(width: 52, height: 52)
                 .background(Tokens.hover, in: Circle())
                 .padding(.bottom, 14)
-            Text(confirmation.title)
+            Text(confirmation.title).auditText()
                 .font(.system(size: 16, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
                 .multilineTextAlignment(.center)
             if !confirmation.names.isEmpty {
-                Text(confirmation.itemsLine)
+                Text(confirmation.itemsLine).auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink2)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .padding(.top, 6)
             }
-            Text(TrashConfirmation.note)
+            Text(TrashConfirmation.note).auditText()
                 .font(.system(size: 11))
                 .foregroundStyle(Tokens.ink3)
                 .multilineTextAlignment(.center)
                 .padding(.top, 10)
             HStack(spacing: 10) {
                 Button { answer(false) } label: {
-                    Text("Cancel").frame(maxWidth: .infinity)
+                    Text("Cancel").auditText().frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
                 .keyboardShortcut(.cancelAction)
                 Button { answer(true) } label: {
-                    Text("Move to Trash").frame(maxWidth: .infinity)
+                    Text("Move to Trash").auditText().frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
                 .buttonStyle(.borderedProminent)

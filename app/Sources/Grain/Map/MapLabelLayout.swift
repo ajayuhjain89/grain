@@ -150,9 +150,16 @@ enum MapLabelLayout {
         let w = rect.width, h = rect.height
         var tier = tier(width: w, height: h)
         while true {
-            let (label, splitWord) = layout(tier: tier, name: name, context: context, sizeText: sizeText,
+            var (label, splitWord) = layout(tier: tier, name: name, context: context, sizeText: sizeText,
                                             percentText: percentText, subText: subText, rect: rect, locked: locked,
                                             scale: scale)
+            // The context is optional: when the label doesn't fit with it,
+            // it goes before the tier does (§28: nothing cut in a block).
+            if context != nil, label.clipped || splitWord {
+                let bare = layout(tier: tier, name: name, context: nil, sizeText: sizeText, percentText: percentText,
+                                  subText: subText, rect: rect, locked: locked, scale: scale)
+                if !bare.0.clipped { (label, splitWord) = bare }
+            }
             if tier == .s, label.clipped || splitWord { tier = .xs; continue }
             guard splitWord, let index = tiers.firstIndex(of: tier),
                   let next = tiers[(index + 1)...].first(where: { allows($0, width: w, height: h) })
@@ -250,13 +257,23 @@ private struct Stack {
         self.lines += lines
     }
 
-    /// A secondary text that wraps up to `maxLines`.
+    /// A secondary text that wraps up to `maxLines`. The context (where
+    /// the item lives) is optional: when it would need more lines, or
+    /// break inside a word, it is left out rather than cut (§28: no
+    /// truncation inside blocks); the full path is in the inspector.
     mutating func text(_ text: String, size: CGFloat, alpha: CGFloat, role: LabelLine.Role, maxLines: Int,
                        gap: CGFloat = 0) {
+        let before = self
         y += gap
         let font = Fonts.text(size, weight: .regular)
-        lines += wrap(Fonts.string(text, font: font), font: font, size: size, lineHeight: 1.2,
-                      maxLines: maxLines, role: role, alpha: alpha, number: false)
+        let added = wrap(Fonts.string(text, font: font), font: font, size: size, lineHeight: 1.2,
+                         maxLines: maxLines, role: role, alpha: alpha, number: false)
+        let fits = added.allSatisfy { $0.frame.maxX <= content.maxX + 0.5 }
+        if role == .context, overflowed && !before.overflowed || splitWord && !before.splitWord || !fits {
+            self = before
+            return
+        }
+        lines += added
     }
 
     /// The size: one line in tabular digits at −2 % tracking. It never

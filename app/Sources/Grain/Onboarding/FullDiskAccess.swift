@@ -40,7 +40,7 @@ struct PartialAccessBanner: View {
             Image(systemName: "lock.shield")
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(Tokens.ink2)
-            Text(Self.message)
+            Text(Self.message).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
             Spacer(minLength: 12)

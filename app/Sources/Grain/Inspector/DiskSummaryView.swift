@@ -65,12 +65,12 @@ struct DiskSummaryView: View {
     var body: some View {
         let theme: ThemeID = colorScheme == .dark ? .dark : .light
         VStack(alignment: .leading, spacing: 0) {
-            Text(summary.title)
+            Text(summary.title).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink3)
             HeroNumber(text: summary.used)
                 .padding(.top, 4)
-            Text(summary.usedLine)
+            Text(summary.usedLine).auditText()
                 .font(.system(size: 12))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink2)
@@ -82,7 +82,7 @@ struct DiskSummaryView: View {
                 Image(systemName: "checkmark.circle")
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(Tokens.ok)
-                Text(summary.accountedLine)
+                Text(summary.accountedLine).auditText()
                     .foregroundStyle(Tokens.ink3)
             }
             .font(.system(size: 11))
@@ -106,7 +106,7 @@ struct HeroNumber: View {
     let text: String
 
     var body: some View {
-        Text(text)
+        Text(text).auditText()
             .font(.system(size: 36, weight: .semibold))
             .monospacedDigit()
             .tracking(-0.72)
@@ -132,18 +132,18 @@ struct InspectorRow<Mark: View>: View {
             mark()
                 .padding(.top, centred ? 0 : 4)
             VStack(alignment: .leading, spacing: 1) {
-                Text(name)
+                Text(name).auditText()
                     .foregroundStyle(Tokens.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail {
-                    Text(detail)
+                    Text(detail).auditText()
                         .font(.system(size: 11))
                         .foregroundStyle(Tokens.ink3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
-            Text(value)
+            Text(value).auditText()
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink2)
                 .fixedSize()

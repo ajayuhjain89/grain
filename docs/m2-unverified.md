@@ -585,3 +585,35 @@ Automated: `SettingsStoreTests` (defaults and persistence, Reduce Motion, exclud
 7. "Show free space in map" off: the Free block leaves the root and the other blocks move into its space;
    on: it comes back. Animations › Reduced: zooms become 150 ms crossfades; Full: springs even with the
    system's Reduce Motion on; Follow system: follows it.
+
+## Task 40 (UI audit in both themes)
+
+Automated: `UIAuditTests` (offscreen; every state of `AuditState.all`, light → dark → light on one
+window; PNGs in build.noindex/renders/audit/) and `scripts/ui-audit.sh` (the DEBUG app walks the same
+states in real windows with the app's own theme switch and must print `audit-done … 0 issues`).
+Keyboard, focus, VoiceOver and the right-click menu need real events, so by hand, on the fixture
+(`build.noindex/Grain-Audit.app/Contents/MacOS/Grain -GrainFixture "$PWD/build.noindex/audit-fixture"
+-GrainDataDir /tmp/grain-check`, after `scripts/ui-audit.sh` built it), once in Light and once in Dark
+(Settings › Appearance › Theme), and record each result in docs/m2-results.md:
+
+1. Click the map once. Arrow keys move a visible accent focus ring through the blocks in reading order
+   (top to bottom, then left to right; Free is skipped), and the inspector follows the ring. Return zooms
+   into the focused block; Esc goes back; ⌘[ goes back.
+2. ⌘1 / ⌘2 switch Map and List at a folder level, and Grid and List at a level of files (zoom into
+   Photos › Screenshots › 2025). ⌘K opens search; ↑ / ↓ move the selection; Return flies to the hit (it
+   ends with the pulse); Esc closes. ⌘, opens Settings. ⌥⌘I hides and shows the inspector. With a filter
+   on (the filter button › Size at least › 1 GB), ⌥⌘F clears it.
+3. In the list (⌘2): Space opens Quick Look on the selected file; → expands a folder row, ← collapses it;
+   Return zooms into the selected folder.
+4. Tab moves the keyboard focus through the toolbar controls (back, crumbs, lens switch, view switch,
+   Arrange, filter, inspector toggle) with a visible focus ring on each. With VoiceOver (⌘F5), a map block
+   reads as "Videos, … gigabytes, … percent of disk, button". Turn VoiceOver off again (⌘F5).
+5. Right-click a folder block, a file row in the list, a protected item (Photos › Photos Library) and a
+   category block at the root: the menu items match Task 36 (Open, Show as List, Lock Inspector, Reveal in
+   Finder, Copy Path, Exclude from Scans, Move to Trash), and a protected or macOS-managed item shows the
+   disabled "Protected" / "Managed by macOS" entry instead of Move to Trash. Reveal, Copy Path and Exclude
+   each show their toast; Undo on the "Exclude from scans" toast takes the folder out of Settings ›
+   Scanning › Excluded folders again. Do not move anything to the Trash here except fixture files.
+6. With the mouse untouched: from launch, reach a fixture file by keyboard (arrows, Return, ⌘2, arrows),
+   ⌘⌫ to move it to the Trash (a fixture file only), then Undo from the toast with the keyboard (Tab to the
+   toast's Undo, Space). The file is back in the fixture folder.

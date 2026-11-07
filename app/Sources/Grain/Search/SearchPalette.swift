@@ -88,7 +88,7 @@ struct SearchPalette: View {
     private var chips: some View {
         HStack(spacing: 6) {
             if let name = model.withinName {
-                Text("In \(name)")
+                Text("In \(name)").auditText()
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Tokens.accentInk)
                     .padding(.horizontal, 8)
@@ -100,7 +100,7 @@ struct SearchPalette: View {
                     model.append(token: token)
                     fieldFocused = true
                 } label: {
-                    Text(token)
+                    Text(token).auditText()
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(Tokens.ink2)
                         .padding(.horizontal, 8)
@@ -123,7 +123,7 @@ struct SearchPalette: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let message = model.message {
-                        Text(message)
+                        Text(message).auditText()
                             .font(.system(size: 13))
                             .foregroundStyle(Tokens.ink3)
                             .padding(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
@@ -131,7 +131,7 @@ struct SearchPalette: View {
                     let groups = model.groups
                     let offsets = Self.offsets(groups)
                     ForEach(Array(groups.enumerated()), id: \.element.id) { g, group in
-                        Text(group.title)
+                        Text(group.title).auditText()
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Tokens.ink3)
                             .padding(EdgeInsets(top: 10, leading: 20, bottom: 4, trailing: 20))
@@ -183,9 +183,9 @@ struct SearchPalette: View {
 
     private var footer: some View {
         HStack {
-            Text("↑↓ move   ↩ fly to   ⌘↩ reveal   esc close")
+            Text("↑↓ move   ↩ fly to   ⌘↩ reveal   esc close").auditText()
             Spacer(minLength: 12)
-            Text(model.elapsedText)
+            Text(model.elapsedText).auditText()
                 .monospacedDigit()
         }
         .font(.system(size: 11))
@@ -219,22 +219,23 @@ struct SearchRow: View {
                 .background(Color(nsColor: Palette.fill(ramp, tone: 0, theme: theme).nsColor),
                             in: RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 1) {
-                Text(hit.name)
+                Text(hit.name).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(selected ? Color.white : Tokens.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(hit.name)
                 if !hit.path.isEmpty {
-                    Text(hit.path)
+                    Text(hit.path).auditText(allowsTruncation: true)
                         .font(.system(size: 11))
                         .foregroundStyle(selected ? Color.white.opacity(0.85) : Tokens.ink3)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(hit.path)
                 }
             }
             Spacer(minLength: 12)
-            Text(ByteFormat.string(hit.bytes, binary: binary))
+            Text(ByteFormat.string(hit.bytes, binary: binary)).auditText()
                 .font(.system(size: 12))
                 .monospacedDigit()
                 .tracking(-0.24)

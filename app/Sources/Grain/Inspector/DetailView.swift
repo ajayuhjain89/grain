@@ -145,7 +145,7 @@ struct DetailView: View {
             titleRow(theme)
             HeroNumber(text: layout.size)
                 .padding(.top, 14)
-            Text(layout.percentLine)
+            Text(layout.percentLine).auditText()
                 .font(.system(size: 12))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink2)
@@ -172,12 +172,12 @@ struct DetailView: View {
             .frame(width: 34, height: 34)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(layout.title)
+                Text(layout.title).auditText()
                     .font(.system(size: 15, weight: .semibold))
                     .lineSpacing(1)
                     .foregroundStyle(Tokens.ink)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(layout.path)
+                Text(layout.path).auditText()
                     .font(.system(size: 11))
                     .foregroundStyle(Tokens.ink3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -192,14 +192,14 @@ struct DetailView: View {
                     SafetyTag(text: tag, safety: safety)
                 }
                 if let line = layout.safetyLine {
-                    Text(line)
+                    Text(line).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let frees = layout.freesLine {
-                Text(frees)
+                Text(frees).auditText()
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Tokens.ink2)
@@ -261,9 +261,9 @@ struct DetailView: View {
             }
             .frame(height: 46, alignment: .bottom)
             HStack {
-                Text("This month")
+                Text("This month").auditText()
                 Spacer()
-                Text("2+ years")
+                Text("2+ years").auditText()
             }
             .font(.system(size: 10))
             .foregroundStyle(Tokens.ink3)
@@ -316,7 +316,7 @@ struct SafetyTag: View {
     var body: some View {
         let theme: ThemeID = colorScheme == .dark ? .dark : .light
         let colours = Palette.safety(safety, theme: theme)
-        Text(text)
+        Text(text).auditText()
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(Color(nsColor: colours.ink.nsColor))
             .padding(.vertical, 2)

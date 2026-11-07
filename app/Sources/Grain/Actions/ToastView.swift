@@ -18,12 +18,12 @@ struct ToastView: View {
                 .frame(width: 32, height: 32)
                 .background(Tokens.hover, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
-                Text(toast.title)
+                Text(toast.title).auditText()
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(2)
                 if let detail = toast.detail {
-                    Text(detail)
+                    Text(detail).auditText()
                         .font(.system(size: 12))
                         .monospacedDigit()
                         .foregroundStyle(Tokens.ink3)

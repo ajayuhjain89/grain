@@ -122,7 +122,8 @@ struct FrameRecord {
     /// its rect and the colours it was drawn in.
     var labels: [Entry]
 
-    typealias Entry = (label: BlockLabel, rect: CGRect, fill: RGBA, ink: RGBA, secondaryInk: RGBA, dimmed: Bool)
+    typealias Entry = (label: BlockLabel, rect: CGRect, fill: RGBA, ink: RGBA, secondaryInk: RGBA, dimmed: Bool,
+                       hovered: Bool)
 
     /// The colour `line` of `entry` was drawn in.
     static func ink(of line: LabelLine, in entry: Entry) -> RGBA {
@@ -261,7 +262,8 @@ enum MapRenderer {
                 let style = styles[s].style
                 let rect = blocks[i].rect
                 let label = blocks[i].showsLabel ? label(for: blocks[i], scale: scale) : .empty
-                record.labels.append((label, rect, style.fill, style.ink, style.secondaryInk, style.dimmed))
+                record.labels.append((label, rect, style.fill, style.ink, style.secondaryInk, style.dimmed,
+                                      blocks[i].hovered))
                 guard blocks[i].opacity > 0.001, rect.width > 0, rect.height > 0, rect.intersects(visible) else {
                     continue
                 }

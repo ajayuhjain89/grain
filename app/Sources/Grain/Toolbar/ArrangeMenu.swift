@@ -16,7 +16,7 @@ struct ArrangeMenu: View {
                 Image(systemName: list == nil ? "paintpalette" : "arrow.up.arrow.down")
                     .font(.system(size: list == nil ? 15 : 13))
                     .symbolRenderingMode(.hierarchical)
-                Text(list?.sortTitle ?? "Colour: \(map.colorMode.title)")
+                Text(list?.sortTitle ?? "Colour: \(map.colorMode.title)").auditText()
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
             }
@@ -53,7 +53,7 @@ struct SortMenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Sort by")
+            Text("Sort by").auditText()
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Tokens.ink3)
                 .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
@@ -81,7 +81,7 @@ struct SortMenuContent: View {
                         .font(.system(size: 11, weight: .semibold))
                         .opacity(selected ? 1 : 0)
                         .frame(width: 14)
-                    Text(title).font(.system(size: 13))
+                    Text(title).auditText().font(.system(size: 13))
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(hovering ? Color.white : Tokens.ink)
@@ -104,7 +104,7 @@ struct ArrangeMenuContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Colour blocks by")
+            Text("Colour blocks by").auditText()
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Tokens.ink3)
                 .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
@@ -112,7 +112,7 @@ struct ArrangeMenuContent: View {
                 Row(mode: mode, selected: mode == selected) { choose(mode) }
             }
             Divider().padding(.vertical, 4)
-            Text("Block size always shows space used. Switch to list (⌘2) to sort.")
+            Text("Block size always shows space used. Switch to list (⌘2) to sort.").auditText()
                 .font(.system(size: 11))
                 .foregroundStyle(Tokens.ink3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -136,8 +136,8 @@ struct ArrangeMenuContent: View {
                         .opacity(selected ? 1 : 0)
                         .frame(width: 14)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(mode.title).font(.system(size: 13))
-                        Text(mode.subtitle)
+                        Text(mode.title).auditText().font(.system(size: 13))
+                        Text(mode.subtitle).auditText()
                             .font(.system(size: 11))
                             .foregroundStyle(hovering ? Color.white.opacity(0.8) : Tokens.ink3)
                     }

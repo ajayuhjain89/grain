@@ -18,7 +18,11 @@ struct MapCanvas: View {
         let blocks = blocks
         Canvas { context, size in
             context.withCGContext { cg in
-                MapCanvas.lastFrame = MapRenderer.draw(blocks, in: cg, theme: theme, size: size, scale: scale)
+                let frame = MapRenderer.draw(blocks, in: cg, theme: theme, size: size, scale: scale)
+                MapCanvas.lastFrame = frame
+                #if DEBUG
+                UIAudit.shared.record(frame: frame, screen: UIAudit.shared.screen)
+                #endif
             }
         }
         .id(theme)

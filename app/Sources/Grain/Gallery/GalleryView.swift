@@ -67,7 +67,7 @@ struct GalleryView: View {
         .onPreferenceChange(CardFrames.self) { frames = $0 }
         .overlay {
             if model.isEmptyFiltered {
-                Text("Nothing matches these filters.")
+                Text("Nothing matches these filters.").auditText()
                     .font(.system(size: 13))
                     .foregroundStyle(Tokens.ink3)
             }
@@ -87,12 +87,12 @@ struct GalleryView: View {
     private var header: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(ByteFormat.string(levelBytes, binary: binary))
+                Text(ByteFormat.string(levelBytes, binary: binary)).auditText()
                     .font(.system(size: 36, weight: .semibold))
                     .monospacedDigit()
                     .tracking(-0.72)
                     .foregroundStyle(Tokens.ink)
-                Text(model.countLine(name: name))
+                Text(model.countLine(name: name)).auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
             }
@@ -116,7 +116,7 @@ struct GalleryView: View {
                     }
                 } header: {
                     if let title = section.title {
-                        Text(title)
+                        Text(title).auditText()
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Tokens.ink3)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -245,14 +245,15 @@ struct GalleryCard: View {
         let ramp = (GrainCategory(rawValue: row.category) ?? category)?.ramp ?? .gray
         VStack(alignment: .leading, spacing: 0) {
             thumbnail(ramp: ramp, theme: theme)
-            Text(row.name)
+            Text(row.name).auditText(allowsTruncation: true)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(2)
+                .help(row.name)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, minHeight: 31, alignment: .topLeading)
                 .padding(.top, 9)
-            Text(subtitle)
+            Text(subtitle).auditText()
                 .font(.system(size: 11))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink3)
@@ -403,7 +404,7 @@ private struct GalleryGroupButton: View {
         QuietMenuButton(title: model.groupTitle) { open.toggle() }
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Group by")
+                    Text("Group by").auditText()
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Tokens.ink3)
                         .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
@@ -419,7 +420,7 @@ private struct GalleryGroupButton: View {
                                     .font(.system(size: 11, weight: .semibold))
                                     .opacity(g == model.group ? 1 : 0)
                                     .frame(width: 14)
-                                Text(g.title).font(.system(size: 13))
+                                Text(g.title).auditText().font(.system(size: 13))
                                 Spacer(minLength: 0)
                             }
                             .foregroundStyle(Tokens.ink)
@@ -445,7 +446,7 @@ private struct QuietMenuButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                Text(title)
+                Text(title).auditText()
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
             }
             .font(.system(size: 12))

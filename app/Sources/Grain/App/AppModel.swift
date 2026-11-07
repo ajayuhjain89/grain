@@ -361,6 +361,13 @@ final class AppModel {
         FileHandle.standardError.write(Data("Grain: \(what): \(error)\n".utf8))
     }
 
+    #if DEBUG
+    /// The UI audit's partial-access state: `n` folders couldn't be read.
+    func auditSetSkipped(_ n: UInt32) {
+        skipped = n
+    }
+    #endif
+
     // MARK: - smoke test
 
     /// The first window appeared: under `-GrainSmoke YES`, write the smoke

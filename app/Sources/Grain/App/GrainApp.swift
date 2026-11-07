@@ -62,6 +62,11 @@ struct MainWindow: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: sidebar.selection) { _, item in model.settings.lastPlace = item.place }
         .onAppear { model.windowAppeared() }
-        .task { await model.launch() }
+        .task {
+            await model.launch()
+            #if DEBUG
+            if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }
+            #endif
+        }
     }
 }

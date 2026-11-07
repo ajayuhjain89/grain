@@ -13,17 +13,17 @@ struct ScanInspectorView: View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: scan.finished || scan.reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             VStack(alignment: .leading, spacing: 0) {
-                Text("Reading the whole disk")
+                Text("Reading the whole disk").auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
                 ScanRingView(arcs: scan.ringArcs, theme: theme, animated: !scan.reduceMotion) {
                     VStack(spacing: 0) {
-                        Text(ByteFormat.string(scan.bytesRead(at: t)))
+                        Text(ByteFormat.string(scan.bytesRead(at: t))).auditText()
                             .font(.system(size: 30, weight: .semibold))
                             .monospacedDigit()
                             .tracking(-0.6)
                             .foregroundStyle(Tokens.ink)
-                        Text("of \(ByteFormat.string(scan.capacity)) read")
+                        Text("of \(ByteFormat.string(scan.capacity)) read").auditText()
                             .font(.system(size: 11))
                             .foregroundStyle(Tokens.ink3)
                     }
@@ -31,27 +31,28 @@ struct ScanInspectorView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 14)
                 .padding(.bottom, 6)
-                Text(scan.countsLine)
+                Text(scan.countsLine).auditText()
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Tokens.ink2)
                     .frame(maxWidth: .infinity)
                 // Cut from the left, so the folder's own name stays.
-                Text(scan.currentPath)
+                Text(scan.currentPath).auditText(allowsTruncation: true)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(Tokens.ink3)
                     .lineLimit(1)
                     .truncationMode(.head)
+                    .help(scan.currentPath)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 6)
                 InspectorHeading("Categories")
                 ForEach(scan.categoryRows(at: t)) { row in
                     HStack(spacing: 10) {
                         InspectorSwatch(colour: Palette.fill(row.category, tone: 0, theme: theme))
-                        Text(row.category.label)
+                        Text(row.category.label).auditText()
                             .foregroundStyle(Tokens.ink)
                         Spacer(minLength: 8)
-                        Text(row.value)
+                        Text(row.value).auditText()
                             .monospacedDigit()
                             .foregroundStyle(row.settled ? Tokens.ink : Tokens.ink3)
                     }
@@ -107,7 +108,7 @@ struct InspectorHeading: View {
     }
 
     var body: some View {
-        Text(title)
+        Text(title).auditText()
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(Tokens.ink3)
             .padding(.top, 30)

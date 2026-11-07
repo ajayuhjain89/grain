@@ -74,30 +74,30 @@ struct HistoryPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(ByteFormat.string(model.freedTotal, binary: binary))
+                Text(ByteFormat.string(model.freedTotal, binary: binary)).auditText()
                     .font(.system(size: 36, weight: .semibold))
                     .monospacedDigit()
                     .tracking(-0.72)
                     .foregroundStyle(Tokens.ink)
-                Text("freed since you started using Grain")
+                Text("freed since you started using Grain").auditText()
                     .font(.system(size: 13))
                     .foregroundStyle(Tokens.ink2)
                     .padding(.top, 2)
                 if let error = model.error {
-                    Text(error)
+                    Text(error).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                         .padding(.top, 32)
                 }
                 let days = model.days
                 if days.isEmpty, model.error == nil {
-                    Text("Nothing cleaned yet. Everything Grain moves to the Trash shows up here.")
+                    Text("Nothing cleaned yet. Everything Grain moves to the Trash shows up here.").auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 32)
                 }
                 ForEach(days) { day in
-                    Text(day.title)
+                    Text(day.title).auditText()
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Tokens.ink)
                         .padding(.top, 32)
@@ -134,18 +134,20 @@ struct HistoryRow: View {
                 .frame(width: 32, height: 32)
                 .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
-                Text(HistoryModel.name(entry))
+                Text(HistoryModel.name(entry)).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("Moved to Trash at \(model.time(entry)) · from \(entry.source)")
+                    .help(HistoryModel.name(entry))
+                // Wraps in a narrow window rather than losing the source.
+                Text("Moved to Trash at \(model.time(entry)) · from \(entry.source)").auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(ByteFormat.string(entry.bytes, binary: binary))
+            Text(ByteFormat.string(entry.bytes, binary: binary)).auditText()
                 .font(.system(size: 15, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
@@ -156,11 +158,11 @@ struct HistoryRow: View {
                     Button("Put back") { putBack(entry) }
                         .controlSize(.regular)
                 case .putBack:
-                    Text("Put back")
+                    Text("Put back").auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                 case .emptied:
-                    Text("Emptied from the Trash")
+                    Text("Emptied from the Trash").auditText()
                         .font(.system(size: 11))
                         .foregroundStyle(Tokens.ink3)
                         .multilineTextAlignment(.trailing)
@@ -213,16 +215,16 @@ struct HistoryInspector: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Freed with Grain")
+            Text("Freed with Grain").auditText()
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Tokens.ink3)
-            Text(ByteFormat.string(model.freedTotal, binary: binary))
+            Text(ByteFormat.string(model.freedTotal, binary: binary)).auditText()
                 .font(.system(size: 32, weight: .semibold))
                 .monospacedDigit()
                 .tracking(-0.64)
                 .foregroundStyle(Tokens.ink)
                 .padding(.top, 4)
-            Text(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups")
+            Text(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups").auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
             InspectorHeading("By month")
@@ -251,7 +253,7 @@ private struct MonthColumns: View {
                         .fill(Tokens.ok.opacity(i == months.count - 1 ? 1 : 0.35))
                         .frame(height: max(2, 90 * CGFloat(Double(m.1) / Double(top))))
                         .frame(height: 90, alignment: .bottom)
-                    Text(m.0)
+                    Text(m.0).auditText()
                         .font(.system(size: 10))
                         .foregroundStyle(Tokens.ink3)
                 }
@@ -274,9 +276,9 @@ private struct SourceBars: View {
             ForEach(Array(sources.enumerated()), id: \.offset) { _, s in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(s.0).font(.system(size: 12)).foregroundStyle(Tokens.ink)
+                        Text(s.0).auditText().font(.system(size: 12)).foregroundStyle(Tokens.ink)
                         Spacer()
-                        Text(ByteFormat.string(s.1, binary: binary))
+                        Text(ByteFormat.string(s.1, binary: binary)).auditText()
                             .font(.system(size: 12)).monospacedDigit().foregroundStyle(Tokens.ink2)
                     }
                     GeometryReader { geo in
@@ -301,13 +303,13 @@ private struct HowItWorks: View {
     var body: some View {
         DisclosureGroup(isExpanded: $open) {
             Text("Grain only ever moves things to the Trash. While an item is still there, Put back returns it "
-                + "to exactly where it was.")
+                + "to exactly where it was.").auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
         } label: {
-            Text("How it works")
+            Text("How it works").auditText()
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Tokens.ink3)
         }
@@ -332,21 +334,21 @@ struct HistoryItemDetail: View {
     var body: some View {
         let share = model.freedTotal == 0 ? 0 : min(1, Double(entry.bytes) / Double(model.freedTotal))
         VStack(alignment: .leading, spacing: 0) {
-            Text(HistoryModel.name(entry))
+            Text(HistoryModel.name(entry)).auditText()
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(2)
-            Text(model.when(entry))
+            Text(model.when(entry)).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink3)
                 .padding(.top, 2)
-            Text(ByteFormat.string(entry.bytes, binary: binary))
+            Text(ByteFormat.string(entry.bytes, binary: binary)).auditText()
                 .font(.system(size: 32, weight: .semibold))
                 .monospacedDigit()
                 .tracking(-0.64)
                 .foregroundStyle(Tokens.ink)
                 .padding(.top, 14)
-            Text("from \(entry.source)")
+            Text("from \(entry.source)").auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
             InspectorHeading("Share of everything freed")
@@ -357,18 +359,18 @@ struct HistoryItemDetail: View {
                     }
             }
             .frame(height: 6)
-            Text("\(Int((share * 100).rounded()))% of \(ByteFormat.string(model.freedTotal, binary: binary))")
+            Text("\(Int((share * 100).rounded()))% of \(ByteFormat.string(model.freedTotal, binary: binary))").auditText()
                 .font(.system(size: 11))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink3)
                 .padding(.top, 4)
             InspectorHeading("Original location")
-            Text(entry.originalPath)
+            Text(entry.originalPath).auditText()
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Tokens.ink2)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(Self.whatHappens(HistoryRowState(model, entry)))
+            Text(Self.whatHappens(HistoryRowState(model, entry))).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)

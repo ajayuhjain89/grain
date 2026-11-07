@@ -47,7 +47,9 @@ struct Breadcrumbs: View {
         @State private var hovering = false
 
         var body: some View {
-            let text = Text(title)
+            // Long names give way in the middle; the full name is in the
+            // tooltip.
+            let text = Text(title).auditText(allowsTruncation: true)
                 .font(.system(size: 13, weight: current ? .semibold : .regular))
                 .foregroundStyle(current ? Tokens.ink : Tokens.ink2)
                 .truncationMode(.middle)

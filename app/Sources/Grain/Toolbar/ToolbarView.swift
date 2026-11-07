@@ -106,7 +106,7 @@ private struct LensControl: View {
             ForEach(Self.lenses, id: \.1) { lens, title in
                 let on = lens == selected
                 Button { choose(lens) } label: {
-                    Text(title)
+                    Text(title).auditText()
                         .font(.system(size: 12, weight: on ? .medium : .regular))
                         .foregroundStyle(on ? Tokens.ink : Tokens.ink2)
                         .padding(.vertical, 4)

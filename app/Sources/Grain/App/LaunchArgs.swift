@@ -47,7 +47,7 @@ struct LaunchArgs: Sendable, Equatable {
         smoke = yes("GrainSmoke")
         guard !release else { return }
         fixture = path("GrainFixture")
-        uiAudit = path("GrainUIAudit")
+        uiAudit = (domain["GrainUIAudit"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
         perfReport = (domain["GrainPerfReport"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
         theme = (domain["GrainTheme"] as? String).flatMap(Theme.init(rawValue:))
         reduceMotion = yes("GrainReduceMotion")
