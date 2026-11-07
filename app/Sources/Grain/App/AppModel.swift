@@ -85,6 +85,25 @@ final class AppModel {
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
         if let engine { makeTrashService(engine) }
+        if launchArgs.perfReport != nil {
+            Signposts.shared.onLaunch = { [weak self] in self?.writePerfReport() }
+            NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.writePerfReport() }
+            }
+        }
+    }
+
+    /// `-GrainPerfReport`: the timings so far and the UI's memory, as JSON.
+    func writePerfReport() {
+        guard let url = launchArgs.perfReport else { return }
+        let report = ((engine as? EngineClient)?.engine).flatMap { try? $0.memoryReport() }
+        let perf = Signposts.shared.report(uiBytes: report.map { MemoryProbe.uiBytes(engine: $0) })
+        do {
+            try Signposts.write(perf, to: url)
+        } catch {
+            self.report("couldn't write the perf report", error)
+        }
     }
 
     /// Whether an index is loaded (so a scan can show it meanwhile).

@@ -2,7 +2,7 @@ import Foundation
 
 /// The launch arguments Grain reads from UserDefaults' argument domain
 /// (`-GrainDataDir /tmp/x`). A Release build ignores every key except
-/// `GrainDataDir` and `GrainSmoke`.
+/// `GrainDataDir`, `GrainSmoke` and `GrainPerfReport`.
 struct LaunchArgs: Sendable, Equatable {
     enum Theme: String, Sendable {
         case light, dark
@@ -18,7 +18,8 @@ struct LaunchArgs: Sendable, Equatable {
     var fixture: URL?
     /// DEBUG: run the live audit sweep and write its report there.
     var uiAudit: URL?
-    /// Write in-app timings and memory there as JSON.
+    /// Write in-app timings and memory there as JSON (at the launch's end
+    /// and on quit). Release too.
     var perfReport: URL?
     /// Start in that theme.
     var theme: Theme?
@@ -45,10 +46,10 @@ struct LaunchArgs: Sendable, Equatable {
         }
         dataDir = path("GrainDataDir")
         smoke = yes("GrainSmoke")
+        perfReport = (domain["GrainPerfReport"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
         guard !release else { return }
         fixture = path("GrainFixture")
         uiAudit = (domain["GrainUIAudit"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
-        perfReport = (domain["GrainPerfReport"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
         theme = (domain["GrainTheme"] as? String).flatMap(Theme.init(rawValue:))
         reduceMotion = yes("GrainReduceMotion")
     }

@@ -21,15 +21,17 @@ struct MapView: View {
     var body: some View {
         GeometryReader { geo in
             TimelineView(.animation(paused: !map.animator.isAnimating && !map.isPulsing)) { context in
-                MapCanvas(blocks: map.renderBlocks(at: context.date.timeIntervalSinceReferenceDate))
+                MapCanvas(blocks: map.renderBlocks(at: context.date.timeIntervalSinceReferenceDate), endsLaunch: true)
             }
             .contentShape(Rectangle())
             .onContinuousHover(coordinateSpace: .local) { phase in
                 switch phase {
                 case let .active(p):
-                    map.hover(at: p)
-                    // Between blocks the inspector keeps the last one.
-                    if let b = map.hoveredBlock { inspector?.hover(b) }
+                    Signposts.shared.measure(.hover) {
+                        map.hover(at: p)
+                        // Between blocks the inspector keeps the last one.
+                        if let b = map.hoveredBlock { inspector?.hover(b) }
+                    }
                 case .ended:
                     map.endHover()
                     inspector?.leaveMap()

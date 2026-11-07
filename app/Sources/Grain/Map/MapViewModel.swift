@@ -338,7 +338,9 @@ final class MapViewModel {
         if let hit = layoutCache[key] { return hit }
         let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: key.showFree,
                                 filter: key.filter)
+        let token = Signposts.shared.begin(.relayout)
         let blocks = try await engine.layout(req: req)
+        Signposts.shared.end(token)
         // Every window size leaves an entry: keep the cache bounded.
         if layoutCache.count >= Self.cachedLayouts { layoutCache.removeAll(keepingCapacity: true) }
         layoutCache[key] = blocks
@@ -438,6 +440,7 @@ final class MapViewModel {
     @discardableResult
     func zoom(into block: MapBlock, quiet: Bool = false) async -> Bool {
         guard block.kind.opens, block.view != 0, !zooming, canvasSize != .zero else { return false }
+        let started = Signposts.shared.begin(.zoomStart)
         zooming = true
         defer { zooming = false }
         let from = canvasRect(block)
@@ -464,6 +467,7 @@ final class MapViewModel {
         path.append(crumb)
         filters.setLevelKind(kind)
         show(children, style: quiet ? nil : .zoomIn(from: from))
+        Signposts.shared.end(started)
         return true
     }
 

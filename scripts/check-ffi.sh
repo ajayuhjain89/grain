@@ -36,6 +36,13 @@ else
   fail "Swift bindings: $BINDINGS needs 'public class Engine' (or 'open class Engine') and 'import grain_ffiFFI'"
 fi
 
+# The reader's fast path (scripts/patch-bindings.sh, Task 41).
+if [ -f "$BINDINGS" ] && grep -q 'Patched by scripts/patch-bindings.sh' "$BINDINGS"; then
+  pass "Swift bindings' reader patched for speed"
+else
+  fail "Swift bindings: $BINDINGS lacks the reader patch; run: make ffi (it runs scripts/patch-bindings.sh)"
+fi
+
 if [ ! -f "$PACKAGE" ]; then
   echo "SKIP link flags: $PACKAGE doesn't exist yet (Task 22)"
 elif [ ! -f "$FFI/native-static-libs.txt" ]; then

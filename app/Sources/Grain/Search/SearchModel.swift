@@ -157,10 +157,12 @@ final class SearchModel {
         let (q, limit) = suggestion ? (Self.suggestionQuery, Self.suggestionLimit) : (text, Self.limit)
         let within = within
         let engine = engine
+        let token = Signposts.shared.begin(.search)
         pending = Task { [weak self] in
             do {
                 let found = try await engine.search(query: q, limit: limit, within: within)
                 self?.apply(found, seq: mine, suggestion: suggestion)
+                Signposts.shared.end(token)
             } catch {
                 self?.fail(error, seq: mine)
             }

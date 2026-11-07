@@ -46,6 +46,7 @@ ffi:
 		--library target/release/libgrain_ffi.dylib --language swift --out-dir $(BINDINGS_OUT)
 	mkdir -p app/Sources/GrainFFI app/Sources/grain_ffiFFI/include
 	cp $(BINDINGS_OUT)/grain_ffi.swift app/Sources/GrainFFI/grain_ffi.swift
+	scripts/patch-bindings.sh app/Sources/GrainFFI/grain_ffi.swift
 	cp $(BINDINGS_OUT)/grain_ffiFFI.h app/Sources/grain_ffiFFI/include/grain_ffiFFI.h
 	cp $(BINDINGS_OUT)/grain_ffiFFI.modulemap app/Sources/grain_ffiFFI/include/module.modulemap
 	MACOSX_DEPLOYMENT_TARGET=15.0 cargo rustc --release -p grain-ffi --lib --crate-type staticlib \

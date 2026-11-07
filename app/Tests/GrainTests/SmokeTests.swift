@@ -9,7 +9,7 @@ import GrainFFI
     #expect(try engine.loadSnapshot() == nil)
 }
 
-@Test func launchArgsReadEveryKeyInDebugAndOnlyTwoInRelease() {
+@Test func launchArgsReadEveryKeyInDebugAndOnlyThreeInRelease() {
     let domain: [String: Any] = [
         "GrainDataDir": "/tmp/grain-data", "GrainSmoke": "YES", "GrainFixture": "/tmp/fixture",
         "GrainUIAudit": "/tmp/audit", "GrainPerfReport": "/tmp/perf.json", "GrainTheme": "dark",
@@ -25,7 +25,11 @@ import GrainFFI
     #expect(debug.reduceMotion)
 
     let release = LaunchArgs(domain, release: true)
-    #expect(release == LaunchArgs([:], release: true).with(dataDir: debug.dataDir, smoke: true))
+    var expected = LaunchArgs([:], release: true).with(dataDir: debug.dataDir, smoke: true)
+    // The perf report (timings only) works in Release too: the acceptance
+    // reads the shipped bundle's launch time (Task 42).
+    expected.perfReport = debug.perfReport
+    #expect(release == expected)
 }
 
 @Test func p95IsTheNearestRankOfTheSortedRuns() {
