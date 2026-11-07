@@ -319,3 +319,33 @@ private func byteCount(at root: URL) -> Int {
         #expect(differing > 100, "\(name): \(differing) sampled pixels differ from the sheet")
     }
 }
+
+/// Hand check bug 11: `-GrainPerfReport`'s `ui_bytes` is taken only once the
+/// engine has settled (its name index built): right after the first frame
+/// the engine's in-flight load and index build sit in the footprint but not
+/// yet in `memory_report`, and were counted as the UI's.
+@Test @MainActor func perfReportWaitsForTheEngineToSettle() async throws {
+    let dir = TestDirs.temp()
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { TestDirs.remove(dir) }
+    let url = dir.appending(path: "perf.json")
+    let fake = FakeEngine()
+    let asked = Locked(0)
+    fake.searchHandler = { _ in
+        asked.mutate { $0 += 1 }
+        return SearchResults(ready: asked.value >= 3, hits: [], elapsedUs: 0)
+    }
+    let sleeper = ManualSleeper()
+    let model = AppModel(launchArgs: LaunchArgs(["GrainPerfReport": url.path], release: false),
+                         engine: EngineClient(engine: fake), probe: FakeProbe(granted: true), settings: .scratch(),
+                         sleeper: sleeper)
+    let settle = Task { await model.writePerfReportWhenSettled() }
+    for _ in 0..<2 {
+        #expect(await sleeper.untilSleeping() == AppModel.settlePoll)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "not before the engine settles")
+        #expect(sleeper.wake())
+    }
+    await settle.value
+    #expect(asked.value == 3)
+    #expect(FileManager.default.fileExists(atPath: url.path))
+}

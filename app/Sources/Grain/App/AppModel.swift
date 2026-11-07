@@ -86,18 +86,47 @@ final class AppModel {
             path: "Grain", directoryHint: .isDirectory)
         if let engine { makeTrashService(engine) }
         if launchArgs.perfReport != nil {
-            Signposts.shared.onLaunch = { [weak self] in self?.writePerfReport() }
+            Signposts.shared.onLaunch = { [weak self] in
+                self?.writePerfReport()
+                // The UI's memory once the engine has settled (below).
+                Task { await self?.writePerfReportWhenSettled() }
+            }
             NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                    queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.writePerfReport() }
+                MainActor.assumeIsolated { self?.writePerfReport(uiMemory: true) }
             }
         }
     }
 
-    /// `-GrainPerfReport`: the timings so far and the UI's memory, as JSON.
-    func writePerfReport() {
+    /// How often, and how many times, the perf report asks whether the
+    /// engine has settled after a launch.
+    static let settlePoll: Duration = .milliseconds(250)
+    static let settlePolls = 240
+
+    /// `-GrainPerfReport`, again once the engine has settled: its name index
+    /// is built (`SearchResults.ready`). Right after the first frame the
+    /// engine is still building that index and dropping the snapshot's
+    /// decode buffers; that memory is in the process's footprint but not yet
+    /// in `memory_report`, so `ui_bytes` taken then counted it as the UI's
+    /// (the 161 MB of the hand check). Task 41's memory test waits the same
+    /// way. Gives up after `settlePolls`.
+    func writePerfReportWhenSettled() async {
+        guard launchArgs.perfReport != nil, let engine else { return }
+        for _ in 0..<Self.settlePolls {
+            if (try? await engine.search(query: "a", limit: 1, within: nil))?.ready == true {
+                writePerfReport(uiMemory: true)
+                return
+            }
+            do { try await sleeper.sleep(for: Self.settlePoll) } catch { return }
+        }
+    }
+
+    /// `-GrainPerfReport`: the timings so far as JSON, and the UI's memory
+    /// when `uiMemory` (only once the engine has settled; see
+    /// `writePerfReportWhenSettled`).
+    func writePerfReport(uiMemory: Bool = false) {
         guard let url = launchArgs.perfReport else { return }
-        let report = ((engine as? EngineClient)?.engine).flatMap { try? $0.memoryReport() }
+        let report = uiMemory ? ((engine as? EngineClient)?.engine).flatMap { try? $0.memoryReport() } : nil
         let perf = Signposts.shared.report(uiBytes: report.map { MemoryProbe.uiBytes(engine: $0) })
         do {
             try Signposts.write(perf, to: url)

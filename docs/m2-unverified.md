@@ -678,3 +678,48 @@ Run on the audit fixture (`build.noindex/Grain-Audit.app/Contents/MacOS/Grain -G
    hover work at once) and the file is back in its place.
 6. I4: (needs a race, so only by reading the code or the TrashService tests) the skipped toast names the real
    reason; e.g. trash a Photos library's contents: "Couldn't move … · Grain never touches this".
+
+## Hand-check fixes (2026-11-07)
+
+Automated: `realArrowAndReturnEventsReachTheFocusedMap` (real AppKit key events to the map once it has
+focus), `confirmThresholdAcceptsALaunchArgumentString`, `indexChangedRefreshesThePathsSizes`,
+`everyListColumnFitsAt1280WithTheInspector`, Rust `virtual_rows_count_their_files_like_the_inspector`,
+`openingANestedListRowKeepsItsParentOnThePath`, `nestedRowsKnowTheirExpandedParent`,
+`inspectorActionsNeverWrapAtTheInspectorsWidth`, `firstScanRowsShowEachCategorysOwnBytes`,
+`flyToEndsOnAFileFoldedIntoAMoreBlock` + Rust `more_contains_node_finds_a_folded_file`, Rust
+`exact_places_protect_only_themselves` / `locks_skip_folders_protected_only_as_themselves`,
+`capacityBarSegmentsStandOutOnTheSidebar`, `layoutTimingsTellReLayoutsFromFirstLoads`,
+`reloadFindsTheSelectedRowAgainByName`. A test can't send a click to an inactive app's window, so by hand
+(macOS Keyboard navigation **off**, the default), on the audit fixture
+(`build.noindex/Grain-Audit.app/Contents/MacOS/Grain -GrainFixture "$PWD/build.noindex/audit-fixture"
+-GrainDataDir /tmp/grain-handfix`):
+
+1. Click the Free block (or any gutter), press ↓: an accent focus ring lands on the first block; → moves it;
+   Return zooms. Click a sidebar row, then the map again: → moves the map's ring again. Repeat the Task 40
+   item 1 and item 6 flows.
+2. Zoom into Videos › Screen recordings (gallery), trash 2 of its 3 files: the header reads the remaining
+   file's size and "1 item". Undo: size and count go back.
+3. Root list at 1280 pt with the inspector: every column header shows whole (Name … Safety); category rows
+   show an item count ("2K"). Sort by Items orders the categories by that count.
+4. Root list: expand Videos, select "Final Cut libraries" under it, Return: the crumbs read
+   "Macintosh HD › Videos › Final Cut libraries"; ⌘[ goes to Videos.
+5. Inspector on a file of a gallery (selected, at 1280 pt): "Reveal in Finder" and "Remove from selection"
+   each on one line (side by side or stacked), never wrapped.
+6. `-confirmAboveBytes 1000000` (Task 42 step 5's command, unchanged) now lowers the threshold for that run.
+7. First real scan (empty `-GrainDataDir`): the scan inspector's Categories rows show each category's own
+   size counting up (e.g. "12.4 GB", "3.1 GB"), not one shared percentage; a rescan still shows "{pct}%".
+8. Real disk: ⌘K a file folded into an "N more" block (e.g. a small file in a big folder), Return: the fly-to
+   zooms through the "N more" block and ends on the file with the pulse.
+9. Real disk: the home folder (Users › you) shows no lock in the list or inspector; the inspector reads
+   "protected · Only items inside can be removed"; its right-click menu still has the disabled "Protected"
+   entry. `/System` and Photos libraries keep their lock.
+10. Sidebar: with Cleanup history selected (the disk row unselected), every capacity bar segment, the greys
+    included, is clearly visible in Light and Dark.
+11. In the list, ⌘⌫ a fixture file then Undo: the selection comes back to the restored file (not the first
+    row).
+12. `-GrainPerfReport /tmp/grain-perf.json` on the real disk: the file appears at the first frame with
+    `launch_ms`, and is rewritten with `ui_bytes` a few seconds later, once the engine's name index is built
+    (wait for the `ui_bytes` key before reading it; expect well under 150 MB). `relayout_p95_ms` is the
+    re-layout of already-listed levels (resize, filter) and the scan's live layout; `level_load_p95_ms`
+    (new) is each level's first load (~120–140 ms cold on a real disk, not budgeted). After a resize or two,
+    `relayout_p95_ms` should be a few ms.
