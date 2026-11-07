@@ -473,7 +473,7 @@ impl<'a> Collector<'a> {
 
     /// The category of the path rule that claims the directory at `dir`, for
     /// the live per-category bytes; see [`ScanProgress::category_bytes`].
-    fn folder_category(&self, dir: &Path) -> Option<Category> {
+    fn folder_category(&self, dir: &Path) -> Option<(Category, bool)> {
         folder_category(&display(dir), self.home.as_deref())
     }
 
@@ -484,7 +484,7 @@ impl<'a> Collector<'a> {
         parent: NodeId,
         dir: &Path,
         child: Child,
-        rule: Option<Category>,
+        rule: Option<(Category, bool)>,
         work: &mut Vec<Msg>,
     ) {
         let e = &child.entry;
@@ -685,16 +685,17 @@ pub(super) fn run(
     Ok(finished(index, skipped, dataless_dirs))
 }
 
-/// The category of the path rule claiming the folder at display path `dir`
-/// for the user whose home is `home`; `None` when no rule does.
-fn folder_category(dir: &str, home: Option<&str>) -> Option<Category> {
-    classify::classify_path_with_home(dir, true, false, classify::normalize_home(home))
-        .map(|c| c.category)
+/// The path rule claiming the folder at display path `dir` for the user whose
+/// home is `home`: its category and whether it is weak; `None` when no rule
+/// does.
+fn folder_category(dir: &str, home: Option<&str>) -> Option<(Category, bool)> {
+    classify::folder_rule_with_home(dir, home)
 }
 
-/// A listed file's live category: its folder's rule, else its extension.
-fn file_category(rule: Option<Category>, name: &[u8]) -> Category {
-    rule.unwrap_or_else(|| classify::classify_ext(name))
+/// A listed file's live category: its folder's rule, else its extension (see
+/// [`classify::live_file_category`]).
+fn file_category(rule: Option<(Category, bool)>, name: &[u8]) -> Category {
+    classify::live_file_category(rule, name)
 }
 
 /// An empty builder for `root`, which is on device `root_dev`.
@@ -829,17 +830,17 @@ mod tests {
     fn live_categories_follow_the_folder_rule_then_the_extension() {
         let me = Some("/Users/me");
         let caches = folder_category("/Users/me/Library/Caches/com.example/x", me);
-        assert_eq!(caches, Some(Category::CachesTemp));
+        assert_eq!(caches, Some((Category::CachesTemp, false)));
         assert_eq!(file_category(caches, b"a.mov"), Category::CachesTemp);
         let movies = folder_category("/Users/me/Movies", me);
         assert_eq!(movies, None);
         assert_eq!(file_category(movies, b"a.mov"), Category::Videos);
         assert_eq!(file_category(movies, b"notes"), Category::Other);
         let library = folder_category("/Users/me/Pictures/P.photoslibrary/originals", me);
-        assert_eq!(library, Some(Category::Photos));
+        assert_eq!(library, Some((Category::Photos, false)));
         assert_eq!(
             folder_category("/private/var/vm", me),
-            Some(Category::SystemInternals)
+            Some((Category::SystemInternals, false))
         );
     }
 

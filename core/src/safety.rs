@@ -18,7 +18,10 @@
 //! 5. Inside a package (`IN_PACKAGE`): Protected.
 //! 6. The Safe list: Xcode DerivedData, package manager caches, project
 //!    dependencies and build output, app caches, logs and diagnostics, iOS
-//!    software updates: Safe.
+//!    software updates: Safe, except where the rule that put the space in
+//!    that group keeps it at Review (rules version 2: `~/.cache`,
+//!    `~/Library/pnpm`, `/Library/Logs`; see `classify::keeps_review`), so
+//!    re-categorising never made anything Safe.
 //! 7. Everything else: Review.
 //!
 //! The stored level is never trusted for a decision: [`plan_cleanup`] works
@@ -28,8 +31,8 @@
 //! contains protected items, so a whole folder cannot carry them away.
 
 use crate::classify::{
-    ends_with_ci, group_name, home_from_env, home_rest, matches_prefix, normalize_home, pass_path,
-    push_component, strip_dir, Category, Classification, ProjectPart,
+    ends_with_ci, group_name, home_from_env, home_rest, keeps_review, matches_prefix,
+    normalize_home, pass_path, push_component, strip_dir, Category, Classification, ProjectPart,
 };
 use crate::error::{GrainError, Result};
 use crate::index::{flags, Index, NodeId};
@@ -284,7 +287,7 @@ fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, env: &Env) ->
     match c.group {
         Some(
             "Package managers" | "App caches" | "Logs and diagnostics" | "iOS software updates",
-        ) => return Safety::Safe,
+        ) if !keeps_review(path, env.home) => return Safety::Safe,
         Some("Xcode") if is_derived_data(path, env.home) => return Safety::Safe,
         _ => {}
     }
@@ -993,7 +996,7 @@ mod tests {
         category: Category,
         group: Option<&'static str>,
         part: Option<ProjectPart>,
-    ) -> Classification {
+    ) -> Classification<'static> {
         Classification {
             category,
             group,
@@ -2591,6 +2594,62 @@ mod tests {
         index.replace_children(plain, fresh).expect("refresh");
         for i in len_before..index.len() {
             assert!(!index.node(NodeId(i as u32)).has(flags::IN_PACKAGE));
+        }
+    }
+
+    #[test]
+    fn recategorised_space_keeps_its_safety() {
+        // Rules version 2 moved these out of Other (or gave them a group);
+        // each keeps the level it had as Other with no group.
+        let paths = [
+            "Users/me/Library/Application Support/Claude/vm/rootfs.img",
+            "Users/me/Library/Containers/com.apple.Safari/Data/x",
+            "Users/me/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/db",
+            "Users/me/Library/Preferences/com.apple.Safari.plist",
+            "Users/me/Library/Foo/Bar/baz",
+            "Users/me/Library/Messages/chat.db",
+            "Users/me/Library/Developer/Toolchains/x",
+            "Users/me/.cache/lattice/models/m.onnx",
+            "Users/me/.cache/lattice/models/tokenizer",
+            "Users/me/.cache/codex-runtimes/x",
+            "Users/me/.cache/uv/archive-v0/x",
+            "Users/me/.cache/pip/http/x",
+            "Users/me/Library/pnpm/store/v3/x",
+            "Users/me/.claude/projects/x.jsonl",
+            "Users/me/.local/share/claude/x",
+            "Users/me/Library/Metadata/CoreSpotlight/index",
+            "Users/me/Library/Biome/streams/x",
+            "Users/me/Library/DuetExpertCenter/x",
+            "Users/me/Downloads/llama.gguf",
+            "opt/homebrew/Cellar/x/bin/x",
+            "usr/local/Homebrew/x",
+            "Library/Developer/CommandLineTools/usr/lib/x",
+            "Library/Frameworks/Python.framework/Versions/3.13/x",
+            "Library/Java/JavaVirtualMachines/x",
+            "Library/Application Support/Logic/EXS Factory Samples/x",
+            "Library/Application Support/Google/x",
+            "Library/Audio/Apple Loops/x",
+            "Library/Logs/CrashReporter/x",
+            "private/var/db/diagnostics/Persist/x.tracev3",
+            "private/var/db/uuidtext/dsc/x",
+            "private/var/db/foo/x",
+            "private/var/protected/x",
+            "private/tmp/claude-501/x",
+        ];
+        let mut t = Tree::new();
+        for p in paths {
+            t.file(p, 1);
+        }
+        let index = t.finish();
+        for p in paths {
+            let shown = format!("/{p}");
+            let id = index.find(Path::new(&shown)).expect("node");
+            assert_ne!(
+                Category::from_u8(index.node(id).category),
+                Some(Category::Other),
+                "{shown} is still Other"
+            );
+            assert_eq!(level(&index, &shown), plain(&shown, 0), "{shown}");
         }
     }
 }
