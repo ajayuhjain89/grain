@@ -191,6 +191,46 @@ private final class Requests: @unchecked Sendable {
     #expect(model.isEmptyFiltered)
 }
 
+/// Hand check bug 4: a folder row shown under an expanded folder knows
+/// that folder (its parent level); a row of the level itself has none.
+@MainActor @Test func nestedRowsKnowTheirExpandedParent() async throws {
+    let fake = FakeEngine()
+    func folder(_ view: UInt64) -> ChildRow {
+        var r = row(Int(view))
+        r.view = view
+        r.isDir = true
+        r.hasChildren = true
+        return r
+    }
+    fake.childrenHandler = { req in
+        let rows = req.view == 7 ? [folder(100), folder(101)] : req.view == 100 ? [folder(600), row(9)] : []
+        return ChildPage(total: UInt32(rows.count), rows: rows, opensFiles: false)
+    }
+    let model = ChildListModel(engine: EngineClient(engine: fake))
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    await model.expand(0)
+    let nested = try #require(model.row(ListRowRef(kind: .child(parent: 0, index: 0))))
+    #expect(nested.view == 600)
+    #expect(model.parent(of: nested)?.view == 100)
+    #expect(model.parent(of: folder(101)) == nil)
+    #expect(model.parent(of: folder(999)) == nil)
+}
+
+/// Hand check bug 12: after a reload of the same level (a trash, its
+/// Undo) the list selects the row it had selected, found again by name
+/// (an Undo's item comes back as a new node); a row that is gone has none.
+@MainActor @Test func reloadFindsTheSelectedRowAgainByName() async {
+    let (fake, _) = fakeLevel(total: 40)
+    let model = ChildListModel(engine: EngineClient(engine: fake))
+    await model.load(view: 7, filter: .unfiltered, version: 1)
+    #expect(model.reselect(name: "File 12", in: 7) == ListRowRef(kind: .row(12)))
+    #expect(model.reselect(name: "File 0", in: 7) == ListRowRef(kind: .row(0)))
+    #expect(model.reselect(name: "Gone.mov", in: 7) == nil)
+    // Another level: nothing carries over.
+    #expect(model.reselect(name: "File 12", in: 8) == nil)
+    #expect(model.reselect(name: nil, in: 7) == nil)
+}
+
 extension WindowRenderTests {
     /// The real table drawn offscreen fetches only what it shows.
     @MainActor @Test func listRendersOffscreenWithoutFetchingAllPages() async throws {
@@ -236,6 +276,39 @@ extension WindowRenderTests {
             _ = try Offscreen.render(SortMenuContent(sort: .modified, descending: true) { _, _ in }
                 .background(Tokens.pop), size: CGSize(width: 230, height: 250), appearance: appearance,
                 savingAs: "sort-menu-\(theme)")
+        }
+    }
+
+    /// Hand check bug 3: at 1280 pt with the inspector docked the list is
+    /// 1280 − 228 (sidebar) − 300 (inspector) − 12 (padding) = 740 pt wide;
+    /// every column, Safety last, fits in it whole, header and all.
+    @MainActor @Test func everyListColumnFitsAt1280WithTheInspector() async throws {
+        let (fake, _) = fakeLevel(total: 40)
+        let model = ChildListModel(engine: EngineClient(engine: fake))
+        await model.load(view: 7, filter: .unfiltered, version: 1)
+        let width: CGFloat = 1280 - 228 - 300 - 12
+        let host = NSHostingView(rootView: ChildListView(model: model, open: { _ in })
+            .defaultAppStorage(UserDefaults(suiteName: "grain-test-columns-\(UUID())") ?? .standard)
+            .frame(width: width, height: 400))
+        host.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setFrameOrigin(CGPoint(x: -10_000, y: -10_000))
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        host.layoutSubtreeIfNeeded()
+        func tables(_ v: NSView) -> [NSTableView] { (v as? NSTableView).map { [$0] } ?? v.subviews.flatMap(tables) }
+        let table = try #require(tables(host).first)
+        let visible = try #require(table.enclosingScrollView).contentView.bounds.width
+        #expect(table.tableColumns.count == 7)
+        for (i, column) in table.tableColumns.enumerated() where !column.isHidden {
+            let rect = table.rect(ofColumn: i)
+            #expect(rect.maxX <= visible + 0.5, "column \(i) ends at \(rect.maxX) of \(visible)")
+            let title = column.headerCell.attributedStringValue
+            #expect(title.size().width <= column.width, "header \(title.string) cut: \(column.width)")
         }
     }
 

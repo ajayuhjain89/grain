@@ -9,8 +9,12 @@ enum PerfInterval: String, CaseIterable, Sendable {
     case hover
     /// A click on a block to the zoom's first target.
     case zoomStart
-    /// One `Engine.layout` round trip.
+    /// One re-layout round trip: `Engine.layout` of a level the engine has
+    /// already listed (a resize, a filter), or the scan's live layout.
     case relayout
+    /// One `Engine.layout` of a level laid out for the first time since
+    /// the index changed (it lists the level's entries first).
+    case levelLoad
     /// One search, from the keystroke to its hits shown.
     case search
 }
@@ -21,6 +25,7 @@ struct PerfReport: Codable, Equatable, Sendable {
     var hover_p95_ms: Double?
     var zoom_start_p95_ms: Double?
     var relayout_p95_ms: Double?
+    var level_load_p95_ms: Double?
     var search_p95_ms: Double?
     var ui_bytes: UInt64?
 }
@@ -30,6 +35,9 @@ struct PerfReport: Codable, Equatable, Sendable {
 /// buffer per interval for `-GrainPerfReport`. Thread-safe.
 final class Signposts: @unchecked Sendable {
     static let shared = Signposts()
+
+    /// A buffer of its own (tests; the app uses `shared`).
+    init() {}
 
     let signposter = OSSignposter(subsystem: "dev.grain.Grain", category: "perf")
     private let lock = NSLock()
@@ -59,6 +67,7 @@ final class Signposts: @unchecked Sendable {
         case .hover: signposter.beginInterval("hover", id: id)
         case .zoomStart: signposter.beginInterval("zoomStart", id: id)
         case .relayout: signposter.beginInterval("relayout", id: id)
+        case .levelLoad: signposter.beginInterval("levelLoad", id: id)
         case .search: signposter.beginInterval("search", id: id)
         }
         return Token(interval: interval, id: id, state: state, start: .now)
@@ -72,6 +81,7 @@ final class Signposts: @unchecked Sendable {
         case .hover: signposter.endInterval("hover", token.state)
         case .zoomStart: signposter.endInterval("zoomStart", token.state)
         case .relayout: signposter.endInterval("relayout", token.state)
+        case .levelLoad: signposter.endInterval("levelLoad", token.state)
         case .search: signposter.endInterval("search", token.state)
         }
         record(token.interval, elapsed)
@@ -133,7 +143,7 @@ final class Signposts: @unchecked Sendable {
         }
         return PerfReport(launch_ms: samples(.launch).first.map(ms), hover_p95_ms: p95(.hover),
                           zoom_start_p95_ms: p95(.zoomStart), relayout_p95_ms: p95(.relayout),
-                          search_p95_ms: p95(.search), ui_bytes: uiBytes)
+                          level_load_p95_ms: p95(.levelLoad), search_p95_ms: p95(.search), ui_bytes: uiBytes)
     }
 
     /// Write `report` as JSON to `url`.

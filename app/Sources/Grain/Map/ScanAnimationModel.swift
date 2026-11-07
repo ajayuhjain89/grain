@@ -56,6 +56,8 @@ final class ScanAnimationModel {
     @ObservationIgnored private var laying = false
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let sleeper: any Sleeper
+    /// Where the live layout's timings go (`-GrainPerfReport`).
+    @ObservationIgnored private let signposts: Signposts
 
     /// A number moving linearly from `from` to `to` over one tick.
     private struct CountUp {
@@ -65,9 +67,10 @@ final class ScanAnimationModel {
     }
 
     init(expected: [UInt64]?, capacity: UInt64, engine: (any EngineAPI)? = nil, reduceMotion: Bool = false,
-         sleeper: any Sleeper = TaskSleeper()) {
+         sleeper: any Sleeper = TaskSleeper(), signposts: Signposts = .shared) {
         self.expected = expected
         self.sleeper = sleeper
+        self.signposts = signposts
         self.capacity = capacity
         self.engine = engine
         self.reduceMotion = reduceMotion
@@ -258,11 +261,16 @@ final class ScanAnimationModel {
     }
 
     /// The categories list, largest first (by the snapshot on a rescan).
+    /// A settled row shows its final size. Until then a rescan shows each
+    /// category's share of its snapshot size, "{pct}%"; the first scan has
+    /// no per-category whole (its fraction is the disk's top-level
+    /// progress, the same for every row), so it shows the bytes read so
+    /// far, counting up.
     func categoryRows(at t: TimeInterval) -> [ScanCategoryRow] {
         presentCategories.map { c in
             let started = finished || liveBytes(c) > 0
             let done = settled.contains(c)
-            let value = done ? ByteFormat.string(displayedBytes(c, at: t))
+            let value = done || (started && expected == nil) ? ByteFormat.string(displayedBytes(c, at: t))
                 : started ? "\(Int((fraction(of: c) * 100).rounded()))%" : "—"
             return ScanCategoryRow(category: c, started: started, settled: done, value: value)
         }
@@ -351,8 +359,11 @@ final class ScanAnimationModel {
         let size = MapGeometry.layoutSize(canvas: canvasSize)
         let bytes = GrainCategory.allCases.map(liveBytes)
         do {
+            // The scan's re-layout (spec §5's "re-layout during scan").
+            let token = signposts.begin(.relayout)
             let new = try await engine.liveLayout(categoryBytes: bytes, capacity: capacity,
                                                   w: Float(size.width.rounded()), h: Float(size.height.rounded()))
+            signposts.end(token)
             blocks = new
             rects = new.map { b in
                 CGRect(x: MapGeometry.origin.x + CGFloat(b.x), y: MapGeometry.origin.y + CGFloat(b.y),

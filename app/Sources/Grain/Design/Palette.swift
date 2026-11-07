@@ -125,6 +125,34 @@ enum Palette {
         ink(c.ramp, theme: theme)
     }
 
+    /// The sidebar's material as it composites on the default desktop:
+    /// the surface muted text and the capacity bar are checked against.
+    static func sidebarSurface(theme: ThemeID) -> RGBA {
+        theme == .light ? RGBA.rgba(234, 231, 225, 1)
+            : RGBA.rgba(30, 29, 27, 0.72).composited(over: RGBA(hex: "#000000"))
+    }
+
+    /// A capacity bar segment of category `c` (the sidebar's disk card):
+    /// the mid tone, moved toward the label ink just enough to stand at
+    /// least 2:1 against the sidebar and the sheet (the pale greys of
+    /// Other, macOS and System Data vanish on the sidebar otherwise).
+    static func barFill(_ c: GrainCategory, theme: ThemeID) -> RGBA {
+        let from = fill(c, tone: 1, theme: theme), toward = ink(c, theme: theme)
+        let surfaces = [sidebarSurface(theme: theme), Tokens.rgba(.sheet, theme: theme)]
+        func ok(_ x: RGBA) -> Bool { surfaces.allSatisfy { Contrast.ratio(x, $0) >= 2 } }
+        func mix(_ t: Double) -> RGBA {
+            RGBA(r: from.r + (toward.r - from.r) * t, g: from.g + (toward.g - from.g) * t,
+                 b: from.b + (toward.b - from.b) * t)
+        }
+        if ok(from) { return from }
+        var (low, high) = (0.0, 1.0)
+        for _ in 0..<16 {
+            let mid = (low + high) / 2
+            if ok(mix(mid)) { high = mid } else { low = mid }
+        }
+        return mix(high)
+    }
+
     /// Age bucket `bucket` (0 under a month … 4 over two years; clamped):
     /// the five-stop amber scale (§28), ink chosen by luminance.
     static func age(_ bucket: Int, theme: ThemeID) -> (fill: RGBA, ink: RGBA) {

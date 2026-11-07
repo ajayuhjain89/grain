@@ -79,6 +79,23 @@ private final class Requests: @unchecked Sendable {
     #expect(again.excludedFolders == ["/Users/me/VMs"])
 }
 
+/// Hand check bug 6: a launch argument (`-confirmAboveBytes 1000000`)
+/// reaches UserDefaults' argument domain as a string; it counts like the
+/// number `defaults write … -int` stores. Junk falls back to the default.
+@Test @MainActor func confirmThresholdAcceptsALaunchArgumentString() {
+    let d = ScratchDefaults()
+    d.set("1000000", forKey: "confirmAboveBytes")
+    #expect(SettingsStore(defaults: d, loginItem: FakeLoginItem()).confirmAboveBytes == 1_000_000)
+    d.set(" 42 ", forKey: "confirmAboveBytes")
+    #expect(SettingsStore(defaults: d, loginItem: FakeLoginItem()).confirmAboveBytes == 42)
+    d.set(NSNumber(value: 7), forKey: "confirmAboveBytes")
+    #expect(SettingsStore(defaults: d, loginItem: FakeLoginItem()).confirmAboveBytes == 7)
+    for junk in ["lots", "-5", ""] {
+        d.set(junk, forKey: "confirmAboveBytes")
+        #expect(SettingsStore(defaults: d, loginItem: FakeLoginItem()).confirmAboveBytes == 10_000_000_000)
+    }
+}
+
 @Test @MainActor func reduceMotionFollowsSystemUnlessOverridden() {
     nonisolated(unsafe) var system = false
     let s = SettingsStore(defaults: freshDefaults(), loginItem: FakeLoginItem(), systemReduceMotion: { system })

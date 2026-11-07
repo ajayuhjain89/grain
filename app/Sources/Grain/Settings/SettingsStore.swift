@@ -98,8 +98,17 @@ final class SettingsStore {
         openAt = read(Keys.openAt, OpenAt.diskMap)
         lastPlace = defaults.string(forKey: Keys.lastPlace) ?? ""
         excludedFolders = defaults.stringArray(forKey: Keys.excludedFolders) ?? []
-        confirmAboveBytes = (defaults.object(forKey: Keys.confirmAboveBytes) as? NSNumber)?.uint64Value
+        confirmAboveBytes = Self.bytes(defaults.object(forKey: Keys.confirmAboveBytes))
             ?? Self.defaultConfirmAboveBytes
+    }
+
+    /// A byte count from UserDefaults: the number `defaults write … -int`
+    /// stores, or the string a launch argument (`-confirmAboveBytes 1000000`)
+    /// puts in the argument domain. `nil` for anything else.
+    static func bytes(_ value: Any?) -> UInt64? {
+        if let s = value as? String { return UInt64(s.trimmingCharacters(in: .whitespaces)) }
+        guard let n = value as? NSNumber, n.int64Value >= 0 else { return nil }
+        return n.uint64Value
     }
 
     /// Sizes in GiB.

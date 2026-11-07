@@ -133,13 +133,22 @@ final class MapViewModel {
     /// The level's bytes: the percentages' base.
     @ObservationIgnored private var levelTotal: UInt64 = 0
 
+    /// Levels the engine has laid out since the index last changed: a
+    /// layout of one of them is a re-layout (another size or filter, the
+    /// level's entries already listed), any other the level's first load.
+    @ObservationIgnored private var laidOut: Set<UInt64> = []
+    /// Where the layout timings go (`-GrainPerfReport`).
+    @ObservationIgnored let signposts: Signposts
+
     /// How many layouts the cache holds before it starts again.
     static let cachedLayouts = 128
 
-    init(engine: any EngineAPI, reduceMotion: Bool, filters: FilterModel = FilterModel()) {
+    init(engine: any EngineAPI, reduceMotion: Bool, filters: FilterModel = FilterModel(),
+         signposts: Signposts = .shared) {
         self.engine = engine
         self.reduceMotion = reduceMotion
         self.filters = filters
+        self.signposts = signposts
         animator.decorate = { [weak self] b in
             self?.decorate(b) ?? RenderBlock(b, paint: .hatched, total: 0, parent: nil, purgeable: nil, binary: false)
         }
@@ -270,6 +279,7 @@ final class MapViewModel {
     /// and show the current lens's root.
     func reload() async {
         layoutCache.removeAll()
+        laidOut.removeAll()
         rootViews.removeAll()
         path.removeAll()
         filters.setLevelKind(.root)
@@ -290,6 +300,7 @@ final class MapViewModel {
     /// level itself is gone, back up to the nearest level that is left.
     func indexChanged() async {
         layoutCache.removeAll()
+        laidOut.removeAll()
         guard canvasSize != .zero else { return }
         while true {
             let level = levelStamp
@@ -299,6 +310,7 @@ final class MapViewModel {
                 // The user moved on meanwhile: that level's own load shows.
                 guard levelStamp == level else { return }
                 show(fetched, style: .move)
+                await refreshCrumbSizes()
                 return
             } catch {
                 guard levelStamp == level else { return }
@@ -310,6 +322,20 @@ final class MapViewModel {
                 filters.setLevelKind(levelKind)
             }
         }
+    }
+
+    /// The path's levels after an in-place change: each crumb's block takes
+    /// its level's new size from the engine (the gallery header and the
+    /// inspector's level header read it). A crumb whose level can't be
+    /// inspected keeps what it had.
+    private func refreshCrumbSizes() async {
+        let level = levelStamp
+        var sizes: [Int: UInt64] = [:]
+        for (i, crumb) in path.enumerated() where crumb.block != nil {
+            if let detail = try? await engine.inspect(view: crumb.view) { sizes[i] = detail.bytes }
+        }
+        guard levelStamp == level else { return }
+        for (i, bytes) in sizes { path[i].block?.bytes = bytes }
     }
 
     /// The level showing: the lens and the path's views. A layout fetched
@@ -360,9 +386,14 @@ final class MapViewModel {
         if let hit = layoutCache[key] { return hit }
         let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: key.showFree,
                                 filter: key.filter)
-        let token = Signposts.shared.begin(.relayout)
+        // Timed apart (spec §5): a re-layout of a level the engine has
+        // listed (the 4 ms budget), or a level's first load, which lists its
+        // entries (cold, much longer on a real disk; inside a zoom's lift or
+        // the launch).
+        let token = signposts.begin(laidOut.contains(view) ? .relayout : .levelLoad)
         let blocks = try await engine.layout(req: req)
-        Signposts.shared.end(token)
+        signposts.end(token)
+        laidOut.insert(view)
         // Every window size leaves an entry: keep the cache bounded.
         if layoutCache.count >= Self.cachedLayouts { layoutCache.removeAll(keepingCapacity: true) }
         layoutCache[key] = blocks
@@ -502,23 +533,29 @@ final class MapViewModel {
 
     /// Open a list row's level (the list's Return, double-click and "Show
     /// all"): the map follows with a crossfade, as there is no block to
-    /// grow. Whether the level holds only files (the gallery) comes from
+    /// grow. A row nested under an expanded folder opens under `parent`:
+    /// both levels go on the path, so the breadcrumbs and ⌘[ pass through
+    /// the parent. Whether a level holds only files (the gallery) comes from
     /// one row of it.
-    func open(row: ChildRow) async {
+    func open(row: ChildRow, under parent: ChildRow? = nil) async {
         guard row.view != 0, row.hasChildren, !zooming else { return }
         zooming = true
         defer { zooming = false }
         do {
-            let probe = try await engine.children(req: ChildrenRequest(view: row.view, sort: .size, descending: true,
-                                                                       filter: .unfiltered, offset: 0, limit: 1))
-            // The Type root's category blocks are keyed 1000 + category.
-            let key = path.isEmpty && lens == .type && row.node == nil ? 1000 + UInt64(row.category) : row.view
-            let block = MapBlock(row: row, key: key, opensFiles: probe.opensFiles)
-            let crumb = Crumb(view: row.view, key: key, name: row.name, context: row.context, rect: .zero,
-                              block: block)
-            let kind = Self.levelKind(path: path + [crumb])
+            var crumbs: [Crumb] = []
+            for r in [parent, row].compactMap({ $0 }) {
+                let probe = try await engine.children(req: ChildrenRequest(view: r.view, sort: .size, descending: true,
+                                                                           filter: .unfiltered, offset: 0, limit: 1))
+                // The Type root's category blocks are keyed 1000 + category.
+                let atRoot = path.isEmpty && crumbs.isEmpty
+                let key = atRoot && lens == .type && r.node == nil ? 1000 + UInt64(r.category) : r.view
+                let block = MapBlock(row: r, key: key, opensFiles: probe.opensFiles)
+                crumbs.append(Crumb(view: r.view, key: key, name: r.name, context: r.context, rect: .zero,
+                                    block: block))
+            }
+            let kind = Self.levelKind(path: path + crumbs)
             let children = try await layout(view: row.view, root: false, filter: filters.spec(for: kind))
-            path.append(crumb)
+            path += crumbs
             filters.setLevelKind(kind)
             show(children, style: .crossfade)
         } catch {

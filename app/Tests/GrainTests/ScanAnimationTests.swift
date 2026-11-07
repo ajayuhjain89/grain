@@ -111,8 +111,9 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     // The test wakes the timer itself: each tick is checked against the
     // sleep that follows it, not against the wall clock.
     let sleeper = ManualSleeper()
+    let signposts = Signposts()
     let scan = ScanAnimationModel(expected: nil, capacity: 1_000, engine: EngineClient(engine: fake),
-                                  sleeper: sleeper)
+                                  sleeper: sleeper, signposts: signposts)
     await scan.setCanvasSize(CGSize(width: 800, height: 600))
     // No bytes when the canvas was set: no layout then.
     #expect(layouts.value == 0)
@@ -137,6 +138,8 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     #expect(layouts.value == 6)
     #expect(sleeper.requested == Array(repeating: .milliseconds(150), count: 6))
     #expect(scan.timerTask == nil)
+    // Each live layout is a re-layout sample (`-GrainPerfReport`).
+    #expect(signposts.samples(.relayout).count == 6)
 }
 
 @Test func ringArcsAreSharesOfCapacity() {
@@ -175,6 +178,18 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     #expect(rows.map(\.started) == [true, false])
     #expect(rows.map(\.value) == ["50%", "—"])
     #expect(rescan.countsLine == "\(1_000.formatted()) files · 0 of 2 categories")
+}
+
+/// Hand check bug 7: on the first scan (no snapshot to measure against)
+/// each category row shows its own bytes read so far, not the overall
+/// top-level progress repeated on every row.
+@Test @MainActor func firstScanRowsShowEachCategorysOwnBytes() {
+    let first = ScanAnimationModel(expected: nil, capacity: 1_000_000_000, reduceMotion: true)
+    first.apply(progress(bytes([.videos: 300_000_000, .photos: 120_000_000]), done: 3, total: 4))
+    let rows = first.categoryRows(at: MapAnimator.now())
+    #expect(rows.map(\.category) == [.videos, .photos])
+    #expect(rows.map(\.value) == ["300 MB", "120 MB"])
+    #expect(rows.allSatisfy { !$0.settled })
 }
 
 @Test @MainActor func firstScanClickShowsInfoToastNotZoom() async {

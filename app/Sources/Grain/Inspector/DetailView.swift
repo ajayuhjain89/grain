@@ -48,11 +48,12 @@ struct DetailLayout {
     var category: GrainCategory? { detail.map { GrainCategory(rawValue: $0.category) } ?? header.category }
     var safety: GrainSafety? { detail.map { GrainSafety(rawValue: $0.safety) } ?? header.safety }
 
-    /// The tile's symbol: a clock for an Age group, a lock when protected,
-    /// otherwise the category's.
+    /// The tile's symbol: a clock for an Age group, a lock when protected
+    /// (not for a folder protected only as itself, like the home folder,
+    /// whose items can be removed), otherwise the category's.
     var icon: String {
         if header.ageGroup { return "clock" }
-        if safety == .protected { return "lock" }
+        if safety == .protected && detail?.protectsOnlyItself != true { return "lock" }
         return category?.symbol ?? "folder"
     }
 
@@ -275,24 +276,8 @@ struct DetailView: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 8) {
-            if layout.showsOpen {
-                Button(action: onOpen) { Label("Open", systemImage: "arrow.up.right") }
-                    .buttonStyle(InspectorButtonStyle())
-            }
-            if layout.showsReveal {
-                Button(action: onReveal) { Label("Reveal in Finder", systemImage: "folder") }
-                    .buttonStyle(InspectorButtonStyle())
-            }
-            if layout.showsAddToSelection {
-                Button(action: onAddToSelection) {
-                    Label(layout.selected ? "Remove from selection" : "Add to selection",
-                          systemImage: layout.selected ? "minus.circle" : "checkmark.circle")
-                }
-                .buttonStyle(InspectorButtonStyle())
-            }
-        }
-        .padding(.top, 30)
+        InspectorActions(layout: layout, onOpen: onOpen, onReveal: onReveal, onAddToSelection: onAddToSelection)
+            .padding(.top, 30)
     }
 
     /// The five buckets, as the Age lens names them.
@@ -328,6 +313,41 @@ struct SafetyTag: View {
 
 /// The inspector's secondary buttons (mockup `.btn2`): 12 pt medium,
 /// padding 5 / 12, radius 8, a 0.5 pt `line2` ring, `hover` on hover.
+/// Open, Reveal in Finder and Add to (Remove from) selection: in one row
+/// when they fit the inspector's width, else one under another. A button
+/// never wraps its title.
+struct InspectorActions: View {
+    let layout: DetailLayout
+    var onOpen: () -> Void = {}
+    var onReveal: () -> Void = {}
+    var onAddToSelection: () -> Void = {}
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { buttons }
+            VStack(alignment: .leading, spacing: 8) { buttons }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if layout.showsOpen {
+            Button(action: onOpen) { Label("Open", systemImage: "arrow.up.right") }
+                .buttonStyle(InspectorButtonStyle())
+        }
+        if layout.showsReveal {
+            Button(action: onReveal) { Label("Reveal in Finder", systemImage: "folder") }
+                .buttonStyle(InspectorButtonStyle())
+        }
+        if layout.showsAddToSelection {
+            Button(action: onAddToSelection) {
+                Label(layout.selected ? "Remove from selection" : "Add to selection",
+                      systemImage: layout.selected ? "minus.circle" : "checkmark.circle")
+            }
+            .buttonStyle(InspectorButtonStyle())
+        }
+    }
+}
+
 struct InspectorButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         Styled(configuration: configuration)
@@ -341,6 +361,8 @@ struct InspectorButtonStyle: ButtonStyle {
             configuration.label
                 .labelStyle(InspectorButtonLabel())
                 .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(Tokens.ink)
                 .padding(.vertical, 5)
                 .padding(.horizontal, 12)

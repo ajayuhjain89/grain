@@ -24,6 +24,9 @@ struct ChildListView: View {
     var pulse: MapViewModel.Pulse?
 
     @State private var selection: ListRowRef?
+    /// The last row of the level selected, by name, to select again after
+    /// the level reloads.
+    @State private var remembered: Remembered?
     @State private var sortOrder: [KeyPathComparator<ListRowRef>] = []
     @AppStorage("list.columns") private var columnsData = Data()
 
@@ -45,6 +48,11 @@ struct ChildListView: View {
         }
     }
 
+    private struct Remembered: Equatable {
+        var view: UInt64
+        var name: String
+    }
+
     private struct PulseScroll: Equatable {
         var pulse: UUID?
         var generation: Int
@@ -52,34 +60,37 @@ struct ChildListView: View {
 
     private var table: some View {
         let rows = model.rows
+        // Ideal widths (plus the table's spacing) fit the 740 pt a 1280 pt
+        // window leaves beside the sidebar and the docked inspector; wider
+        // windows give the extra room to the columns.
         return Table(rows, selection: $selection, sortOrder: $sortOrder, columnCustomization: columns) {
             TableColumn(Self.header("Name"), value: \.sortName) { ref in
                 NameCell(model: model, ref: ref, binary: binary, open: open, pulse: pulse)
             }
-            .width(min: 160, ideal: 260)
+            .width(min: 120, ideal: 170)
             .customizationID("name")
             .disabledCustomizationBehavior(.visibility)
             TableColumn(Self.header("")) { ref in
                 if let row = model.row(ref) { SizeBar(row: row, largest: model.largest) }
             }
-            .width(150)
+            .width(min: 40, ideal: 70, max: 150)
             .customizationID("bar")
             TableColumn(Self.header("Size"), value: \.sortSize) { ref in
                 NumberCell(text: model.row(ref).map { ByteFormat.string($0.bytes, binary: binary) }, strong: true)
             }
-            .width(min: 60, ideal: 76)
+            .width(min: 56, ideal: 68)
             .alignment(.trailing)
             .customizationID("size")
             TableColumn(Self.header("Items"), value: \.sortItems) { ref in
                 NumberCell(text: model.row(ref).flatMap { $0.items > 0 ? SidebarModel.fileCount($0.items) : nil })
             }
-            .width(min: 44, ideal: 60)
+            .width(min: 40, ideal: 52)
             .alignment(.trailing)
             .customizationID("items")
             TableColumn(Self.header("Modified"), value: \.sortModified) { ref in
                 NumberCell(text: model.row(ref).map { AgeFormat.string(modified: $0.modified) })
             }
-            .width(min: 64, ideal: 84)
+            .width(min: 60, ideal: 70)
             .alignment(.trailing)
             .customizationID("modified")
             TableColumn(Self.header("Reclaimable"), value: \.sortReclaimable) { ref in
@@ -87,7 +98,7 @@ struct ChildListView: View {
                     $0.reclaimable > 0 ? ByteFormat.string($0.reclaimable, binary: binary) : nil
                 })
             }
-            .width(min: 70, ideal: 90)
+            .width(min: 70, ideal: 80)
             .alignment(.trailing)
             .customizationID("reclaimable")
             TableColumn(Self.header("Safety")) { ref in
@@ -142,10 +153,17 @@ struct ChildListView: View {
         }
         .onChange(of: model.generation, initial: true) {
             syncSortOrder()
-            // A new list: the same position is another item now.
-            selection = nil
+            // A new list: the same position is another item now. The same
+            // level reloaded (a trash, an Undo) selects the last selected
+            // item again where it still is; nothing otherwise.
+            if remembered?.view != model.view { remembered = nil }
+            selection = remembered.flatMap { model.reselect(name: $0.name, in: $0.view) }
         }
-        .onChange(of: selection) { _, ref in select?(ref.flatMap(model.row)) }
+        .onChange(of: selection) { _, ref in
+            let row = ref.flatMap(model.row)
+            if let row, case .row = ref?.kind, let view = model.view { remembered = Remembered(view: view, name: row.name) }
+            select?(row)
+        }
     }
 
     // MARK: - sorting

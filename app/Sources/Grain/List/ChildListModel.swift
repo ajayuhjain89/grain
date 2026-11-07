@@ -196,6 +196,27 @@ final class ChildListModel {
         return row(ListRowRef(kind: .row(parent)))
     }
 
+    /// The expanded row a folder `row` is shown under, `nil` for a row of
+    /// the level itself: opening a nested row goes through its parent's
+    /// level, so the breadcrumbs and ⌘[ pass through it.
+    func parent(of row: ChildRow) -> ChildRow? {
+        guard row.view != 0, let list else { return nil }
+        for (index, e) in expansions where index < list.total && e.rows.contains(where: { $0.view == row.view }) {
+            return list[index]
+        }
+        return nil
+    }
+
+    /// The row to select again after the list reloaded: the one named
+    /// `name` among the first page of level `view` (the level shown), so a
+    /// trash's Undo lands on the item it put back. `nil` for another level
+    /// or a row that is gone.
+    func reselect(name: String?, in view: UInt64) -> ListRowRef? {
+        guard let name, view == self.view, let list else { return nil }
+        let first = min(list.total, PagedChildren.pageSize)
+        return (0..<first).first { list[$0].name == name }.map { ListRowRef(kind: .row($0)) }
+    }
+
     /// Whether `row` can expand in place.
     static func expands(_ row: ChildRow) -> Bool { row.isDir && row.hasChildren && row.view != 0 }
 

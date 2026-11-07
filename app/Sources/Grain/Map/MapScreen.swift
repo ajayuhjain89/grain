@@ -182,7 +182,7 @@ struct MapArea: View {
                     .transition(.opacity)
                 }
                 if shownStyle == .list, let list {
-                    ChildListView(model: list, open: { row in Task { await map.open(row: row) } },
+                    ChildListView(model: list, open: { row in Task { await map.open(row: row, under: list.parent(of: row)) } },
                                   select: { row in
                                       hoveredFile = row?.view == 0 ? row?.node : nil
                                       listRow = row?.node

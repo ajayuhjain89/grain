@@ -108,9 +108,7 @@ private let themes: [ThemeID] = [.light, .dark]
 @Test func mutedTextMeets4_5OnEverySurface() {
     for theme in themes {
         let sheet = Tokens.rgba(.sheet, theme: theme)
-        let sidebar = theme == .light
-            ? RGBA.rgba(234, 231, 225, 1)
-            : RGBA.rgba(30, 29, 27, 0.72).composited(over: RGBA(hex: "#000000"))
+        let sidebar = Palette.sidebarSurface(theme: theme)
         let surfaces = [("sheet", sheet), ("pop", Tokens.rgba(.pop, theme: theme).composited(over: sheet)),
                         ("sidebar", sidebar)]
         let ink3 = Tokens.rgba(.ink3, theme: theme)
@@ -205,4 +203,27 @@ private func soften(_ c: RGBA) -> RGBA {
     #expect(store.effective == .light)
     store.theme = .system
     #expect(NSApplication.shared.appearance == nil)
+}
+
+/// Hand check bug 10: the sidebar's capacity bar stays visible on the
+/// unselected row (the sidebar material) and the selected card (the
+/// sheet): every category's segment, the greys (Other, macOS, System Data)
+/// included, is at least 2:1 against both, in both themes, and keeps its
+/// hue's ramp (a darker or lighter shade of the mid tone, never another
+/// colour).
+@Test func capacityBarSegmentsStandOutOnTheSidebar() {
+    for theme in themes {
+        let surfaces = [("sidebar", Palette.sidebarSurface(theme: theme)), ("sheet", Tokens.rgba(.sheet, theme: theme))]
+        for c in GrainCategory.allCases {
+            let bar = Palette.barFill(c, theme: theme)
+            for (name, surface) in surfaces {
+                let ratio = Contrast.ratio(bar, surface)
+                #expect(ratio >= 2, "\(theme) \(c) on \(name): \(ratio)")
+            }
+        }
+        // A segment that already stands out keeps its mid tone.
+        let mid = Palette.fill(.projects, tone: 1, theme: theme)
+        let passes = surfaces.allSatisfy { Contrast.ratio(mid, $0.1) >= 2 }
+        #expect(!passes || Palette.barFill(.projects, theme: theme) == mid)
+    }
 }

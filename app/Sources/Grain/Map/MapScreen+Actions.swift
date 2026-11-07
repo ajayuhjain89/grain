@@ -129,7 +129,7 @@ extension MapArea {
             }
             Task {
                 if let row, !map.blocks.contains(where: { $0.key == block.key }) {
-                    await map.open(row: row)
+                    await map.open(row: row, under: list?.parent(of: row))
                 } else {
                     await map.zoom(into: block)
                 }

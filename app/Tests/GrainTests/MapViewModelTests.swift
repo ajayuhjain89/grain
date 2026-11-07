@@ -326,3 +326,71 @@ extension PerfBudgetTests {
                                  appearance: theme == .light ? .aqua : .darkAqua, savingAs: "toolbar-level-\(theme)")
     }
 }
+
+/// Hand check bug 2: after a trash the levels on the path report their new
+/// size (the gallery header's "{size} · {n} items in {name}" and the
+/// inspector's level header read the last crumb's block).
+@Test @MainActor func indexChangedRefreshesThePathsSizes() async {
+    let (vm, fake) = await model()
+    await vm.zoom(into: typeRoot[0])
+    await vm.zoom(into: videos[0])
+    #expect(vm.path.map(\.view) == [100, 500])
+    fake.inspectHandler = { view in
+        Detail(view: view, node: nil, title: "", path: "", bytes: view == 100 ? 4_000 : 1_500, reclaimable: 0,
+               percentOfDisk: 0, items: view == 100 ? 9 : 1, category: 1, safety: 0, safetyLine: "", inside: [],
+               biggest: [], ageHistogram: [], showAge: false, canTrash: true, trashBlock: nil,
+               protectsOnlyItself: false)
+    }
+    await vm.indexChanged()
+    #expect(vm.path.map { $0.block?.bytes } == [4_000, 1_500])
+    #expect(vm.path.map(\.name) == ["Videos", "Screen recordings"])
+}
+
+private func folderRow(_ name: String, view: UInt64, category: UInt8 = 1) -> ChildRow {
+    ChildRow(view: view, node: nil, name: name, context: nil, bytes: 1_000, reclaimable: 0, items: 1, modified: 0,
+             category: category, safety: 0, isDir: true, hasChildren: true, locked: false, lockReason: nil)
+}
+
+/// Hand check bug 4: Return on a row nested under an expanded one (Videos ›
+/// Final Cut libraries in the root list) opens it under its parent: the
+/// breadcrumbs read "Macintosh HD › Videos › Final Cut libraries" and ⌘[
+/// goes back to Videos.
+@Test @MainActor func openingANestedListRowKeepsItsParentOnThePath() async {
+    let script = Script()
+    script.layouts[600] = [mapBlock(700, 0, 0, 1000, 700, name: "Project.fcpbundle")]
+    let (vm, fake) = await model(script: script)
+    fake.childrenHandler = { _ in ChildPage(total: 1, rows: [], opensFiles: false) }
+    await vm.open(row: folderRow("Final Cut libraries", view: 600), under: folderRow("Videos", view: 100))
+    #expect(vm.path.map(\.name) == ["Videos", "Final Cut libraries"])
+    #expect(vm.path.map(\.view) == [100, 600])
+    // The Type root's category keeps its block key (1000 + category).
+    #expect(vm.path.first?.key == 1001)
+    #expect(vm.blocks.map(\.key) == [700])
+    await vm.back()
+    #expect(vm.path.map(\.view) == [100])
+}
+
+/// Hand check bug 11: `-GrainPerfReport`'s relayout is the re-layout the
+/// 4 ms budget is for (a level the engine already listed, at a new size or
+/// filter); a level's first layout since the index changed, which lists
+/// its entries first, is timed apart as a level load.
+@Test @MainActor func layoutTimingsTellReLayoutsFromFirstLoads() async {
+    let fake = FakeEngine()
+    fake.rootViewHandler = { _ in 10 }
+    fake.layoutHandler = { req in req.view == 10 ? typeRoot : req.view == 100 ? videos : [] }
+    let signposts = Signposts()
+    let vm = MapViewModel(engine: EngineClient(engine: fake), reduceMotion: true, signposts: signposts)
+    func counts() -> (relayout: Int, load: Int) {
+        (signposts.samples(.relayout).count, signposts.samples(.levelLoad).count)
+    }
+    await vm.setCanvasSize(canvasSize)
+    #expect(counts() == (0, 1), "the root's first layout is a level load")
+    await vm.setCanvasSize(CGSize(width: canvasSize.width + 40, height: canvasSize.height))
+    #expect(counts() == (1, 1), "a new size re-lays out the listed root")
+    await vm.zoom(into: typeRoot[0])
+    #expect(counts() == (1, 2), "Videos loads")
+    await vm.indexChanged()
+    #expect(counts() == (1, 3), "after a change the level lists again")
+    await vm.setCanvasSize(canvasSize)
+    #expect(counts() == (2, 3))
+}

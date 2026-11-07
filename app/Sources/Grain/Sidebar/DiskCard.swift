@@ -52,7 +52,8 @@ struct DiskCard: View {
 }
 
 /// The 5 pt bar: one segment per category, 1 pt apart, each as wide as its
-/// share of capacity; the rest shows the `line` track.
+/// share of capacity, in a shade that stands out on the sidebar
+/// (`Palette.barFill`); the rest shows the `line` track.
 struct CapacityBar: View {
     let segments: [(GrainCategory, Double)]
     @Environment(\.colorScheme) private var colorScheme
@@ -63,7 +64,7 @@ struct CapacityBar: View {
             HStack(spacing: 1) {
                 ForEach(segments, id: \.0) { category, share in
                     Rectangle()
-                        .fill(Color(nsColor: Palette.fill(category, tone: 0, theme: theme).nsColor))
+                        .fill(Color(nsColor: Palette.barFill(category, theme: theme).nsColor))
                         .frame(width: max(0, share * geo.size.width - 1))
                 }
             }

@@ -19,7 +19,7 @@ private func disk() -> DiskInfo {
 
 private func detail(view: UInt64 = 100, node: NodeRef? = nil, title: String = "Videos", bytes: UInt64 = 151_000_000_000,
                     reclaimable: UInt64 = 151_000_000_000, safety: UInt8 = 2, showAge: Bool = true,
-                    inside: Int = 3, biggest: Int = 4) -> Detail {
+                    inside: Int = 3, biggest: Int = 4, onlyItself: Bool = false) -> Detail {
     Detail(view: view, node: node, title: title, path: "Category", bytes: bytes, reclaimable: reclaimable,
            percentOfDisk: Double(bytes) / 994e9 * 100, items: 4_812, category: 1, safety: safety,
            safetyLine: "Look before removing",
@@ -28,7 +28,7 @@ private func detail(view: UInt64 = 100, node: NodeRef? = nil, title: String = "V
            biggest: (0..<biggest).map { Part(view: 0, node: NodeRef(generation: 1, id: UInt32($0)), name: "File \($0).mov",
                                              context: "Camera footage", bytes: 3_000_000_000, category: 1, tone: 2) },
            ageHistogram: [1, 2, 3, 4, 5].map { UInt64($0) * 1_000_000_000 }, showAge: showAge, canTrash: true,
-           trashBlock: nil)
+           trashBlock: nil, protectsOnlyItself: onlyItself)
 }
 
 private let file = NodeRef(generation: 1, id: 77)
@@ -122,6 +122,11 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     #expect(!shut.sections.contains(.modified))
     #expect(shut.icon == "lock")
     #expect(shut.tag == "protected")
+    // Hand check bug 9: a folder protected only as itself (the home
+    // folder) shows no lock; its line says the items inside can go.
+    let home = DetailLayout(header: header, detail: detail(safety: 4, onlyItself: true))
+    #expect(home.icon != "lock")
+    #expect(home.tag == "protected")
     // Before the detail: what the header knows.
     let bare = DetailLayout(header: header, detail: nil)
     #expect(bare.sections == [.title, .size, .safety, .actions])
@@ -287,4 +292,32 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     #expect(selected.isEmpty)
     #expect(model.toasts.current?.text == "Couldn't find clip.mov. It may have changed since the scan.")
     #expect(!fake.calls.contains { $0.method == "verifyTarget" })
+}
+
+/// Hand check bug 5: in the 300 pt inspector (248 pt inside its margins)
+/// a file's Reveal in Finder and Remove from selection never wrap: the
+/// buttons keep one line and stack when they don't fit side by side.
+@Test @MainActor func inspectorActionsNeverWrapAtTheInspectorsWidth() {
+    var b = blocks().videos
+    b.view = 0
+    b.node = NodeRef(generation: 1, id: 9)
+    b.safety = 1
+    let header = DetailHeader(block: b, capacity: 994_000_000_000, path: "Videos")
+    let layout = DetailLayout(header: header, detail: detail(view: 0, node: b.node, safety: 1), selectable: true,
+                              selected: true)
+    #expect(layout.showsReveal && layout.showsAddToSelection)
+    func size(_ view: some View, width: CGFloat) -> CGSize {
+        NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: width, height: 1_000))
+    }
+    let oneLine = size(Button("Open") {}.buttonStyle(InspectorButtonStyle()), width: 248).height
+    // Squeezed, the title neither wraps nor truncates: the button keeps
+    // its whole one-line size.
+    let remove = Button("Remove from selection") {}.buttonStyle(InspectorButtonStyle())
+    let squeezed = size(remove, width: 90), whole = size(remove, width: 1_000)
+    #expect(squeezed == whole, "squeezed to \(squeezed), whole \(whole)")
+    #expect(whole.height == oneLine)
+    let actions = size(InspectorActions(layout: layout), width: 248)
+    #expect(actions.width <= 248, "\(actions)")
+    // Two buttons, one under the other (8 pt apart), never a wrapped title.
+    #expect(actions.height == oneLine * 2 + 8, "\(actions) vs one line \(oneLine)")
 }
