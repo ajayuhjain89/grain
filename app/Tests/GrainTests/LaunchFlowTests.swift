@@ -67,15 +67,18 @@ private func everything() -> FilterSpec {
     let fake = FakeEngine()
     fake.loadSnapshotHandler = { loadInfo(ageSecs: 2 * 86_400 + 600) }
     let probe = FakeProbe(granted: false)
-    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: probe)
+    let sleeper = ManualSleeper()
+    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: probe,
+                         sleeper: sleeper)
     #expect(model.phase == .launching)
     await model.launch()
     #expect(model.phase == .ready)
     #expect(model.disk == disk())
     #expect(model.snapshotAgeLine(now: Date()) == "Last scanned 2 days ago")
     #expect(fake.calls.map(\.method) == ["loadSnapshot"])
-    // Ready: the probe isn't polled, and no scan starts.
-    try? await Task.sleep(for: .milliseconds(100))
+    // Ready: no poll was started, the probe isn't asked, and no scan starts.
+    #expect(model.accessPollTask == nil)
+    #expect(sleeper.requested.isEmpty)
     #expect(probe.asked == 0)
 }
 
@@ -111,7 +114,7 @@ private func everything() -> FilterSpec {
     #expect(fake.calls.map(\.method) == ["loadSnapshot"])
 }
 
-@Test @MainActor func accessGrantedStartsTheScanAutomatically() async {
+@Test @MainActor func accessGrantedStartsTheScanAutomatically() async throws {
     let fake = FakeEngine()
     let requests = Locked<[ScanRequest]>([])
     fake.startScanHandler = { req, _ in
@@ -119,35 +122,57 @@ private func everything() -> FilterSpec {
         return ScanTask(noPointer: .init())
     }
     let probe = FakeProbe(granted: false)
-    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: probe)
+    // The test wakes the poll itself, so the check is on what the model
+    // asks for (a 2 s interval: within 2 s of the grant), not on how soon a
+    // busy main thread gets round to it.
+    let sleeper = ManualSleeper()
+    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), probe: probe,
+                         sleeper: sleeper)
+    #expect(model.accessPollInterval == .seconds(2))
     await model.launch()
     #expect(model.phase == .onboarding)
+    // Asked once at the start, then a 2 s wait.
+    #expect(await sleeper.untilSleeping() == .seconds(2))
+    #expect(probe.asked == 1)
+    // Still missing at the first poll: it waits again.
+    #expect(sleeper.wake())
+    #expect(await sleeper.untilSleeping() == .seconds(2))
+    #expect(probe.asked == 2)
+    #expect(model.phase == .onboarding)
+    // Granted: the next poll starts the scan.
     probe.granted = true
-    let clock = ContinuousClock()
-    let granted = clock.now
-    #expect(await waitUntil(.milliseconds(2_500)) { model.phase == .scanning(firstScan: true) })
-    #expect(clock.now - granted <= .milliseconds(2_500))
-    // The phase changes first; the engine call follows off the main thread.
-    #expect(await waitUntil(.seconds(1)) { !requests.value.isEmpty })
+    let poll = try #require(model.accessPollTask)
+    #expect(sleeper.wake())
+    #expect(await ManualSleeper.ended(poll))
+    #expect(model.phase == .scanning(firstScan: true))
     #expect(requests.value == [ScanRequest(root: nil, excluded: [])])
-    // Polling stops once the scan has started.
-    let asked = probe.asked
-    try? await Task.sleep(for: .milliseconds(2_200))
-    #expect(probe.asked == asked)
+    // Polling stopped once the scan started: no more waits, no more asks.
+    #expect(model.accessPollTask == nil)
+    #expect(sleeper.pending == 0)
+    #expect(probe.asked == 3)
+    #expect(sleeper.requested == [.seconds(2), .seconds(2)])
 }
 
 @Test @MainActor func accessAlreadyGrantedWaitsForTheButton() async {
     let fake = FakeEngine()
     fake.startScanHandler = { _, _ in ScanTask(noPointer: .init()) }
     let probe = FakeProbe(granted: true)
+    let sleeper = ManualSleeper()
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake),
-                         probe: probe, accessPollInterval: .milliseconds(50))
+                         probe: probe, accessPollInterval: .milliseconds(50), sleeper: sleeper)
     await model.launch()
-    try? await Task.sleep(for: .milliseconds(300))
-    #expect(probe.asked > 1)
+    // Granted all along: every poll asks, none starts a scan.
+    for n in 1...3 {
+        #expect(await sleeper.untilSleeping() == .milliseconds(50))
+        #expect(probe.asked == n)
+        #expect(sleeper.wake())
+    }
+    #expect(await sleeper.untilSleeping() == .milliseconds(50))
+    #expect(probe.asked == 4)
     #expect(model.phase == .onboarding)
     await model.scanTapped()
     #expect(model.phase == .scanning(firstScan: true))
+    #expect(sleeper.pending == 0)
 }
 
 @Test @MainActor func skippedFoldersShowTheBanner() {
@@ -176,7 +201,7 @@ private func everything() -> FilterSpec {
     await model.scanTapped()
     #expect(model.phase == .scanning(firstScan: true))
     listener.value?.onFailed(e: .Cancelled)
-    #expect(await waitUntil(.seconds(2)) { model.phase == .onboarding })
+    #expect(await waitUntil(.seconds(30)) { model.phase == .onboarding })
     #expect(model.scanError == nil)
 }
 
@@ -275,14 +300,6 @@ private func byteCount(at root: URL) -> Int {
     return total
 }
 
-/// A value shared with an engine callback.
-private final class Locked<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Value
-    init(_ value: Value) { _value = value }
-    var value: Value { lock.withLock { _value } }
-    func mutate(_ body: (inout Value) -> Void) { lock.withLock { body(&_value) } }
-}
 
 @Test @MainActor func onboardingRendersInBothThemes() throws {
     let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: FakeEngine()),

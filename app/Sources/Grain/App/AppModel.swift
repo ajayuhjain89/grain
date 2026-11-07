@@ -30,6 +30,8 @@ final class AppModel {
     let commands = CommandRouter()
     /// How often onboarding asks the probe whether access was granted.
     let accessPollInterval: Duration
+    /// The wait between two asks (tests wake it themselves).
+    @ObservationIgnored let sleeper: any Sleeper
 
     private(set) var phase: AppPhase = .launching
     /// The engine; made by `launch()` unless one was passed in.
@@ -62,9 +64,6 @@ final class AppModel {
     let toasts: ToastCenter
     /// Move to Trash and Put back; made with the engine.
     private(set) var trash: TrashService?
-    /// What trashes freed since the index was loaded, not put back: added
-    /// to the disk's free space until the next accounting (a scan).
-    private(set) var locallyFreed: UInt64 = 0
     @ObservationIgnored private let mover: any FileMover
 
     @ObservationIgnored private var scanTask: ScanTask?
@@ -74,7 +73,8 @@ final class AppModel {
     init(launchArgs: LaunchArgs = .current, engine: (any EngineAPI)? = nil,
          probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
          settings: SettingsStore = SettingsStore(), mover: any FileMover = SystemFileMover(),
-         toasts: ToastCenter = ToastCenter()) {
+         toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper()) {
+        self.sleeper = sleeper
         self.launchArgs = launchArgs
         self.engine = engine
         self.mover = mover
@@ -130,37 +130,19 @@ final class AppModel {
         await trash?.trash(nodes, source: source)
     }
 
-    /// The index changed in place: the disk's numbers again (what was
-    /// trashed reads as free until the next scan), and everything that
+    /// The index changed in place: the disk's numbers again (the engine
+    /// counts what was trashed as free until it is put back or the next
+    /// scan; the map's Free block reads the same), and everything that
     /// shows the index fetches again.
     private func trashChanged(_ change: TrashChange) async {
-        switch change {
-        case let .trashed(freed, _):
-            locallyFreed = locallyFreed.saturatingAdd(freed)
-        case let .putBack(freed, _):
-            locallyFreed = locallyFreed.saturatingSubtract(freed)
-        case .rescanNeeded:
+        if case .rescanNeeded = change {
             await scanTapped()
             return
         }
         if let engine, let fresh = try? await engine.disk() {
-            disk = Self.adjusted(fresh, freed: locallyFreed)
+            disk = fresh
         }
         contentVersion += 1
-    }
-
-    /// `disk` with `freed` bytes moved from Unattributed (where the engine
-    /// counts what left the index) to free.
-    nonisolated static func adjusted(_ disk: DiskInfo, freed: UInt64) -> DiskInfo {
-        guard freed > 0 else { return disk }
-        var d = disk
-        let moved = min(freed, d.used)
-        d.free = d.free.saturatingAdd(moved)
-        d.used -= moved
-        d.unattributed = d.unattributed.saturatingSubtract(moved)
-        let last = d.categoryBytes.count - 1
-        if last >= 0 { d.categoryBytes[last] = d.categoryBytes[last].saturatingSubtract(moved) }
-        return d
     }
 
     /// Reveal in Finder: select `node` (named `name`) in a Finder window.
@@ -203,7 +185,6 @@ final class AppModel {
             if let info = try await engine.loadSnapshot() {
                 disk = info.disk
                 lastScanned = Date(timeIntervalSinceNow: -Double(info.ageSecs))
-                locallyFreed = 0
                 indexVersion += 1
                 contentVersion += 1
                 phase = .ready
@@ -315,7 +296,6 @@ final class AppModel {
         disk = summary.disk
         skipped = summary.skipped
         lastScanned = Date()
-        locallyFreed = 0
         indexVersion += 1
         contentVersion += 1
         scanError = nil
@@ -351,12 +331,13 @@ final class AppModel {
         accessPoll?.cancel()
         let probe = probe
         let interval = accessPollInterval
+        let sleeper = sleeper
         // Asked now, not when the task first runs: a grant in between still
         // counts as a change.
         var had = probe.hasFullDiskAccess()
         accessPoll = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
+                try? await sleeper.sleep(for: interval)
                 guard !Task.isCancelled, let self, self.phase == .onboarding else { return }
                 let has = probe.hasFullDiskAccess()
                 if has, !had {
@@ -367,6 +348,9 @@ final class AppModel {
             }
         }
     }
+
+    /// The running access poll, for tests to wait on.
+    var accessPollTask: Task<Void, Never>? { accessPoll }
 
     private func stopAccessPolling() {
         accessPoll?.cancel()

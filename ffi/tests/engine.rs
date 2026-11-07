@@ -1134,6 +1134,88 @@ fn put_back_then_refresh_folder_restores_the_node() {
     ));
 }
 
+/// The bytes of the Type root's Free and Unattributed blocks.
+fn free_and_unattributed_blocks(engine: &Engine) -> (u64, u64) {
+    let blocks = layout_of(engine, engine.root_view(Lens::Type).unwrap());
+    let free = blocks
+        .iter()
+        .find(|b| b.kind == MapBlockKind::Free)
+        .unwrap();
+    let un = blocks
+        .iter()
+        .find(|b| b.name == "Unattributed")
+        .map_or(0, |b| b.bytes);
+    (free.bytes, un)
+}
+
+#[test]
+fn a_trash_counts_as_free_until_it_is_put_back() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let before = engine.disk().unwrap();
+    let (free_block, un_block) = free_and_unattributed_blocks(&engine);
+    assert_eq!(free_block, before.free);
+    let trash = trash_dir();
+    let clip = node_named(&engine, "clip.mov");
+    let entry = trash_one(&engine, clip, trash.path());
+    let n = entry.reclaimable;
+    assert!(n > 0);
+    // Free grows by what was trashed; Unattributed (where bytes that left
+    // the index land) doesn't: it is Free now. Used shrinks.
+    let trashed = engine.disk().unwrap();
+    assert_eq!(trashed.free, before.free + n);
+    assert_eq!(trashed.used, before.used - n);
+    assert_eq!(trashed.unattributed, before.unattributed);
+    assert_eq!(trashed.category_bytes[16], before.category_bytes[16]);
+    // The map's Free block says the same as the disk.
+    let (free_after, un_after) = free_and_unattributed_blocks(&engine);
+    assert_eq!(free_after, free_block + n);
+    assert_eq!(un_after, un_block);
+    // Put back: Free shrinks back at once, then the refresh brings the
+    // bytes back into the index; every number is as before.
+    std::fs::rename(&entry.trash_path, &entry.original_path).unwrap();
+    engine.record_put_back(vec![entry.id.clone()]).unwrap();
+    let put_back = engine.disk().unwrap();
+    assert_eq!(put_back.free, before.free);
+    assert_eq!(put_back.unattributed, before.unattributed + entry.bytes);
+    engine.refresh_folder(entry.original_path.clone()).unwrap();
+    let after = engine.disk().unwrap();
+    assert_eq!(
+        (after.free, after.used, after.unattributed),
+        (before.free, before.used, before.unattributed)
+    );
+    assert_eq!(
+        free_and_unattributed_blocks(&engine),
+        (free_block, un_block)
+    );
+    // Putting the same id back again changes nothing.
+    engine.record_put_back(vec![entry.id.clone()]).unwrap();
+    assert_eq!(engine.disk().unwrap().free, before.free);
+    // A new index reads the container again and counts nothing: a Put back
+    // of a trash from before it leaves Free alone.
+    let again = trash_one(&engine, node_named_after_refresh(&engine), trash.path());
+    scan(&engine);
+    let rescanned = engine.disk().unwrap();
+    engine.record_put_back(vec![again.id]).unwrap();
+    assert_eq!(engine.disk().unwrap().free, rescanned.free);
+}
+
+/// clip.mov's ref once the search has picked up the refreshed folder.
+fn node_named_after_refresh(engine: &Engine) -> NodeRef {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let hits = engine.search("clip.mov".into(), 5, None).unwrap();
+        if let Some(h) = hits.hits.iter().find(|h| h.name == "clip.mov") {
+            return h.node.unwrap();
+        }
+        assert!(Instant::now() < deadline, "clip.mov never came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn refs_to_untouched_nodes_survive_trash_and_refresh() {
     let f = fixture();

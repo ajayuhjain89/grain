@@ -269,6 +269,17 @@ impl DiskTotals {
             .saturating_sub(self.scanned)
     }
 
+    /// These totals with `freed` bytes (moved to the Trash since the
+    /// container was read) counted as free: Free grows by them and
+    /// [`DiskTotals::unattributed`] (where bytes that left the index land)
+    /// shrinks by the same, never below 0, so the root still sums to the
+    /// capacity.
+    pub fn with_freed(mut self, freed: u64) -> DiskTotals {
+        let moved = freed.min(self.unattributed());
+        self.free = self.free.saturating_add(moved);
+        self
+    }
+
     /// Σ [`DiskTotals::macos_volumes`].
     pub fn macos_bytes(&self) -> u64 {
         self.macos_volumes
@@ -1169,6 +1180,30 @@ mod tests {
             d.unattributed(),
             500 * GB - 100 * GB - 20 * GB - 4 * GB - d.scanned
         );
+    }
+
+    #[test]
+    fn freed_bytes_move_from_unattributed_to_free_never_below_zero() {
+        let d = DiskTotals {
+            capacity: 100 * GB,
+            free: 20 * GB,
+            purgeable: None,
+            macos_volumes: vec![("Macintosh HD".into(), 10 * GB)],
+            vm: 2 * GB,
+            scanned: 60 * GB,
+        };
+        assert_eq!(d.unattributed(), 8 * GB);
+        let sum = |d: &DiskTotals| d.free + d.macos_bytes() + d.vm + d.scanned + d.unattributed();
+        let freed = d.clone().with_freed(3 * GB);
+        assert_eq!(freed.free, 23 * GB);
+        assert_eq!(freed.unattributed(), 5 * GB);
+        assert_eq!(sum(&freed), d.capacity);
+        // More than Unattributed holds: clamped at 0, the root still sums.
+        let clamped = d.clone().with_freed(50 * GB);
+        assert_eq!(clamped.free, 28 * GB);
+        assert_eq!(clamped.unattributed(), 0);
+        assert_eq!(sum(&clamped), d.capacity);
+        assert_eq!(d.clone().with_freed(0), d);
     }
 
     #[test]

@@ -306,10 +306,21 @@ fn record_trashed(
         .and_then(|h| h.append(&new, now_secs()).map_err(FfiError::from));
     if let Some(loaded) = shared.loaded() {
         let mut content = write(&loaded.content);
-        let ids: Vec<NodeId> = items
-            .iter()
-            .filter_map(|i| trashed_node(&loaded, &content.index, i))
-            .collect();
+        let mut ids: Vec<NodeId> = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            let Some(id) = trashed_node(&loaded, &content.index, item) else {
+                continue;
+            };
+            ids.push(id);
+            // Its bytes count as free from now on (until a Put back or the
+            // next index); keyed by its history id, or without a log entry
+            // by its identity.
+            let key = match &appended {
+                Ok(entries) if at < entries.len() => entries[at].id.clone(),
+                _ => format!("unlogged:{}:{}", item.dev, item.inode),
+            };
+            content.trashed.insert(key, item.reclaimable);
+        }
         let (detached, _) = content.index.detach_all(&ids);
         if !detached.is_empty() {
             after_change(&loaded, &mut content);
@@ -321,6 +332,26 @@ fn record_trashed(
         }
     }
     Ok(appended?.into_iter().map(entry).collect())
+}
+
+fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
+    // The items are home already: Free shrinks back even when the log
+    // can't be written. A trash from before this index (an earlier scan or
+    // launch) was never counted, so it changes nothing here.
+    let marked = shared
+        .history()
+        .and_then(|h| h.mark_put_back(ids, now_secs()).map_err(FfiError::from));
+    if let Some(loaded) = shared.loaded() {
+        let mut content = write(&loaded.content);
+        let mut any = false;
+        for id in ids {
+            any |= content.trashed.remove(id).is_some();
+        }
+        if any {
+            after_change(&loaded, &mut content);
+        }
+    }
+    marked
 }
 
 fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
@@ -396,10 +427,10 @@ impl Engine {
     }
 
     /// Record that the trashes `ids` were put back.
+    /// Their bytes stop counting as free (the folder refresh that follows
+    /// puts them back in the index).
     pub fn record_put_back(&self, ids: Vec<String>) -> Result<(), FfiError> {
-        guard_ffi(AssertUnwindSafe(|| {
-            Ok(self.shared.history()?.mark_put_back(&ids, now_secs())?)
-        }))
+        guard_ffi(AssertUnwindSafe(|| record_put_back(&self.shared, &ids)))
     }
 
     /// Read the nearest folder of the index at or above `path` again (after

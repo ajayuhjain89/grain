@@ -63,3 +63,26 @@ enum Offscreen {
         try rep.representation(using: .png, properties: [:])?.write(to: out.appending(path: "\(name).png"))
     }
 }
+
+extension NSBitmapImageRep {
+    /// How many pixels, sampled every `step` points inside `rect` (points,
+    /// top-left origin, `nil`: everywhere), differ from the pixel at the top
+    /// left corner: whether something was drawn over the background there.
+    func drawnSamples(in rect: CGRect? = nil, pointWidth: CGFloat, step: CGFloat = 8) -> Int {
+        let scale = CGFloat(pixelsWide) / pointWidth
+        let area = rect ?? CGRect(x: 0, y: 0, width: pointWidth, height: CGFloat(pixelsHigh) / scale)
+        guard let bg = colorAt(x: 2, y: 2)?.usingColorSpace(.deviceRGB) else { return 0 }
+        var drawn = 0
+        for y in stride(from: area.minY, to: area.maxY, by: step) {
+            for x in stride(from: area.minX, to: area.maxX, by: step) {
+                guard let c = colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.deviceRGB) else {
+                    continue
+                }
+                let d = abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent)
+                    + abs(c.blueComponent - bg.blueComponent)
+                if d > 0.06 { drawn += 1 }
+            }
+        }
+        return drawn
+    }
+}

@@ -103,31 +103,40 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
 @Test @MainActor func tickIntervalIs150ms() async throws {
     #expect(ScanAnimationModel.tickInterval == .milliseconds(150))
     let fake = FakeEngine()
-    let times = Times()
+    let layouts = Locked(0)
     fake.liveLayoutHandler = { _, _, _, _ in
-        times.append(ContinuousClock.now)
+        layouts.mutate { $0 += 1 }
         return []
     }
-    let scan = ScanAnimationModel(expected: nil, capacity: 1_000, engine: EngineClient(engine: fake))
+    // The test wakes the timer itself: each tick is checked against the
+    // sleep that follows it, not against the wall clock.
+    let sleeper = ManualSleeper()
+    let scan = ScanAnimationModel(expected: nil, capacity: 1_000, engine: EngineClient(engine: fake),
+                                  sleeper: sleeper)
     await scan.setCanvasSize(CGSize(width: 800, height: 600))
+    // No bytes when the canvas was set: no layout then.
+    #expect(layouts.value == 0)
     scan.apply(progress(bytes([.videos: 100])))
     scan.start()
-    let deadline = ContinuousClock.now + .seconds(5)
-    while times.count < 5, ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
+    for n in 1...5 {
+        // A tick (one live layout), then a 150 ms sleep before the next.
+        #expect(await sleeper.untilSleeping() == .milliseconds(150))
+        #expect(layouts.value == n)
+        #expect(sleeper.wake())
     }
+    #expect(await sleeper.untilSleeping() == .milliseconds(150))
+    #expect(layouts.value == 6)
+    // Finished: the sleep is cancelled and the timer ends without a tick.
+    let timer = try #require(scan.timerTask)
     scan.finish()
-    let t = times.values
-    try #require(t.count >= 5)
-    // No bytes when the canvas was set (no layout then): one tick every
-    // 150 ms from the start.
-    for i in 1..<t.count {
-        #expect(t[i] - t[i - 1] >= .milliseconds(145))
-    }
-    // Finished: no more ticks.
-    let after = times.count
-    try await Task.sleep(for: .milliseconds(400))
-    #expect(times.count == after)
+    #expect(sleeper.pending == 0, "finish cancels the sleep")
+    // (Woken anyway if it wasn't cancelled, so a broken stop fails here
+    // instead of hanging.)
+    sleeper.wake()
+    #expect(await ManualSleeper.ended(timer))
+    #expect(layouts.value == 6)
+    #expect(sleeper.requested == Array(repeating: .milliseconds(150), count: 6))
+    #expect(scan.timerTask == nil)
 }
 
 @Test func ringArcsAreSharesOfCapacity() {
@@ -321,11 +330,3 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     }
 }
 
-/// Instants recorded from the engine's queue.
-private final class Times: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _values: [ContinuousClock.Instant] = []
-    var values: [ContinuousClock.Instant] { lock.withLock { _values } }
-    var count: Int { values.count }
-    func append(_ t: ContinuousClock.Instant) { lock.withLock { _values.append(t) } }
-}

@@ -331,6 +331,11 @@ pub(crate) struct Content {
     /// projections and lists stay consistent.
     pub(crate) now: i64,
     pub(crate) info: DiskInfo,
+    /// What trashes moved out of this index and not put back, by history
+    /// id: their freeable bytes count as free (see [`Content::changed`]).
+    /// A new index (scan, snapshot) reads the container again and starts
+    /// empty.
+    pub(crate) trashed: HashMap<String, u64>,
 }
 
 impl Content {
@@ -347,19 +352,26 @@ impl Content {
             version: 0,
             now: now_secs(),
             info,
+            trashed: HashMap::new(),
         }
     }
 }
 
 impl Content {
-    /// After `index` changed in place (a trash, a folder refresh): derive
-    /// the folder facts and the disk totals again and bump the version. The
-    /// container isn't read again: until the next scan the space a trash
-    /// moved to the Trash (still on the disk) reads as Unattributed, so the
-    /// map keeps adding up to the used space.
+    /// After `index` changed in place (a trash, a Put back, a folder
+    /// refresh): derive the folder facts and the disk totals again and bump
+    /// the version. The container isn't read again; what the trashes in
+    /// [`Content::trashed`] moved out counts as free (the map's Free block,
+    /// `DiskInfo::free`), taken from Unattributed (where bytes that left the
+    /// index would otherwise land, never below 0), so the map, the sidebar
+    /// and the inspector agree and the root still sums to the capacity.
     pub(crate) fn changed(&mut self) {
         self.derived = Derived::build(&self.index);
-        self.disk = DiskTotals::from_accounting(&self.accounting, &self.index);
+        let freed = self
+            .trashed
+            .values()
+            .fold(0u64, |sum, b| sum.saturating_add(*b));
+        self.disk = DiskTotals::from_accounting(&self.accounting, &self.index).with_freed(freed);
         let name = std::mem::take(&mut self.info.name);
         self.info = disk_info(
             &self.index,

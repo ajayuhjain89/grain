@@ -18,6 +18,16 @@ private func waitUntil(_ timeout: Duration, _ condition: () -> Bool) async -> Bo
     return true
 }
 
+/// The bytes of the Type root's Free block, as the map lays it out.
+private func freeBlockBytes(_ engine: EngineClient) async throws -> UInt64 {
+    let root = try await engine.rootView(lens: .type)
+    let filter = FilterSpec(minBytes: 0, notModifiedMonths: 0, safetyMask: 0xFF, categoryMask: .max,
+                            hideProtected: false)
+    let blocks = try await engine.layout(req: LayoutRequest(view: root, w: 1024, h: 700, showFree: true,
+                                                            filter: filter))
+    return try #require(blocks.first { $0.kind == .free }).bytes
+}
+
 /// The `kind` of every line of an action log, in order.
 private func logKinds(_ url: URL) throws -> [String] {
     let text = try String(contentsOf: url, encoding: .utf8)
@@ -88,6 +98,9 @@ extension WindowRenderTests {
         #expect(fm.fileExists(atPath: path))
 
         // Move to Trash.
+        let diskBefore = try #require(model.disk)
+        let freeBefore = try await freeBlockBytes(engine)
+        #expect(freeBefore == diskBefore.free)
         let first = await service.trash([node], source: "Disk map")
         let trashed = try #require(first.moved.first)
         inTrash = URL(filePath: trashed.trashPath)
@@ -103,7 +116,13 @@ extension WindowRenderTests {
         #expect(try await !listed())
         #expect(model.toasts.current?.text.hasPrefix("Moved \(file.name) to Trash · ") == true)
         #expect(model.contentVersion >= 2)
-        #expect((model.disk?.free ?? 0) >= trashed.reclaimable)
+        // The map's Free block grew by what was trashed, and the sidebar's
+        // and inspector's disk says the same (one source: the engine).
+        #expect(trashed.reclaimable > 0)
+        #expect(try await freeBlockBytes(engine) == freeBefore + trashed.reclaimable)
+        #expect(model.disk?.free == diskBefore.free + trashed.reclaimable)
+        #expect(model.disk?.used == diskBefore.used - trashed.reclaimable)
+        #expect(model.disk?.unattributed == diskBefore.unattributed)
 
         // Undo.
         model.toasts.undo()
@@ -111,6 +130,8 @@ extension WindowRenderTests {
         #expect(fm.fileExists(atPath: path))
         #expect(!fm.fileExists(atPath: trashed.trashPath))
         #expect(try await listed())
+        #expect(try await freeBlockBytes(engine) == freeBefore)
+        #expect(model.disk?.free == diskBefore.free)
 
         // Trash it again: the refreshed folder's node is a new one.
         let again = try await engine.children(req: ChildrenRequest(view: level, sort: .name, descending: false,

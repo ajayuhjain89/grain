@@ -156,7 +156,7 @@ extension WindowRenderTests {
                 let rep = try await Offscreen.renderInWindow(view, size: CGSize(width: 520, height: 380),
                                                              appearance: appearance,
                                                              savingAs: "settings-\(name)-\(theme)")
-                #expect(rep.pixelsWide > 0)
+                #expect(rep.drawnSamples(pointWidth: 520, step: 4) > 300, "settings-\(name)-\(theme)")
             }
         }
     }

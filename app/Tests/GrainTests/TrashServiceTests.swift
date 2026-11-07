@@ -298,15 +298,20 @@ extension WindowRenderTests {
         }
         .toasts(center)
         .frame(width: 900, height: 600)
+        // Where the card (centred) and the toast (at the bottom) draw.
+        let card = CGRect(x: 280, y: 170, width: 340, height: 180)
+        let toast = CGRect(x: 230, y: 528, width: 440, height: 40)
         for (appearance, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             let rep = try await Offscreen.renderInWindow(view, size: CGSize(width: 900, height: 600),
                                                          appearance: appearance, savingAs: "trash-confirm-\(name)")
-            #expect(rep.pixelsWide > 0)
+            // Most of each area differs from the veil: they are drawn.
+            #expect(rep.drawnSamples(in: card, pointWidth: 900) > 500, "\(name): the confirmation")
+            #expect(rep.drawnSamples(in: toast, pointWidth: 900) > 150, "\(name): the toast")
         }
         center.info("Path copied", kind: .copy)
         let info = Tokens.sheet.frame(width: 700, height: 160).toasts(center)
         let rep = try await Offscreen.renderInWindow(info, size: CGSize(width: 700, height: 160), appearance: .aqua,
                                                      savingAs: "toast-info-light")
-        #expect(rep.pixelsWide > 0)
+        #expect(rep.drawnSamples(pointWidth: 700, step: 4) > 100, "the info toast")
     }
 }

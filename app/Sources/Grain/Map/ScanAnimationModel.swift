@@ -55,6 +55,7 @@ final class ScanAnimationModel {
     @ObservationIgnored private var grown = false
     @ObservationIgnored private var laying = false
     @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private let sleeper: any Sleeper
 
     /// A number moving linearly from `from` to `to` over one tick.
     private struct CountUp {
@@ -63,8 +64,10 @@ final class ScanAnimationModel {
         var start: TimeInterval = 0
     }
 
-    init(expected: [UInt64]?, capacity: UInt64, engine: (any EngineAPI)? = nil, reduceMotion: Bool = false) {
+    init(expected: [UInt64]?, capacity: UInt64, engine: (any EngineAPI)? = nil, reduceMotion: Bool = false,
+         sleeper: any Sleeper = TaskSleeper()) {
         self.expected = expected
+        self.sleeper = sleeper
         self.capacity = capacity
         self.engine = engine
         self.reduceMotion = reduceMotion
@@ -106,14 +109,18 @@ final class ScanAnimationModel {
     /// Tick every 150 ms until the scan finishes or `stop()`.
     func start() {
         timer?.cancel()
+        let sleeper = sleeper
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.finished else { return }
                 await self.tick()
-                try? await Task.sleep(for: Self.tickInterval)
+                try? await sleeper.sleep(for: Self.tickInterval)
             }
         }
     }
+
+    /// The running timer, for tests to wait on after `finish()`/`stop()`.
+    var timerTask: Task<Void, Never>? { timer }
 
     /// Stop ticking (the scan failed or finished).
     func stop() {
