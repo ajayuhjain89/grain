@@ -22,6 +22,7 @@ use crate::{GrainError, Result};
 use names::NameArena;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -140,6 +141,16 @@ fn kind_byte(kind: ObjType) -> u8 {
         ObjType::Symlink => KIND_SYMLINK,
         ObjType::Other => KIND_OTHER,
     }
+}
+
+/// What a top-level `.app` bundle's `Contents/Info.plist` says, read once at
+/// scan time ([`crate::scan`]): `CFBundleIdentifier`, `CFBundleName` and
+/// `CFBundleDisplayName`, each empty when missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleInfo {
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
 }
 
 /// Ordering for [`Index::children_sorted`].
@@ -321,6 +332,7 @@ impl IndexBuilder {
             names: self.names,
             root_path: self.root_path,
             root_dev: self.root_dev,
+            bundles: BTreeMap::new(),
         }
     }
 }
@@ -334,6 +346,12 @@ pub struct Index {
     root_path: Vec<u8>,
     /// `st_dev` of the scan root, 0 when not recorded.
     root_dev: i32,
+    /// What the scan read from the Info.plist of each top-level `.app`
+    /// bundle, by node id. Not part of the index's own encoding: a snapshot
+    /// stores it beside the index (`snapshot`, format 3), so an older
+    /// snapshot still decodes, with none.
+    #[serde(skip)]
+    bundles: BTreeMap<u32, BundleInfo>,
 }
 
 impl Index {
@@ -421,11 +439,43 @@ impl Index {
         self.nodes.is_empty()
     }
 
-    /// Heap bytes held: the node arena, the names and the root path.
+    /// Heap bytes held: the node arena, the names, the root path and the
+    /// bundle infos (roughly).
     pub fn heap_bytes(&self) -> usize {
+        let bundles: usize = self
+            .bundles
+            .values()
+            .map(|b| 64 + b.id.capacity() + b.name.capacity() + b.display_name.capacity())
+            .sum();
         self.nodes.capacity() * std::mem::size_of::<Node>()
             + self.names.heap_bytes()
             + self.root_path.capacity()
+            + bundles
+    }
+
+    /// What the Info.plist of the bundle `id` says, if the scan read it.
+    pub fn bundle(&self, id: NodeId) -> Option<&BundleInfo> {
+        self.bundles.get(&id.0)
+    }
+
+    /// Record what the Info.plist of the bundle `id` says. Ignored for an id
+    /// out of range.
+    pub fn set_bundle(&mut self, id: NodeId, info: BundleInfo) {
+        if id.index() < self.nodes.len() {
+            self.bundles.insert(id.0, info);
+        }
+    }
+
+    /// Every bundle info, by node id, ascending.
+    pub fn bundles(&self) -> impl Iterator<Item = (NodeId, &BundleInfo)> {
+        self.bundles.iter().map(|(&id, b)| (NodeId(id), b))
+    }
+
+    /// Copy `fresh`'s bundle infos in, each id rewritten by `map`.
+    fn take_bundles(&mut self, fresh: &Index, map: impl Fn(u32) -> u32) {
+        for (&id, info) in &fresh.bundles {
+            self.bundles.insert(map(id), info.clone());
+        }
     }
 
     /// The scan root path.
@@ -759,6 +809,7 @@ impl Index {
                 ..n.clone()
             });
         }
+        self.take_bundles(&fresh, map);
         self.adjust_ancestors(parent, old_sizes, false);
         self.adjust_ancestors(parent, new_sizes, true);
         Ok(())
@@ -825,6 +876,7 @@ impl Index {
                 ..n.clone()
             });
         }
+        self.take_bundles(&fresh, map);
         // The fresh children go after the kept ones, in their order.
         let first_new = map(fresh.nodes[0].first_child);
         if first_new != NONE {
@@ -1188,6 +1240,54 @@ mod tests {
         assert_eq!(ix.root_dev(), dev);
         assert!(ix.validate().is_ok());
         crate::safety::recheck(&ix, x).expect("the refreshed folder passes");
+    }
+
+    #[test]
+    fn bundle_infos_follow_their_nodes_through_refreshes() {
+        let info = |id: &str| BundleInfo {
+            id: id.into(),
+            name: id.into(),
+            display_name: String::new(),
+        };
+        let mut f = crate::testkit::Fixture::new();
+        f.file("apps/A.app/Contents/MacOS/a", 1_000)
+            .file("apps/B.app/Contents/MacOS/b", 1_000)
+            .file("other/c.bin", 10);
+        let mut ix = scan_of(f.root());
+        let apps = ix.root_path().join("apps");
+        let a = ix.find(&apps.join("A.app")).unwrap();
+        ix.set_bundle(a, info("com.a"));
+        ix.set_bundle(NodeId(ix.len() as u32), info("out of range"));
+        assert_eq!(ix.bundle(a).map(|b| b.id.as_str()), Some("com.a"));
+        assert_eq!(ix.bundles().count(), 1);
+
+        // A rescanned folder brings its bundles' infos, at their new ids.
+        let mut fresh = scan_of(&apps);
+        let fresh_b = fresh.find(&apps.join("B.app")).unwrap();
+        fresh.set_bundle(fresh_b, info("com.b"));
+        ix.replace_children(ix.find(&apps).unwrap(), fresh).unwrap();
+        let b = ix.find(&apps.join("B.app")).unwrap();
+        assert_eq!(ix.bundle(b).map(|i| i.id.as_str()), Some("com.b"));
+        assert!(!ix.is_live(a));
+
+        // A Put back too.
+        let other = ix.root_path().join("other");
+        f.file("other/D.app/Contents/MacOS/d", 1_000);
+        let mut opts = crate::scan::ScanOptions::new(&other);
+        opts.only = Some("D.app".into());
+        let mut fresh = crate::scan::scan(
+            &opts,
+            &crate::scan::NoProgress,
+            &crate::scan::CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        let fresh_d = fresh.find(&other.join("D.app")).unwrap();
+        fresh.set_bundle(fresh_d, info("com.d"));
+        ix.attach_children(ix.find(&other).unwrap(), fresh).unwrap();
+        let d = ix.find(&other.join("D.app")).unwrap();
+        assert_eq!(ix.bundle(d).map(|i| i.id.as_str()), Some("com.d"));
+        assert!(ix.validate().is_ok());
     }
 
     #[test]

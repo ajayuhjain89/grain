@@ -139,10 +139,16 @@ pub struct LoadedVolume {
 /// (about 1 s at 2.5M nodes), so a snapshot from an older binary never shows
 /// stale categories. [`safety::apply`] always runs again: levels depend on
 /// the running app and the home, which differ between the process that
-/// saved (the CLI, say) and this one.
+/// saved (the CLI, say) and this one. A snapshot from before bundle infos
+/// (format 2) gets its bundles' Info.plists read now
+/// ([`crate::scan::bundles`], a few hundred small files), as a scan would
+/// have.
 pub fn load_classified(path: &Path) -> Result<LoadedVolume> {
     let snap = snapshot::load_with_meta(path)?;
     let mut index = snap.index;
+    if !snap.has_bundles {
+        crate::scan::bundles::read_bundle_infos(&mut index);
+    }
     let reclassified =
         snap.rules_version != RULES_VERSION || index.node(index.root()).category == 0;
     if reclassified {
@@ -321,6 +327,57 @@ mod tests {
         // Same rules, so classify did not run; the levels are this process's.
         assert!(!loaded.reclassified);
         assert_eq!(facts(&loaded.index), expected);
+    }
+
+    /// A snapshot from before bundle infos (format 2) loads: its bundles'
+    /// Info.plists are read on load, and every node's category, group, part
+    /// and safety are those of a fresh scan (bundle infos change no level).
+    #[test]
+    fn load_classified_reads_bundle_infos_of_a_format_2_snapshot() {
+        let mut f = Fixture::new();
+        f.file("Applications/Claude.app/Contents/MacOS/Claude", 10_000)
+            .file("a/big.bin", 100_000);
+        std::fs::write(
+            f.root().join("Applications/Claude.app/Contents/Info.plist"),
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>"#,
+                "<key>CFBundleIdentifier</key><string>com.anthropic.claudefordesktop</string>",
+                "<key>CFBundleName</key><string>Claude</string></dict></plist>"
+            ),
+        )
+        .unwrap();
+        let mut fresh = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        classify::apply(&mut fresh);
+        safety::apply(&mut fresh);
+        let app = fresh
+            .find(&fresh.root_path().join("Applications/Claude.app"))
+            .unwrap();
+        assert!(fresh.bundle(app).is_some());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v2.bin");
+        snapshot::save_format_2(&fresh, 4, RULES_VERSION, &path);
+        assert_eq!(
+            snapshot::load_with_meta(&path)
+                .unwrap()
+                .index
+                .bundles()
+                .count(),
+            0
+        );
+        let loaded = load_classified(&path).unwrap();
+        assert_eq!(loaded.fsevents_id, 4);
+        assert_eq!(
+            loaded.index.bundle(app).map(|b| b.id.as_str()),
+            Some("com.anthropic.claudefordesktop")
+        );
+        assert_eq!(facts(&loaded.index), facts(&fresh));
     }
 
     #[test]

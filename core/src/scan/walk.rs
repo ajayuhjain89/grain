@@ -681,7 +681,8 @@ pub(super) fn run(
         return Err(GrainError::Cancelled);
     }
     collector.report_final();
-    let (index, skipped, dataless_dirs) = collector.finish();
+    let (mut index, skipped, dataless_dirs) = collector.finish();
+    super::bundles::read_bundle_infos(&mut index);
     Ok(finished(index, skipped, dataless_dirs))
 }
 

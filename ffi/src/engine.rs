@@ -39,9 +39,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// fixture mode.
 const DEFAULT_DISK_NAME: &str = "Macintosh HD";
 
-/// The snapshot format version this build reads (`index::snapshot`).
-const SNAPSHOT_VERSION: u16 = 2;
-
 /// The engine. One per app; every method may be called from any thread.
 #[derive(uniffi::Object)]
 pub struct Engine {
@@ -731,7 +728,7 @@ fn is_other_version(path: &Path) -> bool {
     let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut header));
     read.is_ok()
         && &header[..4] == b"GRNS"
-        && u16::from_le_bytes([header[4], header[5]]) != SNAPSHOT_VERSION
+        && !grain_core::index::snapshot::reads_version(u16::from_le_bytes([header[4], header[5]]))
 }
 
 /// A container from the file system of the Data volume alone, for when
