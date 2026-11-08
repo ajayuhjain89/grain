@@ -4,7 +4,9 @@
 //! [`Entry`]s, largest first. Three lenses start at [`View::Root`]:
 //!
 //! - **Type:** categories ([`View::Category`]), their groups
-//!   ([`View::Group`]), then real folders ([`View::Folder`]). The root also
+//!   ([`View::Group`]), then real folders ([`View::Folder`]). The Apps
+//!   category lists its apps instead of groups ([`apps`]): each opens as
+//!   [`Owner::App`], its bundles and its data ([`View::AppData`]). The root also
 //!   holds the space the scan can't see: the macOS volumes ([`View::MacOs`])
 //!   and what nothing accounts for ([`Synthetic::Unattributed`]), so it sums
 //!   to the used space of the disk.
@@ -25,6 +27,7 @@
 //! and isn't a second sighting of a hard link, exactly what the index rolls
 //! up into its folders.
 
+pub mod apps;
 pub mod filter;
 pub mod inspect;
 pub mod owners;
@@ -198,8 +201,11 @@ pub enum View {
     Category(Category),
     /// A group of a category (0: its ungrouped bytes).
     Group(Category, u8),
-    /// Who the space belongs to, in the App lens.
+    /// Who the space belongs to, in the App lens; an app ([`Owner::App`])
+    /// in either lens.
     Owner(Owner),
+    /// The data of the app known by this node ([`apps`]), beside its bundle.
+    AppData(NodeId),
     /// One age bucket ([`age_bucket`]), in the Age lens.
     AgeBucket(u8),
     /// One category's files in one age bucket.
@@ -364,7 +370,9 @@ pub(crate) fn list(ctx: &LensCtx, view: &View, names: Names) -> Children {
         View::Root(Lens::Age) => (0..AGE_BUCKETS as u8)
             .map(|b| entry_with(&sums, &View::AgeBucket(b)))
             .collect(),
+        View::Category(Category::Apps) => return apps::category_children(&sums, names),
         View::Category(c) => return category_children(&sums, *c, names),
+        View::AppData(id) => return apps::data_children(&sums, *id, names),
         View::Group(c, g) => return frontier(ctx, &Scope::group(*c, *g), names),
         View::Owner(o) => return owners::owner_children(&sums, o, names),
         View::AgeBucket(b) => Category::ALL
@@ -779,6 +787,7 @@ pub(crate) fn entry_with(sums: &Sums, view: &View) -> Entry {
             named(bytes, group_label(*c, *g))
         }
         View::Owner(o) => owners::owner_entry(sums, o),
+        View::AppData(id) => apps::data_entry(sums, *id),
         View::AgeBucket(b) => {
             let bytes = sums
                 .ages()

@@ -46,7 +46,7 @@ pub struct ProjectionCache {
     groups: Mutex<Option<Arc<GroupSums>>>,
     ages: Mutex<Option<Arc<AgeSums>>>,
     table: Mutex<Option<Arc<FileTable>>>,
-    app_owners: Mutex<Option<Arc<Vec<super::owners::AppOwner>>>>,
+    app_set: Mutex<Option<Arc<super::apps::AppSet>>>,
 }
 
 /// A guard that survives a poisoned lock: a panic while holding one of the
@@ -64,7 +64,7 @@ impl ProjectionCache {
         *guard(&self.groups) = None;
         *guard(&self.ages) = None;
         *guard(&self.table) = None;
-        *guard(&self.app_owners) = None;
+        *guard(&self.app_set) = None;
     }
 
     /// Heap bytes held by the cached projections and category masks.
@@ -116,18 +116,18 @@ impl ProjectionCache {
         sums
     }
 
-    /// The cached app owners of the App lens, found with `find` when
-    /// missing. The lock is not held while `find` runs.
-    pub(crate) fn app_owners_or(
+    /// The cached apps of the Apps category ([`super::apps`]), found with
+    /// `find` when missing. The lock is not held while `find` runs.
+    pub(crate) fn app_set_or(
         &self,
-        find: impl FnOnce() -> Vec<super::owners::AppOwner>,
-    ) -> Arc<Vec<super::owners::AppOwner>> {
-        if let Some(hit) = guard(&self.app_owners).as_ref() {
+        find: impl FnOnce() -> super::apps::AppSet,
+    ) -> Arc<super::apps::AppSet> {
+        if let Some(hit) = guard(&self.app_set).as_ref() {
             return Arc::clone(hit);
         }
-        let owners = Arc::new(find());
-        *guard(&self.app_owners) = Some(Arc::clone(&owners));
-        owners
+        let set = Arc::new(find());
+        *guard(&self.app_set) = Some(Arc::clone(&set));
+        set
     }
 
     /// [`ProjectionCache::groups_or`] for the bytes per age bucket.

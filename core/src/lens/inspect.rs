@@ -4,7 +4,9 @@
 //! A view's **chain** is the levels the map passes through to show it, in
 //! the Type lens: `Root(Type)`, the category, its group (unless the category
 //! skips that level), then one [`View::Folder`] per folder between the
-//! scope's frontier and the item. [`path_to`] returns it; the inspector's
+//! scope's frontier and the item. In Apps, the app ([`Owner::App`]) and its
+//! data level ([`View::AppData`]) stand where the group and the frontier
+//! would ([`super::apps::chain_below`]). [`path_to`] returns it; the inspector's
 //! path is the same chain's names (design mockup: the ancestors, or
 //! "Category" at the top).
 
@@ -84,8 +86,17 @@ fn parts(sums: &Sums, view: &View, out: &mut Vec<Part>) {
         ),
         View::Owner(Owner::OtherApps) => {
             let scope = Scope::category(Category::Apps);
-            for e in list(sums.ctx, view, Names::Defer).entries {
-                out.extend(e.node.map(|id| Part::Under(id, scope)));
+            out.extend(
+                super::owners::other_apps_members(sums)
+                    .into_iter()
+                    .map(|id| Part::Under(id, scope)),
+            );
+        }
+        View::AppData(id) => {
+            let scope = Scope::category(Category::Apps);
+            let set = super::apps::app_set(sums);
+            if let Some(g) = set.group(*id) {
+                out.extend(g.data.iter().map(|&(m, _)| Part::Under(m, scope)));
             }
         }
         View::Owner(o) => out.extend(owner_scope(o).map(Part::All)),
@@ -249,8 +260,10 @@ pub fn inspect(ctx: &LensCtx, view: &View) -> Detail {
         items: facts.files,
         ..Detail::default()
     };
+    // An app is an item only when it is one unit (its entry has a node).
     let item = match view {
-        View::Folder { node, .. } | View::Owner(Owner::App(node)) => Some(*node),
+        View::Folder { node, .. } => Some(*node),
+        View::Owner(Owner::App(_)) => entry.node,
         _ => None,
     };
     let live = item.and_then(|id| {
@@ -339,7 +352,7 @@ fn view_category(view: &View) -> Option<Category> {
         View::MacOs | View::SyntheticLeaf(Synthetic::Volume(_)) => Some(Category::MacOS),
         View::SyntheticLeaf(Synthetic::Vm) => Some(Category::SystemInternals),
         View::SyntheticLeaf(Synthetic::Unattributed) => Some(Category::Unattributed),
-        View::Owner(Owner::OtherApps) => Some(Category::Apps),
+        View::Owner(Owner::App(_) | Owner::OtherApps) | View::AppData(_) => Some(Category::Apps),
         _ => None,
     }
 }
@@ -358,6 +371,10 @@ fn view_path(sums: &Sums, view: &View) -> String {
         View::SyntheticLeaf(Synthetic::Vm) => vec![Category::SystemInternals.label().into()],
         View::SyntheticLeaf(Synthetic::Volume(_)) => vec![Category::MacOS.label().into()],
         View::AgeCategory(b, _) => vec![age_label(*b).into()],
+        View::AppData(id) => vec![
+            Category::Apps.label().into(),
+            entry_with(sums, &View::Owner(Owner::App(*id))).name,
+        ],
         View::Folder { node, scope } => {
             let (levels, folders) = chain_below(sums, scope, *node);
             levels
@@ -401,9 +418,6 @@ fn scope_levels(sums: &Sums, scope: &Scope) -> Vec<View> {
                 None => vec![View::Category(c), View::Group(c, g)],
             };
         }
-        if *scope == Scope::category(Category::Apps) {
-            return vec![View::Owner(Owner::OtherApps)];
-        }
         if *scope == Scope::category(c) {
             return vec![View::Category(c)];
         }
@@ -423,6 +437,9 @@ fn chain_below(sums: &Sums, scope: &Scope, node: NodeId) -> (Vec<View>, Vec<Node
     let index = ctx.index;
     if !index.is_live(node) {
         return (Vec::new(), Vec::new());
+    }
+    if *scope == Scope::category(Category::Apps) {
+        return super::apps::chain_below(sums, node);
     }
     let levels = scope_levels(sums, scope);
     let top = if scope.is_all() {
@@ -485,7 +502,11 @@ pub fn path_to(ctx: &LensCtx, id: NodeId) -> Vec<View> {
         return root;
     };
     let sums = Sums::new(ctx);
-    let scope = Scope::group(c, g);
+    // Apps opens by app, not by group.
+    let scope = match c {
+        Category::Apps => Scope::category(c),
+        _ => Scope::group(c, g),
+    };
     let (levels, folders) = chain_below(&sums, &scope, id);
     let mut chain = root;
     chain.extend(levels);

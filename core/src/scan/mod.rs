@@ -7,6 +7,7 @@
 //! of failing the scan; only an unreadable or missing root is an error.
 
 pub mod attrs;
+pub mod bundles;
 mod walk;
 
 use std::path::{Path, PathBuf};
@@ -147,6 +148,8 @@ impl CancelToken {
 /// A finished scan.
 #[derive(Debug)]
 pub struct ScanResult {
+    /// With the Info.plist of each top-level `.app` bundle read
+    /// ([`bundles`]).
     pub index: Index,
     /// Folders and entries that could not be read (permission denied or any
     /// other error except "vanished"), sorted. Their nodes, when they have

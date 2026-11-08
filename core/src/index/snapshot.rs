@@ -1,13 +1,15 @@
 //! Saving and loading an [`Index`] so the app can show the last scan at once.
 //!
-//! File format: the magic `GRNS`, a little-endian `u16` format version (2),
+//! File format: the magic `GRNS`, a little-endian `u16` format version (3),
 //! then zstd (level 3, with checksum) of the bincode encoding of the FSEvents
-//! id, the [`RULES_VERSION`] the index was classified with, and the index.
+//! id, the [`RULES_VERSION`] the index was classified with, the index, and
+//! the index's bundle infos ([`super::BundleInfo`]) by node id. Format 2,
+//! the same without the bundle infos, still loads (with none).
 //! A snapshot comes from disk, so [`load`] treats it as untrusted:
 //! anything corrupt, truncated, from another version or structurally invalid
 //! is an error (`Io` with `InvalidData`), never a panic.
 
-use super::Index;
+use super::{BundleInfo, Index, NodeId};
 use crate::classify::RULES_VERSION;
 use crate::error::io_error;
 use crate::{GrainError, Result};
@@ -20,7 +22,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"GRNS";
-const VERSION: u16 = 2;
+/// The format this build writes.
+pub const VERSION: u16 = 3;
+/// The oldest format this build reads.
+const OLDEST: u16 = 2;
+
+/// Whether this build reads snapshot format `version`.
+pub fn reads_version(version: u16) -> bool {
+    (OLDEST..=VERSION).contains(&version)
+}
 const ZSTD_LEVEL: i32 = 3;
 
 /// The encoded payload. [`Payload`] and [`PayloadRef`] must keep the same
@@ -30,6 +40,7 @@ struct Payload {
     fsevents_id: u64,
     rules_version: u32,
     index: Index,
+    bundles: Vec<(u32, BundleInfo)>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +48,15 @@ struct PayloadRef<'a> {
     fsevents_id: u64,
     rules_version: u32,
     index: &'a Index,
+    bundles: Vec<(u32, &'a BundleInfo)>,
+}
+
+/// Format 2's payload: no bundle infos.
+#[derive(Deserialize)]
+struct PayloadV2 {
+    fsevents_id: u64,
+    rules_version: u32,
+    index: Index,
 }
 
 /// A snapshot as [`load_with_meta`] reads it.
@@ -47,6 +67,9 @@ pub struct LoadedSnapshot {
     pub fsevents_id: u64,
     /// The [`RULES_VERSION`] the index was classified with when it was saved.
     pub rules_version: u32,
+    /// Whether the file had the bundle infos (format 3 on); a format 2 file
+    /// has none, though its bundles may have Info.plists.
+    pub has_bundles: bool,
 }
 
 /// A snapshot that cannot be understood: `Io` with `InvalidData`.
@@ -220,6 +243,7 @@ fn write_file(
             fsevents_id,
             rules_version,
             index,
+            bundles: index.bundles().map(|(id, b)| (id.0, b)).collect(),
         };
         bincode::serialize_into(&mut body, &payload).map_err(|e| match *e {
             bincode::ErrorKind::Io(e) => e,
@@ -258,7 +282,7 @@ pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
         return Err(invalid(path, "not a Grain snapshot (bad magic)"));
     }
     let version = u16::from_le_bytes([header[4], header[5]]);
-    if version != VERSION {
+    if !reads_version(version) {
         return Err(invalid(
             path,
             format!("unsupported snapshot version {version} (expected {VERSION})"),
@@ -268,8 +292,18 @@ pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
     let dec =
         zstd::Decoder::new(input).map_err(|e| invalid(path, format!("bad zstd data: {e}")))?;
     let mut body = BufReader::with_capacity(1 << 20, dec);
-    let payload: Payload = bincode::deserialize_from(&mut body)
-        .map_err(|e| invalid(path, format!("corrupt snapshot: {e}")))?;
+    let corrupt = |e: bincode::Error| invalid(path, format!("corrupt snapshot: {e}"));
+    let payload: Payload = if version == OLDEST {
+        let old: PayloadV2 = bincode::deserialize_from(&mut body).map_err(corrupt)?;
+        Payload {
+            fsevents_id: old.fsevents_id,
+            rules_version: old.rules_version,
+            index: old.index,
+            bundles: Vec::new(),
+        }
+    } else {
+        bincode::deserialize_from(&mut body).map_err(corrupt)?
+    };
     let mut extra = [0u8; 1];
     match body.read(&mut extra) {
         Ok(0) => {}
@@ -280,11 +314,38 @@ pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
         .index
         .validate()
         .map_err(|msg| invalid(path, format!("invalid snapshot: {msg}")))?;
+    let mut index = payload.index;
+    // `set_bundle` drops ids out of range: the file is untrusted.
+    for (id, info) in payload.bundles {
+        index.set_bundle(NodeId(id), info);
+    }
     Ok(LoadedSnapshot {
-        index: payload.index,
+        index,
         fsevents_id: payload.fsevents_id,
         rules_version: payload.rules_version,
+        has_bundles: version >= 3,
     })
+}
+
+/// Write `idx` as a build before the bundle infos did: format 2.
+#[cfg(test)]
+pub(crate) fn save_format_2(idx: &Index, fsevents_id: u64, rules_version: u32, path: &Path) {
+    #[derive(Serialize)]
+    struct V2<'a> {
+        fsevents_id: u64,
+        rules_version: u32,
+        index: &'a Index,
+    }
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    let body = bincode::serialize(&V2 {
+        fsevents_id,
+        rules_version,
+        index: idx,
+    })
+    .unwrap();
+    bytes.extend(zstd::encode_all(body.as_slice(), ZSTD_LEVEL).unwrap());
+    std::fs::write(path, bytes).unwrap();
 }
 
 #[cfg(test)]
@@ -402,7 +463,7 @@ mod tests {
         save(&scanned_fixture(), 1, &path).unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], b"GRNS");
-        assert_eq!(&bytes[4..6], &[2, 0]);
+        assert_eq!(&bytes[4..6], &[3, 0]);
         bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
         match load(&path).unwrap_err() {
@@ -428,7 +489,7 @@ mod tests {
                 assert!(
                     source
                         .to_string()
-                        .contains("unsupported snapshot version 1 (expected 2)"),
+                        .contains("unsupported snapshot version 1 (expected 3)"),
                     "{source}"
                 );
             }
@@ -467,6 +528,43 @@ mod tests {
         );
         assert!(back.find(&root.join("a/y.bin")).is_some());
         assert!(back.find(&root.join("a/x.bin")).is_none());
+    }
+
+    #[test]
+    fn round_trip_keeps_bundle_infos() {
+        let mut idx = scanned_fixture();
+        let a = idx.find(&idx.root_path().join("a")).unwrap();
+        let info = BundleInfo {
+            id: "com.example.A".into(),
+            name: "A".into(),
+            display_name: "A app".into(),
+        };
+        idx.set_bundle(a, info.clone());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("b.bin");
+        save(&idx, 3, &path).unwrap();
+        let back = load_with_meta(&path).unwrap();
+        assert!(back.has_bundles);
+        assert_eq!(back.index.bundle(a), Some(&info));
+        assert_eq!(back.index.bundles().count(), 1);
+    }
+
+    #[test]
+    fn format_2_still_loads_without_bundle_infos() {
+        let mut idx = scanned_fixture();
+        let a = idx.find(&idx.root_path().join("a")).unwrap();
+        idx.set_bundle(a, BundleInfo::default());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v2.bin");
+        save_format_2(&idx, 9, RULES_VERSION, &path);
+        let back = load_with_meta(&path).unwrap();
+        assert!(!back.has_bundles);
+        assert_eq!(back.fsevents_id, 9);
+        assert_eq!(back.rules_version, RULES_VERSION);
+        assert_eq!(debug_nodes(&back.index), debug_nodes(&idx));
+        assert_eq!(back.index.bundles().count(), 0);
+        assert!(reads_version(2) && reads_version(3));
+        assert!(!reads_version(1) && !reads_version(4));
     }
 
     #[test]

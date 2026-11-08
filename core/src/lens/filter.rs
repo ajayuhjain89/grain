@@ -103,7 +103,9 @@ pub(crate) fn entry_categories(ctx: &LensCtx, e: &Entry) -> u32 {
 fn view_categories(v: &View) -> u32 {
     match v {
         View::Category(c) | View::Group(c, _) | View::AgeCategory(_, c) => category_bit(*c),
-        View::Owner(Owner::App(_) | Owner::OtherApps) => category_bit(Category::Apps),
+        View::Owner(Owner::App(_) | Owner::OtherApps) | View::AppData(_) => {
+            category_bit(Category::Apps)
+        }
         View::Owner(o) => owner_scope(o).map_or(0, |s| s.category_mask()),
         View::Root(_) | View::AgeBucket(_) => ALL_CATEGORIES,
         View::MacOs | View::SyntheticLeaf(Synthetic::Volume(_)) => category_bit(Category::MacOS),

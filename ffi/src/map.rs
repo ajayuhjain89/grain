@@ -101,7 +101,7 @@ impl<'a> Cx<'a> {
     pub(crate) fn level(&self, id: u64) -> Result<View, FfiError> {
         let view = self.loaded.view(id)?;
         match &view {
-            View::Folder { node, .. } | View::Owner(Owner::App(node))
+            View::Folder { node, .. } | View::Owner(Owner::App(node)) | View::AppData(node)
                 if !self.content.index.is_live(*node) =>
             {
                 Err(FfiError::gone())
@@ -185,9 +185,15 @@ impl<'a> Cx<'a> {
                     !checked::has_subfolder_with_bytes(index, *node, Some(&proj))
                 }
             }
-            Some(View::Owner(Owner::App(node))) => {
-                !checked::has_subfolder_with_bytes(index, *node, None)
-            }
+            // An app that is one unit opens as that folder's Apps bytes; an
+            // app of several lists them (bundles and data).
+            Some(View::Owner(Owner::App(_))) => match e.node {
+                Some(node) if checked::is_dir(index, node) => {
+                    let proj = projected(&self.ctx, &Scope::category(Category::Apps));
+                    !checked::has_subfolder_with_bytes(index, node, Some(&proj))
+                }
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -308,7 +314,7 @@ pub(crate) fn view_category(v: &View) -> u8 {
         View::MacOs | View::SyntheticLeaf(Synthetic::Volume(_)) => Some(Category::MacOS),
         View::SyntheticLeaf(Synthetic::Vm) => Some(Category::SystemInternals),
         View::SyntheticLeaf(Synthetic::Unattributed) => Some(Category::Unattributed),
-        View::Owner(Owner::App(_) | Owner::OtherApps) => Some(Category::Apps),
+        View::Owner(Owner::App(_) | Owner::OtherApps) | View::AppData(_) => Some(Category::Apps),
         View::Owner(Owner::MacosAndSystem) => Some(Category::MacOS),
         View::Owner(o) => owner_scope(o).and_then(|s| s.categories().next()),
         View::Folder { scope, .. } => single_category(scope),

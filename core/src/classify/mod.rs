@@ -460,6 +460,26 @@ pub(crate) fn app_data_owner_with_home<'a>(
         .flatten()
 }
 
+/// The app data folders whose children each belong to one app:
+/// `~/Library/Application Support`, `~/Library/Containers` and the other app
+/// data rules' folders (those relative to the home below `home`, none
+/// without one), and `/Library/Application Support`. `~/Library` itself,
+/// whose children are areas (`~/Library/Safari`), is not one of them.
+pub(crate) fn app_data_folders(home: Option<&str>) -> Vec<String> {
+    let home = normalize_home(home);
+    rules::RULES
+        .iter()
+        .filter(|r| r.group == rules::APP_DATA && r.prefix != rules::LIBRARY)
+        .filter_map(|r| {
+            if r.is_home() {
+                home.map(|h| format!("{h}/{}", r.prefix))
+            } else {
+                Some(r.prefix.to_string())
+            }
+        })
+        .collect()
+}
+
 /// The owner of app data at `display_path` that app data rule `rule`
 /// matched with a prefix of `len` bytes; see [`app_data_owner`].
 fn app_data_item<'a>(display_path: &'a str, rule: &rules::Rule, len: usize) -> Option<&'a str> {

@@ -1,30 +1,24 @@
 //! The App lens: who the space belongs to.
 //!
 //! A fixed table maps every (category, group) pair to one [`Owner`], except
-//! Apps. Apps bytes are split by app: each child of `/Applications` or
-//! `~/Applications` (a bundle) and each item of an app data folder
-//! (`~/Library/Application Support/<X>`, `~/Library/Containers/<X>`, ...) is
-//! a unit named after its app, and the units that share a name
-//! (case-insensitive) are one app: Claude.app with
+//! Apps. Apps bytes are split by app, as the Type lens's Apps category splits
+//! them ([`super::apps`]): Claude.app with
 //! `~/Library/Application Support/Claude`. An app holding at least
 //! [`APP_OWNER_MIN_BYTES`] of Apps bytes is its own [`Owner::App`], and the
-//! remaining Apps bytes are [`Owner::OtherApps`]. With the macOS volumes, the
+//! other apps are [`Owner::OtherApps`], which lists them. With the macOS volumes, the
 //! swap volume and the unattributed space in [`Owner::MacosAndSystem`], the
 //! App root sums to the same total as the Type root.
 //!
 //! An app's caches are still Caches (milestone 3).
 
+use super::apps::{self, AppSet};
 use super::{
-    entry_with, finish, finish_as, frontier, node_name, projected, shown_path, virtual_entry,
-    Children, Entry, Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
+    entry_with, finish, finish_as, frontier, node_name, projected, virtual_entry, Children, Entry,
+    Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
 };
-use crate::classify::{
-    app_data_owner_with_home, app_name_with_home, groups, normalize_home, Category,
-};
-use crate::index::{flags, NodeId};
-use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use crate::classify::{groups, Category};
+use crate::index::NodeId;
+use std::sync::Arc;
 
 /// An app with at least this many Apps bytes (1 GB) is its own owner.
 pub const APP_OWNER_MIN_BYTES: u64 = 1_000_000_000;
@@ -53,11 +47,12 @@ pub enum Owner {
     /// The user's own files: Videos, Photos outside the library, Documents,
     /// Audio, Messages, Archives, Cloud.
     You,
-    /// One app with at least [`APP_OWNER_MIN_BYTES`] of Apps bytes: its bundle (a
-    /// child of `/Applications` or `~/Applications`) and its app data. The
-    /// node is the bundle, or the largest app data item when there is none.
+    /// One app ([`super::apps`]): its bundles and its data, known by its
+    /// largest bundle, else its largest folder. In the App lens, an app with
+    /// at least [`APP_OWNER_MIN_BYTES`] of Apps bytes; in the Type lens, every
+    /// app of the Apps category.
     App(NodeId),
-    /// The remaining Apps bytes.
+    /// The apps below [`APP_OWNER_MIN_BYTES`].
     OtherApps,
     /// Other and Other accounts.
     EverythingElse,
@@ -90,10 +85,9 @@ fn bits(gs: &[u8]) -> u32 {
     gs.iter().fold(0, |m, &g| m | (1 << g))
 }
 
-/// The files an owner holds. `None` for [`Owner::App`] (it opens as its
-/// folder with [`Scope::all`], or lists its parts, see `app_members`) and
-/// [`Owner::OtherApps`] (it lists the
-/// remaining units). [`Owner::MacosAndSystem`]'s scope holds only its files;
+/// The files an owner holds. `None` for [`Owner::App`] (it lists its parts,
+/// see `app_members`) and [`Owner::OtherApps`] (it lists the smaller apps).
+/// [`Owner::MacosAndSystem`]'s scope holds only its files;
 /// the volumes it also holds are not files.
 pub fn owner_scope(o: &Owner) -> Option<Scope> {
     let mut s = Scope::none();
@@ -158,245 +152,82 @@ pub(crate) fn scoped_owners() -> &'static [Owner] {
     &SCOPED
 }
 
-/// `/Applications` and `~/Applications`, those that are live folders.
-fn applications_folders(sums: &Sums) -> Vec<NodeId> {
-    let ctx = sums.ctx;
-    let mut paths = vec!["/Applications".to_string()];
-    if let Some(home) = normalize_home(ctx.home) {
-        paths.push(format!("{home}/Applications"));
-    }
-    live_folders(sums, &paths)
+/// The apps, and how many of them (the first, as they are largest first)
+/// hold [`APP_OWNER_MIN_BYTES`] or more, each its own owner; the rest are
+/// Other apps.
+fn split_apps(sums: &Sums) -> (Arc<AppSet>, usize) {
+    let set = apps::app_set(sums);
+    let big = set
+        .groups
+        .partition_point(|g| g.bytes >= APP_OWNER_MIN_BYTES);
+    (set, big)
 }
 
-/// The nodes at `paths` that are live folders, without repeats.
-fn live_folders(sums: &Sums, paths: &[String]) -> Vec<NodeId> {
-    let index = sums.ctx.index;
-    let mut folders: Vec<NodeId> = paths
+/// The Apps bytes of the apps below [`APP_OWNER_MIN_BYTES`].
+fn other_apps_bytes(sums: &Sums) -> u64 {
+    let (set, big) = split_apps(sums);
+    set.groups[big..]
         .iter()
-        .filter_map(|p| index.find(Path::new(p)))
-        .filter(|&id| index.is_live(id) && index.node(id).is_dir())
-        .collect();
-    folders.dedup();
-    folders
+        .fold(0u64, |s, g| s.saturating_add(g.bytes))
 }
 
-/// The folders whose children are app units: the Applications folders
-/// (whose children are bundles), and the app data folders `~/Library`, each
-/// App data folder directly in it (`Application Support`, `Containers`,
-/// ...) and `/Library/Application Support` (whose children are app data).
-struct Containers {
-    applications: Vec<NodeId>,
-    app_data: Vec<NodeId>,
-    /// Both, for [`Containers::contains`] (`~/Library` holds hundreds of
-    /// app data folders, asked about for every folder of Other apps).
-    all: HashSet<NodeId>,
-}
-
-impl Containers {
-    fn new(sums: &Sums) -> Containers {
-        let ctx = sums.ctx;
-        let index = ctx.index;
-        let mut app_data = live_folders(sums, &["/Library/Application Support".to_string()]);
-        let home_library = normalize_home(ctx.home)
-            .map(|home| live_folders(sums, &[format!("{home}/Library")]))
-            .unwrap_or_default();
-        for &library in &home_library {
-            app_data.push(library);
-            app_data.extend(index.children(library).filter(|&id| {
-                let n = index.node(id);
-                n.is_dir()
-                    && !n.has(flags::REMOVED)
-                    && n.category == Category::Apps as u8
-                    && n.group == groups::APP_DATA
-            }));
-        }
-        let applications = applications_folders(sums);
-        let all = applications.iter().chain(&app_data).copied().collect();
-        Containers {
-            applications,
-            app_data,
-            all,
-        }
-    }
-
-    fn contains(&self, id: NodeId) -> bool {
-        self.all.contains(&id)
-    }
-}
-
-/// An app owner: the bundle and the app data that share an app name, holding
-/// at least [`APP_OWNER_MIN_BYTES`] of Apps bytes together.
-#[derive(Debug, Clone)]
-pub(crate) struct AppOwner {
-    /// What the owner is known by: the bundle, or without one the largest
-    /// member.
-    id: NodeId,
-    bytes: u64,
-    /// The bundle (first) and the app data folders and files, with their
-    /// Apps bytes.
-    members: Vec<(NodeId, u64)>,
-}
-
-/// The app units, with their Apps bytes and whether each is a bundle (a
-/// child of an Applications folder), grouped by app name, case-insensitive:
-/// a bundle's [`app_label`], app data's [`app_data_owner_with_home`].
-fn app_groups(sums: &Sums) -> Vec<Vec<(NodeId, u64, bool)>> {
-    let ctx = sums.ctx;
-    let index = ctx.index;
-    let apps = projected(ctx, &Scope::category(Category::Apps));
-    let containers = Containers::new(sums);
-    let mut groups: Vec<Vec<(NodeId, u64, bool)>> = Vec::new();
-    let mut by_name: HashMap<String, usize> = HashMap::new();
-    let folders = containers
-        .applications
-        .iter()
-        .map(|&f| (f, true))
-        .chain(containers.app_data.iter().map(|&f| (f, false)));
-    for (folder, bundles) in folders {
-        for id in index.children(folder) {
-            let bytes = apps.get(ctx.index, id);
-            if bytes == 0 || containers.contains(id) {
-                continue;
-            }
-            let name = if bundles {
-                Some(app_label(sums, id))
-            } else {
-                let path = index.try_display_path(id).unwrap_or_default();
-                app_data_owner_with_home(&path, normalize_home(ctx.home)).map(str::to_string)
-            };
-            let Some(name) = name else { continue };
-            let slot = *by_name.entry(name.to_lowercase()).or_insert_with(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-            groups[slot].push((id, bytes, bundles));
-        }
-    }
-    groups
-}
-
-/// The app owners, found: each group of [`app_groups`] with at least
-/// [`APP_OWNER_MIN_BYTES`] of Apps bytes.
-fn find_app_owners(sums: &Sums) -> Vec<AppOwner> {
-    app_groups(sums)
+/// The units app owner `id` holds, each seen in the Apps scope; `id` alone
+/// when it is no app now.
+pub(crate) fn app_members(sums: &Sums, id: NodeId) -> Vec<(NodeId, Scope)> {
+    let scope = Scope::category(Category::Apps);
+    apps::members(sums, id)
         .into_iter()
-        .filter_map(|mut group| {
-            let bytes = group.iter().fold(0u64, |s, m| s.saturating_add(m.1));
-            if bytes < APP_OWNER_MIN_BYTES {
-                return None;
-            }
-            // The bundle first (the first one), then the largest.
-            group.sort_by_key(|&(id, b, bundle)| (!bundle, Reverse(b), id));
-            Some(AppOwner {
-                id: group[0].0,
-                bytes,
-                members: group.into_iter().map(|(id, b, _)| (id, b)).collect(),
-            })
-        })
+        .map(|m| (m, scope))
         .collect()
 }
 
-/// The app owners ([`find_app_owners`]), cached per index in `ctx.cache`:
-/// the App root, its owners and Other apps all ask for them.
-fn app_owners(sums: &Sums) -> Vec<AppOwner> {
-    sums.ctx
-        .cache
-        .app_owners_or(|| find_app_owners(sums))
-        .as_ref()
-        .clone()
-}
-
-/// The app owner known by `id`, if it is one now.
-fn app_owner(sums: &Sums, id: NodeId) -> Option<AppOwner> {
-    app_owners(sums).into_iter().find(|o| o.id == id)
-}
-
-/// The parts of [`Owner::App`] `id`: each member with the scope it shows.
-/// An owner that is one bundle shows all of it, as its folder; app data and
-/// the members of an owner with app data show their Apps bytes. `id` alone
-/// when it is no app owner now.
-pub(crate) fn app_members(sums: &Sums, id: NodeId) -> Vec<(NodeId, Scope)> {
-    let apps = Scope::category(Category::Apps);
-    match app_owner(sums, id) {
-        Some(o) if o.members.len() > 1 => o.members.iter().map(|&(m, _)| (m, apps)).collect(),
-        _ if is_bundle(sums, id) => vec![(id, Scope::all())],
-        _ => vec![(id, apps)],
-    }
-}
-
-/// `id` is a child of an Applications folder.
-fn is_bundle(sums: &Sums, id: NodeId) -> bool {
-    let index = sums.ctx.index;
-    index
-        .try_node(id)
-        .is_some_and(|n| applications_folders(sums).contains(&NodeId(n.parent)))
-}
-
-/// The name of an app owner: the app's name, the app that app data belongs
-/// to, or the item's name.
-fn app_label(sums: &Sums, id: NodeId) -> String {
-    let ctx = sums.ctx;
-    let home = normalize_home(ctx.home);
-    let path = ctx.index.try_display_path(id).unwrap_or_default();
-    match app_name_with_home(&path, home).or_else(|| app_data_owner_with_home(&path, home)) {
-        Some(name) => name.to_string(),
-        None => node_name(ctx.index, id),
-    }
-}
-
-/// The Apps bytes no app owner holds.
-fn other_apps_bytes(sums: &Sums, owners: &[AppOwner]) -> u64 {
-    let apps = sums.scope_bytes(&Scope::category(Category::Apps));
-    owners
+/// The units Other apps holds: those of every app below
+/// [`APP_OWNER_MIN_BYTES`].
+pub(crate) fn other_apps_members(sums: &Sums) -> Vec<NodeId> {
+    let (set, big) = split_apps(sums);
+    set.groups[big..]
         .iter()
-        .fold(apps, |rest, o| rest.saturating_sub(o.bytes))
+        .flat_map(|g| g.members().map(|(m, _)| m))
+        .collect()
 }
 
 /// The entries of the App root.
 pub(crate) fn app_root(sums: &Sums) -> Vec<Entry> {
     let mut entries: Vec<Entry> = SCOPED.iter().map(|o| owner_entry(sums, o)).collect();
-    let owners = app_owners(sums);
     entries.push(virtual_entry(
         View::Owner(Owner::OtherApps),
-        other_apps_bytes(sums, &owners),
+        other_apps_bytes(sums),
         Owner::OtherApps.label().into(),
     ));
-    entries.extend(owners.into_iter().map(|o| Entry {
-        view: Some(View::Owner(Owner::App(o.id))),
-        node: Some(o.id),
-        bytes: o.bytes,
-        name: app_label(sums, o.id),
-        context: None,
-    }));
+    let (set, big) = split_apps(sums);
+    entries.extend(set.groups[..big].iter().map(apps::app_entry));
     entries
 }
 
-/// The entry of owner `o` in the App root.
+/// The entry of owner `o` in the App root (an app's in either lens).
 pub(crate) fn owner_entry(sums: &Sums, o: &Owner) -> Entry {
     let ctx = sums.ctx;
     let view = View::Owner(*o);
     match o {
-        Owner::App(id) => {
-            let bytes = match app_owner(sums, *id) {
-                Some(owner) => owner.bytes,
-                None if ctx.index.is_live(*id) => {
-                    let apps = projected(ctx, &Scope::category(Category::Apps));
-                    apps.get(ctx.index, *id)
+        Owner::App(id) => match apps::app_set(sums).group(*id) {
+            Some(g) => apps::app_entry(g),
+            // No app now (changed since): its node's Apps bytes.
+            None => {
+                let bytes = if ctx.index.is_live(*id) {
+                    projected(ctx, &Scope::category(Category::Apps)).get(ctx.index, *id)
+                } else {
+                    0
+                };
+                Entry {
+                    view: Some(view),
+                    node: Some(*id),
+                    bytes,
+                    name: node_name(ctx.index, *id),
+                    context: None,
                 }
-                None => 0,
-            };
-            Entry {
-                view: Some(view),
-                node: Some(*id),
-                bytes,
-                name: app_label(sums, *id),
-                context: None,
             }
-        }
-        Owner::OtherApps => {
-            let bytes = other_apps_bytes(sums, &app_owners(sums));
-            virtual_entry(view, bytes, o.label().into())
-        }
+        },
+        Owner::OtherApps => virtual_entry(view, other_apps_bytes(sums), o.label().into()),
         Owner::MacosAndSystem => {
             let files = owner_scope(o).map_or(0, |s| sums.scope_bytes(&s));
             let d = ctx.disk;
@@ -417,21 +248,12 @@ pub(crate) fn owner_entry(sums: &Sums, o: &Owner) -> Entry {
 pub(crate) fn owner_children(sums: &Sums, o: &Owner, names: Names) -> Children {
     let ctx = sums.ctx;
     match o {
-        Owner::App(id) => match app_members(sums, *id).as_slice() {
-            &[(node, scope)] => super::list(ctx, &View::Folder { node, scope }, names),
-            members => {
-                let apps = projected(ctx, &Scope::category(Category::Apps));
-                let entries = members
-                    .iter()
-                    .filter_map(|&(id, scope)| {
-                        let bytes = apps.get(ctx.index, id);
-                        unit_entry(sums, id, scope, bytes, names)
-                    })
-                    .collect();
-                finish_as(ctx, entries, names)
-            }
-        },
-        Owner::OtherApps => other_apps(sums, names),
+        Owner::App(id) => apps::app_children(sums, *id, names),
+        Owner::OtherApps => {
+            let (set, big) = split_apps(sums);
+            let entries = set.groups[big..].iter().map(apps::app_entry).collect();
+            finish_as(ctx, entries, names)
+        }
         Owner::MacosAndSystem => {
             let views = [
                 View::MacOs,
@@ -448,77 +270,6 @@ pub(crate) fn owner_children(sums: &Sums, o: &Owner, names: Names) -> Children {
             None => Children::default(),
         },
     }
-}
-
-/// The entry of app unit `id` with `bytes` in `scope`: a folder opens in
-/// `scope`; the context is the folder it is in. `None` for a node that is
-/// gone.
-fn unit_entry(sums: &Sums, id: NodeId, scope: Scope, bytes: u64, names: Names) -> Option<Entry> {
-    let ctx = sums.ctx;
-    let index = ctx.index;
-    let node = index.try_node(id).filter(|_| index.is_live(id))?;
-    let (name, context) = match names {
-        Names::Resolve => (node_name(index, id), shown_path(ctx, NodeId(node.parent))),
-        Names::Defer | Names::Unsorted => (String::new(), String::new()),
-    };
-    Some(Entry {
-        view: node.is_dir().then_some(View::Folder { node: id, scope }),
-        node: Some(id),
-        bytes,
-        name,
-        context: Some(context),
-    })
-}
-
-/// The Apps bytes no app owner holds, one entry per unit: each child of an
-/// Applications folder or of an app data folder (see [`Containers`]), and
-/// each topmost Apps node elsewhere (an `.app` bundle in Downloads). The
-/// context is the folder the unit is in.
-fn other_apps(sums: &Sums, names: Names) -> Children {
-    let ctx = sums.ctx;
-    let index = ctx.index;
-    let scope = Scope::category(Category::Apps);
-    let apps = projected(ctx, &scope);
-    let containers = Containers::new(sums);
-    let owned: HashSet<NodeId> = app_owners(sums)
-        .into_iter()
-        .flat_map(|o| o.members.into_iter().map(|(id, _)| id))
-        .collect();
-    let is_apps = |id: NodeId| {
-        index
-            .try_node(id)
-            .is_some_and(|n| n.category == Category::Apps as u8)
-    };
-    let mut entries = Vec::new();
-    let mut consider = |id: NodeId, bytes: u64| {
-        let node = index.node(id);
-        if node.has(flags::REMOVED) || node.category != Category::Apps as u8 {
-            return;
-        }
-        let parent = NodeId(node.parent);
-        let unit = containers.contains(parent) || !is_apps(parent);
-        if unit && !containers.contains(id) && !owned.contains(&id) {
-            entries.extend(unit_entry(sums, id, scope, bytes, names));
-        }
-    };
-    // Only nodes holding Apps bytes can be units: every live folder that
-    // holds some, and the files (nodes without children) directly in a
-    // container or in a folder of another category; a file in an Apps
-    // folder is never a unit. Not every node of the index.
-    for (folder, bytes) in apps.filled_folders() {
-        consider(folder, bytes);
-        if containers.contains(folder) || !is_apps(folder) {
-            for c in index.children(folder) {
-                if index.node(c).first_child == crate::index::NONE {
-                    let bytes = apps.get(index, c);
-                    if bytes > 0 {
-                        consider(c, bytes);
-                    }
-                }
-            }
-        }
-    }
-    finish_as(ctx, entries, names)
 }
 
 #[cfg(test)]
@@ -584,74 +335,6 @@ mod tests {
         t.package("Users/me/Downloads/Stray.app");
         t.file("Users/me/Downloads/Stray.app/Contents/MacOS/Stray", 3 * GB);
         World::new(t.finish())
-    }
-
-    /// [`other_apps`] as it was: every node of the index looked at.
-    fn other_apps_by_every_node(sums: &Sums) -> Vec<(NodeId, u64)> {
-        let ctx = sums.ctx;
-        let index = ctx.index;
-        let apps = projected(ctx, &Scope::category(Category::Apps));
-        let containers = Containers::new(sums);
-        let owned: HashSet<NodeId> = app_owners(sums)
-            .into_iter()
-            .flat_map(|o| o.members.into_iter().map(|(id, _)| id))
-            .collect();
-        let is_apps = |id: NodeId| {
-            index
-                .try_node(id)
-                .is_some_and(|n| n.category == Category::Apps as u8)
-        };
-        let mut units = Vec::new();
-        for id in index.ids() {
-            let node = index.node(id);
-            if node.has(flags::REMOVED) || node.category != Category::Apps as u8 {
-                continue;
-            }
-            let unit = containers.contains(NodeId(node.parent)) || !is_apps(NodeId(node.parent));
-            if !unit || containers.contains(id) || owned.contains(&id) {
-                continue;
-            }
-            let bytes = apps.get(index, id);
-            if bytes > 0 {
-                units.push((id, bytes));
-            }
-        }
-        units.sort();
-        units
-    }
-
-    /// Other apps finds the units by the folders holding Apps bytes: the
-    /// same ones as looking at every node, nested units included (an Apps
-    /// folder below a folder of another category inside a bundle, an Apps
-    /// file loose in Downloads, a removed one left out).
-    #[test]
-    fn other_apps_finds_the_units_every_node_would() {
-        let mut index = everything().index;
-        let set = |index: &mut crate::index::Index, path: &str, c: Category| {
-            let id = index.find(std::path::Path::new(path)).unwrap();
-            index.node_mut(id).category = c as u8;
-        };
-        set(
-            &mut index,
-            "/Users/me/Downloads/Stray.app/Contents",
-            Category::Documents,
-        );
-        set(&mut index, "/Users/me/Downloads/x.zip", Category::Apps);
-        set(&mut index, "/Users/me/notes", Category::Apps);
-        let gone = index.find(std::path::Path::new("/Users/me/notes")).unwrap();
-        index.detach_all(&[gone]);
-        let w = World::new(index);
-        let ctx = w.ctx();
-        let sums = Sums::new(&ctx);
-        let expect = other_apps_by_every_node(&sums);
-        assert!(expect.len() >= 3, "{expect:?}");
-        let mut got: Vec<(NodeId, u64)> = other_apps(&sums, Names::Defer)
-            .entries
-            .iter()
-            .map(|e| (e.node.unwrap(), e.bytes))
-            .collect();
-        got.sort();
-        assert_eq!(got, expect);
     }
 
     fn owners_of(c: &crate::lens::Children) -> Vec<Owner> {
@@ -745,7 +428,9 @@ mod tests {
             .iter()
             .filter(|o| matches!(o, Owner::App(_)))
             .collect();
-        assert_eq!(apps.len(), 2, "only apps of 1 GB or more: {apps:?}");
+        // Stray.app in Downloads is an app too.
+        assert!(owners.contains(&Owner::App(w.id("/Users/me/Downloads/Stray.app"))));
+        assert_eq!(apps.len(), 3, "only apps of 1 GB or more: {apps:?}");
 
         let entry = |o: Owner| {
             root.entries
@@ -759,28 +444,27 @@ mod tests {
             ("Big", 2 * GB, Some(big))
         );
         assert_eq!(entry(Owner::App(mid)).name, "Mid");
-        // An app owner opens as its folder, every byte.
+        // An app that is one bundle opens as its folder, its Apps bytes.
         assert_eq!(
             children(&ctx, &View::Owner(Owner::App(big))),
             children(
                 &ctx,
                 &View::Folder {
                     node: big,
-                    scope: crate::lens::Scope::all()
+                    scope: Scope::category(Category::Apps)
                 }
             )
         );
 
-        // The rest: small apps, and bundles outside the Applications folders.
+        // The rest: the apps below 1 GB, one entry each.
         let other = entry(Owner::OtherApps);
-        assert_eq!(
-            (other.name.as_str(), other.bytes),
-            ("Other apps", 3 * GB + 100 * MB)
-        );
+        assert_eq!((other.name.as_str(), other.bytes), ("Other apps", 100 * MB));
         let rest = children(&ctx, &View::Owner(Owner::OtherApps));
-        assert_eq!(names(&rest), ["Stray.app", "Small.app"]);
-        assert_eq!(rest.entries[0].context.as_deref(), Some("~/Downloads"));
-        assert_eq!(rest.entries[1].context.as_deref(), Some("/Applications"));
+        assert_eq!(names(&rest), ["Small"]);
+        assert_eq!(
+            rest.entries[0].view,
+            Some(View::Owner(Owner::App(w.id("/Applications/Small.app"))))
+        );
     }
 
     #[test]
@@ -825,7 +509,8 @@ mod tests {
         let c = entry(Owner::App(claude));
         assert_eq!(
             (c.name.as_str(), c.bytes, c.node),
-            ("Claude", 13 * GB + 400 * MB, Some(claude))
+            // Two units: a level, not one item.
+            ("Claude", 13 * GB + 400 * MB, None)
         );
         let inside = children(&ctx, &View::Owner(Owner::App(claude)));
         assert_eq!(names(&inside), ["Claude", "Claude.app"]);
@@ -847,19 +532,16 @@ mod tests {
             ["com.apple.Safari", "com.apple.Safari.WebApp"]
         );
 
-        // The rest: one entry per app data folder or file, and small bundles.
+        // The rest: one entry per smaller app, named after the app.
         let other = entry(Owner::OtherApps);
         assert_eq!(other.bytes, 300 * MB + 10 * MB + MB);
         let rest = children(&ctx, &View::Owner(Owner::OtherApps));
-        assert_eq!(names(&rest), ["Zed", "Tiny.app", "com.foo.Bar.plist"]);
-        assert_eq!(
-            rest.entries[0].context.as_deref(),
-            Some("~/Library/Application Support")
-        );
-        assert_eq!(
-            rest.entries[2].context.as_deref(),
-            Some("~/Library/Preferences")
-        );
+        assert_eq!(names(&rest), ["Zed", "Tiny", "Bar"]);
+        // One unit each: an item, opening as its folder.
+        let zed = w.id("/Users/me/Library/Application Support/Zed");
+        assert_eq!(rest.entries[0].node, Some(zed));
+        let inside = children(&ctx, rest.entries[0].view.as_ref().unwrap());
+        assert_eq!(names(&inside), ["x"]);
     }
 
     #[test]
