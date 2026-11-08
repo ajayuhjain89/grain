@@ -16,17 +16,9 @@ struct ScanInspectorView: View {
                 Text("Reading the whole disk").auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
-                ScanRingView(arcs: scan.ringArcs, theme: theme, animated: !scan.reduceMotion) {
-                    VStack(spacing: 0) {
-                        Text(ByteFormat.string(scan.bytesRead(at: t))).auditText()
-                            .font(.system(size: 30, weight: .semibold))
-                            .monospacedDigit()
-                            .tracking(-0.6)
-                            .foregroundStyle(Tokens.ink)
-                        Text("of \(ByteFormat.string(scan.capacity)) read").auditText()
-                            .font(.system(size: 11))
-                            .foregroundStyle(Tokens.ink3)
-                    }
+                RingView(arcs: scan.ringArcs, theme: theme, animated: !scan.reduceMotion) {
+                    RingCentre(value: ByteFormat.string(scan.bytesRead(at: t)),
+                               caption: "of \(ByteFormat.string(scan.capacity)) read")
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 14)
@@ -65,36 +57,6 @@ struct ScanInspectorView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Scan")
-    }
-}
-
-/// The 200 pt ring: a `line` track and one arc per category, starting at
-/// the top, each moving on a 0.35 s spring as it fills.
-struct ScanRingView<Centre: View>: View {
-    let arcs: [ScanRing.Arc]
-    let theme: ThemeID
-    var animated = true
-    @ViewBuilder let centre: () -> Centre
-
-    var body: some View {
-        let diameter = ScanRing.radius * 2
-        ZStack {
-            Circle()
-                .stroke(Tokens.line, lineWidth: ScanRing.lineWidth)
-                .frame(width: diameter, height: diameter)
-            ForEach(arcs) { arc in
-                Circle()
-                    .trim(from: arc.start, to: arc.start + arc.filled)
-                    .stroke(Color(nsColor: Palette.fill(arc.category, tone: 0, theme: theme).nsColor),
-                            style: StrokeStyle(lineWidth: ScanRing.lineWidth, lineCap: .butt))
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: diameter, height: diameter)
-            }
-            centre()
-        }
-        .frame(width: ScanRing.size, height: ScanRing.size)
-        .animation(animated ? Motion.Scan.ring : nil, value: arcs)
-        .accessibilityHidden(true)
     }
 }
 

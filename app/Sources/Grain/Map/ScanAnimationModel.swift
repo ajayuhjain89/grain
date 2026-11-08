@@ -252,12 +252,12 @@ final class ScanAnimationModel {
     /// snapshot's bytes on a rescan, filled to the category's fraction; on
     /// the first scan the bytes read, drawn in full since they are what was
     /// read).
-    var ringArcs: [ScanRing.Arc] {
-        let shares = GrainCategory.allCases.map { ($0, basis($0)) }
+    var ringArcs: [Ring.Arc] {
+        let shares = GrainCategory.allCases.map { Ring.Share(key: Int($0.rawValue), category: $0, bytes: basis($0)) }
         if expected == nil {
-            return ScanRing.arcs(shares: shares, capacity: capacity) { _ in 1 }
+            return Ring.arcs(shares, total: capacity, style: .disk)
         }
-        return ScanRing.arcs(shares: shares, capacity: capacity) { fraction(of: $0) }
+        return Ring.arcs(shares, total: capacity, style: .disk) { $0.category.map(fraction(of:)) ?? 1 }
     }
 
     /// The categories list, largest first (by the snapshot on a rescan).
@@ -398,47 +398,4 @@ struct ScanCategoryRow: Equatable, Identifiable {
     var value: String
 
     var id: GrainCategory { category }
-}
-
-/// The scan inspector's ring (mockup `scanInsp`): 200 pt, radius 82,
-/// stroke 10, one arc per category starting at the top, 1.5 pt apart.
-enum ScanRing {
-    static let size: CGFloat = 200
-    static let radius: CGFloat = 82
-    static let lineWidth: CGFloat = 10
-    /// The gap after each arc, in points along the circle.
-    static let gap: CGFloat = 1.5
-    static var circumference: Double { 2 * .pi * Double(radius) }
-
-    /// One arc, in fractions of the circle measured clockwise from the top.
-    struct Arc: Equatable, Identifiable {
-        var category: GrainCategory
-        var start: Double
-        /// Its share of the disk, less the gap.
-        var length: Double
-        /// How much of `length` is filled.
-        var filled: Double
-
-        var id: GrainCategory { category }
-    }
-
-    /// Arcs for `shares` of `capacity`, largest first, each filled to
-    /// `fraction` of it; empty categories are left out.
-    static func arcs(shares: [(GrainCategory, UInt64)], capacity: UInt64,
-                     fraction: (GrainCategory) -> Double) -> [Arc] {
-        guard capacity > 0 else { return [] }
-        let gap = Double(Self.gap) / circumference
-        var start = 0.0
-        var out: [Arc] = []
-        for (c, bytes) in shares.filter({ $0.1 > 0 }).sorted(by: { a, b in
-            a.1 != b.1 ? a.1 > b.1 : a.0.rawValue < b.0.rawValue
-        }) {
-            let share = Double(bytes) / Double(capacity)
-            let length = max(0, share - gap)
-            out.append(Arc(category: c, start: start, length: length,
-                           filled: length * min(max(fraction(c), 0), 1)))
-            start += share
-        }
-        return out
-    }
 }

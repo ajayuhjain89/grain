@@ -46,15 +46,67 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     let s = DiskSummary(disk: disk())
     #expect(s.title == "Macintosh HD · whole disk")
     #expect(s.used == "890 GB")
-    #expect(s.usedLine == "used of 994 GB · 104 GB free")
-    #expect(s.accountedLine == "Every byte accounted for · 1.2 GB unattributed")
+    #expect(s.usedOf == "used of 994 GB")
+    #expect(s.freeLine == "104 GB free · 1.2 GB unattributed")
     #expect(s.rows.map(\.name) == ["macOS", "System Data", "Your files and apps"])
     #expect(s.rows.map(\.bytes) == [22_600_000_000, 98_400_000_000, 769_000_000_000])
     #expect(s.rows.map(\.swatch) == [.ramp(.gray), .ramp(.stone), .line2])
-    // The bar: categories largest first, Unattributed left out, free last.
-    #expect(s.bar.map(\.category) == [.developer, .videos, .photos, .macOS])
-    #expect(s.bar.map(\.bytes) == [217_400_000_000, 151_000_000_000, 106_700_000_000, 22_600_000_000])
-    #expect(s.free == 104_000_000_000)
+    // The legend: the 3 largest categories, then the rest as "2 more".
+    #expect(s.legend.map(\.name) == ["Developer", "Videos", "Photos", "2 more"])
+    #expect(s.legend.last?.bytes == 23_800_000_000)
+    #expect(s.accessibilityLabel == "890 GB used of 994 GB, 104 GB free, Developer 217 GB, Videos 151 GB, "
+        + "Photos 107 GB")
+}
+
+/// The whole-disk ring: one arc per category, largest first (Unattributed
+/// too), each its share of the capacity; the arcs and the free space cover
+/// the circle.
+@Test func diskSummaryRingIsTheCategoriesAsSharesOfTheDisk() {
+    var bytes = [UInt64](repeating: 0, count: 17)
+    bytes[0] = 300_000_000_000 // Videos
+    bytes[1] = 400_000_000_000 // Developer
+    bytes[9] = 100_000_000_000 // macOS
+    bytes[16] = 50_000_000_000 // Unattributed
+    let disk = DiskInfo(name: "Macintosh HD", capacity: 1_000_000_000_000, free: 150_000_000_000, purgeable: 0,
+                        used: 850_000_000_000, unattributed: 50_000_000_000, macos: 100_000_000_000,
+                        systemData: 0, everythingElse: 750_000_000_000, categoryBytes: bytes, files: 1)
+    let ring = DiskSummary(disk: disk).ring
+    let style = Ring.Style.donut
+    let gap = 2 / (2 * Double.pi * 54)
+    #expect(ring.map(\.category) == [.developer, .videos, .macOS, .unattributed])
+    for (arc, (start, share)) in zip(ring, [(0.0, 0.4), (0.4, 0.3), (0.7, 0.1), (0.8, 0.05)]) {
+        #expect(abs(arc.start - start) < 1e-12)
+        #expect(abs(arc.length - (share - gap)) < 1e-12)
+        #expect(arc.filled == arc.length)
+    }
+    // Used, then free as the bare track: the whole circle.
+    let last = ring[ring.count - 1]
+    let free = Double(disk.free) / Double(disk.capacity)
+    #expect(abs(last.start + last.share(style) + free - 1) < 1e-12)
+    #expect(abs(ring.map { $0.share(style) }.reduce(0, +) - Double(disk.used) / Double(disk.capacity)) < 1e-12)
+}
+
+/// "What's inside": a full ring of the parts, largest first, each its
+/// share of their sum, in its own tone; the centre counts them.
+@Test func insideRingIsAFullRingOfTheParts() {
+    let header = DetailHeader(block: blocks().videos, capacity: 994_000_000_000, path: "Category")
+    let layout = DetailLayout(header: header, detail: detail(inside: 3))
+    let ring = layout.insideRing
+    let style = Ring.Style.donut
+    // Parts of 20, 19 and 18 GB, tones 0, 1, 2.
+    #expect(ring.map(\.key) == [0, 1, 2])
+    #expect(ring.map(\.tone) == [0, 1, 2])
+    #expect(ring.allSatisfy { $0.category == .videos && $0.filled == $0.length })
+    for (arc, bytes) in zip(ring, [20.0, 19, 18]) {
+        #expect(abs(arc.share(style) - bytes / 57) < 1e-12)
+    }
+    let last = ring[ring.count - 1]
+    #expect(abs(last.start + last.share(style) - 1) < 1e-12)
+    #expect(layout.insideCount == ("3", "parts"))
+    #expect(layout.insideLegend.map(\.name) == ["Part 0", "Part 1", "Part 2"])
+    #expect(layout.insideAccessibilityLabel == "What's inside: Part 0 20 GB, Part 1 19 GB, Part 2 18 GB")
+    // Nothing inside, or only one part: no ring.
+    #expect(DetailLayout(header: header, detail: detail(inside: 1)).insideRing.isEmpty)
 }
 
 @Test @MainActor func headerIsSynchronousAndDetailFillsIn() async {
@@ -140,7 +192,13 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     // At most 4 rows inside and 3 biggest beside them (4 when nothing is
     // inside).
     let many = DetailLayout(header: header, detail: detail(inside: 12, biggest: 4))
-    #expect(many.insideRows.count == 4 && many.insideBar.count == 12 && many.biggestRows.count == 3)
+    #expect(many.insideParts.count == 12 && many.biggestRows.count == 3)
+    // The legend: the 3 largest and the other 9 folded into "9 more".
+    #expect(many.insideLegend.map(\.name) == ["Part 0", "Part 1", "Part 2", "9 more"])
+    #expect(many.insideLegend.last?.isRest == true)
+    let folded: UInt64 = 17 + 16 + 15 + 14 + 13 + 12 + 11 + 10 + 9
+    #expect(many.insideLegend.last?.bytes == folded * 1_000_000_000)
+    #expect(many.insideCount == ("12", "largest parts"))
     #expect(DetailLayout(header: header, detail: detail(inside: 0)).biggestRows.count == 4)
     // The icon: the category's, a clock in the Age lens.
     let videos = DetailHeader(block: blocks().videos, capacity: 994_000_000_000, path: "Category")

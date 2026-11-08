@@ -723,3 +723,13 @@ focus), `confirmThresholdAcceptsALaunchArgumentString`, `indexChangedRefreshesTh
     re-layout of already-listed levels (resize, filter) and the scan's live layout; `level_load_p95_ms`
     (new) is each level's first load (~120–140 ms cold on a real disk, not budgeted). After a resize or two,
     `relayout_p95_ms` should be a few ms.
+
+## Whole-disk summary and "What's inside" rings (2026-11-08)
+
+1. By eye, Light and Dark: the inspector at the disk root shows the 140 pt donut (used size and "used of …"
+   in the centre, the 3 largest categories and "N more" to its right), then "{free} free · {n} unattributed",
+   then "How System Settings sees it". No green tick, no "Every byte accounted for" line.
+2. Hover a category with several parts (e.g. System internals): "What's inside" is the same donut, the part
+   count in the centre, the legend beside it. The sidebar's disk bar is still a line.
+3. VoiceOver on the donut: one element reading the used size, free space and the largest categories (or, for
+   "What's inside", each part with its size).

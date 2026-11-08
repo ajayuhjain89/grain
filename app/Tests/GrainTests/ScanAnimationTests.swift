@@ -144,9 +144,9 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
 
 @Test func ringArcsAreSharesOfCapacity() {
     let gap = 1.5 / (2 * Double.pi * 82)
-    let arcs = ScanRing.arcs(shares: [(.photos, 250), (.videos, 500), (.audio, 0)], capacity: 1_000) { c in
-        c == .videos ? 0.5 : 1
-    }
+    let shares = [(GrainCategory.photos, UInt64(250)), (.videos, 500), (.audio, 0)]
+        .map { Ring.Share(key: Int($0.0.rawValue), category: $0.0, bytes: $0.1) }
+    let arcs = Ring.arcs(shares, total: 1_000, style: .disk) { $0.category == .videos ? 0.5 : 1 }
     // Largest first, empty ones left out, from the top of the ring.
     #expect(arcs.map(\.category) == [.videos, .photos])
     #expect(arcs[0].start == 0)
@@ -155,8 +155,9 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     #expect(arcs[1].start == 0.5)
     #expect(abs(arcs[1].length - (0.25 - gap)) < 1e-12)
     #expect(abs(arcs[1].filled - (0.25 - gap)) < 1e-12)
-    #expect(ScanRing.arcs(shares: [(.videos, 5)], capacity: 0) { _ in 1 }.isEmpty)
-    #expect(ScanRing.radius == 82 && ScanRing.lineWidth == 10 && ScanRing.size == 200)
+    #expect(Ring.arcs([Ring.Share(key: 1, category: .videos, bytes: 5)], total: 0, style: .disk).isEmpty)
+    #expect(Ring.Style.disk == Ring.Style(size: 200, radius: 82, lineWidth: 10, gap: 1.5))
+    #expect(Ring.Style.donut == Ring.Style(size: 140, radius: 54, lineWidth: 14, gap: 2))
 }
 
 @Test @MainActor func ringUsesTheSnapshotOrLiveBytes() {

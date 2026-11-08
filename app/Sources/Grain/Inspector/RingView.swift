@@ -1,0 +1,208 @@
+import SwiftUI
+
+/// The inspector's rings: arcs over a `line` track, largest first from the
+/// top, clockwise. The scan draws the disk ring (mockup `scanInsp`); the
+/// whole-disk summary and "What's inside" draw the donut (mockup
+/// `P.donut`) with its legend beside it.
+enum Ring {
+    struct Style: Equatable {
+        var size: CGFloat
+        var radius: CGFloat
+        var lineWidth: CGFloat
+        /// The gap after each arc, in points along the circle.
+        var gap: CGFloat
+
+        var circumference: Double { 2 * .pi * Double(radius) }
+
+        /// The scan's disk ring (mockup `scanInsp`): 200 pt, radius 82,
+        /// stroke 10, 1.5 pt apart.
+        static let disk = Style(size: 200, radius: 82, lineWidth: 10, gap: 1.5)
+        /// The donut (mockup `P.donut`): 140 pt, radius 54, stroke 14,
+        /// 2 pt apart.
+        static let donut = Style(size: 140, radius: 54, lineWidth: 14, gap: 2)
+    }
+
+    /// What an arc stands for: a category (or a part of one, in its tone)
+    /// and its bytes. `key` names the arc across updates and breaks ties.
+    struct Share {
+        var key: Int
+        var category: GrainCategory?
+        var tone = 0
+        var bytes: UInt64
+    }
+
+    /// One arc, in fractions of the circle measured clockwise from the top.
+    struct Arc: Equatable, Identifiable {
+        var key: Int
+        var category: GrainCategory?
+        var tone: Int
+        var start: Double
+        /// Its share of the total, less the gap.
+        var length: Double
+        /// How much of `length` is filled.
+        var filled: Double
+
+        var id: Int { key }
+        /// Its share of the total, the gap included.
+        func share(_ style: Style) -> Double { length + Double(style.gap) / style.circumference }
+    }
+
+    /// Arcs for `shares` of `total`, largest first, each filled to
+    /// `fraction` of it; empty shares are left out. Whatever `total` has
+    /// beyond the shares stays the bare track.
+    static func arcs(_ shares: [Share], total: UInt64, style: Style,
+                     fraction: (Share) -> Double = { _ in 1 }) -> [Arc] {
+        guard total > 0 else { return [] }
+        let gap = Double(style.gap) / style.circumference
+        var start = 0.0
+        var out: [Arc] = []
+        for s in largestFirst(shares) {
+            let share = Double(s.bytes) / Double(total)
+            let length = max(0, share - gap)
+            out.append(Arc(key: s.key, category: s.category, tone: s.tone, start: start, length: length,
+                           filled: length * min(max(fraction(s), 0), 1)))
+            start += share
+        }
+        return out
+    }
+
+    /// The non-empty shares, largest first (ties by key): the arcs' order.
+    static func largestFirst(_ shares: [Share]) -> [Share] {
+        shares.filter { $0.bytes > 0 }.sorted { a, b in a.bytes != b.bytes ? a.bytes > b.bytes : a.key < b.key }
+    }
+
+    /// A category tone, grey without a category.
+    static func fill(_ category: GrainCategory?, tone: Int, theme: ThemeID) -> RGBA {
+        category.map { Palette.fill($0, tone: tone, theme: theme) } ?? Palette.fill(.gray, tone: tone, theme: theme)
+    }
+
+    /// A row of the donut's legend: a swatch and a name over the size.
+    struct LegendItem: Equatable, Identifiable {
+        var name: String
+        var bytes: UInt64
+        var category: GrainCategory?
+        var tone = 0
+        /// "N more": the smaller arcs folded together, a `line2` swatch.
+        var isRest = false
+
+        var id: String { isRest ? "\u{0}rest" : name }
+    }
+
+    /// `items` (largest first) as the legend: all of them when they fit in
+    /// `limit` rows, else the largest `limit − 1` and "N more".
+    static func legend(_ items: [LegendItem], limit: Int = 4) -> [LegendItem] {
+        guard items.count > limit else { return items }
+        let rest = items.dropFirst(limit - 1)
+        return Array(items.prefix(limit - 1))
+            + [LegendItem(name: "\(rest.count) more", bytes: rest.reduce(0) { $0 + $1.bytes }, isRest: true)]
+    }
+}
+
+/// A ring with its centre label. With an `accessibilityLabel` it is one
+/// accessibility element; without, it is hidden (its numbers are read
+/// elsewhere).
+struct RingView<Centre: View>: View {
+    let arcs: [Ring.Arc]
+    var style = Ring.Style.disk
+    let theme: ThemeID
+    /// Each arc moves on a 0.35 s spring as it changes.
+    var animated = false
+    var accessibilityLabel: String?
+    @ViewBuilder let centre: () -> Centre
+
+    var body: some View {
+        let diameter = style.radius * 2
+        ZStack {
+            Circle()
+                .stroke(Tokens.line, lineWidth: style.lineWidth)
+                .frame(width: diameter, height: diameter)
+            ForEach(arcs) { arc in
+                Circle()
+                    .trim(from: arc.start, to: arc.start + arc.filled)
+                    .stroke(Color(nsColor: Ring.fill(arc.category, tone: arc.tone, theme: theme).nsColor),
+                            style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .butt))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: diameter, height: diameter)
+            }
+            centre()
+        }
+        .frame(width: style.size, height: style.size)
+        .animation(animated ? Motion.Scan.ring : nil, value: arcs)
+        .accessibilityHidden(accessibilityLabel == nil)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel ?? "")
+    }
+}
+
+/// A ring's centre: a number (semibold, tabular, tracking −2 %) over an
+/// 11 pt `ink3` caption.
+struct RingCentre: View {
+    let value: String
+    let caption: String
+    var size: CGFloat = 30
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(value).auditText()
+                .font(.system(size: size, weight: .semibold))
+                .monospacedDigit()
+                .tracking(-0.02 * size)
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(caption).auditText()
+                .font(.system(size: 11))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+/// The donut (mockup `P.donut`): the 140 pt ring with a 22 pt number over
+/// a caption in its centre, and the legend to its right, 18 pt apart; each
+/// legend row a swatch and a 12 pt name over the size, 14 pt semibold.
+struct DonutChart: View {
+    let arcs: [Ring.Arc]
+    let value: String
+    let caption: String
+    let legend: [Ring.LegendItem]
+    let accessibilityLabel: String
+    var binary = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let theme: ThemeID = colorScheme == .dark ? .dark : .light
+        HStack(alignment: .center, spacing: 18) {
+            RingView(arcs: arcs, style: .donut, theme: theme, accessibilityLabel: accessibilityLabel) {
+                RingCentre(value: value, caption: caption, size: 22)
+            }
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(legend) { item in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            InspectorSwatch(colour: item.isRest ? Tokens.rgba(.line2, theme: theme)
+                                : Ring.fill(item.category, tone: item.tone, theme: theme))
+                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
+                            Text(item.name).auditText()
+                                .font(.system(size: 12))
+                                .foregroundStyle(Tokens.ink)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(ByteFormat.string(item.bytes, binary: binary)).auditText()
+                            .font(.system(size: 14, weight: .semibold))
+                            .monospacedDigit()
+                            .tracking(-0.28)
+                            .foregroundStyle(Tokens.ink)
+                            .padding(.leading, 14)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(true)
+        }
+        .padding(.top, 6)
+    }
+}

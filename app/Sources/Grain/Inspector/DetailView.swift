@@ -11,7 +11,7 @@ struct DetailLayout {
         case size
         /// The safety tag, its line and "Frees …".
         case safety
-        /// "What's inside": the bar and up to 4 rows.
+        /// "What's inside": the ring and its legend.
         case inside
         /// "Biggest items": 3–4 rows.
         case biggest
@@ -91,19 +91,45 @@ struct DetailLayout {
         return "Frees \(ByteFormat.string(d.reclaimable, binary: binary)) if removed"
     }
 
-    /// The bar's parts: up to 12 children, when there is more than one.
-    var insideBar: [Part] {
+    /// The ring's parts: up to 12 children, when there is more than one.
+    var insideParts: [Part] {
         guard let inside = detail?.inside, inside.count > 1 else { return [] }
         return Array(inside.prefix(12))
     }
 
-    /// The labelled children: at most 4.
-    var insideRows: [Part] { Array(insideBar.prefix(4)) }
+    /// The legend beside the ring: the 4 largest parts, or 3 and "N more".
+    var insideLegend: [Ring.LegendItem] {
+        Ring.legend(insideParts.enumerated().map { i, p in
+            Ring.LegendItem(name: p.name, bytes: p.bytes, category: GrainCategory(rawValue: p.category),
+                            tone: Int(p.tone))
+        })
+    }
+
+    /// The parts as a full ring: each a share of their sum, in its tone.
+    var insideRing: [Ring.Arc] {
+        let parts = insideParts
+        return Ring.arcs(parts.enumerated().map { i, p in
+            Ring.Share(key: i, category: GrainCategory(rawValue: p.category), tone: Int(p.tone), bytes: p.bytes)
+        }, total: parts.reduce(0) { $0 + $1.bytes }, style: .donut)
+    }
+
+    /// The ring's centre: how many parts it shows ("the largest" when the
+    /// engine's 12 may leave some out); the size is the hero number above.
+    var insideCount: (value: String, caption: String) {
+        let n = insideParts.count
+        return ("\(n)", n >= 12 ? "largest parts" : "parts")
+    }
+
+    /// The ring read aloud: the parts it shows, largest first, with sizes.
+    var insideAccessibilityLabel: String {
+        "What's inside: " + insideParts.map { "\($0.name) \(ByteFormat.string($0.bytes, binary: binary))" }
+            .joined(separator: ", ")
+    }
 
     /// The largest files: 3 beside "What's inside", 4 on their own.
     var biggestRows: [Part] {
         guard let biggest = detail?.biggest else { return [] }
-        return Array(biggest.prefix(insideBar.isEmpty ? 4 : 3))
+        return Array(biggest.prefix(insideParts.isEmpty ? 4 : 3))
     }
 
     /// The five age buckets, unless ages mean nothing here.
@@ -123,7 +149,7 @@ struct DetailLayout {
     var sections: [Section] {
         var out: [Section] = [.title, .size]
         if tag != nil { out.append(.safety) }
-        if !insideBar.isEmpty { out.append(.inside) }
+        if !insideParts.isEmpty { out.append(.inside) }
         if !biggestRows.isEmpty { out.append(.biggest) }
         if histogram != nil { out.append(.modified) }
         if showsOpen || showsReveal || showsAddToSelection { out.append(.actions) }
@@ -212,13 +238,10 @@ struct DetailView: View {
     private func inside(_ theme: ThemeID) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             InspectorHeading("What's inside")
-            StackedBar(parts: layout.insideBar.map { .init(bytes: $0.bytes, fill: partFill($0, theme)) })
-                .padding(.bottom, 4)
-            ForEach(Array(layout.insideRows.enumerated()), id: \.offset) { _, part in
-                InspectorRow(name: part.name, detail: part.context, value: format(part.bytes)) {
-                    InspectorSwatch(colour: partFill(part, theme))
-                }
-            }
+            let count = layout.insideCount
+            DonutChart(arcs: layout.insideRing, value: count.value, caption: count.caption,
+                       legend: layout.insideLegend, accessibilityLabel: layout.insideAccessibilityLabel,
+                       binary: layout.binary)
         }
     }
 
