@@ -683,3 +683,14 @@ There were no script errors.
   - "You can put everything back from Cleanup history."
   - Cancel and Move to Trash buttons, with Move to Trash focused
 - Smaller actions go straight through with the Undo notification. The sheet applies to every delete path: Suggestions, Junk files, Files to review, Duplicates, the file gallery, Quick Look, the right-click menu and System Data.
+
+## 33. Pending design after the 2026-11-08 spec amendments (revision 9, to design before milestones 3 and 4)
+
+The spec was amended on 2026-11-08 (explainable suggestions, evidence-based safety, accounting rules, Storage Health). The behaviour is settled there; these screens still need their visual design, done at the start of the milestone that builds them and checked in the mockup like every earlier revision:
+
+- **Suggestion detail** (milestone 3): what opens when a suggestion row is clicked (e.g. "Docker images and build cache"): the exact folders and files with sizes and last used ("unknown" when not reliably known), why it's suggested (evidence with sources, confidence), what happens if it's removed, whether and how it comes back (automatically / by a shown command / no), tick boxes per item, and per-item Keep / Not now. The plan total follows the ticked items.
+- **Confidence and evidence on rows** (milestone 3): how high / medium / low confidence shows next to the safe / review tag without crowding the row.
+- **Three numbers** (milestone 3): how size on disk, reclaimable and purgeable are told apart wherever a reclaim total appears (Suggestions header, donut centre, confirmation sheet, System Data). Purgeable is never part of "you could free".
+- **Safety correction in the mockup** (milestone 3): "Dependencies and build output in idle projects" is marked `safe` on age in the mockup. Under the amended spec, build output stays `safe` (rebuilt on the next build) but dependencies become `review` (may be needed offline); split the row or mark it review.
+- **Live activity** (milestone 4): extends §31 with a timeline of writes by owning app and by folder, the fastest-growing folders, and background writers writing unusually much. Attribution is by folder ("Docker's data"), and the UI says so.
+- **Storage Health** (milestone 4): a new screen under Over time (likely the first item, above Growth): a calm overall status ("Storage is behaving normally" / "2 things look unusual"), explained findings with evidence and a suggested action, each dismissable, and the forecast. Decide whether "Full in about 4 months" in the sidebar card links here.
