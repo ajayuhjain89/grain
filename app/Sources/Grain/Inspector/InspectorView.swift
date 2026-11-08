@@ -60,6 +60,9 @@ struct InspectorPanel<Content: View>: View {
             .frame(width: placement.width)
             .frame(maxHeight: .infinity)
             .background(overlay ? Tokens.pop : Tokens.sheet)
+            // The overlay's popover tint over the sheet: opaque, so the map
+            // or the list under it never shows through its text.
+            .background(overlay ? Tokens.sheet : .clear)
             .overlay(alignment: .leading) {
                 Rectangle().fill(Tokens.line).frame(width: 0.5)
             }

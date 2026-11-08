@@ -100,12 +100,12 @@ extension PerfBudgetTests {
     let size = CGSize(width: 300, height: 600)
     var free = RenderBlock(key: 1, rect: CGRect(x: 0, y: 0, width: 140, height: 600), name: "Free",
                            sizeText: "104 GB", paint: .hatched)
-    free.subText = "available · +21 GB purgeable"
+    free.subLines = ["available", "+21 GB purgeable"]
     var unscanned = free
     unscanned.key = 2
     unscanned.rect.origin.x = 150
     unscanned.name = "Scanning…"
-    unscanned.subText = "not yet read"
+    unscanned.subLines = ["not yet read"]
     for theme in ThemeID.allCases {
         for hovered in [false, true] {
             var blocks = [free, unscanned]
@@ -186,15 +186,15 @@ extension PerfBudgetTests {
 @Test func freeAndUnscannedLabels() {
     let free = MapBlock(key: 1, view: 1, node: nil, kind: .free, x: 0, y: 0, w: 140, h: 600,
                         bytes: 104_000_000_000, name: "Free", context: nil, category: 0, tone: 0,
-                        ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false, hasChildren: true)
+                        ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false, hasChildren: true, fixedPath: nil)
     let r = RenderBlock(free, paint: .hatched, total: 994_000_000_000, parent: nil,
                         purgeable: 21_000_000_000, binary: false)
-    #expect(r.name == "Free" && r.subText == "available · +21 GB purgeable" && r.percentText == nil)
+    #expect(r.name == "Free" && r.subLines == ["available", "+21 GB purgeable"] && r.percentText == nil)
     #expect(r.rect.origin == CGPoint(x: MapGeometry.inset.left, y: MapGeometry.inset.top))
     var un = free
     un.kind = .unscanned
     let u = RenderBlock(un, paint: .hatched, total: 1, parent: nil, purgeable: nil, binary: false)
-    #expect(u.name == "Scanning…" && u.subText == "not yet read")
+    #expect(u.name == "Scanning…" && u.subLines == ["not yet read"])
     var item = free
     item.kind = .item
     item.name = "Videos"
@@ -283,7 +283,9 @@ extension PerfBudgetTests {
     for theme in ThemeID.allCases {
         let ctx = MapFixtures.bitmap(size, sheet: theme)
         let record = MapRenderer.draw(blocks, in: ctx, theme: theme, size: size)
-        #expect(record.labels.map(\.label.tier) == [.xl, .l, .m, .xs, .m, .s, .xs, .m, .xl])
+        // "Build cache" (100 × 60) is M since the narrowest block (90 × 56)
+        // is (UI polish).
+        #expect(record.labels.map(\.label.tier) == [.xl, .l, .m, .m, .m, .s, .xs, .m, .xl])
         #expect(record.labels[0].label.lock != nil)
         #expect(record.labels.allSatisfy { !$0.label.clipped })
         try savePNG(ctx, "map-states-\(theme)")
@@ -381,7 +383,8 @@ private final class Flag: @unchecked Sendable {
 
 /// GUI pass 3, visual check: the Type root's narrow column as the real
 /// disk showed it, Unattributed (90 pt wide) beside Videos, Photos and
-/// "6 more": every one of them shows its name.
+/// "6 more": every one of them shows its name, at the M tier's one 12 pt
+/// (UI polish): "Unattributed" is wider than the block and ends in "…".
 @Test func narrowRootBlocksAllShowTheirNames() throws {
     let size = CGSize(width: 120, height: 560)
     func block(_ y: CGFloat, _ h: CGFloat, _ name: String, _ category: GrainCategory, tone: Int) -> RenderBlock {
@@ -398,8 +401,11 @@ private final class Flag: @unchecked Sendable {
         let ctx = MapFixtures.bitmap(size, sheet: theme)
         let record = MapRenderer.draw(blocks, in: ctx, theme: theme, size: size)
         #expect(record.labels.map(\.label.tier) == [.m, .m, .m, .m])
-        #expect(record.labels.map { $0.label.lines.first { $0.role == .name }?.text }
-            == ["Videos", "Photos", "Unattributed", "6 more"])
+        let names = record.labels.map { $0.label.lines.first { $0.role == .name }?.text ?? "" }
+        #expect(names[0] == "Videos" && names[1] == "Photos" && names[3] == "6 more")
+        #expect(names[2].hasSuffix("…") && "Unattributed".hasPrefix(names[2].dropLast()), "\(names)")
+        #expect(record.labels.allSatisfy { $0.label.lines.filter { $0.role == .name }
+            .allSatisfy { CTFontGetSize($0.font) == 12 } })
         #expect(record.labels.allSatisfy { !$0.label.clipped })
         try savePNG(ctx, "narrow-root-\(theme)")
     }

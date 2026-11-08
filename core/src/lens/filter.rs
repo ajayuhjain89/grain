@@ -44,8 +44,9 @@ impl Filter {
 ///   entry's categories: one of them is in `category_mask`;
 /// - **safety:** a node's `Node.safety`; a virtual entry takes its largest
 ///   child's, down to the first node (its largest frontier child). macOS
-///   volumes are Protected, swap and Unattributed Managed. An entry without a
-///   level fails a set `safety_mask`.
+///   volumes are Protected, swap Managed; Unattributed has no level. An
+///   entry without a level fails a set `safety_mask` and is not hidden by
+///   `hide_protected`.
 pub fn matches(ctx: &LensCtx, f: &Filter, e: &Entry) -> bool {
     if e.bytes < f.min_bytes {
         return false;
@@ -168,7 +169,11 @@ const SAFETY_DEPTH: usize = 6;
 pub(crate) fn view_safety(ctx: &LensCtx, v: &View, depth: usize) -> Option<Safety> {
     match v {
         View::MacOs | View::SyntheticLeaf(Synthetic::Volume(_)) => Some(Safety::Protected),
-        View::SyntheticLeaf(Synthetic::Vm | Synthetic::Unattributed) => Some(Safety::Managed),
+        View::SyntheticLeaf(Synthetic::Vm) => Some(Safety::Managed),
+        // Space no file accounts for (snapshots, unreadable folders):
+        // neither something macOS manages nor something to remove, so it
+        // has no level (neutral in the Safety colours, no tag in the list).
+        View::SyntheticLeaf(Synthetic::Unattributed) => None,
         View::Folder { node, .. } => ctx
             .index
             .try_node(*node)
@@ -462,14 +467,15 @@ mod tests {
             assert_eq!(matches(&ctx, &hide, &file(&w, path)), shown, "{path}");
         }
         // Virtual entries: their largest frontier child decides; the space
-        // macOS owns is never shown.
+        // macOS owns is never shown. Unattributed has no level: macOS
+        // neither protects nor manages it, so it stays.
         for (view, shown) in [
             (View::Category(Category::Videos), true),
             (View::Category(Category::Photos), false),
             (View::MacOs, false),
             (
                 View::SyntheticLeaf(crate::lens::Synthetic::Unattributed),
-                false,
+                true,
             ),
         ] {
             let e = root_entry(&w, view.clone());

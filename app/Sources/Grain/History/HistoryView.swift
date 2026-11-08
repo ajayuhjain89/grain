@@ -140,11 +140,20 @@ struct HistoryRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(HistoryModel.name(entry))
-                // Wraps in a narrow window rather than losing the source.
-                Text("Moved to Trash at \(model.time(entry)) · from \(entry.source)").auditText()
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink3)
+                // One line when it fits; in a narrow window the source goes
+                // on a line of its own (never a line starting with "·").
+                ViewThatFits(in: .horizontal) {
+                    Text("Moved to Trash at \(model.time(entry)) · from \(entry.source)").auditText()
+                        .lineLimit(1)
+                        .fixedSize()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Moved to Trash at \(model.time(entry))").auditText()
+                        Text("from \(entry.source)").auditText()
+                    }
                     .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(ByteFormat.string(entry.bytes, binary: binary)).auditText()
@@ -162,8 +171,9 @@ struct HistoryRow: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                 case .emptied:
-                    Text("Emptied from the Trash").auditText()
-                        .font(.system(size: 11))
+                    Text("Emptied").auditText()
+                        .font(.system(size: 12))
+                        .help("Emptied from the Trash")
                         .foregroundStyle(Tokens.ink3)
                         .multilineTextAlignment(.trailing)
                 }

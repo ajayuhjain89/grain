@@ -73,6 +73,19 @@ pub const APP_PATH: &str = "App";
 /// What the path reads for the Unattributed space: it is no category.
 pub const UNATTRIBUTED_PATH: &str = "Not attributed";
 
+/// The inspector path of a view whose path doesn't depend on where it is
+/// listed: a "N more" block, an app, the Unattributed space. The app shows
+/// it before the engine's detail arrives, so the subtitle is right from
+/// the first frame.
+pub fn fixed_path(view: &View) -> Option<&'static str> {
+    match view {
+        View::More(_) => Some(MORE_PATH),
+        View::Owner(Owner::App(_)) => Some(APP_PATH),
+        View::SyntheticLeaf(Synthetic::Unattributed) => Some(UNATTRIBUTED_PATH),
+        _ => None,
+    }
+}
+
 /// Which files a view holds: whole-index scopes and subtrees in a scope.
 enum Part {
     All(Scope),
@@ -405,9 +418,11 @@ fn view_category(view: &View) -> Option<Category> {
 fn view_path(sums: &Sums, view: &View) -> String {
     let above: Vec<String> = match view {
         View::Root(_) => return String::new(),
-        View::More(_) => return MORE_PATH.into(),
-        View::Owner(Owner::App(_)) => return APP_PATH.into(),
-        View::SyntheticLeaf(Synthetic::Unattributed) => return UNATTRIBUTED_PATH.into(),
+        View::More(_)
+        | View::Owner(Owner::App(_))
+        | View::SyntheticLeaf(Synthetic::Unattributed) => {
+            return fixed_path(view).unwrap_or_default().into()
+        }
         View::Category(_) | View::MacOs | View::Owner(_) | View::AgeBucket(_) => Vec::new(),
         View::Group(c, _) => vec![c.label().into()],
         View::SyntheticLeaf(Synthetic::Vm) => vec![Category::SystemInternals.label().into()],

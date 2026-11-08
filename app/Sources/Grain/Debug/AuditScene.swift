@@ -27,7 +27,7 @@ final class AuditHooks {
 enum AuditInspectorKind: String, CaseIterable, Sendable {
     case scanning, diskSummary
     case category, group, owner, ageBucket, folder, file, protectedFile, managed, more, macOSVolume, unattributed,
-         vmLeaf
+         vmLeaf, longNames
     case history, historyItem
 }
 
@@ -59,11 +59,19 @@ enum AuditSurface: Hashable, Sendable {
 struct AuditState: Hashable, Sendable, CustomStringConvertible {
     var surface: AuditSurface
     var width: CGFloat
+    /// The window's height (the inspector panel's, for an inspector state).
+    var height: CGFloat = 800
 
-    /// The window widths every window-wide state is audited at: the
-    /// overlaid inspector, the docked 300 pt one and the 340 pt one.
-    static let widths: [CGFloat] = [1000, 1280, 1600]
-    static let height: CGFloat = 800
+    init(surface: AuditSurface, width: CGFloat, height: CGFloat? = nil) {
+        self.surface = surface
+        self.width = width
+        self.height = height ?? Self.windowSizes.first { $0.width == width }?.height ?? 800
+    }
+    /// The window sizes every window-wide state is audited at: the
+    /// smallest window (the inspector overlaid), the design's 1280 × 800
+    /// (docked 300 pt) and a large 1728 × 1080 (docked 340 pt).
+    static let windowSizes: [CGSize] = [CGSize(width: 1000, height: 650), CGSize(width: 1280, height: 800),
+                                        CGSize(width: 1728, height: 1080)]
     /// The fixture's Type root has 7 blocks that open (Other, Photos,
     /// Videos, Projects, Archives, Documents, Audio) at every width.
     static let rootBlocks = 7
@@ -83,7 +91,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
         var out: [AuditState] = []
         for s in surfaces {
-            for w in widths { out.append(AuditState(surface: s, width: w)) }
+            for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
         }
         out.append(AuditState(surface: .filterPopover, width: 360))
         out += AuditSettingsTab.allCases.map { AuditState(surface: .settings($0), width: 520) }
@@ -119,10 +127,10 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
     /// surface.
     var size: CGSize {
         switch surface {
-        case .inspector: CGSize(width: InspectorPlacement(windowWidth: width).width, height: Self.height)
+        case .inspector: CGSize(width: InspectorPlacement(windowWidth: width).width, height: height)
         case .filterPopover: CGSize(width: 360, height: 420)
         case .settings: CGSize(width: 520, height: 380)
-        default: CGSize(width: width, height: Self.height)
+        default: CGSize(width: width, height: height)
         }
     }
 
@@ -443,6 +451,9 @@ final class AuditScene {
             let detail = try await engine.inspectNode(node: node)
             synthetic = Self.synthetic(kind, from: file, detail: detail, capacity: disk.capacity)
             return
+        case .longNames:
+            synthetic = Self.realDiskDetail()
+            return
         case .history, .historyItem:
             let h = Self.historyModel()
             if kind == .historyItem { h.hovered = h.entries.first }
@@ -522,6 +533,46 @@ final class AuditScene {
         d.safety = b.safety
         d.path = path
         return DetailLayout(header: DetailHeader(block: b, capacity: capacity, path: path), detail: d)
+    }
+
+    /// A real disk's app detail (UI polish): long part names ("MATLAB_R2026b",
+    /// "Antigravity IDE") and biggest items with deep paths, which the
+    /// fixture (short names only) never shows.
+    static func realDiskDetail() -> DetailLayout {
+        let parts: [(String, Double)] = [
+            ("MATLAB_R2026b", 18), ("Antigravity IDE", 14), ("Visual Studio Code", 9), ("DaVinci Resolve", 6),
+            ("Caches and temp", 3), ("Docker", 2),
+        ]
+        let biggest: [(String, String)] = [
+            ("toolbox_cache_R2026b_maci64_full_index.db",
+             "~/Library/Application Support/MathWorks/MATLAB/R2026b/toolbox_cache/maci64"),
+            ("DaVinci Resolve Project Library.resolve.db",
+             "~/Movies/DaVinci Resolve/Resolve Project Library/Resolve Projects/Users/guest/Projects"),
+            ("Code Helper (Renderer) cache.bin", "~/Library/Caches/com.microsoft.VSCode.ShipIt/update.1.96.2"),
+            ("x.mov", "~"),
+        ]
+        let detail = Detail(view: 50, node: nil, title: "Visual Studio Code", path: "App", bytes: 52_000_000_000,
+                            reclaimable: 52_000_000_000, percentOfDisk: 10.5, items: 48_120,
+                            category: GrainCategory.apps.rawValue, safety: GrainSafety.review.rawValue,
+                            safetyLine: "Look before removing",
+                            inside: parts.enumerated().map { i, p in
+                                Part(view: UInt64(200 + i), node: nil, name: p.0, context: nil,
+                                     bytes: UInt64(p.1 * 1e9), category: GrainCategory.apps.rawValue,
+                                     tone: UInt8(i % 3))
+                            },
+                            biggest: biggest.enumerated().map { i, b in
+                                Part(view: 0, node: NodeRef(generation: 1, id: UInt32(i)), name: b.0, context: b.1,
+                                     bytes: UInt64(4 - i) * 1_100_000_000, category: GrainCategory.apps.rawValue,
+                                     tone: UInt8(i % 3))
+                            },
+                            ageHistogram: [4, 9, 12, 20, 7].map { UInt64($0) * 1_000_000_000 }, showAge: true,
+                            canTrash: true, trashBlock: nil, protectsOnlyItself: false)
+        let block = MapBlock(key: 50, view: 50, node: nil, kind: .item, x: 0, y: 0, w: 100, h: 100,
+                             bytes: 52_000_000_000, name: "Visual Studio Code", context: nil,
+                             category: GrainCategory.apps.rawValue, tone: 0, ageBucket: 0,
+                             safety: GrainSafety.review.rawValue, matches: true, locked: false, opensFiles: false,
+                             hasChildren: true, fixedPath: nil)
+        return DetailLayout(header: DetailHeader(block: block, capacity: 494_000_000_000, path: "App"), detail: detail)
     }
 
     /// Cleanup history with a few trashes: still in the Trash, put back,

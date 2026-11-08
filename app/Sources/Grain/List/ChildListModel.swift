@@ -30,7 +30,7 @@ extension MapBlock {
         self.init(key: key ?? (row.view != 0 ? row.view : fileKey), view: row.view, node: row.node, kind: .item, x: 0, y: 0, w: 0, h: 0,
                   bytes: row.bytes, name: row.name, context: row.context, category: row.category, tone: 1,
                   ageBucket: 0, safety: row.safety, matches: true, locked: row.locked, opensFiles: opensFiles,
-                  hasChildren: row.hasChildren)
+                  hasChildren: row.hasChildren, fixedPath: nil)
     }
 }
 

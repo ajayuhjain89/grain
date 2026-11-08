@@ -13,6 +13,10 @@ enum Ring {
         var gap: CGFloat
 
         var circumference: Double { 2 * .pi * Double(radius) }
+        /// The square the ring takes in a layout: `size`, or for the donut
+        /// just what it draws (its stroke's outer edge), so the legend
+        /// beside it gets the room the mockup's 140 pt box left empty.
+        var frame: CGFloat { self == .donut ? radius * 2 + lineWidth : size }
 
         /// The scan's disk ring (mockup `scanInsp`): 200 pt, radius 82,
         /// stroke 10, 1.5 pt apart.
@@ -124,9 +128,11 @@ struct RingView<Centre: View>: View {
                     .rotationEffect(.degrees(-90))
                     .frame(width: diameter, height: diameter)
             }
+            // Inside the hole, 4 pt clear of the stroke.
             centre()
+                .frame(maxWidth: style.radius * 2 - style.lineWidth - 8)
         }
-        .frame(width: style.size, height: style.size)
+        .frame(width: style.frame, height: style.frame)
         .animation(animated ? Motion.Scan.ring : nil, value: arcs)
         .accessibilityHidden(accessibilityLabel == nil)
         .accessibilityElement(children: .ignore)
@@ -156,16 +162,16 @@ struct RingCentre: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
-        .padding(.horizontal, 16)
     }
 }
 
 /// The donut (mockup `P.donut`): the 140 pt ring with a 22 pt number over
-/// a caption in its centre, and the legend to its right, 18 pt apart, the
-/// two centred on each other (`align-items: center`); each legend row a
-/// swatch and a 12 pt name over the size, 14 pt semibold, rows 6 pt apart
-/// (the mockup's 6 px margins), so four rows overhang the drawn ring by
-/// little above and below.
+/// a caption in its centre, and the legend to its right, 16 pt apart, the
+/// two centred on each other (`align-items: center`) and, as a block, in
+/// the inspector. Each legend row is a swatch and a 12 pt name on one line
+/// (ending in "…" when it doesn't fit; the full name in its tooltip) over
+/// the size, 14 pt semibold, under the name; rows 6 pt apart. The legend
+/// column is at most as wide as the ring.
 struct DonutChart: View {
     let arcs: [Ring.Arc]
     let value: String
@@ -175,9 +181,13 @@ struct DonutChart: View {
     var binary = false
     @Environment(\.colorScheme) private var colorScheme
 
+    /// The legend column's widest.
+    static let legendMaxWidth = Ring.Style.donut.size
+    static let spacing: CGFloat = 16
+
     var body: some View {
         let theme: ThemeID = colorScheme == .dark ? .dark : .light
-        HStack(alignment: .center, spacing: 18) {
+        HStack(alignment: .center, spacing: Self.spacing) {
             RingView(arcs: arcs, style: .donut, theme: theme, accessibilityLabel: accessibilityLabel) {
                 RingCentre(value: value, caption: caption, size: 22)
             }
@@ -188,24 +198,28 @@ struct DonutChart: View {
                             InspectorSwatch(colour: item.isRest ? Tokens.rgba(.line2, theme: theme)
                                 : Ring.fill(item.category, tone: item.tone, theme: theme))
                                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
-                            Text(item.name).auditText()
+                            Text(item.name).auditText(allowsTruncation: true)
                                 .font(.system(size: 12))
                                 .foregroundStyle(Tokens.ink)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .help(item.name)
                         }
                         Text(ByteFormat.string(item.bytes, binary: binary)).auditText()
                             .font(.system(size: 14, weight: .semibold))
                             .monospacedDigit()
                             .tracking(-0.28)
                             .foregroundStyle(Tokens.ink)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.leading, 14)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: Self.legendMaxWidth, alignment: .leading)
             .accessibilityHidden(true)
         }
+        .frame(maxWidth: .infinity)
         .padding(.top, 6)
     }
 }

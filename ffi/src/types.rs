@@ -203,6 +203,11 @@ pub struct MapBlock {
     /// the synthetic leaves (the macOS volumes, swap, Unattributed), which
     /// a click selects instead (as `ChildRow::has_children`).
     pub has_children: bool,
+    /// The inspector's subtitle when it doesn't depend on where the block
+    /// is listed ("App", "Grouped because each is small", "Not
+    /// attributed"), as `Detail::path` will read: the app shows it before
+    /// the detail arrives.
+    pub fixed_path: Option<String>,
 }
 
 /// What a list is sorted by. Ties break by name, ascending.

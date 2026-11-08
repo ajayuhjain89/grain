@@ -501,6 +501,11 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
                     locked: cx.locked(e),
                     opens_files: cx.opens_files(e),
                     has_children: entry_has_children(&cx.content.index, e),
+                    fixed_path: e
+                        .view
+                        .as_ref()
+                        .and_then(grain_core::lens::inspect::fixed_path)
+                        .map(Into::into),
                 }
             }
             BlockKind::More { keys, value } => {
@@ -537,6 +542,7 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
                     locked: false,
                     opens_files: false,
                     has_children: true,
+                    fixed_path: grain_core::lens::inspect::fixed_path(&more).map(Into::into),
                 }
             }
             BlockKind::Free => MapBlock {
@@ -559,6 +565,7 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
                 locked: false,
                 opens_files: false,
                 has_children: false,
+                fixed_path: None,
             },
         };
         out.push(block);

@@ -38,7 +38,7 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
      mapBlock(1003, view: 102, 0, 400, 500, 300, name: "Photos", bytes: 106_700_000_000, category: 3),
      MapBlock(key: (1 << 40) + 77, view: 0, node: file, kind: .item, x: 500, y: 0, w: 300, h: 700,
               bytes: 4_000_000_000, name: "Clip.mov", context: nil, category: 1, tone: 0, ageBucket: 0, safety: 1,
-              matches: true, locked: false, opensFiles: false, hasChildren: false),
+              matches: true, locked: false, opensFiles: false, hasChildren: false, fixedPath: nil),
      mapBlock(1, view: 1, 800, 0, 200, 700, name: "Free", kind: .free, category: 0))
 }
 
@@ -47,7 +47,8 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     #expect(s.title == "Macintosh HD · whole disk")
     #expect(s.used == "890 GB")
     #expect(s.usedOf == "used of 994 GB")
-    #expect(s.freeLine == "104 GB free · 1.2 GB unattributed")
+    #expect(s.freeLine == "104 GB free · +21 GB purgeable")
+    #expect(s.unattributedLine == "1.2 GB unattributed")
     #expect(s.rows.map(\.name) == ["macOS", "System Data", "Your files and apps"])
     #expect(s.rows.map(\.bytes) == [22_600_000_000, 98_400_000_000, 769_000_000_000])
     #expect(s.rows.map(\.swatch) == [.ramp(.gray), .ramp(.stone), .line2])
@@ -428,8 +429,8 @@ private var unattributed: (header: DetailHeader, detail: Detail) {
         guard let first = rows.first, let last = rows.last else { return nil }
         return (first, last)
     }
-    let ring = try #require(extent(0, Ring.Style.donut.size))
-    let legend = try #require(extent(Ring.Style.donut.size + 18, width))
+    let ring = try #require(extent(0, Ring.Style.donut.frame))
+    let legend = try #require(extent(Ring.Style.donut.frame + DonutChart.spacing, width))
     let ringMid = (ring.0 + ring.1) / 2, legendMid = (legend.0 + legend.1) / 2
     #expect(abs(ringMid - legendMid) <= 2, "ring middle \(ringMid), legend middle \(legendMid)")
     #expect(ring.0 - legend.0 <= 12 && legend.1 - ring.1 <= 12, "ring \(ring), legend \(legend)")
@@ -460,10 +461,44 @@ private var unattributed: (header: DetailHeader, detail: Detail) {
 @Test func appBlocksReadAppNotCategory() {
     let claude = mapBlock(900, view: 900, 0, 0, 300, 300, name: "Claude", category: 6)
     let header = DetailHeader(block: claude, capacity: 994_000_000_000, path: "Apps")
+    // UI polish 5b: with the engine's `fixedPath`, the header reads "App"
+    // before the detail arrives (no "Apps" / "Category" flicker).
+    var app = claude
+    app.fixedPath = "App"
+    #expect(DetailLayout(header: DetailHeader(block: app, capacity: 1, path: "Apps"), detail: nil).path == "App")
     var d = detail(view: 900, title: "Claude", inside: 2, biggest: 2)
     d.path = "App"
     #expect(DetailLayout(header: header, detail: d).path == "App")
     var more = d
     more.path = "Grouped because each is small"
     #expect(DetailLayout(header: header, detail: more).path == "Grouped because each is small")
+}
+
+/// UI polish: a legend name and a biggest item's name and path never wrap:
+/// one line each, ending in "…" (the path cut in the middle), every row the
+/// same height, the size on the name's line.
+@Test @MainActor func legendAndBiggestItemsStayOnOneLine() throws {
+    let layout = PolishRenderTests.appDetail()
+    for width in [CGFloat(248), 288] {
+        let biggest = layout.biggestRows
+        var heights: Set<CGFloat> = []
+        for part in biggest {
+            let row = InspectorFileRow(name: part.name, path: part.context, value: "4.4 GB") {
+                Color.clear.frame(width: 22, height: 22)
+            }
+            let host = NSHostingView(rootView: row.frame(width: width))
+            heights.insert(host.fittingSize.height.rounded())
+        }
+        #expect(heights.count == 1, "\(width): \(heights)")
+        let one = NSHostingView(rootView: InspectorFileRow(name: "a", path: nil, value: "1 GB") {
+            Color.clear.frame(width: 22, height: 22)
+        }.frame(width: width))
+        #expect(heights.first == one.fittingSize.height.rounded())
+        let donut = NSHostingView(rootView: DonutChart(arcs: layout.insideRing, value: "6", caption: "parts",
+                                                       legend: layout.insideLegend, accessibilityLabel: "")
+            .frame(width: width))
+        // Four legend rows of one name line and one size line: no taller
+        // than the ring with the rows' overhang.
+        #expect(donut.fittingSize.height <= Ring.Style.donut.frame + 6 + 24, "\(donut.fittingSize)")
+    }
 }

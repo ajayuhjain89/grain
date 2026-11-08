@@ -90,6 +90,9 @@ struct DetailHeader: Equatable {
         self.path = path
         self.ageGroup = ageGroup
         opens = block.zooms
+        // An app, "N more", Unattributed: the engine says what the detail's
+        // path will read, so the subtitle is right from the first frame.
+        if let fixed = block.fixedPath { self.path = fixed }
         // Unattributed is no category and has no safety level (macOS
         // doesn't free it): say so before the engine's detail does.
         if category == .unattributed {
@@ -285,7 +288,7 @@ final class InspectorModel {
             let b = MapBlock(key: crumb.key, view: crumb.view, node: nil, kind: .item, x: 0, y: 0, w: 0, h: 0,
                              bytes: 0, name: crumb.name, context: crumb.context, category: 0, tone: 0,
                              ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false,
-                             hasChildren: true)
+                             hasChildren: true, fixedPath: nil)
             return DetailHeader(block: b, capacity: 0, path: Self.path(path.dropLast().map(\.name)))
         }
         guard new?.key != level?.key || new?.view != level?.view else { return }

@@ -223,8 +223,47 @@ import Testing
                                          line: CGSize(width: 120, height: 16)))
     }
 
+    /// A wrapping text whose word is wider than its frame ("MATLAB_R2" /
+    /// "026b") is an issue; the same text wrapping between words, or on
+    /// one line ending in "…" on purpose, is not.
+    @Test @MainActor func clipProbeFlagsABrokenWord() async {
+        let audit = UIAudit.shared
+        audit.isEnabled = true
+        func issues(_ view: some View, _ screen: String) async -> [AuditIssue] {
+            audit.screen = screen
+            audit.clear(screen: screen)
+            let host = OffscreenHost(view.frame(width: 200, height: 120, alignment: .topLeading),
+                                     size: CGSize(width: 200, height: 120))
+            defer { host.close() }
+            await host.settle()
+            host.snapshot()
+            return audit.drain(screen: screen)
+        }
+        // The font as the app sets it, after the probe (the probe's word
+        // measures read the environment's font).
+        let broken = await issues(Text("MATLAB_R2026b").auditText().font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true).frame(width: 50, alignment: .leading), "probe-broken")
+        #expect(broken.map(\.kind) == [.brokenWord], "\(broken)")
+        let words = await issues(Text("Antigravity IDE").auditText().font(.system(size: 12))
+            .fixedSize(horizontal: false, vertical: true).frame(width: 80, alignment: .leading), "probe-words")
+        #expect(words.isEmpty, "\(words)")
+        let cut = await issues(Text("MATLAB_R2026b").auditText(allowsTruncation: true).font(.system(size: 12))
+            .lineLimit(1).frame(width: 50, alignment: .leading), "probe-cut")
+        #expect(cut.isEmpty, "\(cut)")
+        // A localized literal and an interpolation are read too.
+        #expect(TextClipProbe.string(of: Text("Changes apply")) == "Changes apply")
+        let n = 5
+        #expect(TextClipProbe.string(of: Text("\(n) files")) == "5 files")
+        #expect(TextClipProbe.words("MATLAB_R2026b · 3.1 GB") == ["3.1", "GB", "MATLAB_R2026b", "·"])
+        #expect(TextClipProbe.words("~/Library/Caches") == ["Caches", "Library/", "~/"])
+    }
+
     @Test func auditCoversAtLeast300Views() {
         #expect(AuditState.all.count * 3 >= 300)
+        // Every window-wide state at the three window sizes.
+        let sizes = Set(AuditState.all.filter { if case .mapRoot = $0.surface { true } else { false } }
+            .map { CGSize(width: $0.width, height: $0.height) }.map { "\($0.width)x\($0.height)" })
+        #expect(sizes == ["1000.0x650.0", "1280.0x800.0", "1728.0x1080.0"])
         #expect(Set(AuditState.all.map(\.name)).count == AuditState.all.count)
     }
 
@@ -236,10 +275,11 @@ import Testing
         let screen = "self-check"
         audit.clear(screen: screen)
         var label = MapLabelLayout.layout(name: "Videos", context: nil, sizeText: "151 GB", percentText: "15% of disk",
-                                          subText: nil, rect: CGRect(x: 0, y: 0, width: 300, height: 200),
+                                          rect: CGRect(x: 0, y: 0, width: 300, height: 200),
                                           locked: false, scale: 2)
         label.clipped = true
         label.overlapsArrow = true
+        label.splitWord = true
         let grey = RGBA(hex: "#777777")
         let frame = FrameRecord(theme: .light, labels: [
             (label, CGRect(x: 0, y: 0, width: 300, height: 200), grey, RGBA(hex: "#888888"), RGBA(hex: "#888888"),
@@ -249,7 +289,7 @@ import Testing
         audit.recordTheme(expected: .dark, drawn: .light, screen: screen)
         audit.recordInspector(empty: true, screen: screen)
         let kinds = Set(audit.drain(screen: screen).map(\.kind))
-        #expect(kinds == [.clipped, .contrast, .arrowOverlap, .staleColour, .emptyInspector])
+        #expect(kinds == [.clipped, .contrast, .arrowOverlap, .staleColour, .emptyInspector, .brokenWord])
     }
 }
 

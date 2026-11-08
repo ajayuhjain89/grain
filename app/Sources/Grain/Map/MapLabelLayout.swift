@@ -50,6 +50,8 @@ struct LabelLine: @unchecked Sendable {
     /// The line's glyphs, shaped once: drawing them with
     /// `CTFontDrawGlyphs` costs a fraction of `CTLineDraw`.
     var runs: [GlyphRun]
+    /// The name's last line, ending in "…" (the rest didn't fit).
+    var truncatedLine = false
 }
 
 /// One run of a laid-out line: its font, glyphs and their positions from
@@ -69,8 +71,7 @@ struct BlockLabel: @unchecked Sendable {
     /// the bottom-right corner.
     var arrow: CGRect?
     var padding: NSEdgeInsets
-    /// A line leaves the content rect (the block minus its padding), or the
-    /// title needed more lines than its tier allows.
+    /// A line leaves the content rect (the block minus its padding).
     var clipped: Bool
     /// The arrow rect meets a glyph's bounds.
     var overlapsArrow: Bool
@@ -79,12 +80,26 @@ struct BlockLabel: @unchecked Sendable {
     var lock: CGRect?
     /// The lock symbol's point size (0.9 em of the name).
     var lockPoints: CGFloat = 0
+    /// The name ends in "…": it needed more than its lines (on purpose; the
+    /// tooltip, the inspector and VoiceOver carry it whole).
+    var truncated = false
+    /// A shown line ends inside a word (never, by construction: the audit
+    /// checks it).
+    var splitWord = false
 
     static let empty = BlockLabel(tier: .none, lines: [], arrow: nil, padding: NSEdgeInsetsZero,
                                   clipped: false, overlapsArrow: false, lock: nil)
 }
 
 /// The pure label layout: block size in, measured lines out.
+///
+/// One rule per tier (UI polish): every block of a tier draws its name in
+/// the tier's one size (15, 13, 12 pt) with the tier's padding; the name
+/// wraps only between words, on at most two lines (fewer when the block is
+/// too short), and what doesn't fit ends in "…" on its last line, so no
+/// word is ever split across lines and no text leaves its block. The size
+/// never wraps. The optional lines (context, percentage, Free's notes) show
+/// only whole, each on one line, when there is room left.
 enum MapLabelLayout {
     /// The tier a `width × height` block gets (pinned values, Task 27): the
     /// largest it allows (`allows`). Straight-line, not a search over
@@ -93,11 +108,17 @@ enum MapLabelLayout {
         let area = w * h
         if area > 60_000 && h > 130 && w > 150 { return .xl }
         if area > 18_000 && h > 84 && w > 100 { return .l }
-        if area > 6_000 && h > 48 && w > 72 { return .m }
+        if area > mMinArea && h >= mMinHeight && w > 72 { return .m }
         if w > 110 && h > 22 { return .s }
         if w > 46 && h > 30 { return .xs }
         return .none
     }
+
+    /// The smallest M block: a name line (12 pt × 1.2) and the size (16 pt
+    /// × 1.2) inside 10 pt padding, 53.6 pt, so the narrowest block the
+    /// layout makes (90 × 56, design §26) shows its name.
+    static let mMinHeight: CGFloat = 54
+    static let mMinArea: CGFloat = 4_800
 
     /// The tiers from the largest down.
     static let tiers: [LabelTier] = [.xl, .l, .m, .s, .xs]
@@ -109,7 +130,7 @@ enum MapLabelLayout {
         switch tier {
         case .xl: return area > 60_000 && h > 130 && w > 150
         case .l: return area > 18_000 && h > 84 && w > 100
-        case .m: return area > 6_000 && h > 48 && w > 72
+        case .m: return area > mMinArea && h >= mMinHeight && w > 72
         case .s: return w > 110 && h > 22
         case .xs: return w > 46 && h > 30
         case .none: return true
@@ -132,95 +153,93 @@ enum MapLabelLayout {
         min(48, 26 + area.squareRoot() / 26)
     }
 
-    /// How far the M tier's name may shrink for a word wider than the
-    /// block (12 pt down to 10, macOS's smallest legible text): enough for
-    /// "Unattributed" or "Applications" in the narrowest block (90 pt).
-    static let mTitleMinPoints: CGFloat = 10
+    /// The side padding of a label that is the size alone.
+    static let xsInset: CGFloat = 6
+
+    /// The most lines a name takes, at every tier.
+    static let maxNameLines = 2
+    /// The S tier gives the name at least this much room ("Vi…"), else the
+    /// size shows alone.
+    static let sMinNameWidth: CGFloat = 24
 
     /// The hover arrow's side and its inset from the bottom-right corner.
     static let arrowSide: CGFloat = 20
     static let arrowInset: CGFloat = 11
 
     /// Lay out a label for `rect`. `scale` is the backing scale, for
-    /// snapping baselines to device pixels.
-    ///
-    /// Lines break only between words (§28, no truncation inside blocks).
-    /// When a word is wider than the content at the block's tier, the label
-    /// drops to the next tier the block allows instead of splitting it.
-    /// The S tier's single line is taken only if it fits whole: otherwise
-    /// the name gives way and the size shows alone (the XS layout), even in
-    /// a block too short for the XS tier itself, so the size is never cut.
+    /// snapping baselines to device pixels. `subLines` are Free's (and the
+    /// unread area's) notes under the size, each shown whole on its own
+    /// line or not at all; on a wide block they join on one line with " · ".
     static func layout(name: String, context: String?, sizeText: String, percentText: String?,
-                       subText: String?, rect: CGRect, locked: Bool, scale: CGFloat) -> BlockLabel {
+                       subLines: [String] = [], rect: CGRect, locked: Bool, scale: CGFloat) -> BlockLabel {
         let w = rect.width, h = rect.height
-        var tier = tier(width: w, height: h)
-        while true {
-            var (label, splitWord) = layout(tier: tier, name: name, context: context, sizeText: sizeText,
-                                            percentText: percentText, subText: subText, rect: rect, locked: locked,
-                                            scale: scale)
-            // The context is optional: when the label doesn't fit with it,
-            // it goes before the tier does (§28: nothing cut in a block).
-            if context != nil, label.clipped || splitWord {
-                let bare = layout(tier: tier, name: name, context: nil, sizeText: sizeText, percentText: percentText,
-                                  subText: subText, rect: rect, locked: locked, scale: scale)
-                if !bare.0.clipped { (label, splitWord) = bare }
-            }
-            if tier == .s, label.clipped || splitWord { tier = .xs; continue }
-            guard splitWord, let index = tiers.firstIndex(of: tier),
-                  let next = tiers[(index + 1)...].first(where: { allows($0, width: w, height: h) })
-            else { return label }
-            tier = next
-        }
-    }
-
-    /// The label at `tier`, and whether a line broke inside a word.
-    private static func layout(tier: LabelTier, name: String, context: String?, sizeText: String,
-                               percentText: String?, subText: String?, rect: CGRect, locked: Bool,
-                               scale: CGFloat) -> (BlockLabel, splitWord: Bool) {
-        let w = rect.width, h = rect.height
+        let tier = tier(width: w, height: h)
         let pad = padding(width: w, height: h)
         guard tier != .none else {
-            return (BlockLabel(tier: .none, lines: [], arrow: nil, padding: pad, clipped: false,
-                               overlapsArrow: false, lock: nil), false)
+            return BlockLabel(tier: .none, lines: [], arrow: nil, padding: pad, clipped: false,
+                              overlapsArrow: false, lock: nil)
         }
         let content = CGRect(x: rect.minX + pad.left, y: rect.minY + pad.top,
                              width: max(0, w - pad.left - pad.right), height: max(0, h - pad.top - pad.bottom))
+        // The size alone (XS, or a tier that falls back to it) sits in 6 pt
+        // side padding: the narrowest blocks have room for it.
+        let sizeOnly = CGRect(x: rect.minX + xsInset, y: content.minY, width: max(0, w - 2 * xsInset),
+                              height: content.height)
         var b = Stack(content: content, scale: max(scale, 1))
+        var shown = tier
         switch tier {
         case .xl:
-            b.title(name, size: 15, maxLines: 2, locked: locked)
-            if let context { b.text(context, size: 12, alpha: 0.62, role: .context, maxLines: 2) }
-            b.number(sizeText, size: xlSizePoints(area: w * h), lineHeight: 1.05, gap: 4)
-            if let percentText { b.text(percentText, size: 12, alpha: 0.6, role: .percent, maxLines: 2, gap: 6) }
-            if let subText { b.text(subText, size: 12, alpha: 0.6, role: .sub, maxLines: 3, gap: 6) }
+            let size = xlSizePoints(area: w * h)
+            b.title(name, size: 15, locked: locked, reserve: size * 1.05 + 4)
+            if let context { b.optional(context, size: 12, role: .context, reserve: size * 1.05 + 4) }
+            b.number(sizeText, size: size, lineHeight: 1.05, gap: 4)
+            if let percentText { b.optional(percentText, size: 12, role: .percent, gap: 6) }
+            b.notes(subLines, size: 12, gap: 6)
         case .l:
-            b.title(name, size: 13, maxLines: 3, locked: locked)
-            if let context { b.text(context, size: 11, alpha: 0.62, role: .context, maxLines: 2) }
+            b.title(name, size: 13, locked: locked, reserve: 24 * 1.2 + 4)
+            if let context { b.optional(context, size: 11, role: .context, reserve: 24 * 1.2 + 4) }
             b.number(sizeText, size: 24, lineHeight: 1.2, gap: 4)
-            if let subText { b.text(subText, size: 12, alpha: 0.6, role: .sub, maxLines: 3, gap: 2) }
+            b.notes(subLines, size: 12, gap: 2)
         case .m:
-            // The smallest tier with a name: a word too wide for it
-            // ("Unattributed", "Applications" in a 90 pt block) shrinks
-            // rather than leaving the size alone.
-            b.title(name, size: 12, maxLines: h > 66 ? 3 : 2, locked: locked, shrinkTo: mTitleMinPoints)
+            b.title(name, size: 12, locked: locked, reserve: 16 * 1.2)
             b.number(sizeText, size: 16, lineHeight: 1.2, gap: 0)
+            b.notes(subLines, size: 11, gap: 0)
         case .s:
-            b.nameAndSize(name, sizeText, size: 12, locked: locked)
+            if !b.nameAndSize(name, sizeText, size: 12, locked: locked) {
+                b = Stack(content: sizeOnly, scale: max(scale, 1))
+                b.centredNumber(sizeText, size: 11)
+                shown = .xs
+            }
         case .xs:
+            b = Stack(content: sizeOnly, scale: max(scale, 1))
             b.centredNumber(sizeText, size: 11)
         case .none:
             break
         }
+        // No room for even one name line (a block just over a tier's
+        // threshold): the size alone, as XS.
+        if (shown == .xl || shown == .l || shown == .m), !b.titled {
+            b = Stack(content: sizeOnly, scale: max(scale, 1))
+            b.centredNumber(sizeText, size: 11)
+            shown = .xs
+        }
         var arrow: CGRect?
-        if tier == .xl || tier == .l {
+        if shown == .xl || shown == .l {
             arrow = CGRect(x: rect.maxX - arrowInset - arrowSide, y: rect.maxY - arrowInset - arrowSide,
                            width: arrowSide, height: arrowSide)
         }
-        let outside = b.lines.contains { !content.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) }
+        let bounds = shown == .xs ? sizeOnly : content
+        let outside = b.lines.contains { !bounds.insetBy(dx: -0.5, dy: -0.5).contains($0.frame) }
+        // A size too wide for an XS block even shrunk: no label (the
+        // tooltip and VoiceOver have it) rather than text past the block.
+        if shown == .xs, outside {
+            return BlockLabel(tier: .none, lines: [], arrow: nil, padding: pad, clipped: false,
+                              overlapsArrow: false, lock: nil)
+        }
         let overlaps = arrow.map { a in b.lines.contains { $0.glyphBounds.contains { $0.intersects(a) } } } ?? false
-        return (BlockLabel(tier: tier, lines: b.lines, arrow: arrow, padding: pad,
-                           clipped: b.overflowed || outside, overlapsArrow: overlaps, lock: b.lock,
-                           lockPoints: b.lockPoints), b.splitWord)
+        return BlockLabel(tier: shown, lines: b.lines, arrow: arrow, padding: pad, clipped: outside,
+                          overlapsArrow: overlaps, lock: b.lock, lockPoints: b.lockPoints, truncated: b.truncated,
+                          splitWord: b.splitWord)
     }
 }
 
@@ -232,9 +251,11 @@ private struct Stack {
     let scale: CGFloat
     var y: CGFloat
     var lines: [LabelLine] = []
-    /// A text needed more lines than allowed.
-    var overflowed = false
-    /// A shown line ended inside a word: a word is wider than the content.
+    /// The name ends in "…".
+    var truncated = false
+    /// The name had room for a line (it may be empty).
+    var titled = false
+    /// A shown line ended inside a word.
     var splitWord = false
     var lock: CGRect?
     var lockPoints: CGFloat = 0
@@ -245,72 +266,73 @@ private struct Stack {
         y = content.minY
     }
 
-    /// The name, wrapping, with the lock after it when `locked`. With
-    /// `shrinkTo`, when the name breaks inside a word (a word wider than the
-    /// content), it shrinks a quarter point at a time until its widest
-    /// word fits, down to that size, keeping the line box of `size` as the
-    /// size number does.
-    mutating func title(_ name: String, size: CGFloat, maxLines: Int, locked: Bool, shrinkTo: CGFloat? = nil) {
-        let before = self
-        title(name, fontSize: size, lineSize: size, maxLines: maxLines, locked: locked)
-        guard let shrinkTo, splitWord, !before.splitWord else { return }
-        // Step down a quarter point at a time: SF's optical sizes make
-        // small text relatively wider, so widths don't scale with the size.
-        // Half a point to spare: the typesetter breaks a line that only
-        // just fits.
-        let room = content.width - 0.5
-        let fits = { (points: CGFloat) in
-            Self.widestWord(name, font: Fonts.text(points, weight: .semibold), locked: locked,
-                            lockSize: points) <= room
-        }
-        var fitted = size - 0.25
-        while fitted > shrinkTo && !fits(fitted) { fitted -= 0.25 }
-        guard fits(fitted) else { return }
-        self = before
-        title(name, fontSize: fitted, lineSize: size, maxLines: maxLines, locked: locked)
-    }
+    /// Room below `y`, less `reserve` kept for what must follow.
+    private func room(reserve: CGFloat) -> CGFloat { content.maxY + 0.5 - y - reserve }
 
-    private mutating func title(_ name: String, fontSize: CGFloat, lineSize: CGFloat, maxLines: Int,
-                                locked: Bool) {
-        let font = Fonts.text(fontSize, weight: .semibold)
-        let s = NSMutableAttributedString(attributedString: Fonts.string(name, font: font))
-        var lockIndex: Int?
-        if locked {
-            s.append(Fonts.string("\u{00A0}", font: font))
-            lockIndex = s.length
-            s.append(LockGlyph.attachment(fontSize: fontSize, font: font))
-        }
-        var lines = wrap(s, font: font, size: lineSize, lineHeight: 1.2, maxLines: maxLines, role: .name,
-                         alpha: 1, number: false)
-        if let lockIndex, let (i, r) = LockGlyph.locate(in: lines, at: lockIndex) {
+    /// The name: the tier's size, wrapping between words on up to
+    /// `maxNameLines` lines (as many as fit above `reserve`), the last one
+    /// ending in "…" when the rest doesn't fit, with the lock after it when
+    /// `locked` (kept after the "…" too).
+    mutating func title(_ name: String, size: CGFloat, locked: Bool, reserve: CGFloat) {
+        let box = size * 1.2
+        let maxLines = min(MapLabelLayout.maxNameLines, Int((room(reserve: reserve) / box).rounded(.down)))
+        guard maxLines > 0 else { return }
+        titled = true
+        let font = Fonts.text(size, weight: .semibold)
+        var placed = wrap(name, font: font, size: size, maxLines: maxLines, suffix: lockSuffix(locked, size, font))
+        if locked, let (i, r) = LockGlyph.locate(in: placed) {
             lock = r
-            lockPoints = LockGlyph.pointSize(fontSize: fontSize)
-            lines[i].glyphBounds.append(r)
+            lockPoints = LockGlyph.pointSize(fontSize: size)
+            placed[i].glyphBounds.append(r)
         }
-        self.lines += lines
+        lines += placed
     }
 
-    /// A secondary text that wraps up to `maxLines`. The context (where
-    /// the item lives) is optional: when it would need more lines, or
-    /// break inside a word, it is left out rather than cut (§28: no
-    /// truncation inside blocks); the full path is in the inspector.
-    mutating func text(_ text: String, size: CGFloat, alpha: CGFloat, role: LabelLine.Role, maxLines: Int,
-                       gap: CGFloat = 0) {
-        let before = self
-        y += gap
-        let font = Fonts.text(size, weight: .regular)
-        let added = wrap(Fonts.string(text, font: font), font: font, size: size, lineHeight: 1.2,
-                         maxLines: maxLines, role: role, alpha: alpha, number: false)
-        let fits = added.allSatisfy { $0.frame.maxX <= content.maxX + 0.5 }
-        if role == .context, overflowed && !before.overflowed || splitWord && !before.splitWord || !fits {
-            self = before
-            return
+    /// A no-break space and the lock, joined to the name when `locked`.
+    private func lockSuffix(_ locked: Bool, _ size: CGFloat, _ font: CTFont) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        if locked {
+            out.append(Fonts.string("\u{00A0}", font: font))
+            out.append(LockGlyph.attachment(fontSize: size, font: font))
         }
-        lines += added
+        return out
     }
+
+    /// An optional line (the context, the percentage): shown only whole on
+    /// one line, with `reserve` left below it, else left out (the
+    /// inspector has it).
+    mutating func optional(_ text: String, size: CGFloat, role: LabelLine.Role, gap: CGFloat = 0,
+                           reserve: CGFloat = 0) {
+        let font = Fonts.text(size, weight: .regular)
+        let line = CTLineCreateWithAttributedString(Fonts.string(text, font: font))
+        guard lineWidth(line) <= content.width + 0.5, room(reserve: reserve) >= gap + size * 1.2 else { return }
+        y += gap
+        lines.append(place(line, text: text, font: font, size: size, lineHeight: 1.2, role: role, alpha: 0.62,
+                           number: false))
+        if role != .context { lines[lines.count - 1].alpha = 0.6 }
+    }
+
+    /// Free's notes under the size: joined on one line with " · " when
+    /// that fits, else one per line; each shown only whole, top down, while
+    /// there is room.
+    mutating func notes(_ notes: [String], size: CGFloat, gap: CGFloat) {
+        guard !notes.isEmpty else { return }
+        let joined = notes.joined(separator: " · ")
+        let font = Fonts.text(size, weight: .regular)
+        let one = CTLineCreateWithAttributedString(Fonts.string(joined, font: font))
+        let parts = notes.count > 1 && lineWidth(one) <= content.width + 0.5 ? [joined] : notes
+        for (i, part) in parts.enumerated() {
+            let before = lines.count
+            optional(part, size: size, role: .sub, gap: i == 0 ? gap : 0)
+            if lines.count == before { return }
+        }
+    }
+
+    /// How far the size may shrink to fit its line.
+    static let numberFloor: CGFloat = 0.6
 
     /// The size: one line in tabular digits at −2 % tracking. It never
-    /// wraps: when wider than the content it shrinks to fit, down to 75 %
+    /// wraps: when wider than the content it shrinks to fit, down to 60 %
     /// of its size, keeping its line box.
     mutating func number(_ text: String, size: CGFloat, lineHeight: CGFloat, gap: CGFloat) {
         y += gap
@@ -318,56 +340,46 @@ private struct Stack {
         var line = CTLineCreateWithAttributedString(Fonts.string(text, font: font, tracked: true))
         let width = lineWidth(line)
         if width > content.width, width > 0 {
-            let fitted = max(size * 0.75, (size * content.width / width * 4).rounded(.down) / 4)
-            font = Fonts.number(fitted)
-            line = CTLineCreateWithAttributedString(Fonts.string(text, font: font, tracked: true))
+            // From the linear estimate down a quarter point at a time:
+            // widths don't scale exactly with the size.
+            var fitted = max(size * Stack.numberFloor, (size * content.width / width * 4).rounded(.down) / 4)
+            while true {
+                font = Fonts.number(fitted)
+                line = CTLineCreateWithAttributedString(Fonts.string(text, font: font, tracked: true))
+                if lineWidth(line) <= content.width + 0.5 || fitted <= size * Stack.numberFloor { break }
+                fitted = max(size * Stack.numberFloor, fitted - 0.25)
+            }
         }
         lines.append(place(line, text: text, font: font, size: size, lineHeight: lineHeight, role: .size,
                            alpha: 1, number: true))
     }
 
-    /// The S tier: "{name}  {size}" on one line, centred vertically.
-    mutating func nameAndSize(_ name: String, _ sizeText: String, size: CGFloat, locked: Bool) {
+    /// The S tier: "{name}  {size}" on one line, centred vertically, the
+    /// name ending in "…" when the line is too wide. False, and nothing
+    /// laid out, when the name would get less than `sMinNameWidth`.
+    mutating func nameAndSize(_ name: String, _ sizeText: String, size: CGFloat, locked: Bool) -> Bool {
         let nameFont = Fonts.text(size, weight: .semibold), numberFont = Fonts.number(size)
-        let s = NSMutableAttributedString(attributedString: Fonts.string(name, font: nameFont))
-        var lockIndex: Int?
-        if locked {
-            s.append(Fonts.string("\u{00A0}", font: nameFont))
-            lockIndex = s.length
-            s.append(LockGlyph.attachment(fontSize: size, font: nameFont))
-        }
-        s.append(Fonts.string("\u{00A0}\u{00A0}", font: nameFont))
-        s.append(Fonts.string(sizeText, font: numberFont, tracked: true))
-        // Too wide: marked overflowed, and `layout` shows the size alone.
+        let tail = NSMutableAttributedString(attributedString: lockSuffix(locked, size, nameFont))
+        tail.append(Fonts.string("\u{00A0}\u{00A0}", font: nameFont))
+        tail.append(Fonts.string(sizeText, font: numberFont, tracked: true))
+        let nameRoom = content.width - lineWidth(CTLineCreateWithAttributedString(tail))
+        guard nameRoom >= MapLabelLayout.sMinNameWidth else { return false }
+        let (shown, cut) = fit(name, font: nameFont, suffix: NSAttributedString(), width: nameRoom)
+        if cut { truncated = true }
+        let s = NSMutableAttributedString(attributedString: Fonts.string(shown, font: nameFont))
+        s.append(tail)
         let line = CTLineCreateWithAttributedString(s)
-        if lineWidth(line) > content.width + 0.5 { overflowed = true }
         y = content.midY - size * 1.2 / 2
-        var placed = place(line, text: s.string, font: nameFont, size: size, lineHeight: 1.2,
-                           role: .nameAndSize, alpha: 1, number: true)
-        if let lockIndex, let (_, r) = LockGlyph.locate(in: [placed], at: lockIndex) {
+        var placed = place(line, text: s.string.replacingOccurrences(of: "\u{FFFC}", with: ""), font: nameFont,
+                           size: size, lineHeight: 1.2, role: .nameAndSize, alpha: 1, number: true)
+        placed.truncatedLine = cut
+        if locked, let (_, r) = LockGlyph.locate(in: [placed]) {
             lock = r
             lockPoints = LockGlyph.pointSize(fontSize: size)
             placed.glyphBounds.append(r)
         }
         lines.append(placed)
-    }
-
-    /// The width of `name`'s widest word in `font` (the last one with the
-    /// lock after it when `locked`: a no-break space joins them).
-    static func widestWord(_ name: String, font: CTFont, locked: Bool, lockSize: CGFloat) -> CGFloat {
-        let words = name.split(whereSeparator: \.isWhitespace)
-        var widest: CGFloat = 0
-        for (i, word) in words.enumerated() {
-            let line = CTLineCreateWithAttributedString(Fonts.string(String(word), font: font))
-            var w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-            if locked && i == words.count - 1 {
-                let space = CTLineCreateWithAttributedString(Fonts.string("\u{00A0}", font: font))
-                w += CGFloat(CTLineGetTypographicBounds(space, nil, nil, nil))
-                    + LockGlyph.size(fontSize: lockSize).width
-            }
-            widest = max(widest, w)
-        }
-        return widest
+        return true
     }
 
     /// The XS tier: the size alone, centred vertically.
@@ -378,46 +390,75 @@ private struct Stack {
 
     // MARK: helpers
 
-    /// Break `s` into lines of the content width with the framesetter's
-    /// typesetter; past `maxLines`, the last line is truncated with "…" and
-    /// the stack is marked overflowed.
-    private mutating func wrap(_ s: NSAttributedString, font: CTFont, size: CGFloat, lineHeight: CGFloat,
-                               maxLines: Int, role: LabelLine.Role, alpha: CGFloat, number: Bool) -> [LabelLine] {
+    /// Break `name` (then `suffix`, the lock) into lines of the content
+    /// width with the typesetter, only between words: up to `maxLines`
+    /// lines; the last line, or a line that would end inside a word (a word
+    /// wider than the content), takes the rest of the name and ends in "…"
+    /// when it doesn't fit.
+    private mutating func wrap(_ name: String, font: CTFont, size: CGFloat, maxLines: Int,
+                               suffix: NSAttributedString) -> [LabelLine] {
+        let s = NSMutableAttributedString(attributedString: Fonts.string(name, font: font))
+        s.append(suffix)
         let setter = CTFramesetterCreateWithAttributedString(s)
         let typesetter = CTFramesetterGetTypesetter(setter)
         let width = Double(max(content.width, 1))
-        var ranges: [CFRange] = []
+        let text = name as NSString
+        var out: [(CTLine, String, Bool)] = []
         var start = 0
-        // One past the limit is enough to know it overflowed.
-        while start < s.length && ranges.count <= maxLines {
+        while start < s.length {
             let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, width))
-            ranges.append(CFRange(location: start, length: count))
-            start += count
+            let end = start + count
+            let last = out.count == maxLines - 1
+            if end < text.length && !last && !WordBreaks.splits(name, at: end) {
+                let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
+                out.append((line, text.substring(with: NSRange(location: start, length: count)), false))
+                start = end
+                continue
+            }
+            // The last line: the rest of the name and the suffix, the name
+            // cut with "…" when too wide.
+            let rest = start < text.length ? text.substring(from: start) : ""
+            let (shown, cut) = fit(rest, font: font, suffix: suffix, width: content.width)
+            if cut { truncated = true }
+            let line = NSMutableAttributedString(attributedString: Fonts.string(shown, font: font))
+            line.append(suffix)
+            out.append((CTLineCreateWithAttributedString(line), shown, cut))
+            break
         }
-        // The breaks between shown lines; past the limit, the last shown
-        // line runs to the end, truncated.
-        let shown = min(ranges.count, maxLines)
-        if ranges.prefix(max(shown - 1, 0)).contains(where: { WordBreaks.splits(s.string, at: $0.location + $0.length) }) {
-            splitWord = true
+        // The audit's check: a break between shown lines inside a word.
+        var at = 0
+        for (i, (_, part, _)) in out.enumerated() where i < out.count - 1 {
+            at += (part as NSString).length
+            if WordBreaks.splits(name, at: at) { splitWord = true }
         }
-        var out: [CTLine]
-        if ranges.count <= maxLines {
-            out = ranges.map { CTTypesetterCreateLine(typesetter, $0) }
-        } else {
-            overflowed = true
-            out = ranges.prefix(maxLines - 1).map { CTTypesetterCreateLine(typesetter, $0) }
-            let from = ranges[maxLines - 1].location
-            let rest = CTTypesetterCreateLine(typesetter, CFRange(location: from, length: s.length - from))
-            out.append(Fonts.truncated(rest, width: content.width, font: font))
+        return out.map { line, part, cut in
+            var placed = place(line, text: part.trimmingCharacters(in: .whitespaces), font: font, size: size,
+                               lineHeight: 1.2, role: .name, alpha: 1, number: false)
+            placed.truncatedLine = cut
+            return placed
         }
-        let text = s.string as NSString
-        return out.map { line in
-            let r = CTLineGetStringRange(line)
-            let part = r.location + r.length <= text.length
-                ? text.substring(with: NSRange(location: r.location, length: r.length)) : s.string
-            return place(line, text: part.trimmingCharacters(in: .whitespaces), font: font, size: size,
-                         lineHeight: lineHeight, role: role, alpha: alpha, number: number)
+    }
+
+    /// `text` as it fits `width` followed by `suffix`: whole, or its
+    /// longest prefix (cut between characters, trailing spaces dropped)
+    /// with "…" after it; and whether it was cut.
+    private func fit(_ text: String, font: CTFont, suffix: NSAttributedString, width: CGFloat) -> (String, Bool) {
+        func measure(_ t: String) -> CGFloat {
+            let s = NSMutableAttributedString(attributedString: Fonts.string(t, font: font))
+            s.append(suffix)
+            return lineWidth(CTLineCreateWithAttributedString(s))
         }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if measure(trimmed) <= width + 0.5 { return (trimmed, false) }
+        let chars = Array(trimmed)
+        var lo = 0, hi = chars.count
+        // The longest prefix whose "…" form fits.
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            let candidate = String(chars[..<mid]).trimmingCharacters(in: .whitespaces) + "…"
+            if measure(candidate) <= width + 0.5 { lo = mid } else { hi = mid - 1 }
+        }
+        return (String(chars[..<lo]).trimmingCharacters(in: .whitespaces) + "…", true)
     }
 
     /// Put `line` in a CSS line box at `y` (glyphs centred in the box, as a
@@ -460,10 +501,6 @@ private struct Stack {
     private func lineWidth(_ line: CTLine) -> CGFloat {
         CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line))
     }
-}
-
-private extension CFRange {
-    func contains(_ i: Int) -> Bool { i >= location && i < location + length }
 }
 
 /// Where a line may end. CoreText breaks at word boundaries, but when one
@@ -604,13 +641,14 @@ enum LockGlyph {
         return NSAttributedString(string: "\u{FFFC}", attributes: attrs)
     }
 
-    /// The line and rect where the delegate at string index `index`
-    /// landed, if it is on a shown line.
-    fileprivate static func locate(in lines: [LabelLine], at index: Int) -> (Int, CGRect)? {
+    /// The line and rect where the lock's placeholder (the one run
+    /// delegate a label line holds) landed, if it is on a shown line.
+    fileprivate static func locate(in lines: [LabelLine]) -> (Int, CGRect)? {
+        let delegateKey = kCTRunDelegateAttributeName as String
         for (i, line) in lines.enumerated() {
             for case let run as CTRun in CTLineGetGlyphRuns(line.line) as NSArray {
-                let r = CTRunGetStringRange(run)
-                guard r.contains(index), CTRunGetGlyphCount(run) > 0 else { continue }
+                let attrs = CTRunGetAttributes(run) as NSDictionary
+                guard attrs[delegateKey] != nil, CTRunGetGlyphCount(run) > 0 else { continue }
                 var position = CGPoint.zero
                 CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
                 var ascent: CGFloat = 0, descent: CGFloat = 0

@@ -23,9 +23,12 @@ struct DiskSummary {
     /// The ring's centre: the used size over "used of {capacity}".
     let used: String
     let usedOf: String
-    /// Under the ring: "{free} free", then the unattributed bytes (the
-    /// ring's grey arc) when there are any, so every byte is named.
+    /// Under the ring: "{free} free", with what macOS can purge on top (the
+    /// map's Free block drops that note when it is too narrow).
     let freeLine: String
+    /// Then the unattributed bytes (the ring's grey arc) when there are
+    /// any, on their own line, so every byte is named.
+    let unattributedLine: String?
     let rows: [Row]
     /// One arc per category, largest first, as a share of the capacity
     /// (Unattributed too, in its grey); the bare track is free space.
@@ -42,7 +45,9 @@ struct DiskSummary {
         title = "\(disk.name) · whole disk"
         used = fmt(disk.used)
         usedOf = "used of \(fmt(disk.capacity))"
-        freeLine = "\(fmt(disk.free)) free" + (disk.unattributed > 0 ? " · \(fmt(disk.unattributed)) unattributed" : "")
+        let purgeable = disk.purgeable ?? 0
+        freeLine = "\(fmt(disk.free)) free" + (purgeable > 0 ? " · +\(fmt(purgeable)) purgeable" : "")
+        unattributedLine = disk.unattributed > 0 ? "\(fmt(disk.unattributed)) unattributed" : nil
         rows = [Row(name: "macOS", bytes: disk.macos, swatch: .ramp(.gray)),
                 Row(name: "System Data", bytes: disk.systemData, swatch: .ramp(.stone)),
                 Row(name: "Your files and apps", bytes: disk.everythingElse, swatch: .line2)]
@@ -76,11 +81,15 @@ struct DiskSummaryView: View {
             DonutChart(arcs: summary.ring, value: summary.used, caption: summary.usedOf, legend: summary.legend,
                        accessibilityLabel: summary.accessibilityLabel, binary: summary.binary)
                 .padding(.top, 10)
-            Text(summary.freeLine).auditText()
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink2)
-                .padding(.top, 12)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(summary.freeLine).auditText()
+                if let line = summary.unattributedLine { Text(line).auditText() }
+            }
+            .font(.system(size: 12))
+            .monospacedDigit()
+            .foregroundStyle(Tokens.ink2)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 12)
             InspectorHeading("How System Settings sees it")
             ForEach(summary.rows) { row in
                 InspectorRow(name: row.name, value: ByteFormat.string(row.bytes, binary: summary.binary)) {
@@ -145,6 +154,52 @@ struct InspectorRow<Mark: View>: View {
         .font(.system(size: 12))
         .lineSpacing(2)
         .padding(.vertical, 7)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A file row of the inspector's "Biggest items": a leading mark, the name
+/// on one line (ending in "…"), its folder on one muted line cut in the
+/// middle (so both ends of the path show), and the size right-aligned on
+/// the name's baseline. Every row is the same height (the folder line
+/// keeps its place when there is none); the full name and path are in the
+/// tooltip.
+struct InspectorFileRow<Mark: View>: View {
+    let name: String
+    let path: String?
+    let value: String
+    @ViewBuilder let mark: () -> Mark
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            mark()
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(name).auditText(allowsTruncation: true)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(value).auditText()
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.ink2)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                Text(path ?? " ").auditText(allowsTruncation: true)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(path == nil)
+            }
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .help(path.map { "\(name)\n\($0)" } ?? name)
         .accessibilityElement(children: .combine)
     }
 }

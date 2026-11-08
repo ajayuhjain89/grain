@@ -14,6 +14,9 @@ struct AuditIssue: Codable, Equatable, Sendable {
         case arrowOverlap
         /// The inspector panel shows with nothing in it.
         case emptyInspector
+        /// A word broken across two lines ("MATLAB_R2" / "026b"): a
+        /// wrapping `Text` with a word wider than its frame, or a map label.
+        case brokenWord
         /// A frame drawn in the other theme's colours after a switch.
         case staleColour
     }
@@ -48,9 +51,9 @@ final class UIAudit {
     private var pending: [String: [AuditIssue]] = [:]
     /// The probed texts seen per screen, by probe id.
     private var texts: [String: Set<String>] = [:]
-    /// Each probed text's last verdict per screen: its id when cut off,
-    /// "" when not.
-    private var textClipped: [String: [String: String]] = [:]
+    /// Each probed text's last verdict per screen, by probe id (and
+    /// instance).
+    private var textClipped: [String: [String: (id: String, verdict: TextVerdict)]] = [:]
     private let log = Logger(subsystem: "dev.grain.Grain", category: "audit")
 
     /// A map frame: every label inside its block; every shown label line
@@ -63,6 +66,9 @@ final class UIAudit {
             if entry.label.clipped {
                 let lines = entry.label.lines.map { "\($0.text)@\(Int($0.frame.minY))+\(Int($0.frame.height))w\(Int($0.frame.width))" }
                 add(.clipped, screen, "map label \"\(name)\" (\(entry.label.tier)) leaves its \(Int(entry.rect.width))×\(Int(entry.rect.height)) block: \(lines.joined(separator: " | "))")
+            }
+            if entry.label.splitWord {
+                add(.brokenWord, screen, "map label \"\(name)\" breaks a word across lines")
             }
             if entry.hovered, entry.label.overlapsArrow {
                 add(.arrowOverlap, screen, "hover arrow over \"\(name)\"")
@@ -99,11 +105,16 @@ final class UIAudit {
     /// its last layout when the screen is drained: a frame on its way to
     /// its final size (a label that just changed) doesn't count.
     /// `instance` tells the texts of one `ForEach` apart.
-    func recordText(id: String, clipped: Bool, screen: String, instance: ObjectIdentifier? = nil) {
+    func recordText(id: String, verdict: TextVerdict, screen: String, instance: ObjectIdentifier? = nil) {
         guard isEnabled else { return }
         texts[screen, default: []].insert(id)
         let key = instance.map { "\(id)#\($0.hashValue)" } ?? id
-        textClipped[screen, default: [:]][key] = clipped ? id : ""
+        textClipped[screen, default: [:]][key] = (id, verdict)
+    }
+
+    /// A probed `Text`, cut off or not (the tests).
+    func recordText(id: String, clipped: Bool, screen: String, instance: ObjectIdentifier? = nil) {
+        recordText(id: id, verdict: clipped ? .clipped : .fine, screen: screen, instance: instance)
     }
 
     /// The inspector on a screen: `empty` is an issue (§29: the panel never
@@ -137,8 +148,12 @@ final class UIAudit {
     /// don't report again) until `clear`.
     func drain(screen: String) -> [AuditIssue] {
         report.views += 1
-        for id in Set((textClipped[screen] ?? [:]).values) where !id.isEmpty {
-            add(.clipped, screen, "text at \(id) is cut off")
+        for (id, verdict) in (textClipped[screen] ?? [:]).values {
+            switch verdict {
+            case .clipped: add(.clipped, screen, "text at \(id) is cut off")
+            case .brokenWord: add(.brokenWord, screen, "text at \(id) breaks a word across lines")
+            case .fine: break
+            }
         }
         return pending.removeValue(forKey: screen) ?? []
     }

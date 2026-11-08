@@ -3,9 +3,9 @@ import Testing
 @testable import Grain
 
 private func label(_ w: CGFloat, _ h: CGFloat, name: String = "Videos", context: String? = nil,
-                   size: String = "151 GB", percent: String? = "15% of disk", sub: String? = nil,
+                   size: String = "151 GB", percent: String? = "15% of disk", sub: [String] = [],
                    locked: Bool = false) -> BlockLabel {
-    MapLabelLayout.layout(name: name, context: context, sizeText: size, percentText: percent, subText: sub,
+    MapLabelLayout.layout(name: name, context: context, sizeText: size, percentText: percent, subLines: sub,
                           rect: CGRect(x: 0, y: 0, width: w, height: h), locked: locked, scale: 2)
 }
 
@@ -23,10 +23,10 @@ private extension BlockLabel {
         (101, 200, .l), (100, 200, .m),
         (212, 85, .l), (212, 84, .m),
         (181, 100, .l), (179, 100, .m),
-        // M: area > 6,000, h > 48, w > 72
+        // M: area > 4,800, h ≥ 54, w > 72 (the narrowest block, 90 × 56, is M)
         (73, 100, .m), (72, 100, .xs),
-        (126, 49, .m), (126, 48, .s),
-        (101, 60, .m), (99, 60, .xs),
+        (126, 54, .m), (126, 53, .s),
+        (90, 56, .m), (85, 56, .xs),
         // S: w > 110, h > 22
         (111, 23, .s), (110, 23, .none), (111, 22, .none),
         // XS: w > 46, h > 30
@@ -51,42 +51,49 @@ private extension BlockLabel {
     }
 }
 
-@Test func titlesWrapToTwoLinesAndThreeWhenNarrow() {
+/// One rule at every tier (UI polish): the name wraps between words on at
+/// most two lines, the last ending in "…" when the rest doesn't fit; never
+/// clipped, never more lines than the block has room for.
+@Test func titlesWrapToTwoLinesThenEndInAnEllipsis() {
     let long = "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p"
-    // XL: at most 2 title lines.
-    let xl = label(160, 420, name: long)
-    #expect(xl.tier == .xl)
-    #expect(xl.lines(.name).count == 2)
-    #expect(xl.clipped)
-    // L below 150 pt wide: 3.
-    let l = label(120, 220, name: long)
-    #expect(l.tier == .l)
-    #expect(l.lines(.name).count == 3)
-    #expect(l.clipped)
-    // M: 3 when taller than 66 pt, else 2.
-    let mTall = label(90, 120, name: long)
-    #expect(mTall.tier == .m)
-    #expect(mTall.lines(.name).count == 3)
-    let mShort = label(130, 60, name: long)
-    #expect(mShort.tier == .m)
-    #expect(mShort.lines(.name).count == 2)
-    // A name that fits needs one line and isn't clipped.
-    for (w, h) in [(CGFloat(400), CGFloat(300)), (120, 220), (130, 66)] {
-        let short = label(w, h, name: "Videos")
-        #expect(short.lines(.name).count == 1)
-        #expect(!short.clipped, "\(w) × \(h)")
+    for (w, h, tier) in [(CGFloat(160), CGFloat(420), LabelTier.xl), (120, 220, .l), (90, 120, .m),
+                         (130, 70, .m)] {
+        let l = label(w, h, name: long)
+        #expect(l.tier == tier, "\(w) × \(h)")
+        #expect(l.lines(.name).count == 2, "\(w) × \(h)")
+        #expect(l.lines(.name).last?.text.hasSuffix("…") == true, "\(w) × \(h)")
+        #expect(l.truncated && !l.clipped && !l.splitWord, "\(w) × \(h)")
+    }
+    // A block with room for one name line above the size takes one.
+    let short = label(130, 56, name: long)
+    #expect(short.tier == .m && short.lines(.name).count == 1 && !short.clipped)
+    // A name that fits needs one line, whole.
+    for (w, h) in [(CGFloat(400), CGFloat(300)), (120, 220), (130, 66), (90, 56)] {
+        let l = label(w, h, name: "Videos")
+        #expect(l.lines(.name).map(\.text) == ["Videos"], "\(w) × \(h)")
+        #expect(!l.clipped && !l.truncated, "\(w) × \(h)")
     }
     // Two lines when the name needs two.
     let two = label(170, 300, name: "Final Cut libraries and more")
     #expect(two.lines(.name).count == 2)
-    #expect(!two.clipped)
+    #expect(!two.clipped && !two.truncated)
+    // Every block of a tier draws its name in the tier's one size.
+    for (w, h, points) in [(CGFloat(400), CGFloat(300), CGFloat(15)), (120, 220, 13), (90, 56, 12), (200, 60, 12)] {
+        for name in ["Videos", "Unattributed", "Visual Studio Code", "MATLAB_R2026b"] {
+            let l = label(w, h, name: name)
+            #expect(l.lines(.name).allSatisfy { CTFontGetSize($0.font) == points }, "\(name) \(w) × \(h)")
+        }
+    }
 }
 
 @Test func numbersNeverWrap() {
     for (w, h) in [(CGFloat(400), CGFloat(300)), (180, 120), (100, 70), (115, 30), (60, 40)] {
         let l = label(w, h, size: "1,234,567 GB")
         let numbers = l.lines.filter(\.isNumber)
-        #expect(numbers.count == 1, "\(l.tier) \(w) × \(h)")
+        // One line, or (a block too narrow even for the shrunk size) no
+        // label at all: never text past the block.
+        #expect(numbers.count == 1 || l.tier == .none, "\(l.tier) \(w) × \(h)")
+        #expect(!l.clipped, "\(w) × \(h)")
     }
     #expect(label(30, 20).lines.isEmpty)
 }
@@ -157,9 +164,8 @@ private extension BlockLabel {
     // Text that runs down to the bottom edge meets the arrow, and the flag
     // is the measured intersection with the glyphs.
     let overlapping = MapLabelLayout.layout(
-        name: "Free", context: nil, sizeText: "104 GB", percentText: nil,
-        subText: String(repeating: "Wi ", count: 60),
-        rect: CGRect(x: 0, y: 0, width: 220, height: 85), locked: false, scale: 2)
+        name: "A name long enough for two lines", context: nil, sizeText: "1,234,567,890 GB", percentText: nil,
+        rect: CGRect(x: 0, y: 0, width: 220, height: 100), locked: false, scale: 2)
     #expect(overlapping.overlapsArrow)
     #expect(overlapping.overlapsArrow == overlapping.lines.contains { line in
         line.glyphBounds.contains { $0.intersects(overlapping.arrow!) }
@@ -180,15 +186,14 @@ func mockupLayoutsHaveNoClipsOrArrowOverlaps(window: CGSize) throws {
     }
 }
 
-/// Wrapped lines break only between words (design §28: no truncation in
-/// blocks). A word wider than the block's content isn't split ("Develop" /
-/// "er"): the label drops to the next tier the block allows, down to the
-/// size alone.
+/// Wrapped lines break only between words. A word wider than the block's
+/// content isn't split ("Develop" / "er"): the line holding it ends in
+/// "…" instead, at the tier's own size.
 @Test func labelsBreakOnlyBetweenWords() {
     let names = ["Developer", "CoreSimulator", "com.apple.Safari", "Application Support", "DerivedData",
-                 "Photos Library", "node_modules"]
+                 "Photos Library", "node_modules", "MATLAB_R2026b", "Visual Studio Code"]
     let wrapped: Set<LabelLine.Role> = [.name, .context, .percent, .sub]
-    var dropped = 0
+    var cut = 0
     for name in names {
         let words = Set(name.split(whereSeparator: \.isWhitespace).map(String.init))
         for locked in [false, true] {
@@ -196,27 +201,34 @@ func mockupLayoutsHaveNoClipsOrArrowOverlaps(window: CGSize) throws {
                 for w in stride(from: CGFloat(47), through: 220, by: 1) {
                     let l = label(w, h, name: name, context: "in Library", percent: "22% of Developer",
                                   locked: locked)
-                    if l.tier != MapLabelLayout.tier(width: w, height: h) { dropped += 1 }
+                    #expect(!l.splitWord && !l.clipped, "\(name) \(w) × \(h) \(l.tier)")
+                    if l.truncated { cut += 1 }
                     for line in l.lines where wrapped.contains(line.role) {
-                        let tokens = line.text.split(whereSeparator: \.isWhitespace).map(String.init)
+                        var tokens = line.text.split(whereSeparator: \.isWhitespace).map(String.init)
                             .filter { $0 != "\u{FFFC}" }
+                        // The last token of a cut line is a word's start.
+                        var prefix: String?
+                        if line.truncatedLine, let last = tokens.popLast() { prefix = String(last.dropLast()) }
                         let source = line.role == .name ? words
                             : line.role == .context ? ["in", "Library"] : ["22%", "of", "Developer"]
                         for t in tokens {
                             #expect(source.contains { isWholePiece(t, of: $0) },
                                     "\(name) \(w) × \(h) \(l.tier): \(line.text)")
                         }
+                        if let prefix, !prefix.isEmpty {
+                            #expect(source.contains { $0.contains(prefix) }, "\(name) \(w): \(line.text)")
+                        }
                     }
                 }
             }
         }
     }
-    // Narrow blocks did drop a tier rather than split.
-    #expect(dropped > 0)
+    // Narrow blocks did cut a name rather than split it.
+    #expect(cut > 0)
     // The case that was seen: "Developer" at L in a 101 pt block.
     let developer = label(101, 200, name: "Developer")
-    #expect(developer.lines(.name).map(\.text) == ["Developer"] || developer.tier != .l)
-    #expect(!developer.clipped)
+    #expect(developer.lines(.name).count == 1)
+    #expect(!developer.clipped && !developer.splitWord)
     // An empty name or context lays out (no lines to break).
     #expect(label(400, 300, name: "", context: "").tier == .xl)
     #expect(!WordBreaks.splits("Developer", at: 0) && !WordBreaks.splits("Developer", at: 9))
@@ -243,46 +255,64 @@ private func isWholePiece(_ token: String, of word: String) -> Bool {
     return false
 }
 
-/// A name too long for the S tier's one line gives way: the size shows
-/// whole, never cut ("Application Su…" with no size), and nothing is
-/// clipped or ellipsized. This holds where the block allows XS (the size
-/// alone) and where it is too short for XS (h ≤ 30) but still S.
+/// The S tier's one line: "{name}  {size}", the name ending in "…" when the
+/// line is too wide; the size always whole. With less than 24 pt left for
+/// the name, the size shows alone.
 @Test func longNameAtSTierKeepsTheSizeWhole() {
     let name = "Application Support for a Very Long Name"
-    for (w, h) in [(CGFloat(200), CGFloat(40)), (180, 26), (111, 23), (150, 48)] {
+    for (w, h) in [(CGFloat(200), CGFloat(40)), (180, 26), (150, 48)] {
         #expect(MapLabelLayout.tier(width: w, height: h) == .s, "\(w) × \(h)")
         let l = label(w, h, name: name, size: "31.4 GB", percent: nil)
         #expect(!l.clipped, "\(w) × \(h)")
         #expect(l.lines.count == 1, "\(w) × \(h)")
-        #expect(l.lines.first?.text == "31.4 GB", "\(w) × \(h): \(l.lines.map(\.text))")
-        #expect(!l.lines.contains { $0.text.contains("…") })
+        let text = l.lines.first?.text ?? ""
+        #expect(text.hasPrefix("Applic") && text.contains("…") && text.hasSuffix("31.4 GB"), "\(w) × \(h): \(text)")
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
         #expect(l.lines.allSatisfy { bounds.contains($0.frame) }, "\(w) × \(h)")
     }
-    // A name that fits keeps the S line.
+    // Too narrow for any of the name: the size alone.
+    let tight = label(111, 23, name: name, size: "31.4 GB", percent: nil)
+    #expect(tight.lines.map(\.text) == ["31.4 GB"] || tight.lines.first?.text.contains("…") == true)
+    // A name that fits keeps the S line whole.
     let fits = label(200, 40, name: "Archives", size: "31 GB", percent: nil)
-    #expect(fits.tier == .s && fits.lines.first?.role == .nameAndSize)
+    #expect(fits.tier == .s && fits.lines.first?.role == .nameAndSize && !fits.truncated)
 }
 
-/// GUI pass 3: a one-word name wider than a narrow M block ("Unattributed"
-/// at the Type root, 90 pt wide) shows whole, its name shrunk (to 10 pt at
-/// the least), rather than leaving the size alone; a name that fits keeps
-/// 12 pt. Nothing is split or clipped.
-@Test func longOneWordNamesShowInTheNarrowestMBlock() {
-    // 101–120 pt: L allows no 13 pt "Unattributed", so the label drops to M.
-    for name in ["Unattributed", "Applications"] {
-        for w in stride(from: CGFloat(90), through: 120, by: 1) {
+/// A one-word name wider than a narrow M block ("Unattributed" at the Type
+/// root, 90 pt wide) keeps the tier's 12 pt and ends in "…" on its one
+/// line; a name that fits shows whole. Nothing is split or clipped.
+@Test func longOneWordNamesEndInAnEllipsisInTheNarrowestMBlock() {
+    for name in ["Unattributed", "Applications", "MATLAB_R2026b"] {
+        for w in stride(from: CGFloat(90), through: 100, by: 1) {
             let l = label(w, 300, name: name, size: "12 GB", percent: nil)
-            #expect(l.tier == .m || l.tier == .l, "\(name) \(w)")
-            #expect(l.lines(.name).map(\.text) == [name], "\(name) \(w)")
-            #expect(!l.clipped, "\(name) \(w)")
-            let points = l.lines(.name).first.map { CTFontGetSize($0.font) } ?? 0
-            #expect(points >= MapLabelLayout.mTitleMinPoints && points <= 13, "\(name) \(w): \(points)")
+            #expect(l.tier == .m, "\(name) \(w)")
+            #expect(l.lines(.name).count == 1, "\(name) \(w)")
+            let text = l.lines(.name)[0].text
+            #expect(text == name || (text.hasSuffix("…") && name.hasPrefix(text.dropLast())), "\(name) \(w): \(text)")
+            #expect(!l.clipped && !l.splitWord, "\(name) \(w)")
+            #expect(CTFontGetSize(l.lines(.name)[0].font) == 12)
             #expect(l.lines(.size).count == 1)
         }
     }
-    // It shrinks only as far as needed: at 90 pt it must, at 100 it fits.
-    #expect(CTFontGetSize(label(90, 300, name: "Unattributed", size: "12 GB", percent: nil).lines(.name)[0].font) < 12)
-    let videos = label(90, 300, name: "Videos", size: "12 GB", percent: nil)
-    #expect(CTFontGetSize(videos.lines(.name)[0].font) == 12)
+    let videos = label(90, 56, name: "Videos", size: "12 GB", percent: nil)
+    #expect(videos.lines(.name).map(\.text) == ["Videos"])
+}
+
+/// Free's notes: joined on one line when they fit, else one per line, each
+/// whole; a note that doesn't fit on its line is left out, never wrapped.
+@Test func freeNotesShowWholeOrNotAtAll() {
+    let notes = ["available", "+3.7 GB purgeable"]
+    let wide = label(400, 300, name: "Free", percent: nil, sub: notes)
+    #expect(wide.lines(.sub).map(\.text) == ["available · +3.7 GB purgeable"])
+    // Too narrow to join them: one note a line.
+    let narrow = label(140, 600, name: "Free", size: "19 GB", percent: nil, sub: notes)
+    #expect(narrow.lines(.sub).map(\.text) == notes, "\(narrow.lines.map(\.text))")
+    #expect(!narrow.clipped)
+    // The narrowest Free strip (112 pt, a 104 pt block): a note too wide
+    // for its line is dropped (the inspector's disk summary has it).
+    let tight = label(104, 600, name: "Free", size: "19 GB", percent: nil, sub: notes)
+    #expect(tight.lines(.sub).map(\.text) == ["available"], "\(tight.lines.map(\.text))")
+    // Short: only what fits under the size.
+    let short = label(104, 60, name: "Free", size: "19 GB", percent: nil, sub: notes)
+    #expect(short.lines(.sub).isEmpty && !short.clipped)
 }

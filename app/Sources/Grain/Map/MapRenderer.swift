@@ -56,8 +56,9 @@ struct RenderBlock {
     var sizeText: String
     /// "{pct}% of disk", shown on the XL tier.
     var percentText: String?
-    /// Free and Unscanned's second line.
-    var subText: String?
+    /// Free's and the unread area's notes under the size ("available",
+    /// "+3.7 GB purgeable"), each shown whole or not at all.
+    var subLines: [String] = []
     var paint: BlockPaint
     var locked = false
     /// Its category is still being read: no hover arrow.
@@ -101,10 +102,11 @@ extension RenderBlock {
         let size = ByteFormat.string(b.bytes, binary: binary)
         switch b.kind {
         case .free:
-            let sub = purgeable.flatMap { $0 > 0 ? "available · +\(ByteFormat.string($0, binary: binary)) purgeable" : nil }
-            self.init(key: b.key, rect: rect, name: "Free", sizeText: size, subText: sub ?? "available", paint: paint)
+            let purge = purgeable.flatMap { $0 > 0 ? "+\(ByteFormat.string($0, binary: binary)) purgeable" : nil }
+            self.init(key: b.key, rect: rect, name: "Free", sizeText: size,
+                      subLines: ["available"] + (purge.map { [$0] } ?? []), paint: paint)
         case .unscanned:
-            self.init(key: b.key, rect: rect, name: "Scanning…", sizeText: size, subText: "not yet read",
+            self.init(key: b.key, rect: rect, name: "Scanning…", sizeText: size, subLines: ["not yet read"],
                       paint: paint)
         case .item, .more:
             let pct = total == 0 ? 0 : Int((Double(b.bytes) / Double(total) * 100).rounded())
@@ -212,12 +214,12 @@ enum MapRenderer {
         // Most blocks of a crowded level have no label: skip the cache.
         if MapLabelLayout.tier(width: size.width, height: size.height) == .none { return .empty }
         let key = LabelCache.Key(name: r.name, context: r.context, sizeText: r.sizeText, percentText: r.percentText,
-                                 subText: r.subText, w: Int32((size.width * 4).rounded()),
+                                 subLines: r.subLines, w: Int32((size.width * 4).rounded()),
                                  h: Int32((size.height * 4).rounded()), locked: r.locked,
                                  scale: Int8(min(max(scale, 1), 4).rounded()))
         return labels.value(for: key) {
             MapLabelLayout.layout(name: r.name, context: r.context, sizeText: r.sizeText, percentText: r.percentText,
-                                  subText: r.subText, rect: CGRect(origin: .zero, size: size), locked: r.locked,
+                                  subLines: r.subLines, rect: CGRect(origin: .zero, size: size), locked: r.locked,
                                   scale: scale)
         }
     }
@@ -548,7 +550,7 @@ private final class LabelCache: @unchecked Sendable {
         var context: String?
         var sizeText: String
         var percentText: String?
-        var subText: String?
+        var subLines: [String]
         var w, h: Int32
         var locked: Bool
         var scale: Int8

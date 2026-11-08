@@ -252,7 +252,7 @@ struct DetailView: View {
             InspectorHeading("Biggest items")
             ForEach(Array(layout.biggestRows.enumerated()), id: \.offset) { _, part in
                 let c = GrainCategory(rawValue: part.category)
-                InspectorRow(name: part.name, detail: part.context, value: format(part.bytes), centred: true) {
+                InspectorFileRow(name: part.name, path: part.context, value: format(part.bytes)) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 6)
                             .fill(Color(nsColor: partFill(part, theme).nsColor))

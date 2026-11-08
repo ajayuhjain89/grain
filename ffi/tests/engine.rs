@@ -1648,6 +1648,10 @@ fn unattributed_is_inspectable_but_not_drillable() {
     assert_ne!(un.view, 0);
     assert!(!un.has_children);
     assert!(layout_of(&engine, un.view).is_empty());
+    // No safety level anywhere: not "macOS manages" (UI polish 5a), and
+    // its subtitle is known before the detail.
+    assert_eq!(un.safety, 0);
+    assert_eq!(un.fixed_path.as_deref(), Some("Not attributed"));
     let d = engine.inspect(un.view).unwrap();
     assert_eq!(d.path, "Not attributed");
     assert_eq!(d.safety, 0);
@@ -1662,6 +1666,42 @@ fn unattributed_is_inspectable_but_not_drillable() {
     // Free doesn't open either.
     let free = root.iter().find(|b| b.kind == MapBlockKind::Free).unwrap();
     assert!(!free.has_children);
+    assert_eq!(free.fixed_path, None);
+}
+
+/// A block's `fixed_path` is what its detail's path reads whenever it is
+/// set (an app, "N more", Unattributed), on every lens root and one level
+/// down: the inspector's subtitle never changes when the detail arrives.
+#[test]
+fn fixed_path_matches_the_detail_path() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    let _trash = with_unattributed(&engine);
+    let mut fixed = 0;
+    for lens in [Lens::Type, Lens::App, Lens::Age] {
+        let root = layout_of(&engine, engine.root_view(lens).unwrap());
+        let below: Vec<grain_ffi::MapBlock> = root
+            .iter()
+            .filter(|b| b.view != 0 && b.has_children)
+            .flat_map(|b| layout_of(&engine, b.view))
+            .collect();
+        for b in root.iter().chain(&below).filter(|b| b.view != 0) {
+            if b.kind == MapBlockKind::Free {
+                continue;
+            }
+            let d = engine.inspect(b.view).unwrap();
+            if let Some(path) = &b.fixed_path {
+                assert_eq!(path, &d.path, "{}", b.name);
+                fixed += 1;
+            } else {
+                assert_ne!(d.path, "Not attributed", "{}", b.name);
+                assert_ne!(d.path, "App", "{}", b.name);
+            }
+        }
+    }
+    assert!(fixed > 0);
 }
 
 /// At every lens root, and one level down, a block that says it has
