@@ -624,6 +624,29 @@ pub fn disable_dataless_materialization() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// Thread QoS (for `crate::qos`, which holds no unsafe code itself)
+// ---------------------------------------------------------------------------
+
+/// The calling thread's QoS class (`pthread_get_qos_class_np`).
+#[cfg(target_vendor = "apple")]
+pub(crate) fn thread_qos_class() -> libc::qos_class_t {
+    let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+    let mut priority = 0;
+    // SAFETY: both out-pointers point at live locals; the thread is the
+    // calling one.
+    unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) };
+    class
+}
+
+/// Run the calling thread at QoS class `class`
+/// (`pthread_set_qos_class_self_np`); false when the call fails.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn set_thread_qos_class(class: libc::qos_class_t) -> bool {
+    // SAFETY: changes only the calling thread's own class; no pointers.
+    unsafe { libc::pthread_set_qos_class_self_np(class, 0) == 0 }
+}
+
+// ---------------------------------------------------------------------------
 // clonefile (test fixture support)
 // ---------------------------------------------------------------------------
 

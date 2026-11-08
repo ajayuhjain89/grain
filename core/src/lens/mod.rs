@@ -37,7 +37,8 @@ pub mod projection;
 pub use filter::{matches, safety_known, safety_of, Filter};
 pub use owners::{owner_scope, Owner};
 pub use projection::{
-    contained_categories, file_table, projected, warm, FileTable, Projection, ProjectionCache,
+    contained_categories, counted, file_table, projected, warm, FileCounts, FileTable, Projection,
+    ProjectionCache,
 };
 
 use crate::accounting::Accounting;
@@ -845,6 +846,50 @@ pub(crate) fn entry_with(sums: &Sums, view: &View) -> Entry {
 /// name. A folder's context is not known here and is `None`.
 pub fn entry_for(ctx: &LensCtx, view: &View) -> Entry {
     entry_with(&Sums::new(ctx), view)
+}
+
+/// The folders a search within a level covers ([`search_within`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchWithin {
+    /// The subtrees searched.
+    pub roots: Vec<NodeId>,
+    /// The roots are hits themselves: the level lists them (an app's units),
+    /// rather than being them (a folder's own level).
+    pub roots_are_hits: bool,
+}
+
+/// What a search within level `view` covers: a folder's subtree; an app's
+/// units, every one of them (not only the bundle the app is known by), or
+/// a one-unit app's unit; an app's data units. `None` for a level that is
+/// no set of folders (a category, an owner): the search covers everything.
+pub fn search_within(ctx: &LensCtx, view: &View) -> Option<SearchWithin> {
+    let sums = Sums::new(ctx);
+    let (roots, roots_are_hits) = match view {
+        View::Folder { node, .. } => (vec![*node], false),
+        View::Owner(Owner::App(id)) => {
+            let set = apps::app_set(&sums);
+            match set.group(*id) {
+                Some(g) => match g.single() {
+                    Some(only) => (vec![only], false),
+                    None => (g.members().map(|(m, _)| m).collect(), true),
+                },
+                None => (vec![*id], false),
+            }
+        }
+        View::AppData(id) => {
+            let set = apps::app_set(&sums);
+            let data = set
+                .group(*id)
+                .map(|g| g.data.iter().map(|&(m, _)| m).collect())
+                .unwrap_or_default();
+            (data, true)
+        }
+        _ => return None,
+    };
+    Some(SearchWithin {
+        roots,
+        roots_are_hits,
+    })
 }
 
 #[cfg(test)]

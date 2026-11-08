@@ -211,7 +211,10 @@ pub(crate) fn owner_entry(sums: &Sums, o: &Owner) -> Entry {
     match o {
         Owner::App(id) => match apps::app_set(sums).group(*id) {
             Some(g) => apps::app_entry(g),
-            // No app now (changed since): its node's Apps bytes.
+            // In no app now (changed since): its node's Apps bytes, and no
+            // item: what was shown as an app is never offered as a folder
+            // to trash (final review 2, M3; the engine reports the level
+            // gone).
             None => {
                 let bytes = if ctx.index.is_live(*id) {
                     projected(ctx, &Scope::category(Category::Apps)).get(ctx.index, *id)
@@ -220,7 +223,7 @@ pub(crate) fn owner_entry(sums: &Sums, o: &Owner) -> Entry {
                 };
                 Entry {
                     view: Some(view),
-                    node: Some(*id),
+                    node: None,
                     bytes,
                     name: node_name(ctx.index, *id),
                     context: None,

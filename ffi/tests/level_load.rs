@@ -10,7 +10,10 @@
 //! `GRAIN_PERF_REAL=1`, on a copy of this Mac's snapshot (the real one is
 //! only read).
 
-use grain_ffi::{Engine, EngineConfig, FilterSpec, LayoutRequest, Lens, MapBlock, MapBlockKind};
+use grain_ffi::{
+    ChildrenRequest, Engine, EngineConfig, FilterSpec, LayoutRequest, Lens, MapBlock, MapBlockKind,
+    SortBy,
+};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -32,18 +35,14 @@ fn request(view: u64, root: bool) -> LayoutRequest {
     }
 }
 
-extern "C" {
-    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-}
-
 /// Run the calling thread at the QoS the app's engine queue asks for
 /// (`EngineClient`'s interactive queue: `.userInitiated`), above the name
 /// index build's threads, as in the app.
 fn as_the_app_asks() {
-    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
-    // SAFETY: sets the calling thread's own QoS class; no pointers.
-    let status = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) };
-    assert_eq!(status, 0, "pthread_set_qos_class_self_np");
+    assert!(
+        grain_core::qos::Qos::user_initiated().apply(),
+        "pthread_set_qos_class_self_np"
+    );
 }
 
 fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
@@ -89,6 +88,30 @@ fn first_loads(engine: &Engine, what: &str, apps_level: bool) -> Vec<f64> {
             if load == 0 {
                 print_blocks(what, "Apps", &b);
             }
+            // The list view's pages of it (final review 2, I1): the first
+            // sorts and caches the list; a later page is what the app
+            // fetches on the main thread, each row's Items included; an
+            // Items sort counts every app.
+            let page = |offset: u32, sort: SortBy| ChildrenRequest {
+                view: apps.view,
+                sort,
+                descending: true,
+                filter: FilterSpec::default(),
+                offset,
+                limit: 500,
+            };
+            let (first, ms) = timed(|| engine.children(page(0, SortBy::Size)).unwrap());
+            eprintln!(
+                "{what}:   Apps list first page {ms:.1} ms ({} of {} rows)",
+                first.rows.len(),
+                first.total
+            );
+            let (_, ms) = timed(|| engine.children(page(500, SortBy::Size)).unwrap());
+            eprintln!("{what}:   Apps list second page {ms:.1} ms");
+            samples.push(ms);
+            let (_, ms) = timed(|| engine.children(page(0, SortBy::Items)).unwrap());
+            // Off the main thread (a new sort): shown, not judged.
+            eprintln!("{what}:   Apps list by Items {ms:.1} ms");
         }
         let mut path = Vec::new();
         for _ in 0..DEPTH {

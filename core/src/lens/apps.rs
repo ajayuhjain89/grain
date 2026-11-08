@@ -15,8 +15,8 @@
 //!
 //! - a top-level `.app` bundle is its own app, known by its bundle id
 //!   ([`crate::index::BundleInfo`], read from its Info.plist at scan time)
-//!   and named after its file; Apple's own bundles outside the Applications
-//!   folders (`XProtect.app`) are macOS services;
+//!   and named after its file; Apple's own bundles in macOS's places
+//!   (`/Library/Apple/.../XProtect.app`) are macOS services;
 //! - app data named like a bundle id (`com.apple.Safari.WebApp`,
 //!   `6N38VWS5BX.ru.keepcoder.Telegram`, `group.com.docker`), after dropping
 //!   a team id, a `group.` prefix and a file suffix, belongs to the installed
@@ -109,9 +109,16 @@ pub(crate) struct AppSet {
 }
 
 impl AppSet {
-    /// The app known by `id`, if it is one now.
+    /// The app known by `id`, or, when the app is known by another unit
+    /// now (its largest folder changed after a trash), the app unit `id`
+    /// belongs to: an open level or the inspector keep showing the app,
+    /// never `id`'s folder alone (final review 2, M3). `None` when `id` is
+    /// in no app now.
     pub(crate) fn group(&self, id: NodeId) -> Option<&AppGroup> {
-        self.by_id.get(&id).map(|&g| &self.groups[g])
+        self.by_id
+            .get(&id)
+            .or_else(|| self.unit_of.get(&id))
+            .map(|&g| &self.groups[g])
     }
 
     /// The unit holding `node` (itself or its nearest ancestor that is a
@@ -130,6 +137,12 @@ impl AppSet {
         }
         None
     }
+}
+
+/// Whether `id` names an app now (it is one's key or one of its units):
+/// an `Owner::App(id)` level that is not is gone.
+pub fn is_app(ctx: &super::LensCtx, id: NodeId) -> bool {
+    app_set(&Sums::new(ctx)).group(id).is_some()
 }
 
 /// The apps of `sums`' index, cached per index.
@@ -401,6 +414,20 @@ const ALIASES: &[(&str, &str)] = &[
     ("obsstudio", "com.obsproject.obs-studio"),
 ];
 
+/// Last parts of bundle ids too generic to say which app a folder of that
+/// name is (`com.foo.app`, `com.bar.helper`): a data folder named `App` or
+/// `Helper` doesn't join them (final review 2, M4).
+const GENERIC_LAST_PARTS: &[&str] = &[
+    "app", "mac", "macos", "osx", "desktop", "client", "helper", "agent", "daemon", "service",
+    "launcher", "main", "beta", "free", "pro", "lite", "plus", "full", "core", "ui",
+];
+
+/// Whether a normalized bundle id last part names an app well enough to
+/// match a data folder by: four characters or more, and not generic.
+fn is_telling_last_part(last: &str) -> bool {
+    last.chars().count() >= 4 && !GENERIC_LAST_PARTS.contains(&last)
+}
+
 /// The installed apps, for matching data to them.
 #[derive(Default)]
 struct Installed {
@@ -433,7 +460,7 @@ impl Installed {
                     .or_insert_with(|| Some(key.clone()));
             }
             let last = normalize(comps[comps.len() - 1]);
-            if comps.len() >= 2 && !last.is_empty() {
+            if comps.len() >= 2 && is_telling_last_part(&last) {
                 self.by_id_last
                     .entry(last)
                     .and_modify(|k| {
@@ -616,6 +643,17 @@ fn data_key(raw: &str, installed: &Installed) -> Key {
     Key::Named(readable)
 }
 
+/// Whether bundle `id` is in one of macOS's own places (`/System`,
+/// `/Library/Apple`, `/usr`): an Apple bundle there is macOS's, while one
+/// anywhere else (`Xcode.app` in Downloads) is a user's download, an app of
+/// its own.
+fn in_system_place(index: &Index, id: NodeId) -> bool {
+    let path = index.display_path(id);
+    ["/System/", "/Library/Apple/", "/usr/"]
+        .iter()
+        .any(|p| path.starts_with(p))
+}
+
 /// The key and name of a bundle unit, and whether it is installed.
 fn bundle_key(index: &Index, id: NodeId, in_applications: bool) -> (Key, String) {
     let file = node_name(index, id);
@@ -625,7 +663,7 @@ fn bundle_key(index: &Index, id: NodeId, in_applications: bool) -> (Key, String)
         .to_string();
     let info = index.bundle(id);
     let bundle_id = info.map(|b| b.id.to_lowercase()).unwrap_or_default();
-    if !in_applications && bundle_id.starts_with("com.apple.") {
+    if !in_applications && bundle_id.starts_with("com.apple.") && in_system_place(index, id) {
         return (Key::Services, MACOS_SERVICES.into());
     }
     let key = if bundle_id.is_empty() {
@@ -1099,6 +1137,61 @@ mod tests {
 
     /// A Safari web app (`~/Applications/YouTube.app`) has a bundle id below
     /// Safari's; Safari's own containers stay Safari's.
+    /// Final review 2, M4: a generic last part of a bundle id (`.app`,
+    /// `.helper`, a short one) matches no data folder of that name; a
+    /// telling one (`codex`) still does.
+    #[test]
+    fn generic_bundle_id_last_parts_match_no_data() {
+        let mut t = Tree::new();
+        bundle(&mut t, "Applications/Foo.app", 300 * MB);
+        bundle(&mut t, "Applications/Bar.app", 200 * MB);
+        bundle(&mut t, "Applications/ChatGPT.app", 100 * MB);
+        t.file(&format!("{SUPPORT}/App/x"), 7 * MB);
+        t.file(&format!("{SUPPORT}/Helper/x"), 6 * MB);
+        t.file(&format!("{SUPPORT}/Codex/x"), 5 * MB);
+        let w = with_infos(
+            t.finish(),
+            &[
+                ("/Applications/Foo.app", "com.foo.app", "Foo"),
+                ("/Applications/Bar.app", "com.bar.helper", "Bar"),
+                ("/Applications/ChatGPT.app", "com.openai.codex", "ChatGPT"),
+            ],
+        );
+        assert_eq!(app_of(&w, &format!("/{SUPPORT}/App")), "App");
+        assert_eq!(app_of(&w, &format!("/{SUPPORT}/Helper")), "Helper");
+        assert_eq!(app_of(&w, &format!("/{SUPPORT}/Codex")), "ChatGPT");
+    }
+
+    /// Final review 2, M3: an app level opened by the unit it was known by
+    /// keeps showing the app when another unit is its key now (a trash made
+    /// the first smaller), never that one folder as an item to trash.
+    #[test]
+    fn a_stale_app_id_still_shows_its_app() {
+        let mut t = Tree::new();
+        t.file(&format!("{SUPPORT}/Leftover/big"), 10 * MB);
+        t.file(&format!("{SUPPORT}/Leftover/small"), MB);
+        t.file(&format!("{CONTAINERS}/Leftover/x"), 5 * MB);
+        let mut w = World::new(t.finish());
+        let first = w.id(&format!("/{SUPPORT}/Leftover"));
+        let level = children(&w.ctx(), &View::Category(Category::Apps));
+        assert_eq!(level.entries[0].view, Some(View::Owner(Owner::App(first))));
+        let big = w.id(&format!("/{SUPPORT}/Leftover/big"));
+        w.index.detach(big).unwrap();
+        w.derived = crate::index::derived::Derived::build(&w.index);
+        w.cache.clear();
+        let ctx = w.ctx();
+        let stale = View::Owner(Owner::App(first));
+        let entry = crate::lens::entry_for(&ctx, &stale);
+        assert_eq!(
+            (entry.name.as_str(), entry.node, entry.bytes),
+            ("Leftover", None, 6 * MB)
+        );
+        assert_eq!(children(&ctx, &stale).entries.len(), 2);
+        assert!(is_app(&ctx, first));
+        // A node in no app is no app.
+        assert!(!is_app(&ctx, w.id("/Users/me/Library")));
+    }
+
     #[test]
     fn a_safari_web_app_does_not_take_safaris_data() {
         let mut t = Tree::new();
@@ -1153,16 +1246,25 @@ mod tests {
 
     #[test]
     fn apple_bundles_outside_applications_are_macos_services() {
+        const XPROTECT: &str = "Library/Apple/System/Library/CoreServices/XProtect.app";
         let mut t = Tree::new();
-        bundle(&mut t, "Users/me/Downloads/XProtect.app", 50 * MB);
+        bundle(&mut t, XPROTECT, 50 * MB);
         bundle(&mut t, "Users/me/Downloads/Thing.app", 60 * MB);
+        // Final review 2, M2: an Apple bundle a user downloaded is an app
+        // of its own, not macOS's.
+        bundle(&mut t, "Users/me/Downloads/Xcode-beta.app", 900 * MB);
         let w = with_infos(
             t.finish(),
             &[
                 (
-                    "/Users/me/Downloads/XProtect.app",
+                    &format!("/{XPROTECT}"),
                     "com.apple.XProtectFramework.XProtect",
                     "XProtect",
+                ),
+                (
+                    "/Users/me/Downloads/Xcode-beta.app",
+                    "com.apple.dt.Xcode",
+                    "Xcode",
                 ),
                 (
                     "/Users/me/Downloads/Thing.app",
@@ -1173,6 +1275,10 @@ mod tests {
         );
         let level = apps_level(&w);
         assert!(level.contains(&("Thing".into(), 60 * MB)), "{level:?}");
+        assert!(
+            level.contains(&("Xcode-beta".into(), 900 * MB)),
+            "{level:?}"
+        );
         assert!(
             level.contains(&(MACOS_SERVICES.into(), 50 * MB)),
             "{level:?}"
@@ -1262,6 +1368,156 @@ mod tests {
         assert_eq!(other.bytes, 30 * MB + 5 * MB);
         let rest = children(&ctx, &View::Owner(Owner::OtherApps));
         assert_eq!(names(&rest), ["Small", MACOS_SERVICES]);
+    }
+
+    /// The list's Items for a virtual row (`inspect::items`, no walk) is
+    /// the inspector's count, at every level of the three lenses: apps of
+    /// one unit and of several, their data, Other apps, categories, groups,
+    /// ages, folders, with a zero-byte file and a removed one.
+    #[test]
+    fn items_without_a_walk_match_the_inspector_everywhere() {
+        use crate::lens::inspect::{inspect, items};
+        let mut t = Tree::new();
+        bundle(&mut t, "Applications/Claude.app", 400 * MB);
+        t.file(&format!("{SUPPORT}/Claude/vm/rootfs.img"), 13 * GB);
+        t.file(&format!("{SUPPORT}/Claude/logs/a.log"), 2 * MB);
+        t.file(&format!("{SUPPORT}/Claude/empty"), 0);
+        t.file(
+            &format!("{CONTAINERS}/com.anthropic.claudefordesktop/Data/x"),
+            3 * MB,
+        );
+        bundle(&mut t, "Applications/Small.app", 30 * MB);
+        t.file(
+            &format!("{CONTAINERS}/ru.keepcoder.Telegram/Data/a"),
+            80 * MB,
+        );
+        t.file(
+            &format!("{CONTAINERS}/ru.keepcoder.Telegram/Data/Pictures/p.jpg"),
+            3 * GB,
+        );
+        t.file(&format!("{SUPPORT}/Leftover/x"), 1500 * MB);
+        t.file(&format!("{SUPPORT}/Leftover/gone"), MB);
+        t.file("Users/me/Movies/trip.mov", 40 * MB);
+        t.file("Users/me/Documents/tax.pdf", 7 * MB);
+        let mut w = with_infos(
+            t.finish(),
+            &[(
+                "/Applications/Claude.app",
+                "com.anthropic.claudefordesktop",
+                "Claude",
+            )],
+        );
+        let gone = w.id(&format!("/{SUPPORT}/Leftover/gone"));
+        w.index.detach(gone).unwrap();
+        w.derived = crate::index::derived::Derived::build(&w.index);
+        let ctx = w.ctx();
+        let mut seen = 0;
+        let mut levels: Vec<(View, usize)> = [Lens::Type, Lens::App, Lens::Age]
+            .into_iter()
+            .map(|l| (View::Root(l), 0))
+            .collect();
+        while let Some((level, depth)) = levels.pop() {
+            assert_eq!(
+                items(&ctx, &level),
+                inspect(&ctx, &level).items,
+                "{level:?}"
+            );
+            if depth == 6 {
+                continue;
+            }
+            for e in children(&ctx, &level).entries {
+                if let Some(v) = e.view {
+                    seen += 1;
+                    levels.push((v, depth + 1));
+                }
+            }
+        }
+        assert!(seen > 30, "only {seen} levels");
+    }
+
+    /// Final review 2, I5: a search within an app covers every unit, and
+    /// the safety filter reads its largest unit, not the bundle it is
+    /// known by.
+    #[test]
+    fn search_and_safety_see_every_unit_of_an_app() {
+        use crate::lens::{safety_of, search_within, SearchWithin};
+        use crate::safety::Safety;
+        let mut t = Tree::new();
+        bundle(&mut t, "Applications/Claude.app", 400 * MB);
+        t.file(&format!("{SUPPORT}/Claude/vm/rootfs.img"), 13 * GB);
+        bundle(&mut t, "Applications/Docker.app", 300 * MB);
+        t.file(&format!("{SUPPORT}/Docker/a"), 2 * MB);
+        t.file(&format!("{GROUPS}/group.com.docker/b"), 3 * MB);
+        t.file(&format!("{SUPPORT}/Leftover/x"), 1500 * MB);
+        let mut w = with_infos(
+            t.finish(),
+            &[
+                (
+                    "/Applications/Claude.app",
+                    "com.anthropic.claudefordesktop",
+                    "Claude",
+                ),
+                ("/Applications/Docker.app", "com.docker.docker", "Docker"),
+            ],
+        );
+        let bundle_id = w.id("/Applications/Claude.app");
+        let data = w.id(&format!("/{SUPPORT}/Claude"));
+        // Make the two differ, so the test tells which one is read.
+        w.index.node_mut(bundle_id).safety = Safety::Review as u8;
+        w.index.node_mut(data).safety = Safety::Protected as u8;
+        let ctx = w.ctx();
+        let level = children(&ctx, &View::Category(Category::Apps));
+        let entry = |name: &str| {
+            level
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+                .clone()
+        };
+        let claude = entry("Claude");
+        assert_eq!(claude.node, None, "two units");
+        assert_eq!(safety_of(&ctx, &claude), Some(Safety::Protected));
+
+        let within = |e: &Entry| search_within(&ctx, e.view.as_ref().unwrap()).unwrap();
+        let mut want = vec![bundle_id, data];
+        want.sort();
+        let mut got = within(&claude);
+        got.roots.sort();
+        assert_eq!(
+            got,
+            SearchWithin {
+                roots: want,
+                roots_are_hits: true,
+            }
+        );
+        // A one-unit app searches its unit, as a folder's level.
+        let leftover = entry("Leftover");
+        assert_eq!(
+            within(&leftover),
+            SearchWithin {
+                roots: vec![w.id(&format!("/{SUPPORT}/Leftover"))],
+                roots_are_hits: false,
+            }
+        );
+        // An app's data level searches its data units.
+        let docker = entry("Docker");
+        let docker_level = children(&ctx, docker.view.as_ref().unwrap());
+        let data_level = docker_level
+            .entries
+            .iter()
+            .find(|e| e.name == APP_DATA_LABEL)
+            .expect("Docker has a data level");
+        let mut got = within(data_level).roots;
+        got.sort();
+        let mut want = vec![
+            w.id(&format!("/{SUPPORT}/Docker")),
+            w.id(&format!("/{GROUPS}/group.com.docker")),
+        ];
+        want.sort();
+        assert_eq!(got, want);
+        // A category level is no set of folders.
+        assert_eq!(search_within(&ctx, &View::Category(Category::Apps)), None);
     }
 
     /// The units, found by the folders holding Apps bytes, are those looking

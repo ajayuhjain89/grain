@@ -379,3 +379,40 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     // Two buttons, one under the other (8 pt apart), never a wrapped title.
     #expect(actions.height == oneLine * 2 + 8, "\(actions) vs one line \(oneLine)")
 }
+
+/// The donut and its legend are centred on each other (mockup `P.donut`:
+/// a flex row, `align-items: center`): the drawn ring's middle and the
+/// drawn legend's middle are at the same height, and the legend overhangs
+/// the ring by no more than a row's gap above and below.
+@Test @MainActor func theDonutAndItsLegendAreCentredOnEachOther() throws {
+    let summary = DiskSummary(disk: disk())
+    let width: CGFloat = 248
+    let size = CGSize(width: width, height: 260)
+    let view = DonutChart(arcs: summary.ring, value: summary.used, caption: summary.usedOf,
+                          legend: summary.legend, accessibilityLabel: "")
+        .frame(width: width, height: size.height)
+        .background(Tokens.sheet)
+    let rep = try Offscreen.render(view, size: size, appearance: .aqua, savingAs: "donut-centred")
+    let scale = CGFloat(rep.pixelsWide) / width
+    guard let bg = rep.colorAt(x: 2, y: 2)?.usingColorSpace(.deviceRGB) else { Issue.record("no pixels"); return }
+    /// The first and last rows (points) with something drawn between `x0`
+    /// and `x1` points.
+    func extent(_ x0: CGFloat, _ x1: CGFloat) -> (CGFloat, CGFloat)? {
+        var rows: [CGFloat] = []
+        for py in 0..<rep.pixelsHigh {
+            for px in stride(from: Int(x0 * scale), to: Int(x1 * scale), by: 1) {
+                guard let c = rep.colorAt(x: px, y: py)?.usingColorSpace(.deviceRGB) else { continue }
+                let d = abs(c.redComponent - bg.redComponent) + abs(c.greenComponent - bg.greenComponent)
+                    + abs(c.blueComponent - bg.blueComponent)
+                if d > 0.06 { rows.append(CGFloat(py) / scale); break }
+            }
+        }
+        guard let first = rows.first, let last = rows.last else { return nil }
+        return (first, last)
+    }
+    let ring = try #require(extent(0, Ring.Style.donut.size))
+    let legend = try #require(extent(Ring.Style.donut.size + 18, width))
+    let ringMid = (ring.0 + ring.1) / 2, legendMid = (legend.0 + legend.1) / 2
+    #expect(abs(ringMid - legendMid) <= 2, "ring middle \(ringMid), legend middle \(legendMid)")
+    #expect(ring.0 - legend.0 <= 12 && legend.1 - ring.1 <= 12, "ring \(ring), legend \(legend)")
+}

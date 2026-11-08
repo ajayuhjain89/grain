@@ -25,6 +25,7 @@ lint:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	scripts/ffi-lint.sh
+	scripts/unsafe-lint.sh
 
 doctor:
 	scripts/doctor.sh

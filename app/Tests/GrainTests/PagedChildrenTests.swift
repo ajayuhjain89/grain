@@ -216,19 +216,56 @@ private final class Requests: @unchecked Sendable {
     #expect(model.parent(of: folder(999)) == nil)
 }
 
-/// Hand check bug 12: after a reload of the same level (a trash, its
-/// Undo) the list selects the row it had selected, found again by name
-/// (an Undo's item comes back as a new node); a row that is gone has none.
-@MainActor @Test func reloadFindsTheSelectedRowAgainByName() async {
-    let (fake, _) = fakeLevel(total: 40)
+/// Hand check bug 12 and final review 2, I2: after a reload of the same
+/// level the list selects the row it had selected: the same node (a
+/// re-sort), or after a Put back the row of the same name and place (the
+/// item comes back as a new node). After a trash the item is gone and
+/// nothing is selected, even when another row has its name (a "Cache" of
+/// another folder in a virtual level).
+@MainActor @Test func reloadFindsTheSelectedRowAgainByIdentityNeverByNameAlone() async {
+    let fake = FakeEngine()
+    let rows = Locked<[ChildRow]>([])
+    fake.childrenHandler = { _ in
+        let all = rows.value
+        return ChildPage(total: UInt32(all.count), rows: all, opensFiles: false)
+    }
+    func cache(_ id: UInt32, in folder: String) -> ChildRow {
+        var r = row(Int(id))
+        r.name = "Cache"
+        r.context = folder
+        return r
+    }
+    let a = cache(1, in: "~/Library/Caches/A"), b = cache(2, in: "~/Library/Caches/B")
+    rows.mutate { $0 = [a, b, row(3)] }
     let model = ChildListModel(engine: EngineClient(engine: fake))
     await model.load(view: 7, filter: .unfiltered, version: 1)
-    #expect(model.reselect(name: "File 12", in: 7) == ListRowRef(kind: .row(12)))
-    #expect(model.reselect(name: "File 0", in: 7) == ListRowRef(kind: .row(0)))
-    #expect(model.reselect(name: "Gone.mov", in: 7) == nil)
+    let picked = ChildListModel.RememberedRow(view: 7, row: a)
+    #expect(model.reselect(picked) == ListRowRef(kind: .row(0)))
     // Another level: nothing carries over.
-    #expect(model.reselect(name: "File 12", in: 8) == nil)
-    #expect(model.reselect(name: nil, in: 7) == nil)
+    #expect(model.reselect(ChildListModel.RememberedRow(view: 8, row: a)) == nil)
+    #expect(model.reselect(nil) == nil)
+
+    // A re-sort: the same node, wherever it is now.
+    rows.mutate { $0 = [row(3), b, a] }
+    await model.load(view: 7, filter: .unfiltered, version: 2)
+    #expect(model.reselect(picked) == ListRowRef(kind: .row(2)))
+
+    // A is trashed: B's "Cache" is never selected in its place.
+    rows.mutate { $0 = [b, row(3)] }
+    await model.load(view: 7, filter: .unfiltered, version: 3)
+    #expect(!model.restoring)
+    #expect(model.reselect(picked) == nil)
+
+    // Put back: A's "Cache" is a new node, found by its name and place.
+    let back = cache(9, in: "~/Library/Caches/A")
+    rows.mutate { $0 = [back, b, row(3)] }
+    await model.load(view: 7, filter: .unfiltered, version: 4, restoring: true)
+    #expect(model.restoring)
+    #expect(model.reselect(picked) == ListRowRef(kind: .row(0)))
+    // Not B's, though it has the name.
+    rows.mutate { $0 = [b, row(3)] }
+    await model.load(view: 7, filter: .unfiltered, version: 5, restoring: true)
+    #expect(model.reselect(picked) == nil)
 }
 
 extension WindowRenderTests {

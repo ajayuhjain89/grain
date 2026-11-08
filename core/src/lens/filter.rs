@@ -6,6 +6,7 @@ use super::{
     category_bit, list, owner_scope, Entry, LensCtx, Names, Owner, Synthetic, View, MONTH_SECS,
 };
 use crate::classify::Category;
+use crate::index::NodeId;
 use crate::safety::Safety;
 
 /// What the filter popover asks for. Every field's zero value means "any".
@@ -168,10 +169,28 @@ pub(crate) fn view_safety(ctx: &LensCtx, v: &View, depth: usize) -> Option<Safet
     match v {
         View::MacOs | View::SyntheticLeaf(Synthetic::Volume(_)) => Some(Safety::Protected),
         View::SyntheticLeaf(Synthetic::Vm | Synthetic::Unattributed) => Some(Safety::Managed),
-        View::Folder { node, .. } | View::Owner(Owner::App(node)) => ctx
+        View::Folder { node, .. } => ctx
             .index
             .try_node(*node)
             .and_then(|n| Safety::from_u8(n.safety)),
+        View::Owner(Owner::App(id)) => {
+            // Every unit counts, not only the bundle the app is known by:
+            // its largest unit's level, as other virtual levels take their
+            // largest child's (the app set is cached, so this stays known
+            // without listing a level).
+            let set = super::apps::app_set(&super::Sums::new(ctx));
+            let unit = set.group(*id).map_or(*id, |g| {
+                g.members()
+                    .fold(None, |best: Option<(NodeId, u64)>, (m, b)| match best {
+                        Some((_, bb)) if bb >= b => best,
+                        _ => Some((m, b)),
+                    })
+                    .map_or(*id, |(m, _)| m)
+            });
+            ctx.index
+                .try_node(unit)
+                .and_then(|n| Safety::from_u8(n.safety))
+        }
         _ if depth >= SAFETY_DEPTH => None,
         _ => {
             if let Some(hit) = ctx.cache.safety_of(v) {

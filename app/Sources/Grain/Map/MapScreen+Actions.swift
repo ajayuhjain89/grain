@@ -87,15 +87,26 @@ extension MapArea {
     /// says so.
     func trashFromKeyboard() {
         guard let map, model.commands.trashAllowed() else { return }
-        let nodes = TrashKey.targets(levelIsFiles: map.levelKind == .files,
-                                     selection: selection.order.filter(selection.selected.contains),
-                                     style: shownStyle, mapFocused: mapFocused,
-                                     focusedBlock: map.focusedBlock?.node, listRow: listRow)
-        guard !nodes.isEmpty else {
+        // Each target with the bytes its block or row shows (none for the
+        // selected files: they are shown whole).
+        let block = map.focusedBlock.flatMap { b in b.node.map { Shown(node: $0, bytes: b.bytes) } }
+        let targets = TrashKey.targets(levelIsFiles: map.levelKind == .files,
+                                       selection: selection.order.filter(selection.selected.contains)
+                                           .map { Shown(node: $0, bytes: nil) },
+                                       style: shownStyle, mapFocused: mapFocused,
+                                       focusedBlock: block,
+                                       listRow: listRow.map { Shown(node: $0, bytes: listRowBytes) })
+        guard !targets.isEmpty else {
             model.showInfo(Self.selectFirstText)
             return
         }
-        trash(nodes)
+        trash(targets.map(\.node), shown: targets.count == 1 ? targets[0].bytes : nil)
+    }
+
+    /// A trash target and the bytes shown for it.
+    struct Shown {
+        var node: NodeRef
+        var bytes: UInt64?
     }
 
     static let selectFirstText = "Select an item first"
@@ -110,11 +121,15 @@ extension MapArea {
                                 confirming: model.trash?.confirmation != nil)
     }
 
-    func trash(_ nodes: [NodeRef]) {
+    /// Move `nodes` to the Trash. `shown` is the size the one block or row
+    /// asked from shows; when the item holds well more (a folder seen in a
+    /// scope: an app's Apps bytes of a folder full of photos), the
+    /// confirmation shows what will really move, whatever its size.
+    func trash(_ nodes: [NodeRef], shown: UInt64? = nil) {
         guard !nodes.isEmpty else { return }
         nonisolated(unsafe) let asked = nodes
         let source = trashSource
-        Task { await model.moveToTrash(asked, source: source) }
+        Task { await model.moveToTrash(asked, source: source, shown: shown) }
     }
 
     /// A right-click menu entry on `block` (or the list or gallery `row` it
@@ -145,7 +160,7 @@ extension MapArea {
         case .exclude:
             if let node = block.node { Task { await model.exclude(node, name: block.name) } }
         case .trash:
-            if let node = block.node { trash([node]) }
+            if let node = block.node { trash([node], shown: block.bytes) }
         }
     }
 

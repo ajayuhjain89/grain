@@ -106,6 +106,12 @@ impl<'a> Cx<'a> {
             {
                 Err(FfiError::gone())
             }
+            // An app that is no app now (its units trashed or changed).
+            View::Owner(Owner::App(node)) | View::AppData(node)
+                if !grain_core::lens::apps::is_app(&self.ctx, *node) =>
+            {
+                Err(FfiError::gone())
+            }
             _ => Ok(view),
         }
     }
@@ -117,13 +123,13 @@ impl<'a> Cx<'a> {
 
     /// The files at or below `e`: a node's from the derived counts, a
     /// virtual level's (a category, a group, an owner, an age bucket) from
-    /// its detail, the count the inspector shows. Virtual levels are few
-    /// per list, and their details are cached per content version (and
-    /// prefetched for the largest blocks).
+    /// the cached per-scope file counts (`inspect::items`: the count the
+    /// inspector shows, without walking anything or running an inspect, so
+    /// a list page of 500 apps stays cheap on the main thread).
     pub(crate) fn entry_items(&self, e: &Entry) -> u64 {
         match (e.node, &e.view) {
             (Some(id), _) => self.ctx.derived.files(id),
-            (None, Some(view)) => self.detail(self.view_id(view), view).items,
+            (None, Some(view)) => core_inspect::items(&self.ctx, view),
             (None, None) => 0,
         }
     }
@@ -830,6 +836,12 @@ impl Engine {
             with_cx(&self.shared, |cx| {
                 let id = cx.resolve(node)?;
                 Ok(match cx.loaded.view(more)? {
+                    // An app matches by the node it is known by: only a
+                    // one-unit app is an item (its block's node is that
+                    // unit, which is also its key). A multi-part app is no
+                    // item, so never the target here; fly-to passes it as a
+                    // level of the chain (`apps::chain_below`), which
+                    // `more_contains` finds by view (final review 2, M10).
                     View::More(views) => views.iter().any(|v| {
                         matches!(v, View::Folder { node, .. } | View::Owner(Owner::App(node)) if *node == id)
                     }),

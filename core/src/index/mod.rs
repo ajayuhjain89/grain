@@ -623,8 +623,14 @@ impl Index {
     /// stack, so depth costs no call frames.
     fn mark_removed(&mut self, id: NodeId) {
         let mut stack = vec![id];
+        let drop_bundles = !self.bundles.is_empty();
         while let Some(cur) = stack.pop() {
             self.nodes[cur.index()].flags |= flags::REMOVED;
+            // A removed bundle's info is never read again (final review 2,
+            // M5): don't keep it, or save it in the snapshot.
+            if drop_bundles {
+                self.bundles.remove(&cur.0);
+            }
             stack.extend(self.links(cur));
         }
     }
@@ -1269,6 +1275,11 @@ mod tests {
         let b = ix.find(&apps.join("B.app")).unwrap();
         assert_eq!(ix.bundle(b).map(|i| i.id.as_str()), Some("com.b"));
         assert!(!ix.is_live(a));
+        // The replaced A's info is dropped with it, a trashed B's too.
+        assert_eq!(ix.bundle(a), None);
+        assert_eq!(ix.bundles().count(), 1);
+        ix.detach_all(&[b]);
+        assert_eq!(ix.bundles().count(), 0);
 
         // A Put back too.
         let other = ix.root_path().join("other");

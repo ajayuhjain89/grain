@@ -161,8 +161,11 @@ struct RingCentre: View {
 }
 
 /// The donut (mockup `P.donut`): the 140 pt ring with a 22 pt number over
-/// a caption in its centre, and the legend to its right, 18 pt apart; each
-/// legend row a swatch and a 12 pt name over the size, 14 pt semibold.
+/// a caption in its centre, and the legend to its right, 18 pt apart, the
+/// two centred on each other (`align-items: center`); each legend row a
+/// swatch and a 12 pt name over the size, 14 pt semibold, rows 6 pt apart
+/// (the mockup's 6 px margins), so four rows overhang the drawn ring by
+/// little above and below.
 struct DonutChart: View {
     let arcs: [Ring.Arc]
     let value: String
@@ -178,9 +181,9 @@ struct DonutChart: View {
             RingView(arcs: arcs, style: .donut, theme: theme, accessibilityLabel: accessibilityLabel) {
                 RingCentre(value: value, caption: caption, size: 22)
             }
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(legend) { item in
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             InspectorSwatch(colour: item.isRest ? Tokens.rgba(.line2, theme: theme)
                                 : Ring.fill(item.category, tone: item.tone, theme: theme))

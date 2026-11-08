@@ -152,8 +152,12 @@ final class TrashService {
 
     /// Move `nodes` to the Trash; `source` is where it was asked from
     /// ("Disk map", "List", "Gallery"), as Cleanup history shows it.
+    /// `shown` is the size the block or row it was asked from shows: when
+    /// the plan moves well more (`movesMoreThanShown`: a folder seen in a
+    /// scope, such as an app's Apps bytes of a container full of photos),
+    /// the confirmation asks with the real size, whatever the threshold.
     @discardableResult
-    func trash(_ nodes: [NodeRef], source: String) async -> TrashOutcome {
+    func trash(_ nodes: [NodeRef], source: String, shown: UInt64? = nil) async -> TrashOutcome {
         var out = TrashOutcome()
         guard !nodes.isEmpty else { return out }
         nonisolated(unsafe) let asked = nodes
@@ -170,8 +174,10 @@ final class TrashService {
             showSkipped(out.skipped, after: false)
             return out
         }
-        if plan.bytes >= settings.confirmAboveBytes {
-            let ask = TrashConfirmation(bytes: plan.bytes, names: plan.items.map(\.name), binary: binary)
+        let more = shown.map { Self.movesMoreThanShown(plan: plan.bytes, shown: $0) } ?? false
+        if plan.bytes >= settings.confirmAboveBytes || more {
+            let ask = TrashConfirmation(bytes: plan.bytes, names: plan.items.map(\.name), binary: binary,
+                                        shown: more ? shown : nil)
             guard await confirm(ask) else {
                 out.cancelled = true
                 out.skipped = []
@@ -250,6 +256,12 @@ final class TrashService {
         toasts.show(Toast("Moved \(what) to Trash · \(size)", kind: .trash, undo: undo))
         showSkipped(out.skipped, after: true)
         return out
+    }
+
+    /// Whether a trash of `plan` bytes moves well more than the `shown`
+    /// bytes it was asked from: more than a tenth more, and at least 1 MB.
+    nonisolated static func movesMoreThanShown(plan: UInt64, shown: UInt64) -> Bool {
+        plan > shown && plan - shown >= max(shown / 10, 1_000_000)
     }
 
     /// The skipped items' toasts, after the trash's own toast when there is

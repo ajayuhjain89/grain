@@ -47,7 +47,12 @@ pub struct ProjectionCache {
     ages: Mutex<Option<Arc<AgeSums>>>,
     table: Mutex<Option<Arc<FileTable>>>,
     app_set: Mutex<Option<Arc<super::apps::AppSet>>>,
+    /// The last [`CACHED_COUNTS`] file counts, most recently used first.
+    counts: Mutex<Vec<(Scope, Arc<FileCounts>)>>,
 }
+
+/// How many [`FileCounts`] the cache keeps.
+const CACHED_COUNTS: usize = 4;
 
 /// A guard that survives a poisoned lock: a panic while holding one of the
 /// cache's locks leaves a valid value behind.
@@ -65,6 +70,7 @@ impl ProjectionCache {
         *guard(&self.ages) = None;
         *guard(&self.table) = None;
         *guard(&self.app_set) = None;
+        guard(&self.counts).clear();
     }
 
     /// Heap bytes held by the cached projections and category masks.
@@ -77,7 +83,11 @@ impl ProjectionCache {
             .as_ref()
             .map_or(0, |v| v.capacity() * std::mem::size_of::<u32>());
         let table = guard(&self.table).as_ref().map_or(0, |t| t.heap_bytes());
-        projections + masks + table
+        let counts: usize = guard(&self.counts)
+            .iter()
+            .map(|(_, v)| v.folders.capacity() * std::mem::size_of::<u32>())
+            .sum();
+        projections + masks + table + counts
     }
 
     fn get(&self, scope: &Scope) -> Option<Arc<Projection>> {
@@ -117,16 +127,20 @@ impl ProjectionCache {
     }
 
     /// The cached apps of the Apps category ([`super::apps`]), found with
-    /// `find` when missing. The lock is not held while `find` runs.
+    /// `find` when missing. The lock is held while `find` runs, so two
+    /// threads asking at once (the warm and a layout) find them once, the
+    /// second waiting for the first (final review 2, M6); `find` never asks
+    /// for the app set itself.
     pub(crate) fn app_set_or(
         &self,
         find: impl FnOnce() -> super::apps::AppSet,
     ) -> Arc<super::apps::AppSet> {
-        if let Some(hit) = guard(&self.app_set).as_ref() {
+        let mut slot = guard(&self.app_set);
+        if let Some(hit) = slot.as_ref() {
             return Arc::clone(hit);
         }
         let set = Arc::new(find());
-        *guard(&self.app_set) = Some(Arc::clone(&set));
+        *slot = Some(Arc::clone(&set));
         set
     }
 
@@ -187,6 +201,29 @@ pub fn projected(ctx: &LensCtx, scope: &Scope) -> Arc<Projection> {
     value
 }
 
+/// The number of `scope`'s files at or below every node
+/// ([`FileCounts::get`]): what the inspector's Items counts for a subtree
+/// in a scope, without walking it. From `ctx.cache` when it holds the
+/// scope; otherwise one pass over the scope's files and the folders of the
+/// index's [`FileTable`], cached.
+pub fn counted(ctx: &LensCtx, scope: &Scope) -> Arc<FileCounts> {
+    {
+        let mut entries = guard(&ctx.cache.counts);
+        if let Some(at) = entries.iter().position(|(s, _)| s == scope) {
+            let hit = entries.remove(at);
+            let value = Arc::clone(&hit.1);
+            entries.insert(0, hit);
+            return value;
+        }
+    }
+    let value = Arc::new(FileCounts::new(file_table(ctx), *scope));
+    let mut entries = guard(&ctx.cache.counts);
+    entries.retain(|(s, _)| s != scope);
+    entries.insert(0, (*scope, Arc::clone(&value)));
+    entries.truncate(CACHED_COUNTS);
+    value
+}
+
 /// Group slots per category in a [`FileTable`]: the mask groups, then one
 /// for group ids no mask can hold (counted by category and age, in no
 /// scope).
@@ -227,13 +264,15 @@ pub struct FileTable {
 }
 
 /// The cached [`FileTable`] of `ctx`'s index, built on first use (two
-/// passes over the nodes).
+/// passes over the nodes). Built under the lock, so threads asking at once
+/// build it once (final review 2, M6); the build reads only the index.
 pub fn file_table(ctx: &LensCtx) -> Arc<FileTable> {
-    if let Some(hit) = guard(&ctx.cache.table).as_ref() {
+    let mut slot = guard(&ctx.cache.table);
+    if let Some(hit) = slot.as_ref() {
         return Arc::clone(hit);
     }
     let table = Arc::new(FileTable::build(ctx.index, ctx.now));
-    *guard(&ctx.cache.table) = Some(Arc::clone(&table));
+    *slot = Some(Arc::clone(&table));
     table
 }
 
@@ -370,6 +409,18 @@ impl FileTable {
         slots
     }
 
+    /// The number of `scope`'s files (every one, with bytes or not), as
+    /// the inspector counts a whole-index scope.
+    pub fn count(&self, scope: &Scope) -> u64 {
+        self.matched(scope)
+            .into_iter()
+            .map(|r| match scope.age {
+                None => r.len() as u64,
+                Some(b) => self.file_age[r].iter().filter(|&&a| a == b).count() as u64,
+            })
+            .sum()
+    }
+
     /// The number of folder `id`, if it is a live node with children.
     fn folder(&self, id: NodeId) -> Option<usize> {
         // Descending: search for the reversed order.
@@ -497,6 +548,62 @@ impl Projection {
     /// Heap bytes held (the table is counted on its own).
     pub fn heap_bytes(&self) -> usize {
         self.folders.capacity() * std::mem::size_of::<u64>()
+    }
+}
+
+/// One scope's file count at or below every folder of an index (every
+/// file of the scope, with bytes or not, as the inspector's Items counts):
+/// [`Projection`]'s pass with a count for the bytes.
+#[derive(Debug)]
+pub struct FileCounts {
+    table: Arc<FileTable>,
+    scope: Scope,
+    /// Per folder number of `table`.
+    folders: Vec<u32>,
+}
+
+impl FileCounts {
+    fn new(table: Arc<FileTable>, scope: Scope) -> FileCounts {
+        let mut folders = vec![0u32; table.folder_ids.len()];
+        for range in table.matched(&scope) {
+            let to = &table.file_folder[range.clone()];
+            let age = &table.file_age[range];
+            for j in 0..to.len() {
+                if to[j] != NONE && scope.age.is_none_or(|b| b == age[j]) {
+                    folders[to[j] as usize] += 1;
+                }
+            }
+        }
+        for k in 0..folders.len() {
+            let c = folders[k];
+            let parent = table.folder_parent[k];
+            if c != 0 && parent != NONE {
+                folders[parent as usize] += c;
+            }
+        }
+        FileCounts {
+            table,
+            scope,
+            folders,
+        }
+    }
+
+    /// The scope's files at or below `id` in `index`, the index the table
+    /// was built from (0 for a removed node or one out of range).
+    pub fn get(&self, index: &Index, id: NodeId, now: i64) -> u64 {
+        let Some(node) = index.try_node(id) else {
+            return 0;
+        };
+        if node.first_child != NONE {
+            if let Some(k) = self.table.folder(id) {
+                return u64::from(self.folders[k]);
+            }
+        }
+        let bucket = match self.scope.age {
+            Some(_) => age_bucket(now, node.mtime),
+            None => 0,
+        };
+        u64::from(counts_as_file(node) && self.scope.matches(node, bucket))
     }
 }
 

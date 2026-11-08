@@ -29,6 +29,8 @@ struct MapArea: View {
     /// The row selected in the list (with the keyboard or a click): what
     /// ⌘⌫ trashes there. The pointer never picks a ⌘⌫ target.
     @State var listRow: NodeRef?
+    /// The bytes `listRow`'s row shows.
+    @State var listRowBytes: UInt64?
     /// ⌘K search.
     @State var search: SearchModel?
     /// The map's keyboard focus: while it has it, the arrows and Return
@@ -196,6 +198,7 @@ struct MapArea: View {
                                   select: { row in
                                       hoveredFile = row?.view == 0 ? row?.node : nil
                                       listRow = row?.node
+                                      listRowBytes = row?.bytes
                                       if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                   }, quickLook: { row in quickLookFiles(on: row.node) },
                                   menu: { action, row in perform(action, on: map.block(for: row), row: row) },
@@ -308,7 +311,8 @@ struct MapArea: View {
     private func loadList() async {
         guard shownStyle == .list, let map, let view = map.currentView, let engine = model.engine else { return }
         if list == nil { list = ChildListModel(engine: engine) }
-        await list?.load(view: view, filter: map.filter, version: model.contentVersion)
+        await list?.load(view: view, filter: map.filter, version: model.contentVersion,
+                         restoring: model.putBackVersion == model.contentVersion)
     }
 
     /// The inspector follows the app: a scan, the loaded disk.

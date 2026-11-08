@@ -117,6 +117,34 @@ private func waitFor(_ condition: () -> Bool) async {
     #expect(big.toasts.current?.text == "Moved 4 items to Trash · 10 GB")
 }
 
+/// Final review 2, I4: a block or row showing less than what its trash
+/// moves (a one-unit app's Apps bytes of a container full of photos) asks
+/// first with the real size, below the threshold too; one showing what
+/// moves (or nearly) doesn't.
+@Test @MainActor func aTrashMovingWellMoreThanShownAsksWithTheRealSize() async {
+    #expect(TrashService.movesMoreThanShown(plan: 3_000_000_000, shown: 80_000_000))
+    #expect(!TrashService.movesMoreThanShown(plan: 80_000_000, shown: 80_000_000))
+    #expect(!TrashService.movesMoreThanShown(plan: 85_000_000, shown: 80_000_000))
+    #expect(!TrashService.movesMoreThanShown(plan: 500_000, shown: 100))
+    #expect(!TrashService.movesMoreThanShown(plan: 70_000_000, shown: 80_000_000))
+
+    let f = fixture(["ru.keepcoder.Telegram"], bytes: 3_000_000_000)
+    let run = Task { await f.service.trash(nodes(1), source: "Disk map", shown: 80_000_000) }
+    await waitFor { f.service.confirmation != nil }
+    let ask = f.service.confirmation
+    #expect(ask?.title == "Move 3.0 GB to the Trash?")
+    #expect(ask?.shownLine == "Shown here as 80 MB: the whole folder moves.")
+    f.service.answer(false)
+    #expect(await run.value.cancelled)
+    #expect(f.mover.calls.isEmpty)
+
+    // Shown whole: no sheet below the threshold, as before.
+    let whole = fixture(["a.mov"], bytes: 3_000_000_000)
+    let moved = await whole.service.trash(nodes(1), source: "List", shown: 3_000_000_000)
+    #expect(moved.moved.count == 1)
+    #expect(whole.service.confirmation == nil)
+}
+
 @Test @MainActor func verifyRunsImmediatelyBeforeEachMove() async {
     let f = fixture(["a.mov", "b.mov", "c.mov"])
     await f.service.trash(nodes(3), source: "List")
@@ -366,6 +394,14 @@ extension WindowRenderTests {
             #expect(rep.drawnSamples(in: card, pointWidth: 900) > 500, "\(name): the confirmation")
             #expect(rep.drawnSamples(in: toast, pointWidth: 900) > 150, "\(name): the toast")
         }
+        // A block that showed less than what moves (final review 2, I4).
+        let shownAsk = TrashConfirmation(bytes: 3_000_000_000, names: ["ru.keepcoder.Telegram"],
+                                         shown: 80_000_000)
+        let shownView = ZStack { Tokens.sheet; ConfirmSheet(confirmation: shownAsk) { _ in } }
+            .frame(width: 900, height: 600)
+        let shownRep = try await Offscreen.renderInWindow(shownView, size: CGSize(width: 900, height: 600),
+                                                          appearance: .aqua, savingAs: "trash-confirm-shown")
+        #expect(shownRep.drawnSamples(in: card, pointWidth: 900) > 500, "the confirmation, shown less")
         center.info("Path copied", kind: .copy)
         let info = Tokens.sheet.frame(width: 700, height: 160).toasts(center)
         let rep = try await Offscreen.renderInWindow(info, size: CGSize(width: 700, height: 160), appearance: .aqua,

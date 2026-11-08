@@ -65,6 +65,9 @@ final class AppModel {
     /// Bumped by every new index and every change to it in place (a trash,
     /// a Put back): lists, galleries and the inspector fetch again.
     private(set) var contentVersion = 0
+    /// The `contentVersion` a Put back made, if any: the list may select
+    /// the put-back item again by its name and place.
+    private(set) var putBackVersion: Int?
     /// The app's toasts (design §32).
     let toasts: ToastCenter
     /// Move to Trash and Put back; made with the engine.
@@ -193,9 +196,10 @@ final class AppModel {
         }
     }
 
-    /// Move `nodes` to the Trash (asked from `source`).
-    func moveToTrash(_ nodes: [NodeRef], source: String) async {
-        await trash?.trash(nodes, source: source)
+    /// Move `nodes` to the Trash (asked from `source`, from a block or row
+    /// showing `shown` bytes; see `TrashService.trash`).
+    func moveToTrash(_ nodes: [NodeRef], source: String, shown: UInt64? = nil) async {
+        await trash?.trash(nodes, source: source, shown: shown)
     }
 
     /// The index changed in place: the disk's numbers again (the engine
@@ -211,6 +215,7 @@ final class AppModel {
             disk = fresh
         }
         contentVersion += 1
+        if case .putBack = change { putBackVersion = contentVersion }
     }
 
     /// Reveal in Finder: select `node` (named `name`) in a Finder window.

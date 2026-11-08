@@ -24,9 +24,9 @@ struct ChildListView: View {
     var pulse: MapViewModel.Pulse?
 
     @State private var selection: ListRowRef?
-    /// The last row of the level selected, by name, to select again after
-    /// the level reloads.
-    @State private var remembered: Remembered?
+    /// The last row of the level selected, to select again after the
+    /// level reloads (`ChildListModel.reselect`).
+    @State private var remembered: ChildListModel.RememberedRow?
     @State private var sortOrder: [KeyPathComparator<ListRowRef>] = []
     @AppStorage("list.columns") private var columnsData = Data()
 
@@ -46,11 +46,6 @@ struct ChildListView: View {
                     }
                 }
         }
-    }
-
-    private struct Remembered: Equatable {
-        var view: UInt64
-        var name: String
     }
 
     private struct PulseScroll: Equatable {
@@ -154,14 +149,17 @@ struct ChildListView: View {
         .onChange(of: model.generation, initial: true) {
             syncSortOrder()
             // A new list: the same position is another item now. The same
-            // level reloaded (a trash, an Undo) selects the last selected
-            // item again where it still is; nothing otherwise.
+            // level reloaded selects the last selected item again where it
+            // still is (an Undo: where it came back); nothing otherwise,
+            // and never another item of the same name.
             if remembered?.view != model.view { remembered = nil }
-            selection = remembered.flatMap { model.reselect(name: $0.name, in: $0.view) }
+            selection = model.reselect(remembered)
         }
         .onChange(of: selection) { _, ref in
             let row = ref.flatMap(model.row)
-            if let row, case .row = ref?.kind, let view = model.view { remembered = Remembered(view: view, name: row.name) }
+            if let row, case .row = ref?.kind, let view = model.view {
+                remembered = ChildListModel.RememberedRow(view: view, row: row)
+            }
             select?(row)
         }
     }

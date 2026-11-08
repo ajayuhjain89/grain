@@ -293,6 +293,39 @@ pub fn inspect(ctx: &LensCtx, view: &View) -> Detail {
     d
 }
 
+/// The Items count of `view`, the same as `inspect(ctx, view).items`
+/// without walking anything: an item's from the derived counts, a virtual
+/// level's from the cached per-scope file counts ([`super::counted`]). The
+/// list's Items column and sort call it for every virtual row (a thousand
+/// apps at Type › Apps), some from the main thread.
+pub fn items(ctx: &LensCtx, view: &View) -> u64 {
+    let sums = Sums::new(ctx);
+    let item = match view {
+        View::Folder { node, .. } => Some(*node),
+        View::Owner(Owner::App(_)) => entry_with(&sums, view).node,
+        _ => None,
+    };
+    if let Some(id) = item {
+        return if ctx.index.is_live(id) {
+            ctx.derived.files(id)
+        } else {
+            0
+        };
+    }
+    let mut ps = Vec::new();
+    parts(&sums, view, &mut ps);
+    let mut table = None;
+    ps.iter().fold(0u64, |n, part| {
+        let files = match part {
+            Part::All(scope) => table
+                .get_or_insert_with(|| super::file_table(ctx))
+                .count(scope),
+            Part::Under(root, scope) => super::counted(ctx, scope).get(ctx.index, *root, ctx.now),
+        };
+        n.saturating_add(files)
+    })
+}
+
 /// The detail of item `id` (a file, or a folder seen whole), with its Type
 /// lens chain as the path. An id that is gone gives an empty detail.
 pub fn inspect_file(ctx: &LensCtx, id: NodeId) -> Detail {
@@ -607,6 +640,36 @@ mod tests {
         let mut none = Vec::new();
         below(&w.ctx(), gone[1], |id| none.push(id));
         assert!(none.is_empty());
+    }
+
+    /// `items` (no walk) is the inspector's Items for every level two
+    /// steps from the three roots of a generated tree ("N more" levels,
+    /// age levels, groups, folder frontiers).
+    #[test]
+    fn items_match_the_inspector_on_a_generated_tree() {
+        let w = World::new(generated(30_000));
+        let ctx = w.ctx();
+        let mut levels: Vec<(View, usize)> = [Lens::Type, Lens::App, Lens::Age]
+            .into_iter()
+            .map(|l| (View::Root(l), 0))
+            .collect();
+        let mut seen = 0;
+        while let Some((level, depth)) = levels.pop() {
+            seen += 1;
+            assert_eq!(
+                items(&ctx, &level),
+                inspect(&ctx, &level).items,
+                "{level:?}"
+            );
+            if depth < 2 {
+                for e in children(&ctx, &level).entries {
+                    if let Some(v) = e.view {
+                        levels.push((v, depth + 1));
+                    }
+                }
+            }
+        }
+        assert!(seen > 50, "only {seen} levels");
     }
 
     #[test]

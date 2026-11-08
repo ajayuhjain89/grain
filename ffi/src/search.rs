@@ -8,7 +8,7 @@ use crate::map::{with_cx, Cx};
 use crate::{guard_ffi, Engine, FfiError, HitGroup, SearchHit, SearchResults};
 use grain_core::classify::Category;
 use grain_core::index::NodeId;
-use grain_core::lens::{shown_path, Owner, Scope, Synthetic, View};
+use grain_core::lens::{shown_path, Scope, Synthetic, View};
 use grain_core::search::{parse_query, SearchIndex};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -58,14 +58,6 @@ fn category_view(c: Category) -> View {
     }
 }
 
-/// The folder a view stands for, for a search within it.
-fn view_node(v: &View) -> Option<NodeId> {
-    match v {
-        View::Folder { node, .. } | View::Owner(Owner::App(node)) => Some(*node),
-        _ => None,
-    }
-}
-
 fn search(
     shared: &Shared,
     query: &str,
@@ -77,7 +69,11 @@ fn search(
         let q = parse_query(query);
         let mut hits = Vec::new();
         let within = within.map(|v| cx.level(v)).transpose()?;
-        let ancestor = within.as_ref().and_then(view_node);
+        // An app's level covers all its units, not only the bundle it is
+        // known by (`search_within`).
+        let ancestor = within
+            .as_ref()
+            .and_then(|v| grain_core::lens::search_within(&cx.ctx, v));
         if within.is_none() && !q.text.is_empty() {
             let text = q.text.to_lowercase();
             for c in Category::ALL {
@@ -109,7 +105,11 @@ fn search(
                 found
                     .into_iter()
                     .filter(|&id| {
-                        ancestor.is_none_or(|a| a != id && checked::is_within(index, id, a))
+                        ancestor.as_ref().is_none_or(|w| {
+                            w.roots.iter().any(|&a| {
+                                (w.roots_are_hits || a != id) && checked::is_within(index, id, a)
+                            })
+                        })
                     })
                     .take(limit)
                     .filter_map(|id| node_hit(cx, id)),

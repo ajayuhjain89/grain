@@ -148,6 +148,9 @@ final class ChildListModel {
     private(set) var error: String?
     /// The index the list was loaded for.
     @ObservationIgnored private var version = 0
+    /// That index came from a Put back: a reload may find the selected row
+    /// again by its name and place (the item comes back as a new node).
+    @ObservationIgnored private(set) var restoring = false
     @ObservationIgnored private var loads = 0
 
     init(engine: any EngineAPI) {
@@ -207,14 +210,41 @@ final class ChildListModel {
         return nil
     }
 
-    /// The row to select again after the list reloaded: the one named
-    /// `name` among the first page of level `view` (the level shown), so a
-    /// trash's Undo lands on the item it put back. `nil` for another level
-    /// or a row that is gone.
-    func reselect(name: String?, in view: UInt64) -> ListRowRef? {
-        guard let name, view == self.view, let list else { return nil }
+    /// The row selected last, to find again after the level reloads: its
+    /// level, its node, and its name and place (the context; `nil` in a
+    /// folder's own level, where the name alone says which).
+    struct RememberedRow: Equatable {
+        var view: UInt64
+        var node: NodeRef?
+        var name: String
+        var context: String?
+
+        init(view: UInt64, row: ChildRow) {
+            self.view = view
+            node = row.node
+            name = row.name
+            context = row.context
+        }
+    }
+
+    /// The row to select again after the list reloaded, among the first
+    /// page of level `remembered.view` (the level shown): the same node
+    /// (a re-sort, another change); after a Put back, the row of the same
+    /// name and place, so its Undo lands on the item it put back. Never a
+    /// row that only shares a name: after a trash the item is gone and
+    /// nothing is selected, so ⌘⌫ can't hit another "Cache" from another
+    /// folder (final review 2, I2). `nil` for another level or a row that
+    /// is gone.
+    func reselect(_ remembered: RememberedRow?) -> ListRowRef? {
+        guard let remembered, remembered.view == view, let list else { return nil }
         let first = min(list.total, PagedChildren.pageSize)
-        return (0..<first).first { list[$0].name == name }.map { ListRowRef(kind: .row($0)) }
+        if let node = remembered.node, let at = (0..<first).first(where: { list[$0].node == node }) {
+            return ListRowRef(kind: .row(at))
+        }
+        guard restoring else { return nil }
+        return (0..<first).first {
+            list[$0].name == remembered.name && list[$0].context == remembered.context
+        }.map { ListRowRef(kind: .row($0)) }
     }
 
     /// Whether `row` can expand in place.
@@ -229,10 +259,11 @@ final class ChildListModel {
 
     /// Show level `view` with `filter` for index version `version`: a new
     /// list unless the current one already answers it.
-    func load(view: UInt64, filter: FilterSpec, version: Int) async {
+    func load(view: UInt64, filter: FilterSpec, version: Int, restoring: Bool = false) async {
         if let list, self.view == view, self.version == version,
            list.answers(view: view, sort: sort, descending: descending, filter: filter) { return }
         if self.view != view { expansions.removeAll() }
+        if self.version != version { self.restoring = restoring }
         self.view = view
         self.filter = filter
         self.version = version

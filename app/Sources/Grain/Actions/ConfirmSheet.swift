@@ -6,6 +6,9 @@ struct TrashConfirmation: Identifiable, Equatable {
     let bytes: UInt64
     let names: [String]
     var binary = false
+    /// The size the block or row asked from showed, when the trash moves
+    /// well more (a folder seen in a scope).
+    var shown: UInt64?
 
     /// "Move 121 GB to the Trash?"
     var title: String { "Move \(ByteFormat.string(bytes, binary: binary)) to the Trash?" }
@@ -14,6 +17,12 @@ struct TrashConfirmation: Identifiable, Equatable {
     var itemsLine: String {
         let shown = names.prefix(3).joined(separator: ", ")
         return names.count > 3 ? "\(shown), …" : shown
+    }
+
+    /// "Shown here as 80 MB: the whole folder moves." when the block or
+    /// row showed less than what moves.
+    var shownLine: String? {
+        shown.map { "Shown here as \(ByteFormat.string($0, binary: binary)): the whole folder moves." }
     }
 
     static let note = "You can put everything back from Cleanup history."
@@ -64,6 +73,14 @@ struct ConfirmSheet: View {
                     .foregroundStyle(Tokens.ink2)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    .padding(.top, 6)
+            }
+            if let line = confirmation.shownLine {
+                Text(line).auditText()
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink)
+                    .multilineTextAlignment(.center)
                     .padding(.top, 6)
             }
             Text(TrashConfirmation.note).auditText()

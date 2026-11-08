@@ -1,9 +1,10 @@
-#![allow(unsafe_code)]
-
 //! The quality-of-service class of the calling thread (macOS), so work it
 //! hands to helper threads runs at the same priority: a new thread starts
 //! at the default class whatever its creator's, and right after a load the
 //! name index builds on every core at that default class.
+//!
+//! The two system calls live in [`crate::scan::attrs`], one of the three
+//! files allowed `unsafe` code (constraints, "Rust").
 
 /// A thread's QoS class; nothing off Apple platforms.
 #[derive(Debug, Clone, Copy)]
@@ -23,26 +24,29 @@ impl Eq for Qos {}
 /// The calling thread's QoS class.
 pub fn current() -> Qos {
     #[cfg(target_vendor = "apple")]
-    {
-        let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
-        let mut priority = 0;
-        // SAFETY: both out-pointers point at live locals; the thread is the
-        // calling one.
-        unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) };
-        Qos(class)
-    }
+    return Qos(crate::scan::attrs::thread_qos_class());
     #[cfg(not(target_vendor = "apple"))]
     Qos()
 }
 
 impl Qos {
+    /// The class the app's interactive engine queue runs at
+    /// (`.userInitiated`).
+    pub fn user_initiated() -> Qos {
+        #[cfg(target_vendor = "apple")]
+        return Qos(libc::qos_class_t::QOS_CLASS_USER_INITIATED);
+        #[cfg(not(target_vendor = "apple"))]
+        Qos()
+    }
+
     /// Run the calling thread at this class (unspecified: left as it is).
-    pub fn apply(self) {
+    /// False when the system refused it.
+    pub fn apply(self) -> bool {
         #[cfg(target_vendor = "apple")]
         if self.0 as u32 != libc::qos_class_t::QOS_CLASS_UNSPECIFIED as u32 {
-            // SAFETY: changes only the calling thread's own class.
-            unsafe { libc::pthread_set_qos_class_self_np(self.0, 0) };
+            return crate::scan::attrs::set_thread_qos_class(self.0);
         }
+        true
     }
 }
 
@@ -53,8 +57,8 @@ mod tests {
     #[test]
     fn a_helper_runs_at_its_creators_class() {
         std::thread::spawn(|| {
-            let initiated = Qos(libc::qos_class_t::QOS_CLASS_USER_INITIATED);
-            initiated.apply();
+            let initiated = Qos::user_initiated();
+            assert!(initiated.apply());
             assert_eq!(current(), initiated);
             let mine = current();
             let (plain, applied) = std::thread::scope(|s| {

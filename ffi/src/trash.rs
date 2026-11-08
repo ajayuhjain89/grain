@@ -181,13 +181,21 @@ fn schedule_save(shared: &Arc<Shared>) {
 }
 
 /// After `loaded`'s index changed in place, under its write lock: rederive,
-/// bump the version, drop every cache and warm the lens cache again (the
-/// next layout is a level's first).
-fn after_change(shared: &Shared, loaded: &Loaded, content: &mut Content) {
+/// bump the version and drop every cache. The caller then drops the write
+/// lock and calls [`rewarm`].
+fn after_change(loaded: &Loaded, content: &mut Content) {
     content.changed();
     loaded.projections.clear();
     loaded.caches.clear();
-    crate::engine::warm(shared, &loaded.projections, content);
+}
+
+/// Warm the lens cache again (the next layout is a level's first) under a
+/// read lock, so inspector and list reads don't queue behind it (final
+/// review 2, M1). A writer in between cleared the cache under its write
+/// lock first, so whatever this warms is of the content it reads.
+fn rewarm(shared: &Shared, loaded: &Loaded) {
+    let content = read(&loaded.content);
+    crate::engine::warm(shared, &loaded.projections, &content);
 }
 
 fn refusal(node: NodeRef, name: String, code: RefusalCode, message: &str) -> Refusal {
@@ -492,9 +500,10 @@ fn record_trashed(
         }
         let (detached, _) = content.index.detach_all(&ids);
         if !detached.is_empty() {
-            after_change(shared, &loaded, &mut content);
+            after_change(&loaded, &mut content);
             let save = content.source.snapshot.is_some();
             drop(content);
+            rewarm(shared, &loaded);
             if save {
                 schedule_save(shared);
             }
@@ -537,7 +546,9 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
             any |= content.trashed.remove(id).is_some();
         }
         if any {
-            after_change(shared, &loaded, &mut content);
+            after_change(&loaded, &mut content);
+            drop(content);
+            rewarm(shared, &loaded);
         }
     }
     marked
@@ -628,9 +639,10 @@ fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
             safety::apply_subtree(&mut content.index, target);
         }
     }
-    after_change(shared, &loaded, &mut content);
+    after_change(&loaded, &mut content);
     let save = content.source.snapshot.is_some();
     drop(content);
+    rewarm(shared, &loaded);
     crate::search::start_build(shared, &loaded);
     if save {
         schedule_save(shared);
