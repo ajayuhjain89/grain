@@ -11,13 +11,14 @@
 //!
 //! An app's caches are still Caches (milestone 3).
 
-use super::apps::{self, AppGroup};
+use super::apps::{self, AppSet};
 use super::{
     entry_with, finish, finish_as, frontier, node_name, projected, virtual_entry, Children, Entry,
     Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
 };
 use crate::classify::{groups, Category};
 use crate::index::NodeId;
+use std::sync::Arc;
 
 /// An app with at least this many Apps bytes (1 GB) is its own owner.
 pub const APP_OWNER_MIN_BYTES: u64 = 1_000_000_000;
@@ -151,14 +152,23 @@ pub(crate) fn scoped_owners() -> &'static [Owner] {
     &SCOPED
 }
 
-/// The apps of [`APP_OWNER_MIN_BYTES`] or more, each its own owner, and the
-/// rest (Other apps).
-fn split_apps(sums: &Sums) -> (Vec<AppGroup>, Vec<AppGroup>) {
+/// The apps, and how many of them (the first, as they are largest first)
+/// hold [`APP_OWNER_MIN_BYTES`] or more, each its own owner; the rest are
+/// Other apps.
+fn split_apps(sums: &Sums) -> (Arc<AppSet>, usize) {
     let set = apps::app_set(sums);
-    set.groups
+    let big = set
+        .groups
+        .partition_point(|g| g.bytes >= APP_OWNER_MIN_BYTES);
+    (set, big)
+}
+
+/// The Apps bytes of the apps below [`APP_OWNER_MIN_BYTES`].
+fn other_apps_bytes(sums: &Sums) -> u64 {
+    let (set, big) = split_apps(sums);
+    set.groups[big..]
         .iter()
-        .cloned()
-        .partition(|g| g.bytes >= APP_OWNER_MIN_BYTES)
+        .fold(0u64, |s, g| s.saturating_add(g.bytes))
 }
 
 /// The units app owner `id` holds, each seen in the Apps scope; `id` alone
@@ -174,24 +184,23 @@ pub(crate) fn app_members(sums: &Sums, id: NodeId) -> Vec<(NodeId, Scope)> {
 /// The units Other apps holds: those of every app below
 /// [`APP_OWNER_MIN_BYTES`].
 pub(crate) fn other_apps_members(sums: &Sums) -> Vec<NodeId> {
-    split_apps(sums)
-        .1
+    let (set, big) = split_apps(sums);
+    set.groups[big..]
         .iter()
-        .flat_map(|g| g.members().map(|(m, _)| m).collect::<Vec<_>>())
+        .flat_map(|g| g.members().map(|(m, _)| m))
         .collect()
 }
 
 /// The entries of the App root.
 pub(crate) fn app_root(sums: &Sums) -> Vec<Entry> {
     let mut entries: Vec<Entry> = SCOPED.iter().map(|o| owner_entry(sums, o)).collect();
-    let (big, small) = split_apps(sums);
-    let rest = small.iter().fold(0u64, |s, g| s.saturating_add(g.bytes));
     entries.push(virtual_entry(
         View::Owner(Owner::OtherApps),
-        rest,
+        other_apps_bytes(sums),
         Owner::OtherApps.label().into(),
     ));
-    entries.extend(big.iter().map(apps::app_entry));
+    let (set, big) = split_apps(sums);
+    entries.extend(set.groups[..big].iter().map(apps::app_entry));
     entries
 }
 
@@ -218,13 +227,7 @@ pub(crate) fn owner_entry(sums: &Sums, o: &Owner) -> Entry {
                 }
             }
         },
-        Owner::OtherApps => {
-            let bytes = split_apps(sums)
-                .1
-                .iter()
-                .fold(0u64, |s, g| s.saturating_add(g.bytes));
-            virtual_entry(view, bytes, o.label().into())
-        }
+        Owner::OtherApps => virtual_entry(view, other_apps_bytes(sums), o.label().into()),
         Owner::MacosAndSystem => {
             let files = owner_scope(o).map_or(0, |s| sums.scope_bytes(&s));
             let d = ctx.disk;
@@ -247,7 +250,8 @@ pub(crate) fn owner_children(sums: &Sums, o: &Owner, names: Names) -> Children {
     match o {
         Owner::App(id) => apps::app_children(sums, *id, names),
         Owner::OtherApps => {
-            let entries = split_apps(sums).1.iter().map(apps::app_entry).collect();
+            let (set, big) = split_apps(sums);
+            let entries = set.groups[big..].iter().map(apps::app_entry).collect();
             finish_as(ctx, entries, names)
         }
         Owner::MacosAndSystem => {

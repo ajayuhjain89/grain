@@ -60,8 +60,9 @@ fn p95(samples: &mut [f64]) -> f64 {
 
 /// The first layout of each lens root and of `DEPTH` levels down the
 /// largest blocks that open, after each of `LOADS` loads, as the app asks
-/// for them (a zoom waits for nothing else). Returns every sample, in ms.
-fn first_loads(engine: &Engine, what: &str) -> Vec<f64> {
+/// for them (a zoom waits for nothing else); with `apps_level`, also the
+/// Apps category's level (one block per app). Returns every sample, in ms.
+fn first_loads(engine: &Engine, what: &str, apps_level: bool) -> Vec<f64> {
     as_the_app_asks();
     let mut samples = Vec::new();
     for load in 0..LOADS {
@@ -74,6 +75,21 @@ fn first_loads(engine: &Engine, what: &str) -> Vec<f64> {
             blocks.len()
         );
         samples.push(ms);
+        // The Apps category's level (one block per app): its first layout.
+        let apps = blocks
+            .iter()
+            .find(|b| apps_level && b.name == "Apps" && b.view >= 100);
+        if let Some(apps) = apps {
+            let (b, ms) = timed(|| engine.layout(request(apps.view, false)).unwrap());
+            eprintln!(
+                "{what}:   Apps first layout {ms:.1} ms ({} blocks)",
+                b.len()
+            );
+            samples.push(ms);
+            if load == 0 {
+                print_blocks(what, "Apps", &b);
+            }
+        }
         let mut path = Vec::new();
         for _ in 0..DEPTH {
             let Some(next) = largest_opening(&blocks) else {
@@ -91,12 +107,32 @@ fn first_loads(engine: &Engine, what: &str) -> Vec<f64> {
         }
         for lens in [Lens::App, Lens::Age] {
             let view = engine.root_view(lens).unwrap();
-            let (_, ms) = timed(|| engine.layout(request(view, true)).unwrap());
+            let (b, ms) = timed(|| engine.layout(request(view, true)).unwrap());
             eprintln!("{what}:   {lens:?} root first layout {ms:.1} ms");
             samples.push(ms);
+            if load == 0 && lens == Lens::App {
+                print_blocks(what, "App root", &b);
+            }
         }
     }
     samples
+}
+
+/// A level's blocks, largest first: name, size and kind.
+fn print_blocks(what: &str, level: &str, blocks: &[MapBlock]) {
+    let mut sorted: Vec<&MapBlock> = blocks.iter().collect();
+    sorted.sort_by_key(|b| std::cmp::Reverse(b.bytes));
+    for b in sorted {
+        let more = match b.kind {
+            MapBlockKind::More { count } => format!(" ({count} more)"),
+            _ => String::new(),
+        };
+        eprintln!(
+            "{what}:     {level} | {:>8} | {}{more}",
+            grain_core::units::fmt_bytes(b.bytes),
+            b.name
+        );
+    }
 }
 
 fn largest_opening(blocks: &[MapBlock]) -> Option<MapBlock> {
@@ -137,7 +173,10 @@ fn first_level_load_generated() {
         fixture_root: Some(fixture.to_string_lossy().into_owned()),
     })
     .unwrap();
-    let samples = first_loads(&engine, "generated");
+    // Not the Apps level: the generated tree puts Apps nodes in every folder,
+    // about 137K apps of one unit each, which no disk has (this Mac: about
+    // 1.1K, 2.8K units).
+    let samples = first_loads(&engine, "generated", false);
     judge("generated 2.66M nodes", samples);
 }
 
@@ -175,6 +214,6 @@ fn first_level_load_real() {
         fixture_root: None,
     })
     .unwrap();
-    let samples = first_loads(&engine, "real");
+    let samples = first_loads(&engine, "real", true);
     judge("real snapshot", samples);
 }

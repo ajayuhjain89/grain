@@ -21,12 +21,15 @@
 //!   `6N38VWS5BX.ru.keepcoder.Telegram`, `group.com.docker`), after dropping
 //!   a team id, a `group.` prefix and a file suffix, belongs to the installed
 //!   app with the longest bundle id that is a prefix of it, or whose bundle
-//!   id it is the only prefix of; else Apple's apps by a short table, else
+//!   id it is the only prefix of (not below `com.apple.`, where a Safari web
+//!   app would take Safari's data); else Apple's apps by a short table, else
 //!   macOS services for any other `com.apple.*`;
 //! - other app data (and the bundle-id-like names no installed app has)
 //!   matches an installed app by name, ignoring case and punctuation (the
 //!   bundle's file name, `CFBundleName` or `CFBundleDisplayName`: `Code` is
-//!   Visual Studio Code's), then a short alias table for known mismatches
+//!   Visual Studio Code's), then the last part of one installed app's bundle
+//!   id (`Codex` is ChatGPT's, `com.openai.codex`), then a short alias table
+//!   for known mismatches
 //!   (`BraveSoftware` is Brave Browser), then Apple's apps and macOS's own
 //!   folders by name;
 //! - what is left keeps its own name (an app that is no longer installed,
@@ -47,7 +50,7 @@ use crate::index::{flags, Index, NodeId, NONE};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The name of the level holding an app's data beside its bundle.
 pub const APP_DATA_LABEL: &str = "App data";
@@ -408,6 +411,9 @@ struct Installed {
     by_id_prefix: HashMap<String, Option<Key>>,
     /// Normalized names → key; the largest app wins a tie.
     by_name: HashMap<String, Key>,
+    /// The normalized last part of a bundle id (`com.openai.codex`: `codex`)
+    /// → its key, `None` when several apps share it. Asked after the names.
+    by_id_last: HashMap<String, Option<Key>>,
 }
 
 impl Installed {
@@ -426,6 +432,17 @@ impl Installed {
                     })
                     .or_insert_with(|| Some(key.clone()));
             }
+            let last = normalize(comps[comps.len() - 1]);
+            if comps.len() >= 2 && !last.is_empty() {
+                self.by_id_last
+                    .entry(last)
+                    .and_modify(|k| {
+                        if k.as_ref() != Some(key) {
+                            *k = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(key.clone()));
+            }
             self.by_id.entry(id).or_insert_with(|| key.clone());
         }
         for name in names {
@@ -437,7 +454,10 @@ impl Installed {
     }
 
     /// The installed app whose bundle id is `id` or the longest one that is
-    /// a prefix of it at a dot; else the only one `id` is a prefix of.
+    /// a prefix of it at a dot; else the only one `id` is a prefix of,
+    /// except below `com.apple.`: a Safari web app
+    /// (`com.apple.Safari.WebApp.<uuid>`) is not Safari, whose data is
+    /// matched by [`APPLE_APPS`] instead.
     fn by_bundle_id(&self, id: &str) -> Option<Key> {
         let mut prefix = id;
         loop {
@@ -448,6 +468,9 @@ impl Installed {
                 Some(dot) => prefix = &prefix[..dot],
                 None => break,
             }
+        }
+        if id.starts_with("com.apple.") {
+            return None;
         }
         self.by_id_prefix.get(id).cloned().flatten()
     }
@@ -503,13 +526,30 @@ fn bare_name(raw: &str) -> &str {
 /// `name` looks like a bundle id: two or more dot-separated components, the
 /// first 2 to 6 lower-case letters (`com`, `net`, `dev`).
 fn is_bundle_id_like(name: &str) -> bool {
-    let mut comps = name.split('.');
-    let first = comps.next().unwrap_or_default();
-    let rest: Vec<&str> = comps.collect();
-    !rest.is_empty()
-        && rest.iter().all(|c| !c.is_empty())
+    let Some((first, rest)) = name.split_once('.') else {
+        return false;
+    };
+    rest.split('.').all(|c| !c.is_empty())
         && (2..=6).contains(&first.len())
         && first.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// The Apple app whose name or data folder is `plain` (normalized):
+/// [`APPLE_APPS`]' names, then [`APPLE_FOLDERS`].
+fn apple_by_name(plain: &str) -> Option<&'static str> {
+    static TABLE: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let mut t = HashMap::new();
+            let names = APPLE_APPS.iter().map(|&(_, name)| (normalize(name), name));
+            let folders = APPLE_FOLDERS.iter().map(|&(f, name)| (f.to_string(), name));
+            for (k, name) in names.chain(folders) {
+                t.entry(k).or_insert(name);
+            }
+            t
+        })
+        .get(plain)
+        .copied()
 }
 
 /// The Apple app (from [`APPLE_APPS`]) of a lower-case bundle id below
@@ -556,6 +596,10 @@ fn data_key(raw: &str, installed: &Installed) -> Key {
             return k.clone();
         }
     }
+    // `Codex` is ChatGPT's (`com.openai.codex`).
+    if let Some(k) = installed.by_id_last.get(plain.as_str()).cloned().flatten() {
+        return k;
+    }
     if let Some(k) = ALIASES
         .iter()
         .find(|(alias, _)| *alias == plain)
@@ -563,12 +607,7 @@ fn data_key(raw: &str, installed: &Installed) -> Key {
     {
         return k;
     }
-    let apple_named = APPLE_APPS
-        .iter()
-        .map(|&(_, name)| (name, name))
-        .chain(APPLE_FOLDERS.iter().copied())
-        .find(|(n, _)| normalize(n) == plain);
-    if let Some((_, name)) = apple_named {
+    if let Some(name) = apple_by_name(&plain) {
         return Key::Apple(name);
     }
     if MACOS_FOLDERS.contains(&plain.as_str()) {
@@ -997,6 +1036,9 @@ mod tests {
         );
         // By bundle id: an Application Support folder named like one.
         t.file(&format!("{SUPPORT}/com.anthropic.claudefordesktop/x"), MB);
+        // By the last part of a bundle id.
+        bundle(&mut t, "Applications/ChatGPT.app", 300 * MB);
+        t.file(&format!("{SUPPORT}/Codex/x"), 7 * MB);
         let w = with_infos(
             t.finish(),
             &[
@@ -1020,6 +1062,7 @@ mod tests {
                     "com.google.Chrome",
                     "Chrome",
                 ),
+                ("/Applications/ChatGPT.app", "com.openai.codex", "ChatGPT"),
             ],
         );
         assert_eq!(
@@ -1029,6 +1072,7 @@ mod tests {
                 ("Google Chrome".into(), 3 * GB + 700 * MB),
                 ("Visual Studio Code".into(), 2 * GB + 501 * MB),
                 ("Brave Browser".into(), GB + 600 * MB),
+                ("ChatGPT".into(), 307 * MB),
             ]
         );
 
@@ -1051,6 +1095,31 @@ mod tests {
             ]
         );
         assert_eq!(sum(&data), 13 * GB + 2 * MB);
+    }
+
+    /// A Safari web app (`~/Applications/YouTube.app`) has a bundle id below
+    /// Safari's; Safari's own containers stay Safari's.
+    #[test]
+    fn a_safari_web_app_does_not_take_safaris_data() {
+        let mut t = Tree::new();
+        bundle(&mut t, "Users/me/Applications/YouTube.app", MB);
+        t.file(&format!("{CONTAINERS}/com.apple.Safari/Data/x"), GB);
+        t.file(
+            &format!("{CONTAINERS}/com.apple.Safari.WebApp/Data/x"),
+            200 * MB,
+        );
+        let w = with_infos(
+            t.finish(),
+            &[(
+                "/Users/me/Applications/YouTube.app",
+                "com.apple.Safari.WebApp.8C3D1A52-0B4E-4E5F-9F1E-2A7B6C5D4E3F",
+                "YouTube",
+            )],
+        );
+        assert_eq!(
+            apps_level(&w),
+            [("Safari".into(), GB + 200 * MB), ("YouTube".into(), MB)]
+        );
     }
 
     #[test]
