@@ -185,8 +185,32 @@ private func everything() -> FilterSpec {
     #expect(PartialAccessBanner.message == "Some folders couldn't be read. Grant Full Disk Access")
     #expect(FullDiskAccess.settingsURL.absoluteString
         == "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+    #expect(model.unreadableNote == nil)
     model.scanFinished(summary(skipped: 0))
     #expect(!model.showsPartialAccessBanner)
+    #expect(model.unreadableNote == nil)
+}
+
+/// Hand check bug 13: with Full Disk Access granted, macOS still keeps
+/// some folders (SIP, root-only) from every app. Those never bring up the
+/// "Grant Full Disk Access" banner, only a quiet, true note.
+@Test @MainActor func skippedFoldersWithAccessGrantedShowOnlyAQuietNote() {
+    let probe = FakeProbe(granted: true)
+    let model = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: FakeEngine()),
+                         probe: probe, settings: .scratch())
+    model.scanFinished(summary(skipped: 236))
+    #expect(model.phase == .ready)
+    #expect(!model.showsPartialAccessBanner)
+    #expect(model.unreadableNote == "236 folders weren't scanned: macOS doesn't let apps read them")
+    #expect(model.unreadableNote?.contains("Full Disk Access") == false)
+    #expect(AppModel.unreadableNote(1) == "1 folder wasn't scanned: macOS doesn't let apps read it")
+    model.scanFinished(summary(skipped: 0))
+    #expect(model.unreadableNote == nil)
+    // Access taken away before the next scan: the banner is back.
+    probe.granted = false
+    model.scanFinished(summary(skipped: 236))
+    #expect(model.showsPartialAccessBanner)
+    #expect(model.unreadableNote == nil)
 }
 
 @Test @MainActor func aFailedFirstScanGoesBackToOnboarding() async {

@@ -272,26 +272,6 @@ private final class KeyableWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
 
-/// Asks the harness for the map's focus (what a click on the map does), and
-/// reads it back.
-@MainActor @Observable private final class FocusProbe {
-    var want = false
-    var has = false
-}
-
-/// The map with its own focus, as `MapArea` holds it.
-private struct FocusedMapHarness: View {
-    let map: MapViewModel
-    let probe: FocusProbe
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        MapView(map: map, capacity: 2_000_000_000, focus: $focused)
-            .onChange(of: probe.want) { _, v in focused = v }
-            .onChange(of: focused) { _, v in probe.has = v }
-    }
-}
-
 extension WindowRenderTests {
     /// A key press sent to the test's own window (in-process, never a
     /// system-wide event).
@@ -306,32 +286,64 @@ extension WindowRenderTests {
         }
     }
 
-    /// Hand check bug 1: once the map has SwiftUI focus (a click sets it),
-    /// real AppKit arrow and Return events reach its handler: ↓ focuses the
-    /// first block, → the next, Return zooms. The click itself can't be
-    /// sent from a test (an inactive app's window takes no first click), so
-    /// the click half is a manual check (docs/m2-unverified.md).
-    @Test @MainActor func realArrowAndReturnEventsReachTheFocusedMap() async throws {
-        let vm = await keyboardMap()
-        let probe = FocusProbe()
-        let host = NSHostingView(rootView: FocusedMapHarness(map: vm, probe: probe))
+    /// The map in a key-capable offscreen window, with its focus.
+    @MainActor private func focusableMap(_ vm: MapViewModel) -> (NSWindow, MapKeyFocus, NSTextField) {
+        let focus = MapKeyFocus()
+        let host = NSHostingView(rootView: MapView(map: vm, capacity: 2_000_000_000, focus: focus))
         host.frame = CGRect(origin: .zero, size: canvas)
         let window = KeyableWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
+        // Something else that takes the keyboard (the ⌘K field, the list).
+        let other = NSTextField(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        host.addSubview(other)
         window.setFrameOrigin(CGPoint(x: -20_000, y: -20_000))
         window.orderBack(nil)
         window.makeKey()
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        return (window, focus, other)
+    }
+
+    /// Hand check bug 1: the map's focus is AppKit's first responder (the
+    /// SwiftUI focus never took in the real window). Once the map has it
+    /// (what a click on the map does), real AppKit arrow and Return events
+    /// reach it: ↓ focuses the first block, → the next, Return zooms.
+    @Test @MainActor func realArrowAndReturnEventsReachTheFocusedMap() async throws {
+        let vm = await keyboardMap()
+        let (window, focus, _) = focusableMap(vm)
         defer { window.orderOut(nil) }
         // (`isKeyWindow` stays false in an inactive test process; the
         // window still routes the events sent to it.)
-        probe.want = true
-        #expect(await waitUntil(.seconds(5)) { probe.has })
+        focus.focus()
+        #expect(await waitUntil(.seconds(5)) { focus.isFocused })
+        #expect(window.firstResponder is MapKeyResponder.KeyView)
         press(window, keyCode: 125, character: NSDownArrowFunctionKey)
         #expect(await waitUntil(.seconds(5)) { vm.focusedBlock?.key == 1001 })
         press(window, keyCode: 124, character: NSRightArrowFunctionKey)
         #expect(await waitUntil(.seconds(5)) { vm.focusedBlock?.key == 1002 })
         press(window, keyCode: 36, character: 13, flags: [])
         #expect(await waitUntil(.seconds(5)) { vm.path.map(\.view) == [101] })
+    }
+
+    /// Whatever else becomes first responder (a text field, the list) takes
+    /// the map's focus, and its arrows no longer move the map's; `release()`
+    /// gives the focus up, and `focus()` takes it back.
+    @Test @MainActor func anotherResponderTakesTheMapsKeys() async throws {
+        let vm = await keyboardMap()
+        let (window, focus, other) = focusableMap(vm)
+        defer { window.orderOut(nil) }
+        focus.focus()
+        #expect(await waitUntil(.seconds(5)) { focus.isFocused })
+        window.makeFirstResponder(other)
+        #expect(!focus.isFocused)
+        press(window, keyCode: 125, character: NSDownArrowFunctionKey)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(vm.focusedBlock == nil)
+        focus.focus()
+        #expect(focus.isFocused)
+        focus.release()
+        #expect(!focus.isFocused)
+        #expect(!(window.firstResponder is MapKeyResponder.KeyView))
     }
 }

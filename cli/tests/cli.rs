@@ -136,10 +136,16 @@ fn cli_reports_unreadable_folders() {
     let out = grain(&["scan", root(&f), "--no-snapshot"]);
     assert!(out.status.success(), "status {:?}", out.status);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("Couldn't read 1 folders. Grant Full Disk Access for a complete scan."),
-        "stderr: {stderr}"
-    );
+    // The CLI asks for Full Disk Access only when it lacks it (bug 13); the
+    // child has the same access as this test (same responsible process).
+    let has_access =
+        std::fs::File::open("/Library/Application Support/com.apple.TCC/TCC.db").is_ok();
+    let expected = if has_access {
+        "1 folder wasn't scanned: macOS doesn't let apps read it."
+    } else {
+        "Couldn't read 1 folders. Grant Full Disk Access for a complete scan."
+    };
+    assert!(stderr.contains(expected), "stderr: {stderr}");
 }
 
 #[test]

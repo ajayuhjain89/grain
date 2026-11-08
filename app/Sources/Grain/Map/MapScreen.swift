@@ -31,8 +31,10 @@ struct MapArea: View {
     @State var listRow: NodeRef?
     /// ⌘K search.
     @State var search: SearchModel?
-    /// The map has keyboard focus: the arrows and Return reach it.
-    @FocusState var mapFocused: Bool
+    /// The map's keyboard focus: while it has it, the arrows and Return
+    /// reach it (`MapKeyFocus`).
+    @State var mapKeys = MapKeyFocus()
+    var mapFocused: Bool { mapKeys.isFocused }
     @Environment(\.openSettings) var openSettings
 
     /// The disk as the map and the inspector show it: without the
@@ -62,6 +64,10 @@ struct MapArea: View {
                 }
                 if model.showsPartialAccessBanner {
                     PartialAccessBanner()
+                } else if let note = model.unreadableNote {
+                    Text(note).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
                 }
             }
             .padding(.horizontal, 30)
@@ -133,7 +139,11 @@ struct MapArea: View {
         // The map takes the keyboard focus when it appears (launch) and
         // whenever it shows again; the list or gallery takes it otherwise.
         .onChange(of: MapFocusKey(hasMap: map != nil, onMap: shownStyle == .map), initial: true) { _, key in
-            mapFocused = key.hasMap && key.onMap
+            if key.hasMap && key.onMap { mapKeys.focus() } else { mapKeys.release() }
+        }
+        // Closing the ⌘K palette over the map gives the map its keys back.
+        .onChange(of: search?.isOpen == true) { _, open in
+            if !open, map != nil, shownStyle == .map { mapKeys.focus() }
         }
         .task(id: selection.selected) {
             if let engine = model.engine { await selection.refreshPlan(engine: engine) }
@@ -153,7 +163,7 @@ struct MapArea: View {
         ZStack {
             if let map {
                 MapView(map: map, capacity: model.disk?.capacity ?? 0, inspector: inspector,
-                        focus: $mapFocused, onMap: shownStyle == .map,
+                        focus: mapKeys, onMap: shownStyle == .map,
                         quickLook: { node in quickLookFiles(on: node) },
                         menu: { block in
                             ContextMenuContent(items: ContextMenu.items(for: block, binary: map.binary)) { action in

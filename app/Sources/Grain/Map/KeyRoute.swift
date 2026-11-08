@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Which handler a bare key press reaches (design §5 keyboard). Two places
 /// take keys: the window's key monitor (`QuickLookHost`), which sees every
-/// key first, and the map view's own `onKeyPress`, which SwiftUI calls only
-/// while the map has keyboard focus. The window takes only Space and Esc,
+/// key first, and the map's own key view (`MapKeyResponder`), which AppKit
+/// calls only while the map is first responder. The window takes only Space and Esc,
 /// and never while a text field is being edited (the ⌘K field keeps its
 /// spaces); the arrows and Return reach the map only while it has focus
 /// and shows, so the sidebar's list and the list view keep theirs.
@@ -35,7 +35,7 @@ enum KeyRoute: Equatable {
         }
     }
 
-    /// The map view's key handler: `mapFocused` is SwiftUI's focus on it,
+    /// The map view's key handler: `mapFocused` is its keyboard focus,
     /// `onMap` whether the map style shows, `hasFocusedBlock` whether a
     /// block has the keyboard focus (Return zooms into it).
     static func map(_ key: Key, modified: Bool = false, mapFocused: Bool, onMap: Bool,
@@ -48,7 +48,8 @@ enum KeyRoute: Equatable {
         }
     }
 
-    /// An AppKit key event's key (the window's monitor).
+    /// An AppKit key event's key (the window's monitor and the map's key
+    /// view).
     static func key(_ event: NSEvent) -> Key {
         typealias K = QuickLookController.KeyCode
         switch event.keyCode {
@@ -59,20 +60,6 @@ enum KeyRoute: Equatable {
         case K.right: return .arrow(.right)
         case K.up: return .arrow(.up)
         case K.down: return .arrow(.down)
-        default: return .other
-        }
-    }
-
-    /// A SwiftUI key press's key (the map view).
-    static func key(_ press: KeyPress) -> Key {
-        switch press.key {
-        case .leftArrow: return .arrow(.left)
-        case .rightArrow: return .arrow(.right)
-        case .upArrow: return .arrow(.up)
-        case .downArrow: return .arrow(.down)
-        case .return: return .returnKey
-        case .space: return .space
-        case .escape: return .escape
         default: return .other
         }
     }

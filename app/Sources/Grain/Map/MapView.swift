@@ -9,9 +9,9 @@ struct MapView: View {
     let map: MapViewModel
     let capacity: UInt64
     var inspector: InspectorModel?
-    /// The map's keyboard focus (the arrows and Return), and whether the
-    /// map style shows.
-    var focus: FocusState<Bool>.Binding?
+    /// The map's keyboard focus (the arrows and Return; `MapKeyFocus`), and
+    /// whether the map style shows.
+    var focus: MapKeyFocus?
     var onMap = true
     /// A double-click on a file block: Quick Look on it.
     var quickLook: (NodeRef) -> Void = { _ in }
@@ -39,7 +39,7 @@ struct MapView: View {
             }
             .gesture(SpatialTapGesture().onEnded { tap in
                 // A click gives the map the keyboard focus.
-                focus?.wrappedValue = true
+                focus?.focus()
                 let b = map.block(at: tap.location)
                 // A double-click on a file previews it.
                 if let b, b.view == 0, let node = b.node, (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
@@ -54,22 +54,16 @@ struct MapView: View {
                 // In a gutter, the nearest block's menu.
                 if let b = map.menuBlock { menu(b) }
             }
-            // `.edit`: a click focuses the map even with macOS Keyboard
-            // navigation off (the default). Plain `.focusable()` is an
-            // "activate" interaction there, which takes focus from clicks
-            // only with Keyboard navigation on, so a click left the map
-            // unfocused and the arrows and Return passed by it.
-            .focusable(interactions: .edit)
-            .modifier(MapFocus(focus: focus))
-            .focusEffectDisabled()
-            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { press in
-                let modified = !press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty
-                let route = KeyRoute.map(KeyRoute.key(press), modified: modified,
-                                         mapFocused: focus?.wrappedValue ?? true, onMap: onMap,
-                                         hasFocusedBlock: map.focusedBlock != nil)
-                guard case let .map(key) = route else { return .ignored }
-                Task { await map.handleKey(key) }
-                return .handled
+            .background {
+                if let focus {
+                    MapKeyResponder(focus: focus) { key, modified in
+                        let route = KeyRoute.map(key, modified: modified, mapFocused: focus.isFocused,
+                                                 onMap: onMap, hasFocusedBlock: map.focusedBlock != nil)
+                        guard case let .map(key) = route else { return false }
+                        Task { await map.handleKey(key) }
+                        return true
+                    }
+                }
             }
             .mapAccessibility(map.accessibilityElements(capacity: capacity)) { key in
                 Task { await map.activate(key: key) }
@@ -86,16 +80,6 @@ struct MapView: View {
                 await map.setCanvasSize(geo.size)
             }
         }
-    }
-}
-
-/// Binds the map's focus when there is a binding to bind (tests render the
-/// map without one).
-private struct MapFocus: ViewModifier {
-    let focus: FocusState<Bool>.Binding?
-
-    func body(content: Content) -> some View {
-        if let focus { content.focused(focus) } else { content }
     }
 }
 

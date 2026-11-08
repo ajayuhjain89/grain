@@ -42,6 +42,11 @@ final class AppModel {
     private(set) var progress: ScanProgressInfo?
     /// Folders the last scan couldn't read.
     private(set) var skipped: UInt32 = 0
+    /// The access probe said Full Disk Access was missing when the last
+    /// scan finished. With it granted, macOS still keeps some folders from
+    /// every app (SIP and root-only ones), so `skipped > 0` alone doesn't
+    /// mean access is missing (hand check bug 13).
+    private(set) var accessMissing = false
     /// When the loaded index was scanned.
     private(set) var lastScanned: Date?
     /// Bumped whenever a new index is loaded (a snapshot or a finished
@@ -138,9 +143,24 @@ final class AppModel {
     /// Whether an index is loaded (so a scan can show it meanwhile).
     var hasIndex: Bool { lastScanned != nil }
 
-    /// Show "Some folders couldn't be read" above the map.
+    /// Show "Some folders couldn't be read. Grant Full Disk Access" above
+    /// the map: only when the scan missed folders and the probe says Full
+    /// Disk Access is missing.
     var showsPartialAccessBanner: Bool {
-        skipped > 0 && phase == .ready
+        skipped > 0 && accessMissing && phase == .ready
+    }
+
+    /// With Full Disk Access granted, the quiet line about the folders
+    /// macOS keeps from every app; never a call to grant access.
+    var unreadableNote: String? {
+        guard skipped > 0, !accessMissing, phase == .ready else { return nil }
+        return Self.unreadableNote(skipped)
+    }
+
+    /// "236 folders weren't scanned: macOS doesn't let apps read them".
+    static func unreadableNote(_ n: UInt32) -> String {
+        n == 1 ? "1 folder wasn't scanned: macOS doesn't let apps read it"
+            : "\(n.formatted()) folders weren't scanned: macOS doesn't let apps read them"
     }
 
     /// How far the running scan is, 0…0.99 (1 only once it has finished):
@@ -343,6 +363,7 @@ final class AppModel {
         scanEstimate = nil
         disk = summary.disk
         skipped = summary.skipped
+        accessMissing = summary.skipped > 0 && !probe.hasFullDiskAccess()
         lastScanned = Date()
         indexVersion += 1
         contentVersion += 1
@@ -413,6 +434,7 @@ final class AppModel {
     /// The UI audit's partial-access state: `n` folders couldn't be read.
     func auditSetSkipped(_ n: UInt32) {
         skipped = n
+        accessMissing = n > 0 && !probe.hasFullDiskAccess()
     }
     #endif
 

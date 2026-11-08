@@ -308,13 +308,42 @@ fn scan_tree(ctx: &Ctx, root: &Path) -> Result<ScanResult, Failure> {
     };
     let mut result = result?;
     ctx.check()?;
-    let n = result.skipped.len();
-    if n > 0 {
-        eprintln!("Couldn't read {n} folders. Grant Full Disk Access for a complete scan.");
+    if let Some(line) = skipped_message(result.skipped.len(), has_full_disk_access) {
+        eprintln!("{line}");
     }
     classify::apply(&mut result.index);
     safety::apply(&mut result.index);
     Ok(result)
+}
+
+/// Readable only with Full Disk Access (macOS's own TCC database).
+const FDA_PROBE_FILE: &str = "/Library/Application Support/com.apple.TCC/TCC.db";
+
+/// Whether this process has Full Disk Access: macOS lets a process open
+/// the TCC database only with it (the app's probe does the same).
+fn has_full_disk_access() -> bool {
+    std::fs::File::open(FDA_PROBE_FILE).is_ok()
+}
+
+/// The stderr line after a scan that couldn't read `n` folders. With Full
+/// Disk Access granted, macOS still keeps some folders (SIP, root-only)
+/// from every process, so the call to grant access comes only when the
+/// probe says it is missing (hand check bug 13). The probe runs only when
+/// `n > 0`.
+fn skipped_message(n: usize, has_access: impl FnOnce() -> bool) -> Option<String> {
+    if n == 0 {
+        None
+    } else if has_access() {
+        Some(if n == 1 {
+            "1 folder wasn't scanned: macOS doesn't let apps read it.".to_string()
+        } else {
+            format!("{n} folders weren't scanned: macOS doesn't let apps read them.")
+        })
+    } else {
+        Some(format!(
+            "Couldn't read {n} folders. Grant Full Disk Access for a complete scan."
+        ))
+    }
 }
 
 /// Whether `path` is the root of the Data volume, so a scan of it is a
@@ -542,7 +571,7 @@ fn cmd_large(ctx: &Ctx, path: Option<PathBuf>, min: u64, top: usize) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::{default_root, is_data_volume_root, parse_size, scan_root};
+    use super::{default_root, is_data_volume_root, parse_size, scan_root, skipped_message};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -572,5 +601,24 @@ mod tests {
         assert!(parse_size("1X").is_err());
         assert!(parse_size("").is_err());
         assert!(parse_size("1.2.3G").is_err());
+    }
+
+    #[test]
+    fn grant_access_is_asked_only_when_access_is_missing() {
+        assert_eq!(skipped_message(0, || panic!("no probe for 0")), None);
+        assert_eq!(
+            skipped_message(236, || false).as_deref(),
+            Some("Couldn't read 236 folders. Grant Full Disk Access for a complete scan.")
+        );
+        let granted = skipped_message(236, || true).unwrap();
+        assert_eq!(
+            granted,
+            "236 folders weren't scanned: macOS doesn't let apps read them."
+        );
+        assert!(!granted.contains("Full Disk Access"));
+        assert_eq!(
+            skipped_message(1, || true).as_deref(),
+            Some("1 folder wasn't scanned: macOS doesn't let apps read it.")
+        );
     }
 }
