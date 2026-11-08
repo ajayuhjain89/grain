@@ -1,6 +1,6 @@
 # Grain — macOS Storage Manager: Design Spec
 
-- **Date:** 2026-10-30 (revised after the UI design rounds)
+- **Date:** 2026-10-30 (revised after the UI design rounds; amended 2026-11-08 after product feedback: explainable suggestions, evidence-based safety, accounting rules, Storage Health)
 - **Status:** Pending written-spec review
 - **Owner:** Ayush Jain
 - **Companion documents:**
@@ -86,6 +86,8 @@ Each module has one job and a small public interface.
 - **Local snapshots:** Time Machine and software update snapshots (`tmutil` and APFS snapshot attributes).
 - **Purgeable space:** "available for important usage" minus plain available capacity.
 - **Unattributed:** Data volume in use minus everything the walk found, shown as its own category so totals always add up.
+- **Three numbers, never mixed** (amended 2026-11-08): *size on disk* (allocated bytes), *reclaimable* (what removing it actually frees: private bytes, so APFS clones and hard links are counted once) and *purgeable* (space macOS frees by itself). Purgeable is shown on its own and never counted in "you could free". Every reclaim total says which of these it is.
+- **No double counting across screens** (amended 2026-11-08): Suggestions, Junk files, Duplicates and Files to review can surface the same file; every combined total is computed over the set of distinct files (device + inode), never by adding screen totals. A test enforces it on a fixture where one file is junk, a duplicate and a review candidate.
 - **Other user accounts:** measured through the admin helper if it's installed; otherwise the size macOS reports.
 - **Mapping to System Settings:** produces how System Settings would label the space (macOS / System Data / everything else). It's reconciled against real Macs in milestone 1, and any difference is shown explicitly, never hidden.
 
@@ -113,6 +115,9 @@ Each module has one job and a small public interface.
 - **User exclusions:** paths the user lists are never scanned or suggested.
 - **Before acting**, Grain re-stats each target and compares inode, size and mtime; it skips and reports any change. It never follows symlinks, never acts inside a package, and never removes the last copy in a duplicate group.
 - **Plan first:** every action first returns a `Plan` (targets, bytes, the actual reclaimable bytes counting clones) that the UI shows.
+- **Age alone never makes anything `safe`** (amended 2026-11-08). `safe` means it comes back by itself, with no loss (caches, DerivedData, build output that is rebuilt on the next build). Anything that costs effort, bandwidth or time to get back is at most `review`, however old: Docker images and volumes, local AI models (e.g. Ollama), project dependencies (may be needed offline), device backups, installers that are no longer downloadable.
+- **Evidence and confidence** (amended 2026-11-08): every suggestion carries the evidence behind it (each with its source, e.g. "last opened 7 months ago — Spotlight", "project's git repo untouched since March", "image not used by any container — docker") and a confidence (high / medium / low) derived from how many independent signals agree and how reliable they are. Missing or unreliable signals (no Spotlight last-used date, an app that doesn't update access times) lower the confidence rather than being treated as "unused".
+- **User overrides** (amended 2026-11-08): per item, *Keep* (never suggest this item again) and *Not now* (snooze); per rule, off (Settings › Cleanup). Overrides are stored with the rules' user data and win over every rule.
 
 **`layout`: treemap layout (computed in Rust)**
 - **Free space** is reserved as a strip on the right, with width ∝ free space (min 112pt); during a scan it's the unscanned area.
@@ -131,7 +136,7 @@ Each module has one job and a small public interface.
 - **Across disks:** compares the index of each scanned disk, e.g. "18 GB is also on Archive SSD".
 
 **`junk`: cleanup rules**
-- **Format:** TOML rules (match conditions, `when` conditions, safety, explanation). They're embedded from `rules/`, and users can add their own.
+- **Format:** TOML rules (match conditions, `when` conditions, safety, explanation, and — amended 2026-11-08 — `consequence` (what happens if it's removed), `comes_back` (`automatically` / `by_command` with the command, e.g. `docker pull` / `no`) and `evidence` (which signals the rule reads)). They're embedded from `rules/`, and users can add their own.
 - **Matchers:** `path_glob`, `dir_name`, `file_ext`, `inside_project`, `older_than_days`, `unused_days`, `project_untouched_days`, `app_not_installed`, `in_downloads`.
 - **Built-in packs:**
   - caches and logs
@@ -147,6 +152,7 @@ Each module has one job and a small public interface.
 - **Commands:** command-type rules show the exact command before running it.
 - **Left out on purpose:** stripping languages or architectures from apps, since that breaks signatures.
 - **Suggestions** (the Suggestions screen) are junk findings plus usage analysis, ranked by space × (1.6 if safe). They never include managed or protected items.
+- **Explainable** (amended 2026-11-08): opening any suggestion (e.g. "Docker images and build cache") shows a detail view with the exact folders and files and each one's size, the last-used date where it is reliably known (otherwise "unknown", never a guess), why Grain suggests it (the evidence and confidence), what happens if it's removed, whether and how it comes back, and per-item Keep / Not now. Items can be unticked before acting; the plan shows the reclaimable bytes of exactly what is ticked.
 
 **`relevance`: Files to review**
 - Scores each user file by how much it likely matters to *this user*. **Age alone is never a reason.**
@@ -191,6 +197,14 @@ Each module has one job and a small public interface.
 **`activity`: Live activity**
 - Folds the FSEvents stream into per-folder write rates (10-minute windows, sparkline buckets).
 - Flags a folder that grows over 5 GB in 10 minutes (adjustable) and raises an optional alert.
+- **Who is writing** (amended 2026-11-08): each growing folder is attributed to its owner with the same owner resolution as the App lens (bundle-id matching), e.g. "Docker's data: +6 GB in the last hour". This is attribution by folder, labelled as such; per-process attribution would need Endpoint Security or `fs_usage` through the admin helper and is out of scope unless added later.
+- **Timeline** (amended 2026-11-08): Live activity shows a timeline of writes by app and by folder (bytes per bucket), the folders growing fastest, and background writers (apps that aren't frontmost or have no window) that write unusually much.
+
+**`health`: Storage Health** (amended 2026-11-08)
+- Answers "is my Mac's storage behaving normally?" rather than only "what can I remove?".
+- **Baselines:** from the per-folder history of saved scans and the live write rates, learns each owner's and big folder's normal growth (e.g. Docker ≈ 1 GB a week).
+- **Findings**, each explained in plain words with the evidence and a suggested action: a sudden jump against the baseline ("Docker grew 15 GB since Tuesday, mostly images"), an app that keeps generating cache, build artifacts piling up in a development environment, and free space falling faster than usual (feeding the forecast).
+- Runs on local data only; findings can be dismissed and the thresholds adjusted.
 
 **`backup`: Time Machine exclusions**
 - Lists rebuildable folders Time Machine would copy:
@@ -337,11 +351,11 @@ Each milestone is usable on its own and gets its own implementation plan.
    - **Scope:** UniFFI bridge and xcframework; the XcodeGen app; onboarding; sidebar; the disk map with the three lenses, colour modes, zoom motion and scan animation; list view and file gallery; inspector; filters; ⌘K search with fly-to; Quick Look; keyboard navigation; right-click menu; move to Trash with Undo; Cleanup history; Settings (General, Scanning, Appearance); light and dark themes.
    - **Done when:** you can scan, explore and trash a file from the app, Put back restores it, and the UI audit passes in both themes.
 3. **System and reclaim.**
-   - **Scope:** the macOS and System Data screens; the `junk` rule engine and packs; Suggestions; Junk files; `dupes` and Duplicates on the internal disk; Settings › Cleanup and Categories.
-   - **Done when:** every built-in rule has a fixture test and System Data shows every item with an explanation and action.
+   - **Scope:** the macOS and System Data screens; the `junk` rule engine and packs; Suggestions with the explainable detail view, evidence, confidence and per-item Keep / Not now; Junk files; `dupes` and Duplicates on the internal disk; Settings › Cleanup and Categories; the three numbers (size on disk / reclaimable / purgeable) everywhere a reclaim total appears.
+   - **Done when:** every built-in rule has a fixture test (including its `consequence`, `comes_back` and evidence); no rule marks anything `safe` on age alone (tested); combined totals never double-count a file across Suggestions, Junk, Duplicates and Review (tested); and System Data shows every item with an explanation and action.
 4. **Live.**
-   - **Scope:** FSEvents incremental updates; Growth; Live activity and alerts; the forecast; the menu bar extra; notifications; the admin helper (`SMAppService`) for snapshots, `/Library` caches and other accounts.
-   - **Done when:** a new file appears within seconds without a rescan, and a fast-growing folder raises an alert.
+   - **Scope:** FSEvents incremental updates; Growth; Live activity (timeline by app and folder, background writers) and alerts; Storage Health (baselines, explained findings) as the milestone's headline; the forecast; the menu bar extra; notifications; the admin helper (`SMAppService`) for snapshots, `/Library` caches and other accounts.
+   - **Done when:** a new file appears within seconds without a rescan, a fast-growing folder raises an alert naming its owning app, and Storage Health explains a simulated sudden jump (e.g. a fixture app writing 15 GB) against its baseline.
 5. **Relevance and organize.**
    - **Scope:** `relevance` with Vision signals and Files to review (all files and screenshots, with learning); Organize (Tidy Downloads, Offload to another disk, Make iCloud files cloud-only, Uninstall unused apps); `backup` and Time Machine exclusions; external disk scanning and duplicates across disks.
    - **Done when:** the labelled screenshot set sorts correctly into its groups, "Probably important" protects renamed and reopened files of any age, and exclusions appear in `tmutil isexcluded`.
