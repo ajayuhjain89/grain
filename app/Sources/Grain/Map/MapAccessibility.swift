@@ -80,6 +80,13 @@ extension View {
     }
 }
 
+extension MapBlock {
+    /// Clicking it opens a level: an item or "N more" block with something
+    /// inside. A file, an empty folder and the synthetic leaves (the macOS
+    /// volumes, swap, Unattributed) don't: a click selects them.
+    var zooms: Bool { kind.opens && view != 0 && hasChildren }
+}
+
 extension MapBlockKind {
     /// An item or a "N more" block: it zooms. Free and Unscanned don't.
     var opens: Bool {

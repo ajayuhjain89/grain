@@ -132,6 +132,11 @@ enum MapLabelLayout {
         min(48, 26 + area.squareRoot() / 26)
     }
 
+    /// How far the M tier's name may shrink for a word wider than the
+    /// block (12 pt down to 10, macOS's smallest legible text): enough for
+    /// "Unattributed" or "Applications" in the narrowest block (90 pt).
+    static let mTitleMinPoints: CGFloat = 10
+
     /// The hover arrow's side and its inset from the bottom-right corner.
     static let arrowSide: CGFloat = 20
     static let arrowInset: CGFloat = 11
@@ -194,7 +199,10 @@ enum MapLabelLayout {
             b.number(sizeText, size: 24, lineHeight: 1.2, gap: 4)
             if let subText { b.text(subText, size: 12, alpha: 0.6, role: .sub, maxLines: 3, gap: 2) }
         case .m:
-            b.title(name, size: 12, maxLines: h > 66 ? 3 : 2, locked: locked)
+            // The smallest tier with a name: a word too wide for it
+            // ("Unattributed", "Applications" in a 90 pt block) shrinks
+            // rather than leaving the size alone.
+            b.title(name, size: 12, maxLines: h > 66 ? 3 : 2, locked: locked, shrinkTo: mTitleMinPoints)
             b.number(sizeText, size: 16, lineHeight: 1.2, gap: 0)
         case .s:
             b.nameAndSize(name, sizeText, size: 12, locked: locked)
@@ -237,21 +245,46 @@ private struct Stack {
         y = content.minY
     }
 
-    /// The name, wrapping, with the lock after it when `locked`.
-    mutating func title(_ name: String, size: CGFloat, maxLines: Int, locked: Bool) {
-        let font = Fonts.text(size, weight: .semibold)
+    /// The name, wrapping, with the lock after it when `locked`. With
+    /// `shrinkTo`, when the name breaks inside a word (a word wider than the
+    /// content), it shrinks a quarter point at a time until its widest
+    /// word fits, down to that size, keeping the line box of `size` as the
+    /// size number does.
+    mutating func title(_ name: String, size: CGFloat, maxLines: Int, locked: Bool, shrinkTo: CGFloat? = nil) {
+        let before = self
+        title(name, fontSize: size, lineSize: size, maxLines: maxLines, locked: locked)
+        guard let shrinkTo, splitWord, !before.splitWord else { return }
+        // Step down a quarter point at a time: SF's optical sizes make
+        // small text relatively wider, so widths don't scale with the size.
+        // Half a point to spare: the typesetter breaks a line that only
+        // just fits.
+        let room = content.width - 0.5
+        let fits = { (points: CGFloat) in
+            Self.widestWord(name, font: Fonts.text(points, weight: .semibold), locked: locked,
+                            lockSize: points) <= room
+        }
+        var fitted = size - 0.25
+        while fitted > shrinkTo && !fits(fitted) { fitted -= 0.25 }
+        guard fits(fitted) else { return }
+        self = before
+        title(name, fontSize: fitted, lineSize: size, maxLines: maxLines, locked: locked)
+    }
+
+    private mutating func title(_ name: String, fontSize: CGFloat, lineSize: CGFloat, maxLines: Int,
+                                locked: Bool) {
+        let font = Fonts.text(fontSize, weight: .semibold)
         let s = NSMutableAttributedString(attributedString: Fonts.string(name, font: font))
         var lockIndex: Int?
         if locked {
             s.append(Fonts.string("\u{00A0}", font: font))
             lockIndex = s.length
-            s.append(LockGlyph.attachment(fontSize: size, font: font))
+            s.append(LockGlyph.attachment(fontSize: fontSize, font: font))
         }
-        var lines = wrap(s, font: font, size: size, lineHeight: 1.2, maxLines: maxLines, role: .name,
+        var lines = wrap(s, font: font, size: lineSize, lineHeight: 1.2, maxLines: maxLines, role: .name,
                          alpha: 1, number: false)
         if let lockIndex, let (i, r) = LockGlyph.locate(in: lines, at: lockIndex) {
             lock = r
-            lockPoints = LockGlyph.pointSize(fontSize: size)
+            lockPoints = LockGlyph.pointSize(fontSize: fontSize)
             lines[i].glyphBounds.append(r)
         }
         self.lines += lines
@@ -317,6 +350,24 @@ private struct Stack {
             placed.glyphBounds.append(r)
         }
         lines.append(placed)
+    }
+
+    /// The width of `name`'s widest word in `font` (the last one with the
+    /// lock after it when `locked`: a no-break space joins them).
+    static func widestWord(_ name: String, font: CTFont, locked: Bool, lockSize: CGFloat) -> CGFloat {
+        let words = name.split(whereSeparator: \.isWhitespace)
+        var widest: CGFloat = 0
+        for (i, word) in words.enumerated() {
+            let line = CTLineCreateWithAttributedString(Fonts.string(String(word), font: font))
+            var w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            if locked && i == words.count - 1 {
+                let space = CTLineCreateWithAttributedString(Fonts.string("\u{00A0}", font: font))
+                w += CGFloat(CTLineGetTypographicBounds(space, nil, nil, nil))
+                    + LockGlyph.size(fontSize: lockSize).width
+            }
+            widest = max(widest, w)
+        }
+        return widest
     }
 
     /// The XS tier: the size alone, centred vertically.

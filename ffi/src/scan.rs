@@ -361,6 +361,7 @@ fn live_layout(category_bytes: &[u64], capacity: u64, w: f32, h: f32) -> Vec<Map
                 matches: true,
                 locked: false,
                 opens_files: false,
+                has_children: !matches!(kind, MapBlockKind::Unscanned),
             }
         })
         .collect()

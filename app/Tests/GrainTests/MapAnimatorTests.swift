@@ -10,7 +10,7 @@ func mapBlock(_ key: UInt64, view: UInt64? = nil, _ x: Float, _ y: Float, _ w: F
               context: String? = nil) -> MapBlock {
     MapBlock(key: key, view: view ?? key, node: nil, kind: kind, x: x, y: y, w: w, h: h, bytes: bytes,
              name: name ?? "Block \(key)", context: context, category: category, tone: tone, ageBucket: age,
-             safety: safety, matches: true, locked: false, opensFiles: false)
+             safety: safety, matches: true, locked: false, opensFiles: false, hasChildren: true)
 }
 
 @MainActor

@@ -177,7 +177,7 @@ private final class Asked: @unchecked Sendable {
 @Test func addToSelectionFromTheInspector() {
     let clip = MapBlock(key: (1 << 40) + 2, view: 0, node: node(2), kind: .item, x: 0, y: 0, w: 1, h: 1,
                         bytes: 2_000_000_000, name: "Clip 2.mov", context: nil, category: 1, tone: 0, ageBucket: 0,
-                        safety: GrainSafety.safe.rawValue, matches: true, locked: false, opensFiles: false)
+                        safety: GrainSafety.safe.rawValue, matches: true, locked: false, opensFiles: false, hasChildren: false)
     let header = DetailHeader(block: clip, capacity: 994_000_000_000, path: "Videos")
     let m = model()
     // Without a selection model (not a level of files) it stays hidden.
@@ -210,7 +210,7 @@ private final class Asked: @unchecked Sendable {
     func block(_ c: GrainCategory) -> MapBlock {
         MapBlock(key: 1, view: 1, node: nil, kind: .item, x: 0, y: 0, w: 1, h: 1, bytes: 1, name: "x", context: nil,
                  category: c.rawValue, tone: 0, ageBucket: 0, safety: 0, matches: true, locked: false,
-                 opensFiles: true)
+                 opensFiles: true, hasChildren: true)
     }
     #expect(ContentStyle.forFiles(of: block(.videos)) == .grid)
     #expect(ContentStyle.forFiles(of: block(.photos)) == .grid)

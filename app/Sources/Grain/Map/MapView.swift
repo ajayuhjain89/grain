@@ -46,7 +46,9 @@ struct MapView: View {
                     quickLook(node)
                     return
                 }
-                // A block that doesn't zoom locks the inspector instead.
+                // A block that doesn't zoom locks the inspector instead; a
+                // double-click on it keeps the lock its first click made.
+                if let b, !b.zooms, (NSApp.currentEvent?.clickCount ?? 1) >= 2 { return }
                 if let b, inspector?.click(b) == true { return }
                 Task { await map.click(at: tap.location) }
             })

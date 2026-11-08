@@ -394,3 +394,46 @@ private func folderRow(_ name: String, view: UInt64, category: UInt8 = 1) -> Chi
     await vm.setCanvasSize(canvasSize)
     #expect(counts() == (2, 3))
 }
+
+/// GUI pass 3: a block with nothing inside (Unattributed, a macOS volume,
+/// swap) has a view to inspect but doesn't open: a click, Return or
+/// VoiceOver's press leaves the level as it is and asks for no layout,
+/// and the inspector locks to it instead.
+@Test @MainActor func aBlockWithoutChildrenIsSelectedNotOpened() async {
+    let script = Script()
+    var unattributed = mapBlock(1017, view: 117, 880, 0, 120, 700, name: "Unattributed", category: 17, tone: 2)
+    unattributed.hasChildren = false
+    script.layouts[10] = Array(typeRoot.dropLast()) + [unattributed]
+    let (vm, fake) = await model(script: script)
+    let before = layoutCalls(fake)
+    #expect(!unattributed.zooms)
+    await vm.click(at: point(900, 300))
+    #expect(vm.path.isEmpty)
+    #expect(!(await vm.zoom(into: unattributed)))
+    await vm.activate(key: 1017)
+    for _ in 0..<vm.blocks.count where vm.focusedBlock?.key != 1017 { await vm.handleKey(.right) }
+    #expect(vm.focusedBlock?.key == 1017)
+    await vm.handleKey(.open)
+    #expect(vm.path.isEmpty)
+    #expect(layoutCalls(fake) == before)
+    // Its accessibility element isn't a button.
+    let element = vm.accessibilityElements(capacity: 1_000_000_000_000).first { $0.key == 1017 }
+    #expect(element?.isButton == false)
+    // The inspector takes the click: it locks to the block and shows it,
+    // with no Open.
+    let inspector = InspectorModel(engine: EngineClient(engine: fake))
+    #expect(inspector.click(unattributed))
+    #expect(inspector.isLocked)
+    guard case let .detail(header, _) = inspector.content else {
+        Issue.record("expected Unattributed's detail")
+        return
+    }
+    #expect(header.name == "Unattributed" && !header.opens)
+    #expect(!DetailLayout(header: header, detail: nil).showsOpen)
+    // Its right-click menu offers nothing that would open it.
+    let actions = ContextMenu.items(for: unattributed).compactMap { item -> ContextAction? in
+        if case let .action(a, _, _) = item { return a }
+        return nil
+    }
+    #expect(!actions.contains(.open) && !actions.contains(.showAsList))
+}

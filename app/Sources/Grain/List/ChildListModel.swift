@@ -29,7 +29,8 @@ extension MapBlock {
         let fileKey = row.node.map { (1 << 40) + UInt64($0.id) } ?? 0
         self.init(key: key ?? (row.view != 0 ? row.view : fileKey), view: row.view, node: row.node, kind: .item, x: 0, y: 0, w: 0, h: 0,
                   bytes: row.bytes, name: row.name, context: row.context, category: row.category, tone: 1,
-                  ageBucket: 0, safety: row.safety, matches: true, locked: row.locked, opensFiles: opensFiles)
+                  ageBucket: 0, safety: row.safety, matches: true, locked: row.locked, opensFiles: opensFiles,
+                  hasChildren: row.hasChildren)
     }
 }
 

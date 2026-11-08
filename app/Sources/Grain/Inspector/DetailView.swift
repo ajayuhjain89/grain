@@ -59,11 +59,12 @@ struct DetailLayout {
 
     var size: String { ByteFormat.string(bytes, binary: binary) }
 
-    /// "15% of disk · 4.8K items", with one decimal below 1 %.
+    /// "15% of disk · 4.8K items", with one decimal below 1 %; no count
+    /// for Unattributed (space no file accounts for).
     var percentLine: String {
         let pct = detail?.percentOfDisk ?? header.percent
         let shown = pct < 1 ? String(format: "%.1f", pct) : "\(Int(pct.rounded()))"
-        guard let items = detail?.items ?? header.items else { return "\(shown)% of disk" }
+        guard let items = detail?.items ?? header.items, category != .unattributed else { return "\(shown)% of disk" }
         return "\(shown)% of disk · \(SidebarModel.fileCount(items)) item\(items == 1 ? "" : "s")"
     }
 
@@ -78,7 +79,8 @@ struct DetailLayout {
         }
     }
 
-    /// Rust's line under the tag ("Look before removing", …).
+    /// Rust's line under the tag ("Look before removing", …), or in its
+    /// place where there is no level (what Unattributed is).
     var safetyLine: String? {
         guard let line = detail?.safetyLine, !line.isEmpty else { return nil }
         return line
@@ -148,7 +150,7 @@ struct DetailLayout {
 
     var sections: [Section] {
         var out: [Section] = [.title, .size]
-        if tag != nil { out.append(.safety) }
+        if tag != nil || safetyLine != nil { out.append(.safety) }
         if !insideParts.isEmpty { out.append(.inside) }
         if !biggestRows.isEmpty { out.append(.biggest) }
         if histogram != nil { out.append(.modified) }

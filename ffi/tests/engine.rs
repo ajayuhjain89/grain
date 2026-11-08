@@ -1614,3 +1614,92 @@ fn more_contains_node_finds_a_folded_file() {
     // A view that isn't an "N more" holds nothing.
     assert!(!engine.more_contains_node(view, tiny.node.unwrap()).unwrap());
 }
+
+// ---- GUI pass 3: leaves don't open --------------------------------------
+
+/// Fixture mode's disk has nothing unattributed: a trash put back but not
+/// read again gives the Type root an Unattributed block (bytes on disk the
+/// index doesn't hold). Keeps the trash dir alive while it is needed.
+fn with_unattributed(engine: &Engine) -> tempfile::TempDir {
+    wait_for_search(engine);
+    let trash = trash_dir();
+    let entry = trash_one(engine, node_named(engine, "clip.mov"), trash.path());
+    std::fs::rename(&entry.trash_path, &entry.original_path).unwrap();
+    engine.record_put_back(vec![entry.id.clone()]).unwrap();
+    assert!(engine.disk().unwrap().unattributed > 0);
+    trash
+}
+
+/// Unattributed has a view to inspect but nothing inside: its block says
+/// so (`has_children` false, so the app selects it instead of opening an
+/// empty level), and its detail says what it is, with no safety level.
+#[test]
+fn unattributed_is_inspectable_but_not_drillable() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    let _trash = with_unattributed(&engine);
+    let root = layout_of(&engine, engine.root_view(Lens::Type).unwrap());
+    let un = root
+        .iter()
+        .find(|b| b.name == "Unattributed")
+        .expect("an Unattributed block");
+    assert_ne!(un.view, 0);
+    assert!(!un.has_children);
+    assert!(layout_of(&engine, un.view).is_empty());
+    let d = engine.inspect(un.view).unwrap();
+    assert_eq!(d.path, "Not attributed");
+    assert_eq!(d.safety, 0);
+    assert!(
+        d.safety_line
+            .starts_with("Space in use that the scan couldn't attribute to files"),
+        "{}",
+        d.safety_line
+    );
+    assert!(!d.show_age);
+    assert!(!d.can_trash);
+    // Free doesn't open either.
+    let free = root.iter().find(|b| b.kind == MapBlockKind::Free).unwrap();
+    assert!(!free.has_children);
+}
+
+/// At every lens root, and one level down, a block that says it has
+/// children lays out some, and one that says it has none lays out none;
+/// the list's rows agree with the map's blocks.
+#[test]
+fn has_children_matches_what_a_level_lays_out() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    let _trash = with_unattributed(&engine);
+    let mut leaves = 0;
+    for lens in [Lens::Type, Lens::App, Lens::Age] {
+        let root = engine.root_view(lens).unwrap();
+        let mut levels = vec![root];
+        for b in layout_of(&engine, root) {
+            if b.kind == MapBlockKind::Item && b.view != 0 {
+                levels.push(b.view);
+            }
+        }
+        for level in levels {
+            let rows = page(&engine, level, 0, 500).rows;
+            for b in layout_of(&engine, level) {
+                if b.kind != MapBlockKind::Item || b.view == 0 {
+                    continue;
+                }
+                let inside = layout_of(&engine, b.view);
+                assert_eq!(b.has_children, !inside.is_empty(), "{lens:?} {}", b.name);
+                if !b.has_children {
+                    leaves += 1;
+                }
+                if let Some(row) = rows.iter().find(|r| r.view == b.view) {
+                    assert_eq!(row.has_children, b.has_children, "{lens:?} row {}", b.name);
+                }
+            }
+        }
+    }
+    // Unattributed at the Type root and under the App lens's macOS owner.
+    assert!(leaves >= 2, "{leaves}");
+}

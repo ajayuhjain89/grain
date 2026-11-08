@@ -483,6 +483,7 @@ final class AuditScene {
             path = "Archives"
         case .macOSVolume:
             b.name = "Preboot"
+            b.hasChildren = false
             b.category = GrainCategory.macOS.rawValue
             b.safety = GrainSafety.managed.rawValue
             b.locked = true
@@ -493,16 +494,18 @@ final class AuditScene {
             path = "macOS"
         case .unattributed:
             b.name = "Unattributed"
+            b.hasChildren = false
             b.category = GrainCategory.unattributed.rawValue
             b.safety = 0
-            d.safetyLine = ""
+            d.safetyLine = DetailHeader.unattributedLine
             d.canTrash = false
             d.showAge = false
             d.inside = []
             d.biggest = []
-            path = "Category"
+            path = DetailHeader.unattributedPath
         case .vmLeaf:
             b.name = "Swap"
+            b.hasChildren = false
             b.category = GrainCategory.systemInternals.rawValue
             b.safety = GrainSafety.managed.rawValue
             b.locked = true

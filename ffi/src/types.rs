@@ -170,7 +170,8 @@ pub struct MapBlock {
     pub key: u64,
     /// The level it zooms into (and to inspect); 0 for a file, which
     /// doesn't zoom. A level with no children (the macOS volumes, swap,
-    /// Unattributed) lays out empty.
+    /// Unattributed) has a view to inspect but doesn't zoom
+    /// ([`MapBlock::has_children`]).
     pub view: u64,
     pub node: Option<NodeRef>,
     pub kind: MapBlockKind,
@@ -198,6 +199,10 @@ pub struct MapBlock {
     pub locked: bool,
     /// Zooming in shows only files (the gallery).
     pub opens_files: bool,
+    /// Zooming in shows something: false for a file, an empty folder and
+    /// the synthetic leaves (the macOS volumes, swap, Unattributed), which
+    /// a click selects instead (as `ChildRow::has_children`).
+    pub has_children: bool,
 }
 
 /// What a list is sorted by. Ties break by name, ascending.
@@ -291,7 +296,8 @@ pub struct Detail {
     pub view: u64,
     pub node: Option<NodeRef>,
     pub title: String,
-    /// The levels above it, " › " between them; "Category" at the top.
+    /// The levels above it, " › " between them; "Category" at the top,
+    /// "App" for an app, "Not attributed" for Unattributed.
     pub path: String,
     pub bytes: u64,
     pub reclaimable: u64,
@@ -303,7 +309,7 @@ pub struct Detail {
     /// "{size} safe to remove", "Grain never touches this" ("Only items
     /// inside can be removed" for a folder protected only as itself),
     /// "Frees itself when needed", "Look before removing"; "" without a
-    /// level.
+    /// level; for Unattributed (no level), what that space is.
     pub safety_line: String,
     /// The largest 12 children, for the bar.
     pub inside: Vec<Part>,

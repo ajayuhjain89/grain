@@ -241,7 +241,7 @@ final class MapViewModel {
         for (b, r) in zip(blocks, rects) {
             let label = MapAccessibility.label(name: b.name, bytes: b.bytes, kind: b.kind, capacity: capacity,
                                                binary: binary)
-            out.append(MapAccessibility.Element(key: b.key, rect: r, label: label, isButton: b.kind.opens))
+            out.append(MapAccessibility.Element(key: b.key, rect: r, label: label, isButton: b.zooms))
         }
         return out
     }
@@ -492,7 +492,7 @@ final class MapViewModel {
     /// whether it zoomed.
     @discardableResult
     func zoom(into block: MapBlock, quiet: Bool = false) async -> Bool {
-        guard block.kind.opens, block.view != 0, !zooming, canvasSize != .zero else { return false }
+        guard block.zooms, !zooming, canvasSize != .zero else { return false }
         let started = Signposts.shared.begin(.zoomStart)
         zooming = true
         defer { zooming = false }

@@ -138,7 +138,9 @@ extension MapArea {
         guard let map else { return }
         switch action {
         case .open, .showAsList:
-            if block.view == 0 {
+            // A file, or a folder with nothing inside: open it in its app
+            // (Finder) rather than an empty level.
+            if !block.zooms {
                 if let node = block.node { Task { await model.openFile(node, name: block.name) } }
                 return
             }

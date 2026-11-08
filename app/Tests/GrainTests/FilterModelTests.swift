@@ -105,7 +105,7 @@ private func freshStore() -> UserDefaults {
     func crumb(_ view: UInt64, files: Bool = false) -> Crumb {
         var b = MapBlock(key: view, view: view, node: nil, kind: .item, x: 0, y: 0, w: 1, h: 1, bytes: 1,
                          name: "x", context: nil, category: 1, tone: 0, ageBucket: 0, safety: 0, matches: true,
-                         locked: false, opensFiles: false)
+                         locked: false, opensFiles: false, hasChildren: true)
         b.opensFiles = files
         return Crumb(view: view, key: view, name: "x", context: nil, rect: .zero, block: b)
     }
@@ -131,7 +131,7 @@ private final class Recorder: @unchecked Sendable {
     fake.rootViewHandler = { _ in 10 }
     let root = [MapBlock(key: 1001, view: 100, node: nil, kind: .item, x: 0, y: 0, w: 500, h: 400,
                          bytes: 5, name: "Videos", context: nil, category: 1, tone: 0, ageBucket: 0, safety: 0,
-                         matches: true, locked: false, opensFiles: false)]
+                         matches: true, locked: false, opensFiles: false, hasChildren: true)]
     let recorder = Recorder()
     fake.layoutHandler = { [recorder] req in
         recorder.add(req)

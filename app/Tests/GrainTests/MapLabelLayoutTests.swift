@@ -263,3 +263,26 @@ private func isWholePiece(_ token: String, of word: String) -> Bool {
     let fits = label(200, 40, name: "Archives", size: "31 GB", percent: nil)
     #expect(fits.tier == .s && fits.lines.first?.role == .nameAndSize)
 }
+
+/// GUI pass 3: a one-word name wider than a narrow M block ("Unattributed"
+/// at the Type root, 90 pt wide) shows whole, its name shrunk (to 10 pt at
+/// the least), rather than leaving the size alone; a name that fits keeps
+/// 12 pt. Nothing is split or clipped.
+@Test func longOneWordNamesShowInTheNarrowestMBlock() {
+    // 101–120 pt: L allows no 13 pt "Unattributed", so the label drops to M.
+    for name in ["Unattributed", "Applications"] {
+        for w in stride(from: CGFloat(90), through: 120, by: 1) {
+            let l = label(w, 300, name: name, size: "12 GB", percent: nil)
+            #expect(l.tier == .m || l.tier == .l, "\(name) \(w)")
+            #expect(l.lines(.name).map(\.text) == [name], "\(name) \(w)")
+            #expect(!l.clipped, "\(name) \(w)")
+            let points = l.lines(.name).first.map { CTFontGetSize($0.font) } ?? 0
+            #expect(points >= MapLabelLayout.mTitleMinPoints && points <= 13, "\(name) \(w): \(points)")
+            #expect(l.lines(.size).count == 1)
+        }
+    }
+    // It shrinks only as far as needed: at 90 pt it must, at 100 it fits.
+    #expect(CTFontGetSize(label(90, 300, name: "Unattributed", size: "12 GB", percent: nil).lines(.name)[0].font) < 12)
+    let videos = label(90, 300, name: "Videos", size: "12 GB", percent: nil)
+    #expect(CTFontGetSize(videos.lines(.name)[0].font) == 12)
+}

@@ -89,8 +89,20 @@ struct DetailHeader: Equatable {
         locked = block.locked
         self.path = path
         self.ageGroup = ageGroup
-        opens = block.kind.opens && block.view != 0
+        opens = block.zooms
+        // Unattributed is no category and has no safety level (macOS
+        // doesn't free it): say so before the engine's detail does.
+        if category == .unattributed {
+            safety = nil
+            self.path = Self.unattributedPath
+        }
     }
+
+    /// Unattributed's path and line, as the engine's `Detail` has them.
+    static let unattributedPath = "Not attributed"
+    static let unattributedLine = "Space in use that the scan couldn't attribute to files "
+        + "(local snapshots, folders macOS doesn't let apps read, changes since the last scan)."
+
 
     init(row: ChildRow, capacity: UInt64, path: String) {
         key = row.view
@@ -272,7 +284,8 @@ final class InspectorModel {
             // A level reached without its block: name and view only.
             let b = MapBlock(key: crumb.key, view: crumb.view, node: nil, kind: .item, x: 0, y: 0, w: 0, h: 0,
                              bytes: 0, name: crumb.name, context: crumb.context, category: 0, tone: 0,
-                             ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false)
+                             ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false,
+                             hasChildren: true)
             return DetailHeader(block: b, capacity: 0, path: Self.path(path.dropLast().map(\.name)))
         }
         guard new?.key != level?.key || new?.view != level?.view else { return }

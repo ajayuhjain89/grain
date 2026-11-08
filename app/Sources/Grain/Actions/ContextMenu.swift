@@ -43,8 +43,10 @@ enum ContextMenu {
         var safety: GrainSafety?
         /// Free and Unscanned get no menu.
         var hasMenu = true
+        /// Opening it shows something (not an empty folder, Unattributed).
+        var hasChildren = true
 
-        var zooms: Bool { view != 0 }
+        var zooms: Bool { view != 0 && hasChildren }
         var isVirtual: Bool { node == nil }
         var isFolder: Bool { node != nil && view != 0 }
     }
@@ -59,11 +61,12 @@ enum ContextMenu {
 
     static func subject(_ b: MapBlock) -> Subject {
         Subject(name: b.name, bytes: b.bytes, view: b.view, node: b.node, safety: GrainSafety(rawValue: b.safety),
-                hasMenu: b.kind.opens)
+                hasMenu: b.kind.opens, hasChildren: b.hasChildren)
     }
 
     static func subject(_ r: ChildRow) -> Subject {
-        Subject(name: r.name, bytes: r.bytes, view: r.view, node: r.node, safety: GrainSafety(rawValue: r.safety))
+        Subject(name: r.name, bytes: r.bytes, view: r.view, node: r.node, safety: GrainSafety(rawValue: r.safety),
+                hasChildren: r.hasChildren)
     }
 
     static func items(for s: Subject, binary: Bool = false) -> [ContextItem] {

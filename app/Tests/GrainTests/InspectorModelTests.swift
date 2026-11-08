@@ -38,7 +38,7 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
      mapBlock(1003, view: 102, 0, 400, 500, 300, name: "Photos", bytes: 106_700_000_000, category: 3),
      MapBlock(key: (1 << 40) + 77, view: 0, node: file, kind: .item, x: 500, y: 0, w: 300, h: 700,
               bytes: 4_000_000_000, name: "Clip.mov", context: nil, category: 1, tone: 0, ageBucket: 0, safety: 1,
-              matches: true, locked: false, opensFiles: false),
+              matches: true, locked: false, opensFiles: false, hasChildren: false),
      mapBlock(1, view: 1, 800, 0, 200, 700, name: "Free", kind: .free, category: 0))
 }
 
@@ -314,7 +314,25 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
                                  appearance: appearance, savingAs: "inspector-header-\(theme)")
         _ = try Offscreen.render(panel(DetailView(layout: DetailLayout(header: protectedHeader, detail: shut))),
                                  size: size, appearance: appearance, savingAs: "inspector-protected-\(theme)")
+        _ = try Offscreen.render(panel(DetailView(layout: DetailLayout(header: unattributed.header,
+                                                                       detail: unattributed.detail))),
+                                 size: size, appearance: appearance, savingAs: "inspector-unattributed-\(theme)")
     }
+}
+
+/// Unattributed's header and the engine's detail of it (GUI pass 3).
+private var unattributed: (header: DetailHeader, detail: Detail) {
+    var block = mapBlock(1017, view: 117, 0, 0, 90, 300, name: "Unattributed", bytes: 12_000_000_000, category: 17,
+                         tone: 2, safety: GrainSafety.managed.rawValue)
+    block.hasChildren = false
+    var d = detail(view: 117, title: "Unattributed", bytes: 12_000_000_000, safety: 0, showAge: false, inside: 0,
+                   biggest: 0)
+    d.path = DetailHeader.unattributedPath
+    d.category = 17
+    d.safetyLine = DetailHeader.unattributedLine
+    d.canTrash = false
+    d.items = 0
+    return (DetailHeader(block: block, capacity: 994_000_000_000, path: "Category"), d)
 }
 
 /// Reveal in Finder asks the engine for the path with `nodePath` (read-only)
@@ -415,4 +433,37 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
     let ringMid = (ring.0 + ring.1) / 2, legendMid = (legend.0 + legend.1) / 2
     #expect(abs(ringMid - legendMid) <= 2, "ring middle \(ringMid), legend middle \(legendMid)")
     #expect(ring.0 - legend.0 <= 12 && legend.1 - ring.1 <= 12, "ring \(ring), legend \(legend)")
+}
+
+/// GUI pass 3: Unattributed's detail says what it is, not "Category", and
+/// carries no "macOS manages" tag (it doesn't free itself): before the
+/// engine's detail arrives and after.
+@Test func unattributedSaysWhatItIsWithoutASafetyTag() {
+    let (header, d) = unattributed
+    let before = DetailLayout(header: header, detail: nil)
+    #expect(before.path == "Not attributed")
+    #expect(before.tag == nil)
+    #expect(!before.showsOpen)
+    let after = DetailLayout(header: header, detail: d)
+    #expect(after.path == "Not attributed")
+    #expect(after.tag == nil)
+    #expect(after.safetyLine?.hasPrefix("Space in use that the scan couldn't attribute to files") == true)
+    #expect(!after.safetyLine!.contains("Frees itself"))
+    #expect(after.percentLine == "1% of disk")
+    // The line shows without a tag; no age, no actions.
+    #expect(after.sections == [.title, .size, .safety])
+}
+
+/// GUI pass 3: an app block's subtitle is the engine's "App" (at Type ›
+/// Apps and at the App root), not "Category"; "N more" keeps "Grouped
+/// because each is small".
+@Test func appBlocksReadAppNotCategory() {
+    let claude = mapBlock(900, view: 900, 0, 0, 300, 300, name: "Claude", category: 6)
+    let header = DetailHeader(block: claude, capacity: 994_000_000_000, path: "Apps")
+    var d = detail(view: 900, title: "Claude", inside: 2, biggest: 2)
+    d.path = "App"
+    #expect(DetailLayout(header: header, detail: d).path == "App")
+    var more = d
+    more.path = "Grouped because each is small"
+    #expect(DetailLayout(header: header, detail: more).path == "Grouped because each is small")
 }

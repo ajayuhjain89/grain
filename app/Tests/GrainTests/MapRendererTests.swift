@@ -186,7 +186,7 @@ extension PerfBudgetTests {
 @Test func freeAndUnscannedLabels() {
     let free = MapBlock(key: 1, view: 1, node: nil, kind: .free, x: 0, y: 0, w: 140, h: 600,
                         bytes: 104_000_000_000, name: "Free", context: nil, category: 0, tone: 0,
-                        ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false)
+                        ageBucket: 0, safety: 0, matches: true, locked: false, opensFiles: false, hasChildren: true)
     let r = RenderBlock(free, paint: .hatched, total: 994_000_000_000, parent: nil,
                         purgeable: 21_000_000_000, binary: false)
     #expect(r.name == "Free" && r.subText == "available · +21 GB purgeable" && r.percentText == nil)
@@ -377,4 +377,30 @@ private final class Flag: @unchecked Sendable {
     private var value = false
     var isSet: Bool { lock.withLock { value } }
     func set() { lock.withLock { value = true } }
+}
+
+/// GUI pass 3, visual check: the Type root's narrow column as the real
+/// disk showed it, Unattributed (90 pt wide) beside Videos, Photos and
+/// "6 more": every one of them shows its name.
+@Test func narrowRootBlocksAllShowTheirNames() throws {
+    let size = CGSize(width: 120, height: 560)
+    func block(_ y: CGFloat, _ h: CGFloat, _ name: String, _ category: GrainCategory, tone: Int) -> RenderBlock {
+        RenderBlock(key: UInt64(y), rect: CGRect(x: 15, y: y, width: 90, height: h), name: name, context: nil,
+                    sizeText: "12 GB", percentText: nil, paint: .category(category, tone: tone))
+    }
+    let blocks = [
+        block(10, 130, "Videos", .videos, tone: 0),
+        block(148, 130, "Photos", .photos, tone: 0),
+        block(286, 130, "Unattributed", .unattributed, tone: 2),
+        block(424, 126, "6 more", .other, tone: 2),
+    ]
+    for theme in ThemeID.allCases {
+        let ctx = MapFixtures.bitmap(size, sheet: theme)
+        let record = MapRenderer.draw(blocks, in: ctx, theme: theme, size: size)
+        #expect(record.labels.map(\.label.tier) == [.m, .m, .m, .m])
+        #expect(record.labels.map { $0.label.lines.first { $0.role == .name }?.text }
+            == ["Videos", "Photos", "Unattributed", "6 more"])
+        #expect(record.labels.allSatisfy { !$0.label.clipped })
+        try savePNG(ctx, "narrow-root-\(theme)")
+    }
 }

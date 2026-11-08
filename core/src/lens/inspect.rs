@@ -30,7 +30,8 @@ pub const BIGGEST_LIMIT: usize = 4;
 pub struct Detail {
     pub title: String,
     /// The names of the levels above it, joined by " › "; "Category" for a
-    /// top-level view.
+    /// top-level view, [`APP_PATH`] for an app, [`UNATTRIBUTED_PATH`] for
+    /// the Unattributed space.
     pub path: String,
     pub node: Option<NodeId>,
     /// Allocated bytes; in a scope, the scope's.
@@ -66,6 +67,11 @@ pub struct Detail {
 const TOP: &str = "Category";
 /// What the path reads for a "N more" block (as the mockup).
 const MORE_PATH: &str = "Grouped because each is small";
+/// What the path reads for an app ([`Owner::App`]), at the Type lens's Apps
+/// level and at the App lens's root alike: what it is, not "Category".
+pub const APP_PATH: &str = "App";
+/// What the path reads for the Unattributed space: it is no category.
+pub const UNATTRIBUTED_PATH: &str = "Not attributed";
 
 /// Which files a view holds: whole-index scopes and subtrees in a scope.
 enum Part {
@@ -284,12 +290,17 @@ pub fn inspect(ctx: &LensCtx, view: &View) -> Detail {
         None => {
             d.category = view_category(view);
             d.safety = match view {
+                // Space the scan couldn't attribute to any file: macOS
+                // doesn't free it on its own, so no level (the filter
+                // still counts it with what Grain never removes).
+                View::SyntheticLeaf(Synthetic::Unattributed) => None,
                 View::MacOs | View::SyntheticLeaf(_) => view_safety(ctx, view, 0),
                 _ => None,
             };
         }
     }
-    d.show_age = !matches!(d.safety, Some(Safety::Protected | Safety::Managed));
+    d.show_age = !matches!(d.safety, Some(Safety::Protected | Safety::Managed))
+        && view != &View::SyntheticLeaf(Synthetic::Unattributed);
     d
 }
 
@@ -395,11 +406,9 @@ fn view_path(sums: &Sums, view: &View) -> String {
     let above: Vec<String> = match view {
         View::Root(_) => return String::new(),
         View::More(_) => return MORE_PATH.into(),
-        View::Category(_)
-        | View::MacOs
-        | View::Owner(_)
-        | View::AgeBucket(_)
-        | View::SyntheticLeaf(Synthetic::Unattributed) => Vec::new(),
+        View::Owner(Owner::App(_)) => return APP_PATH.into(),
+        View::SyntheticLeaf(Synthetic::Unattributed) => return UNATTRIBUTED_PATH.into(),
+        View::Category(_) | View::MacOs | View::Owner(_) | View::AgeBucket(_) => Vec::new(),
         View::Group(c, _) => vec![c.label().into()],
         View::SyntheticLeaf(Synthetic::Vm) => vec![Category::SystemInternals.label().into()],
         View::SyntheticLeaf(Synthetic::Volume(_)) => vec![Category::MacOS.label().into()],
@@ -757,11 +766,18 @@ mod tests {
         let g = inspect(&ctx, &View::Group(Category::Developer, groups::XCODE));
         assert_eq!((g.title.as_str(), g.path.as_str()), ("Xcode", "Developer"));
         assert!(!g.can_trash);
-        // Every top-level view of every lens reads "Category".
+        // Every top-level view of every lens reads "Category", except an
+        // app ("App") and Unattributed ("Not attributed").
         for root in [Lens::Type, Lens::App, Lens::Age] {
             for e in children(&ctx, &View::Root(root)).entries {
-                let d = inspect(&ctx, e.view.as_ref().unwrap());
-                assert_eq!(d.path, "Category", "{}", e.name);
+                let view = e.view.as_ref().unwrap();
+                let d = inspect(&ctx, view);
+                let want = match view {
+                    View::Owner(Owner::App(_)) => APP_PATH,
+                    View::SyntheticLeaf(Synthetic::Unattributed) => UNATTRIBUTED_PATH,
+                    _ => "Category",
+                };
+                assert_eq!(d.path, want, "{}", e.name);
                 assert_eq!(d.bytes, e.bytes, "{}", e.name);
             }
         }
@@ -777,6 +793,49 @@ mod tests {
         );
         assert!(!root.can_trash);
         assert_eq!(root.trash_block, Some("Protected"));
+    }
+
+    /// Unattributed is no category and has no safety level (macOS doesn't
+    /// free it on its own): its path says so, it shows no age, and it
+    /// can't be trashed.
+    #[test]
+    fn inspect_unattributed_is_not_a_category_and_has_no_level() {
+        let w = stuff();
+        let ctx = w.ctx();
+        let d = inspect(&ctx, &View::SyntheticLeaf(Synthetic::Unattributed));
+        assert_eq!(d.title, "Unattributed");
+        assert_eq!(d.path, UNATTRIBUTED_PATH);
+        assert_eq!(d.category, Some(Category::Unattributed));
+        assert_eq!(d.safety, None);
+        assert!(!d.show_age);
+        assert!(!d.can_trash);
+        assert!(d.inside.is_empty());
+    }
+
+    /// An app's path reads "App" wherever it is listed: at Type › Apps
+    /// (one block per app) and as an owner at the App root.
+    #[test]
+    fn inspect_app_path_reads_app() {
+        let mut t = Tree::new();
+        // Big enough to be its own owner at the App root.
+        t.package("Applications/Big.app");
+        t.file("Applications/Big.app/Contents/MacOS/Big", 1200 * MB);
+        t.package("Applications/Small.app");
+        t.file("Applications/Small.app/Contents/MacOS/Small", 3 * MB);
+        t.file("Users/me/Movies/m.mov", 9 * MB);
+        let w = World::new(t.finish());
+        let ctx = w.ctx();
+        let apps = children(&ctx, &View::Category(Category::Apps)).entries;
+        let owners = children(&ctx, &View::Root(Lens::App)).entries;
+        let mut seen = 0;
+        for e in apps.iter().chain(&owners) {
+            if let Some(view @ View::Owner(Owner::App(_))) = &e.view {
+                assert_eq!(inspect(&ctx, view).path, APP_PATH, "{}", e.name);
+                seen += 1;
+            }
+        }
+        // Big and Small at Type › Apps, Big at the App root.
+        assert_eq!(seen, 3);
     }
 
     #[test]

@@ -259,7 +259,11 @@ impl<'a> Cx<'a> {
         Detail {
             view,
             node: d.node.map(|id| self.node_ref(id)),
-            safety_line: safety_line(d.safety, d.bytes, only_itself),
+            safety_line: if d.category == Some(Category::Unattributed) {
+                UNATTRIBUTED_LINE.into()
+            } else {
+                safety_line(d.safety, d.bytes, only_itself)
+            },
             protects_only_itself: only_itself,
             title: d.title,
             path: d.path,
@@ -301,6 +305,19 @@ pub(crate) fn zoom_view<'e>(index: &grain_core::index::Index, e: &'e Entry) -> O
     match e.node {
         Some(id) if !checked::is_dir(index, id) => None,
         _ => Some(view),
+    }
+}
+
+/// Whether `e` has anything to show inside: a folder with a live child, or
+/// a virtual level other than the synthetic leaves (the macOS volumes,
+/// swap, Unattributed: a click selects those instead of opening an empty
+/// level).
+pub(crate) fn entry_has_children(index: &grain_core::index::Index, e: &Entry) -> bool {
+    match (e.node, &e.view) {
+        (Some(id), _) => checked::has_children(index, id),
+        (None, Some(View::SyntheticLeaf(_))) => false,
+        (None, Some(_)) => true,
+        (None, None) => false,
     }
 }
 
@@ -362,6 +379,12 @@ fn safety_line(level: Option<Safety>, bytes: u64, only_itself: bool) -> String {
 
 /// The safety line of a folder protected only as itself (the home folder).
 const ONLY_INSIDE_LINE: &str = "Only items inside can be removed";
+
+/// The inspector's line for Unattributed, in place of a safety line: it has
+/// no level (it isn't purgeable and doesn't free itself).
+pub(crate) const UNATTRIBUTED_LINE: &str =
+    "Space in use that the scan couldn't attribute to files \
+     (local snapshots, folders macOS doesn't let apps read, changes since the last scan).";
 
 /// Why Grain won't remove `id`: a Photos library or anything inside one,
 /// anything else protected, and what macOS manages (the list's lock
@@ -477,6 +500,7 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
                     matches: passes(e),
                     locked: cx.locked(e),
                     opens_files: cx.opens_files(e),
+                    has_children: entry_has_children(&cx.content.index, e),
                 }
             }
             BlockKind::More { keys, value } => {
@@ -512,6 +536,7 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
                     matches: merged.iter().any(|e| passes(e)),
                     locked: false,
                     opens_files: false,
+                    has_children: true,
                 }
             }
             BlockKind::Free => MapBlock {
@@ -533,6 +558,7 @@ fn layout_in(cx: &Cx, req: &LayoutRequest) -> Result<Vec<MapBlock>, FfiError> {
                 matches: true,
                 locked: false,
                 opens_files: false,
+                has_children: false,
             },
         };
         out.push(block);
@@ -731,12 +757,7 @@ fn row(cx: &Cx, e: &Entry) -> ChildRow {
         category: cx.category(e),
         safety: cx.safety(e),
         is_dir: facts.map_or(e.node.is_none(), |f| f.is_dir),
-        has_children: match (e.node, &e.view) {
-            (Some(id), _) => checked::has_children(index, id),
-            (None, Some(View::SyntheticLeaf(_))) => false,
-            (None, Some(_)) => true,
-            (None, None) => false,
-        },
+        has_children: entry_has_children(index, e),
         locked,
         lock_reason: e.node.and_then(|id| lock_reason(index, id)),
     }
