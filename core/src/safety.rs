@@ -17,11 +17,14 @@
 //!    Safe, although the files are inside a package.
 //! 5. Inside a package (`IN_PACKAGE`): Protected.
 //! 6. The Safe list: Xcode DerivedData, package manager caches, project
-//!    dependencies and build output, app caches, logs and diagnostics, iOS
-//!    software updates: Safe, except where the rule that put the space in
-//!    that group keeps it at Review (rules version 2: `~/.cache`,
-//!    `~/Library/pnpm`, `/Library/Logs`; see `classify::keeps_review`), so
-//!    re-categorising never made anything Safe.
+//!    build output, app caches, logs and diagnostics, iOS software updates:
+//!    Safe, except where the rule that put the space in that group keeps it
+//!    at Review (rules version 2: `~/.cache`, `~/Library/pnpm`,
+//!    `/Library/Logs`; see `classify::keeps_review`), so re-categorising never
+//!    made anything Safe. Project dependencies (`node_modules`, `.venv`,
+//!    `Pods`...) are not on the list: getting them back costs a download
+//!    (`npm install`), so they are Review (amended spec §3.2), which keeps
+//!    the map's colouring in step with Suggestions.
 //! 7. Everything else: Review.
 //!
 //! The stored level is never trusted for a decision: [`plan_cleanup`] works
@@ -321,7 +324,7 @@ fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, env: &Env) ->
         _ => {}
     }
     match c.project_part {
-        Some(ProjectPart::Dependencies | ProjectPart::BuildOutput) => Safety::Safe,
+        Some(ProjectPart::BuildOutput) => Safety::Safe,
         _ => Safety::Review,
     }
 }
@@ -1609,8 +1612,56 @@ mod tests {
         );
     }
 
+    /// Classify and apply safety to `files` (paths relative to `/`).
+    fn applied(files: &[&str]) -> Index {
+        let mut t = Tree::new();
+        for f in files {
+            t.file(f, 10);
+        }
+        let mut index = t.builder.finish();
+        classify::apply_with_home(&mut index, Some(ME));
+        apply_in(&mut index, &env());
+        index
+    }
+
     #[test]
-    fn project_dependencies_and_build_output_are_safe() {
+    fn project_dependencies_are_review() {
+        // Dependencies cost a download to get back (`npm install`), so they
+        // are at most Review (amended spec §3.2).
+        for (marker, dep) in [
+            ("package.json", "node_modules/left-pad/index.js"),
+            ("pyproject.toml", ".venv/lib/site.py"),
+            ("App.xcodeproj/project.pbxproj", "Pods/Alamofire/a.swift"),
+        ] {
+            let index = applied(&[
+                &format!("Users/me/proj/{marker}"),
+                &format!("Users/me/proj/{dep}"),
+            ]);
+            let path = format!("/Users/me/proj/{dep}");
+            let id = index.find(Path::new(&path)).expect("node");
+            assert_eq!(
+                ProjectPart::from_u8(index.node(id).part),
+                Some(ProjectPart::Dependencies),
+                "{path} is classified as dependencies"
+            );
+            assert_eq!(level(&index, &path), Safety::Review, "{path}");
+            let top = format!("/Users/me/proj/{}", dep.split('/').next().unwrap());
+            assert_eq!(level(&index, &top), Safety::Review, "{top}");
+        }
+    }
+
+    #[test]
+    fn project_build_output_stays_safe() {
+        let index = applied(&["Users/me/proj/Cargo.toml", "Users/me/proj/target/debug/app"]);
+        assert_eq!(level(&index, "/Users/me/proj/target"), Safety::Safe);
+        assert_eq!(
+            level(&index, "/Users/me/proj/target/debug/app"),
+            Safety::Safe
+        );
+    }
+
+    #[test]
+    fn project_parts_safety() {
         let part = |p| {
             safety_for_in(
                 &class(Category::Projects, None, Some(p)),
@@ -1619,7 +1670,7 @@ mod tests {
                 &env(),
             )
         };
-        assert_eq!(part(ProjectPart::Dependencies), Safety::Safe);
+        assert_eq!(part(ProjectPart::Dependencies), Safety::Review);
         assert_eq!(part(ProjectPart::BuildOutput), Safety::Safe);
         assert_eq!(part(ProjectPart::Source), Safety::Review);
         assert_eq!(part(ProjectPart::GitHistory), Safety::Review);
@@ -1697,7 +1748,7 @@ mod tests {
             ("/Users/me", Protected),
             ("/", Protected),
             ("/Users/me/proj/src/main.js", Review),
-            ("/Users/me/proj/node_modules/dep/index.js", Safe),
+            ("/Users/me/proj/node_modules/dep/index.js", Review),
             ("/Users/me/proj/target/out.o", Safe),
             ("/Applications/Foo.app/Contents/x", Protected),
             ("/Users/me/Movies/Lib.fcpbundle/Ev/Render Files/r.mov", Safe),
@@ -2410,6 +2461,7 @@ mod tests {
         let mut fresh = Tree::at(&index.path(work));
         fresh.file("package.json", 1);
         fresh.file("node_modules/x/y.js", 7);
+        fresh.file("dist/app.js", 7);
         index
             .replace_children(work, fresh.builder.finish())
             .unwrap();
@@ -2419,9 +2471,14 @@ mod tests {
             Category::from_u8(index.node(work).category),
             Some(Category::Projects)
         );
+        // Build output became Safe because `work` is now a project.
+        assert_eq!(level(&index, "/Users/me/work/dist/app.js"), Safety::Safe);
+        let dep = index
+            .find(Path::new("/Users/me/work/node_modules/x/y.js"))
+            .expect("dep");
         assert_eq!(
-            level(&index, "/Users/me/work/node_modules/x/y.js"),
-            Safety::Safe
+            ProjectPart::from_u8(index.node(dep).part),
+            Some(ProjectPart::Dependencies)
         );
     }
 
