@@ -1,0 +1,61 @@
+<style>
+.g{--ink:#1d1d1b;--ink2:#5c5a55;--ink3:#7f7c75;--line:rgba(28,25,20,.08);--line2:rgba(28,25,20,.14);--hover:rgba(28,25,20,.045);
+  font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:var(--ink);background:#fff;border-radius:12px;padding:6px 14px;box-shadow:0 0 0 .5px var(--line2)}
+.g .r{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:.5px solid var(--line)}
+.g .r:last-child{border-bottom:0}
+.g .ico{width:34px;height:34px;border-radius:9px;background:var(--hover);display:flex;align-items:center;justify-content:center;font-size:16px;flex:none}
+.g .t{font-weight:600}.g .w{font-size:12px;color:var(--ink3);margin-top:2px}
+.g .tag{font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap}
+.g .safe{background:rgba(93,202,165,.22);color:#0b6b4c}.g .review{background:rgba(239,159,39,.22);color:#8a5200}
+.g .num{font-weight:600;font-size:15px;width:64px;text-align:right;font-variant-numeric:tabular-nums;flex:none}
+.g .btn{font-size:12px;padding:4px 10px;border-radius:6px;box-shadow:0 0 0 .5px var(--line2);background:#fff;white-space:nowrap;flex:none}
+.g .tags{width:150px;display:flex;justify-content:flex-end;align-items:center;gap:6px;flex:none}
+.dots{display:inline-flex;gap:2px}.dots i{width:5px;height:5px;border-radius:50%;background:var(--ink3);opacity:.25}.dots i.on{opacity:.9}
+.conf{font-size:11px;color:var(--ink3);white-space:nowrap}
+.ev{font-size:11px;color:var(--ink3);margin-top:3px}.ev b{font-weight:500;color:var(--ink2)}
+</style>
+
+<h2>How should confidence show on a suggestion row?</h2>
+<p class="subtitle">Each row already has a safety tag (safe / review). Confidence (high / medium / low) says how sure Grain is. Same three rows in each option. Click the one you prefer.</p>
+
+<div class="options">
+ <div class="option" data-choice="a" onclick="toggleSelect(this)">
+  <div class="letter">A</div>
+  <div class="content" style="width:100%">
+   <h3>Three dots beside the tag</h3>
+   <p>Quiet signal-strength dots; hover says "High confidence: 3 signals agree".</p>
+   <div class="g">
+    <div class="r"><div class="ico">🔨</div><div style="flex:1"><div class="t">Xcode DerivedData</div><div class="w">Rebuilt on the next build</div></div><div class="tags"><span class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></span><span class="tag safe">safe</span></div><div class="num">27 GB</div><button class="btn">Move to Trash</button></div>
+    <div class="r"><div class="ico">🐳</div><div style="flex:1"><div class="t">Docker images not used by any container</div><div class="w">Downloaded again with docker pull</div></div><div class="tags"><span class="dots"><i class="on"></i><i class="on"></i><i></i></span><span class="tag review">review</span></div><div class="num">14 GB</div><button class="btn">Review</button></div>
+    <div class="r"><div class="ico">📐</div><div style="flex:1"><div class="t">MATLAB</div><div class="w">Not opened in 7 months</div></div><div class="tags"><span class="dots"><i class="on"></i><i></i><i></i></span><span class="tag review">review</span></div><div class="num">9.7 GB</div><button class="btn">Review</button></div>
+   </div>
+  </div>
+ </div>
+
+ <div class="option" data-choice="b" onclick="toggleSelect(this)">
+  <div class="letter">B</div>
+  <div class="content" style="width:100%">
+   <h3>Words, only when it isn't high</h3>
+   <p>High confidence says nothing (the normal case). Medium / low adds a small grey word under the tag. Less noise, but no signal on most rows.</p>
+   <div class="g">
+    <div class="r"><div class="ico">🔨</div><div style="flex:1"><div class="t">Xcode DerivedData</div><div class="w">Rebuilt on the next build</div></div><div class="tags"><span class="tag safe">safe</span></div><div class="num">27 GB</div><button class="btn">Move to Trash</button></div>
+    <div class="r"><div class="ico">🐳</div><div style="flex:1"><div class="t">Docker images not used by any container</div><div class="w">Downloaded again with docker pull</div></div><div class="tags" style="flex-direction:column;align-items:flex-end;gap:2px"><span class="tag review">review</span><span class="conf">fairly sure</span></div><div class="num">14 GB</div><button class="btn">Review</button></div>
+    <div class="r"><div class="ico">📐</div><div style="flex:1"><div class="t">MATLAB</div><div class="w">Not opened in 7 months</div></div><div class="tags" style="flex-direction:column;align-items:flex-end;gap:2px"><span class="tag review">review</span><span class="conf">not sure</span></div><div class="num">9.7 GB</div><button class="btn">Review</button></div>
+   </div>
+  </div>
+ </div>
+
+ <div class="option" data-choice="c" onclick="toggleSelect(this)">
+  <div class="letter">C</div>
+  <div class="content" style="width:100%">
+   <h3>Evidence line in the reason, dots beside the tag</h3>
+   <p>A, plus the strongest piece of evidence with its source under the reason. The row explains itself before you open it. Taller rows.</p>
+   <div class="g">
+    <div class="r"><div class="ico">🔨</div><div style="flex:1"><div class="t">Xcode DerivedData</div><div class="w">Rebuilt on the next build</div><div class="ev"><b>Build cache</b> · Xcode rule · 3 signals agree</div></div><div class="tags"><span class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></span><span class="tag safe">safe</span></div><div class="num">27 GB</div><button class="btn">Move to Trash</button></div>
+    <div class="r"><div class="ico">🐳</div><div style="flex:1"><div class="t">Docker images not used by any container</div><div class="w">Downloaded again with docker pull</div><div class="ev"><b>No container uses them</b> · docker</div></div><div class="tags"><span class="dots"><i class="on"></i><i class="on"></i><i></i></span><span class="tag review">review</span></div><div class="num">14 GB</div><button class="btn">Review</button></div>
+    <div class="r"><div class="ico">📐</div><div style="flex:1"><div class="t">MATLAB</div><div class="w">Not opened in 7 months</div><div class="ev"><b>Last opened 12 April</b> · Spotlight · its data folders have no dates</div></div><div class="tags"><span class="dots"><i class="on"></i><i></i><i></i></span><span class="tag review">review</span></div><div class="num">9.7 GB</div><button class="btn">Review</button></div>
+   </div>
+  </div>
+ </div>
+</div>
+<p class="subtitle" style="margin-top:14px">My pick: <b>C</b>. The amended spec makes "why" the point of Suggestions, and one evidence line costs only ~14 pt per row. The dots stay quiet next to the tag and give the full wording on hover.</p>

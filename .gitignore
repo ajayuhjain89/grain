@@ -6,3 +6,4 @@
 /app/Sources/GrainFFI/grain_ffi.swift
 /app/Sources/grain_ffiFFI/include/
 .claude/worktrees/
+.superpowers/
