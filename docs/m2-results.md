@@ -119,6 +119,35 @@ Type lens's projection over 2.66M nodes; the 4 ms budget is for re-laying out a 
 | **Engine total (reported)** | **488 MB** | **530 MB** |
 | Process footprint (`phys_footprint`, test process) | 447 MB | 657 MB during the prefetch, 437 MB once it settles (~12 s) |
 
+## After acceptance (2026-11-07 to 2026-11-09)
+
+Work on `m2-app-map` after the acceptance run above, from real-disk checks and product feedback.
+
+| Commit | Change |
+|---|---|
+| b9f1815, 6e6607b | "Other" re-categorised: app data under its owning app, developer tools, system folders. "Other" is now 976 MB of 225 GB used |
+| 54420d0, d8a21af | A level's first layout reads a per-index file table; level-load budget added to `make perf` |
+| 7d61854, a2ee6d5, db01f59 | Apps level: one block per app, matched by bundle id |
+| fb0ef1e | A click on the map gives it key focus; Full Disk Access banner only when access is missing |
+| b2a30d7 | Inspector: whole-disk summary and "What's inside" are rings (donut and legend, as in the mockup) |
+| 082a34e, 2a7e9fb | Spec and design amendments for milestones 3 and 4 (explainable suggestions, evidence-based safety, three numbers, Storage Health) |
+| f507ca1 | Final review 2 fixes (I1–I5, M1–M6, M10); re-review: all 15 addressed, no new Critical or Important |
+| 946289b | Unattributed is named, can't be drilled into, and has an honest inspector; app subtitle "App" |
+| 92aaa15 | Text fits everywhere: Free block, one label rule per tier, 1-line legends, middle-truncated biggest items; the audit fails on mid-word breaks at 3 window sizes |
+| f0d315f | A long single word in a narrow block shows in full (6 pt inset, then 1 pt smaller); compact donut so legend names of about 16 characters fit; sizes under 1 MB show their real value ("16 KB", "Zero KB"); a Swift test that hung the suite now fails instead |
+
+At f0d315f: `make test` PASS in 1061 s (Rust 429; Swift 205 parallel, 12 window renders, 7 UI audit, 11 perf).
+Before the hang fix, the parallel Swift run could wait forever. `scripts/ui-audit.sh` PASS, 543 views, 0 issues.
+
+Real-disk checks (Release bundle with Full Disk Access, 1280×800 window):
+- f507ca1: no FDA banner; the arrow keys move the selection after a click; per-app blocks; rings. Warm `launch_ms` 3007 and 2451 (4806 first after a rebuild).
+- 92aaa15: Free block reads "20 GB available"; labels wrap only at word breaks; Unattributed not drillable.
+- f0d315f: "Unattributed 9.4 GB" whole in its narrow root block; legend shows "MATLAB_R2026b" and "DaVinci Resolve" whole; list shows Cloud "16 KB".
+
+Every ruling made during the milestone is in docs/m2-rulings.md.
+
+Milestone 3 backlog from the re-review: Apple helper apps elsewhere in /Library show up as separate apps; a stale app id gives a second view of the same app; gallery cards aren't covered by the UI audit.
+
 ## Open findings
 
 - **Full Disk Access across rebuilds:** the bundle is signed with the self-signed "Grain Development" certificate,
@@ -127,7 +156,7 @@ Type lens's projection over 2.66M nodes; the 4 ms budget is for re-laying out a 
   (no identity in the keychain) would lose it on every build.
 - **Engine prefetch peak:** after a layout of the real disk, Rust's prefetch holds up to ~210 MB of live memory
   for ~12 s that `memory_report` doesn't count (peak footprint 657 MB). Not UI memory; worth bounding in M3.
-- **UI audit cost:** `make test` takes ~6 min longer (one offscreen window per audited state).
+- **UI audit cost:** `make test` takes ~6 min longer (one offscreen window per audited state); the whole run is ~18 min.
 - **Thumbnails** are not exercised by the memory check: the fixture's screenshots aren't real images.
 - Deferred to later milestones, as planned: Sunburst map style (open question in the plan), notarization
   (M6), the admin helper (M4).
