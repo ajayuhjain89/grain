@@ -153,8 +153,54 @@ enum MapLabelLayout {
         min(48, 26 + area.squareRoot() / 26)
     }
 
-    /// The side padding of a label that is the size alone.
+    /// The side padding of a label that is the size alone, and of a name
+    /// whose word doesn't fit the tier's padding (`fitWords`).
     static let xsInset: CGFloat = 6
+
+    /// The name's one size at a tier that shows the name on its own lines.
+    static func nameSize(_ tier: LabelTier) -> CGFloat {
+        switch tier {
+        case .xl: 15
+        case .l: 13
+        default: 12
+        }
+    }
+
+    /// The one fallback for a name with a word wider than its block's
+    /// content (text nits: "Unattributed", "Applications", "CoreSimulator"
+    /// in a 90 pt M block): the side padding drops to `xsInset`, and if the
+    /// word still doesn't fit, the name drops 1 pt too. Beyond that the
+    /// word ends in "…" as before. Nil when no fallback is needed or it
+    /// wouldn't make the word fit whole (then the tier's own rule stands).
+    /// XL, L and M only: S is one line that cuts the name before the size.
+    static func fitWords(_ name: String, tier: LabelTier, width w: CGFloat, padding pad: NSEdgeInsets,
+                         locked: Bool) -> (NSEdgeInsets, CGFloat)? {
+        guard tier == .xl || tier == .l || tier == .m else { return nil }
+        let size = nameSize(tier)
+        let words = name.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return nil }
+        /// The widest word at `points`, the lock joined to the last one.
+        func widest(_ points: CGFloat) -> CGFloat {
+            let font = Fonts.text(points, weight: .semibold)
+            func width(_ text: String) -> CGFloat {
+                CGFloat(CTLineGetTypographicBounds(
+                    CTLineCreateWithAttributedString(Fonts.string(text, font: font)), nil, nil, nil))
+            }
+            let lock = locked ? width("\u{00A0}") + LockGlyph.size(fontSize: points).width : 0
+            return words.enumerated().map { i, word in
+                width(word) + (i == words.count - 1 ? lock : 0)
+            }.max() ?? 0
+        }
+        let word = widest(size)
+        if word <= w - pad.left - pad.right + 0.5 { return nil }
+        var compact = pad
+        compact.left = xsInset
+        compact.right = xsInset
+        let room = w - 2 * xsInset + 0.5
+        if word <= room { return (compact, size) }
+        if widest(size - 1) <= room { return (compact, size - 1) }
+        return nil
+    }
 
     /// The most lines a name takes, at every tier.
     static let maxNameLines = 2
@@ -174,7 +220,11 @@ enum MapLabelLayout {
                        subLines: [String] = [], rect: CGRect, locked: Bool, scale: CGFloat) -> BlockLabel {
         let w = rect.width, h = rect.height
         let tier = tier(width: w, height: h)
-        let pad = padding(width: w, height: h)
+        var pad = padding(width: w, height: h)
+        var nameSize = nameSize(tier)
+        if let fitted = fitWords(name, tier: tier, width: w, padding: pad, locked: locked) {
+            (pad, nameSize) = fitted
+        }
         guard tier != .none else {
             return BlockLabel(tier: .none, lines: [], arrow: nil, padding: pad, clipped: false,
                               overlapsArrow: false, lock: nil)
@@ -190,18 +240,18 @@ enum MapLabelLayout {
         switch tier {
         case .xl:
             let size = xlSizePoints(area: w * h)
-            b.title(name, size: 15, locked: locked, reserve: size * 1.05 + 4)
+            b.title(name, size: nameSize, locked: locked, reserve: size * 1.05 + 4)
             if let context { b.optional(context, size: 12, role: .context, reserve: size * 1.05 + 4) }
             b.number(sizeText, size: size, lineHeight: 1.05, gap: 4)
             if let percentText { b.optional(percentText, size: 12, role: .percent, gap: 6) }
             b.notes(subLines, size: 12, gap: 6)
         case .l:
-            b.title(name, size: 13, locked: locked, reserve: 24 * 1.2 + 4)
+            b.title(name, size: nameSize, locked: locked, reserve: 24 * 1.2 + 4)
             if let context { b.optional(context, size: 11, role: .context, reserve: 24 * 1.2 + 4) }
             b.number(sizeText, size: 24, lineHeight: 1.2, gap: 4)
             b.notes(subLines, size: 12, gap: 2)
         case .m:
-            b.title(name, size: 12, locked: locked, reserve: 16 * 1.2)
+            b.title(name, size: nameSize, locked: locked, reserve: 16 * 1.2)
             b.number(sizeText, size: 16, lineHeight: 1.2, gap: 0)
             b.notes(subLines, size: 11, gap: 0)
         case .s:

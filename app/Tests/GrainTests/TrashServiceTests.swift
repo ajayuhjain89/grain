@@ -78,7 +78,9 @@ private func nodes(_ n: Int) -> [NodeRef] { (1...n).map { NodeRef(generation: 1,
 
 @MainActor
 private func waitFor(_ condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + .seconds(5)
+    // Generous: under the full parallel suite the main actor can be busy
+    // for seconds, and a missed sheet would leave the trash task waiting.
+    let deadline = ContinuousClock.now + .seconds(30)
     while !condition() && ContinuousClock.now < deadline {
         try? await Task.sleep(for: .milliseconds(5))
     }
@@ -131,9 +133,14 @@ private func waitFor(_ condition: () -> Bool) async {
     let f = fixture(["ru.keepcoder.Telegram"], bytes: 3_000_000_000)
     let run = Task { await f.service.trash(nodes(1), source: "Disk map", shown: 80_000_000) }
     await waitFor { f.service.confirmation != nil }
-    let ask = f.service.confirmation
-    #expect(ask?.title == "Move 3.0 GB to the Trash?")
-    #expect(ask?.shownLine == "Shown here as 80 MB: the whole folder moves.")
+    // No sheet: fail rather than wait forever on a task nobody answers.
+    guard let ask = f.service.confirmation else {
+        Issue.record("no confirmation sheet")
+        run.cancel()
+        return
+    }
+    #expect(ask.title == "Move 3.0 GB to the Trash?")
+    #expect(ask.shownLine == "Shown here as 80 MB: the whole folder moves.")
     f.service.answer(false)
     #expect(await run.value.cancelled)
     #expect(f.mover.calls.isEmpty)

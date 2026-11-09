@@ -429,11 +429,19 @@ private var unattributed: (header: DetailHeader, detail: Detail) {
         guard let first = rows.first, let last = rows.last else { return nil }
         return (first, last)
     }
-    let ring = try #require(extent(0, Ring.Style.donut.frame))
-    let legend = try #require(extent(Ring.Style.donut.frame + DonutChart.spacing, width))
+    // The 300 pt inspector's 248 pt column takes the compact ring.
+    let geometry = DonutChart.geometry(forWidth: width)
+    #expect(geometry == .compact)
+    let ring = try #require(extent(0, geometry.style.frame))
+    let legend = try #require(extent(geometry.style.frame + geometry.spacing, width))
+    // The drawn chart is the compact one: nothing between the ring and the
+    // legend (the regular ring would reach 122 pt).
+    #expect(extent(geometry.style.frame + 0.5, geometry.style.frame + geometry.spacing - 0.5) == nil)
     let ringMid = (ring.0 + ring.1) / 2, legendMid = (legend.0 + legend.1) / 2
     #expect(abs(ringMid - legendMid) <= 2, "ring middle \(ringMid), legend middle \(legendMid)")
-    #expect(ring.0 - legend.0 <= 12 && legend.1 - ring.1 <= 12, "ring \(ring), legend \(legend)")
+    // Four rows (142 pt) beside the compact ring (112 pt): at most 16 pt
+    // above and below it.
+    #expect(ring.0 - legend.0 <= 16 && legend.1 - ring.1 <= 16, "ring \(ring), legend \(legend)")
 }
 
 /// GUI pass 3: Unattributed's detail says what it is, not "Category", and
@@ -500,5 +508,32 @@ private var unattributed: (header: DetailHeader, detail: Detail) {
         // Four legend rows of one name line and one size line: no taller
         // than the ring with the rows' overhang.
         #expect(donut.fittingSize.height <= Ring.Style.donut.frame + 6 + 24, "\(donut.fittingSize)")
+    }
+}
+
+/// Text nits: at the default 1280 × 800 window (a 300 pt inspector, its
+/// column 248 pt) the legend shows names of about 16 characters whole,
+/// beside the compact ring; at 340 pt (288) beside the regular one. The
+/// full name stays in the tooltip for longer ones.
+@Test @MainActor func legendShowsSixteenCharacterNamesWholeAtTheDefaultWidth() throws {
+    let names = ["MATLAB_R2026b", "Microsoft Teams", "Adobe Photoshop", "Logic Pro Sounds", "Microsoft Office",
+                 "CoreSimulator 16", "abcdefghijklmnop"]
+    let font = NSFont.systemFont(ofSize: 12)
+    let widest = names.map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }.max()!
+    #expect(DonutChart.geometry(forWidth: 248) == .compact)
+    #expect(DonutChart.geometry(forWidth: 288) == .regular)
+    for width in [CGFloat(248), 288] {
+        let room = DonutChart.geometry(forWidth: width).nameWidth(in: width)
+        #expect(room >= widest, "\(width): name room \(room) < \(widest)")
+    }
+    // The chart as drawn fits its column at each width, with the legend's
+    // names as long as these.
+    let legend = names.prefix(3).enumerated().map { i, n in
+        Ring.LegendItem(name: n, bytes: UInt64(10 - i) * 1_000_000_000, category: .apps)
+    } + [Ring.LegendItem(name: "4 more", bytes: 1_000_000_000, isRest: true)]
+    for width in [CGFloat(248), 288] {
+        let host = NSHostingView(rootView: DonutChart(arcs: [], value: "52 GB", caption: "6 parts", legend: legend,
+                                                      accessibilityLabel: "").frame(width: width))
+        #expect(host.fittingSize.width <= width + 0.5, "\(width): \(host.fittingSize)")
     }
 }

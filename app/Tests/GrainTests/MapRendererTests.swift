@@ -384,7 +384,8 @@ private final class Flag: @unchecked Sendable {
 /// GUI pass 3, visual check: the Type root's narrow column as the real
 /// disk showed it, Unattributed (90 pt wide) beside Videos, Photos and
 /// "6 more": every one of them shows its name, at the M tier's one 12 pt
-/// (UI polish): "Unattributed" is wider than the block and ends in "…".
+/// (UI polish); "Unattributed", wider than the block's padding, shows
+/// whole in the 6 pt fallback inset (text nits).
 @Test func narrowRootBlocksAllShowTheirNames() throws {
     let size = CGSize(width: 120, height: 560)
     func block(_ y: CGFloat, _ h: CGFloat, _ name: String, _ category: GrainCategory, tone: Int) -> RenderBlock {
@@ -403,7 +404,10 @@ private final class Flag: @unchecked Sendable {
         #expect(record.labels.map(\.label.tier) == [.m, .m, .m, .m])
         let names = record.labels.map { $0.label.lines.first { $0.role == .name }?.text ?? "" }
         #expect(names[0] == "Videos" && names[1] == "Photos" && names[3] == "6 more")
-        #expect(names[2].hasSuffix("…") && "Unattributed".hasPrefix(names[2].dropLast()), "\(names)")
+        // Text nits: "Unattributed" shows whole in its 90 pt block's 6 pt
+        // fallback inset (no longer "Unattrib…"), still at 12 pt.
+        #expect(names[2] == "Unattributed", "\(names)")
+        #expect(record.labels[2].label.padding.left == MapLabelLayout.xsInset)
         #expect(record.labels.allSatisfy { $0.label.lines.filter { $0.role == .name }
             .allSatisfy { CTFontGetSize($0.font) == 12 } })
         #expect(record.labels.allSatisfy { !$0.label.clipped })

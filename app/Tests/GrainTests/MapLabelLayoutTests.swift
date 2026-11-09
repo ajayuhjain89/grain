@@ -77,11 +77,15 @@ private extension BlockLabel {
     let two = label(170, 300, name: "Final Cut libraries and more")
     #expect(two.lines(.name).count == 2)
     #expect(!two.clipped && !two.truncated)
-    // Every block of a tier draws its name in the tier's one size.
+    // Every block of a tier draws its name in the tier's one size, or, with
+    // the XS inset, 1 pt under it (the one fallback for a word too wide).
     for (w, h, points) in [(CGFloat(400), CGFloat(300), CGFloat(15)), (120, 220, 13), (90, 56, 12), (200, 60, 12)] {
         for name in ["Videos", "Unattributed", "Visual Studio Code", "MATLAB_R2026b"] {
             let l = label(w, h, name: name)
-            #expect(l.lines(.name).allSatisfy { CTFontGetSize($0.font) == points }, "\(name) \(w) × \(h)")
+            let fallback = l.padding.left == MapLabelLayout.xsInset
+            #expect(l.lines(.name).allSatisfy {
+                CTFontGetSize($0.font) == points || (fallback && CTFontGetSize($0.font) == points - 1)
+            }, "\(name) \(w) × \(h)")
         }
     }
 }
@@ -278,24 +282,51 @@ private func isWholePiece(_ token: String, of word: String) -> Bool {
     #expect(fits.tier == .s && fits.lines.first?.role == .nameAndSize && !fits.truncated)
 }
 
-/// A one-word name wider than a narrow M block ("Unattributed" at the Type
-/// root, 90 pt wide) keeps the tier's 12 pt and ends in "…" on its one
-/// line; a name that fits shows whole. Nothing is split or clipped.
-@Test func longOneWordNamesEndInAnEllipsisInTheNarrowestMBlock() {
-    for name in ["Unattributed", "Applications", "MATLAB_R2026b"] {
-        for w in stride(from: CGFloat(90), through: 100, by: 1) {
-            let l = label(w, 300, name: name, size: "12 GB", percent: nil)
-            #expect(l.tier == .m, "\(name) \(w)")
-            #expect(l.lines(.name).count == 1, "\(name) \(w)")
-            let text = l.lines(.name)[0].text
-            #expect(text == name || (text.hasSuffix("…") && name.hasPrefix(text.dropLast())), "\(name) \(w): \(text)")
-            #expect(!l.clipped && !l.splitWord, "\(name) \(w)")
-            #expect(CTFontGetSize(l.lines(.name)[0].font) == 12)
-            #expect(l.lines(.size).count == 1)
+/// Text nits: a one-word name wider than a narrow M block ("Unattributed"
+/// at the root, 90–100 pt wide) shows whole: the side padding drops to the
+/// XS inset (6 pt), then, if it must, the name drops 1 pt (12 → 11), never
+/// further. A word too wide even then ("MATLAB_R2026b") keeps the tier's
+/// 12 pt and padding and ends in "…". Nothing is split or clipped.
+@Test func longOneWordNamesShowWholeInTheNarrowestMBlock() {
+    for name in ["Unattributed", "Applications", "CoreSimulator", "MATLAB_R2026b"] {
+        for locked in [false, true] {
+            for w in stride(from: CGFloat(90), through: 100, by: 0.5) {
+                let l = label(w, 300, name: name, size: "12 GB", percent: nil, locked: locked)
+                let what = "\(name) \(w) locked \(locked)"
+                #expect(l.tier == .m, "\(what)")
+                #expect(l.lines(.name).count == 1, "\(what)")
+                let line = l.lines(.name)[0]
+                let points = CTFontGetSize(line.font)
+                #expect(!l.clipped && !l.splitWord, "\(what)")
+                #expect(l.lines(.size).count == 1)
+                if name == "MATLAB_R2026b" {
+                    #expect(line.text.hasSuffix("…") && points == 12 && l.padding.left == 12, "\(what): \(line.text)")
+                } else if !locked {
+                    #expect(line.text == name && !l.truncated, "\(what): \(line.text)")
+                    #expect(points == 12 || points == 11, "\(what)")
+                    // The tier's 12 pt padding while the word fits it, else the
+                    // XS inset.
+                    let fitsPadded = l.padding.left == 12 && points == 12
+                    #expect(fitsPadded || (l.padding.left == MapLabelLayout.xsInset
+                        && l.padding.right == MapLabelLayout.xsInset), "\(what)")
+                    // The size lines up with the name.
+                    #expect(l.lines(.size)[0].frame.minX == line.frame.minX)
+                }
+            }
         }
     }
+    // "Unattributed" and "Applications" keep 12 pt at 90 pt; only
+    // "CoreSimulator" needs 11.
+    #expect(CTFontGetSize(label(90, 300, name: "Unattributed").lines(.name)[0].font) == 12)
+    #expect(CTFontGetSize(label(90, 300, name: "Applications").lines(.name)[0].font) == 12)
+    #expect(CTFontGetSize(label(90, 300, name: "CoreSimulator").lines(.name)[0].font) == 11)
+    // A name whose words fit keeps the tier's padding and size.
     let videos = label(90, 56, name: "Videos", size: "12 GB", percent: nil)
     #expect(videos.lines(.name).map(\.text) == ["Videos"])
+    #expect(videos.padding.left == 12 && CTFontGetSize(videos.lines(.name)[0].font) == 12)
+    // The same rule at L: a 13 pt word that misses 14 pt padding.
+    let l = label(101, 200, name: "CoreSimulator")
+    #expect(l.tier == .l && l.lines(.name).map(\.text) == ["CoreSimulator"] && !l.clipped)
 }
 
 /// Free's notes: joined on one line when they fit, else one per line, each

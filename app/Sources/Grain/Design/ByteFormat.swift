@@ -1,7 +1,8 @@
 import Foundation
 
-/// Sizes as text, like Finder: whole MB below 1 GB, GB with one decimal
-/// below 10 GB, whole GB above. The unit is chosen after rounding.
+/// Sizes as text, like Finder: whole KB below 1 MB (bytes below 1 KB, and
+/// "Zero KB" for nothing, never "0 MB"), whole MB below 1 GB, GB with one
+/// decimal below 10 GB, whole GB above. The unit is chosen after rounding.
 enum ByteFormat {
     /// `bytes` as text. Decimal (1 GB = 10⁹ bytes) follows
     /// `grain_core::units::fmt_bytes` exactly; `binary` uses the same rules
@@ -9,6 +10,17 @@ enum ByteFormat {
     static func string(_ bytes: UInt64, binary: Bool = false) -> String {
         let (mega, giga): (UInt64, UInt64) = binary ? (1 << 20, 1 << 30) : (1_000_000, 1_000_000_000)
         let (mb, gb) = binary ? ("MiB", "GiB") : ("MB", "GB")
+        if bytes < mega {
+            let (kilo, kb): (UInt64, String) = binary ? (1 << 10, "KiB") : (1_000, "KB")
+            switch bytes {
+            case 0: return "Zero \(kb)"
+            case 1: return "1 byte"
+            case 2..<kilo: return "\(bytes) bytes"
+            default:
+                let kilobytes = rounded(bytes, times: 1, over: kilo)
+                if kilobytes < 1000 { return "\(kilobytes) \(kb)" }
+            }
+        }
         let megabytes = rounded(bytes, times: 1, over: mega)
         if megabytes < 1000 {
             return "\(megabytes) \(mb)"

@@ -16,7 +16,7 @@ enum Ring {
         /// The square the ring takes in a layout: `size`, or for the donut
         /// just what it draws (its stroke's outer edge), so the legend
         /// beside it gets the room the mockup's 140 pt box left empty.
-        var frame: CGFloat { self == .donut ? radius * 2 + lineWidth : size }
+        var frame: CGFloat { self == .donut || self == .compactDonut ? radius * 2 + lineWidth : size }
 
         /// The scan's disk ring (mockup `scanInsp`): 200 pt, radius 82,
         /// stroke 10, 1.5 pt apart.
@@ -24,6 +24,11 @@ enum Ring {
         /// The donut (mockup `P.donut`): 140 pt, radius 54, stroke 14,
         /// 2 pt apart.
         static let donut = Style(size: 140, radius: 54, lineWidth: 14, gap: 2)
+        /// The donut in the 300 pt inspector (text nits): radius 50, stroke
+        /// 12, a 112 pt layout square, so the legend beside it shows names
+        /// of about 16 characters whole. It draws the arcs made for `donut`
+        /// (the gaps come out 1.85 pt instead of 2).
+        static let compactDonut = Style(size: 124, radius: 50, lineWidth: 12, gap: 2)
     }
 
     /// What an arc stands for: a category (or a part of one, in its tone)
@@ -172,6 +177,10 @@ struct RingCentre: View {
 /// (ending in "…" when it doesn't fit; the full name in its tooltip) over
 /// the size, 14 pt semibold, under the name; rows 6 pt apart. The legend
 /// column is at most as wide as the ring.
+///
+/// Text nits: where that leaves the legend less than `legendMinWidth` (the
+/// 300 pt inspector), the ring is the compact one, 12 pt from the legend,
+/// so names of about 16 characters still show whole.
 struct DonutChart: View {
     let arcs: [Ring.Arc]
     let value: String
@@ -181,14 +190,47 @@ struct DonutChart: View {
     var binary = false
     @Environment(\.colorScheme) private var colorScheme
 
+    /// The ring and its gap to the legend.
+    struct Geometry: Equatable {
+        var style: Ring.Style
+        var spacing: CGFloat
+
+        static let regular = Geometry(style: .donut, spacing: 16)
+        static let compact = Geometry(style: .compactDonut, spacing: 12)
+
+        /// The room a legend name gets beside the ring in `width`: the
+        /// legend column less the swatch (8 pt) and its 6 pt gap.
+        func nameWidth(in width: CGFloat) -> CGFloat {
+            min(DonutChart.legendMaxWidth, width - style.frame - spacing) - DonutChart.swatchAndGap
+        }
+    }
+
     /// The legend column's widest.
     static let legendMaxWidth = Ring.Style.donut.size
-    static let spacing: CGFloat = 16
+    /// The legend column's narrowest beside the regular ring: below it,
+    /// the compact ring.
+    static let legendMinWidth: CGFloat = 124
+    static let swatchAndGap: CGFloat = 14
+
+    /// The geometry the chart takes in `width` (what its `ViewThatFits`
+    /// picks: the regular ring while the legend keeps `legendMinWidth`).
+    static func geometry(forWidth width: CGFloat) -> Geometry {
+        Geometry.regular.style.frame + Geometry.regular.spacing + legendMinWidth <= width ? .regular : .compact
+    }
 
     var body: some View {
         let theme: ThemeID = colorScheme == .dark ? .dark : .light
-        HStack(alignment: .center, spacing: Self.spacing) {
-            RingView(arcs: arcs, style: .donut, theme: theme, accessibilityLabel: accessibilityLabel) {
+        ViewThatFits(in: .horizontal) {
+            chart(.regular, legendMinWidth: Self.legendMinWidth, theme: theme)
+            chart(.compact, legendMinWidth: 0, theme: theme)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 6)
+    }
+
+    private func chart(_ geometry: Geometry, legendMinWidth: CGFloat, theme: ThemeID) -> some View {
+        HStack(alignment: .center, spacing: geometry.spacing) {
+            RingView(arcs: arcs, style: geometry.style, theme: theme, accessibilityLabel: accessibilityLabel) {
                 RingCentre(value: value, caption: caption, size: 22)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -216,10 +258,8 @@ struct DonutChart: View {
                     }
                 }
             }
-            .frame(minWidth: 0, maxWidth: Self.legendMaxWidth, alignment: .leading)
+            .frame(minWidth: legendMinWidth, maxWidth: Self.legendMaxWidth, alignment: .leading)
             .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 6)
     }
 }
