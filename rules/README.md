@@ -1,0 +1,52 @@
+# Rule packs
+
+Each `*.toml` file here is one built-in pack, embedded into Grain at build time. User packs with the same format go in `~/Library/Application Support/Grain/rules/*.toml`. A file names its pack once at the top (`pack = "Xcode"`) and lists rules as `[[rule]]` tables. A rule or file that fails a check is skipped and listed in Settings › Cleanup with its file, line and reason; built-in rules always load, and a broken built-in pack fails `make test`.
+
+```toml
+pack = "Xcode"
+
+[[rule]]
+id = "xcode.derived_data"
+title = "Xcode DerivedData"
+safety = "safe"
+explanation = "Build products and indexes Xcode makes for each project."
+consequence = "The next build of each project takes longer while Xcode rebuilds them."
+comes_back = "automatically"
+evidence = ["rule"]
+action = "trash"
+match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
+```
+
+## Fields
+
+**`pack`** (top level, required): the pack's name as the app shows it. Every rule in the file belongs to this pack. No other top-level keys are allowed.
+
+**`id`** (required): a unique id such as `xcode.derived_data`, used for turning the rule off and in suggestion ids. When two rules share an id, the first one loaded wins: built-in packs load before user packs, so a user rule can never replace a built-in one, and the duplicate is reported.
+
+**`title`** (required): the short name shown in Suggestions and Junk files.
+
+**`safety`** (required): `"safe"` or `"review"`. `safe` means the content comes back by itself with no loss; anything that costs effort, bandwidth or time to get back is `review`. A `safe` rule must have `comes_back = "automatically"` and may not use `older_than_days` or `unused_days`: age never makes anything safe, and this is checked when the pack loads.
+
+**`explanation`** (required): one sentence on what the matched content is.
+
+**`consequence`** (required): one sentence on what happens if it is removed.
+
+**`comes_back`** (required): `"automatically"` (regenerated with no loss), `{ by_command = "npm install" }` (comes back when the user runs that command), or `"no"` (gone for good).
+
+**`evidence`** (required, at least one): the signals the rule reads, from `"rule"` (the match itself), `"spotlight"` (last-used date), `"git"` (project activity), `"tool"` (an external tool such as `docker` or `xcrun`) and `"mtime"` (modification time). Every signal except `mtime` counts as reliable; confidence comes from how many reliable signals agree.
+
+**`action`** (required): `"trash"` (move to the Trash, with Undo) or `{ command = "xcrun", args = ["simctl", "delete", "unavailable"] }` (run that tool with those arguments, passed as an array and never through a shell).
+
+**`match`** (required, at least one matcher): a table of matchers; the rule matches a node when all of them match. Unknown matchers are an error.
+
+- **`path_glob`**: a glob on the full path, with `~` for the home folder, e.g. `"~/Library/Caches/*"`.
+- **`dir_name`**: a name or list of names the node must have, e.g. `["node_modules", ".venv"]`.
+- **`file_ext`**: an extension or list of extensions without the dot, e.g. `["dmg", "pkg"]`.
+- **`inside_project`** (`true`): the node is inside a project folder (one with a marker such as `package.json` or `Cargo.toml`).
+- **`older_than_days`** (days above 0): not modified for that many days. Not allowed on a `safe` rule.
+- **`unused_days`** (days above 0): not used, by Spotlight's last-used date, for that many days. Not allowed on a `safe` rule.
+- **`project_untouched_days`** (days above 0): the enclosing project's git was untouched for that many days. It picks which projects to look in, not which files are safe, so it is allowed on a `safe` rule whose content comes back automatically.
+- **`app_not_installed`** (`true`): the content belongs to an app that is no longer installed.
+- **`in_downloads`** (`true`): the node is in the Downloads folder.
+
+The flag matchers take only `true`; leave them out otherwise.

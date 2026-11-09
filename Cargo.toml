@@ -22,3 +22,5 @@ tempfile = "3"
 peak_alloc = "0.3"
 ctrlc = "3.5"
 nix = { version = "0.31", default-features = false, features = ["resource"] }
+toml = "0.8"
+globset = "0.4"
