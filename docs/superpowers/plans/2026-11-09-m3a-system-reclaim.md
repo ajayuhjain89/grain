@@ -42,6 +42,7 @@
 - **Paths:** overrides at `~/Library/Application Support/Grain/overrides.json`; user rules at `~/Library/Application Support/Grain/rules/*.toml`. Both come from `EngineConfig`'s existing support directory, so tests use a temp dir.
 - **Not now** lasts 30 days. **Unused app** means not opened in 6+ months (183 days). An **idle project** has git untouched for 6+ months (183 days). **Old installer** means 30+ days in Downloads. Command timeout: 10 s for listing, 10 min for running.
 - **Perf:** `suggestions()` ≤ 300 ms on the real snapshot (2.66M nodes) once derived data is ready.
+- **Amendment 2026-11-11** (spec §11): new packs, specific-beats-broad, `stays`, `toolchain_not_default`, app extras, `needs_admin`, the running-app guard, the Trash reported apart, stoppable trashes and the three Junk tiers are folded into Tasks 5, 6, 9, 11, 13, 15, 16, 17, 18, 21 and 22 below. Extra copy: "Stays", "Slim <App>", "Needs an administrator · comes with the admin helper (milestone 4)", "<App> is open. Quit it first.", "X in the Trash · empty it to free the space", "Show Trash", "Moved X to the Trash · Empty the Trash to get the space back", "Moving N of M…", "Stop", "Nothing breaks", "Comes back if you need it", "Gone for good", "Docker may take a while to hand this space back to macOS."
 
 ## Review Focus
 
@@ -50,6 +51,8 @@
 3. **Spotlight returns nothing** (indexing off, external tool never recorded use) must give "unknown" and low confidence, never "unused": Tasks 4 and 9.
 4. **Docker installed but its daemon not running**, or `xcrun` present without simulators: the rule shows nothing and Settings › Cleanup gives the reason; no hang beyond 10 s. Task 7.
 5. **Unticking every item in a detail view** must disable the action and show "Frees Zero KB", never run an empty command or trash nothing: Task 16.
+6. **A broad rule and a specific rule over the same bytes** (`Caches/*` vs `Caches/ms-playwright`, `~/.cache/*` vs `~/.cache/*/models`): the specific rule takes its node, the broad one keeps only the rest, and no byte is in two findings: Task 5.
+7. **Items the user can't move** (root-owned, or owned by a running app) must never be in a "Frees" total or reach `TrashService`: Tasks 11, 13 and 16.
 
 ---
 
@@ -169,8 +172,8 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
 ### Task 5: `junk`: evaluating rules over the index
 
 **Files:**
-- Create: `core/src/junk/mod.rs` (`evaluate`), `core/src/junk/matchers.rs` (one fn per matcher), `core/src/junk/prefilter.rs`
-- Modify: `core/src/lib.rs`, `core/src/testkit/fixture.rs` (helpers below)
+- Create: `core/src/junk/mod.rs` (`evaluate`), `core/src/junk/matchers.rs` (one fn per matcher), `core/src/junk/prefilter.rs`, `core/src/junk/toolchains.rs` (reads each tool's default)
+- Modify: `core/src/lib.rs`, `core/src/testkit/fixture.rs` (helpers below), `core/src/rules/model.rs` and `core/src/rules/load.rs` (the new matcher; spec §3.1, amended 2026-11-11)
 
 **Interfaces:**
 - Consumes: `rules::{RuleSet, Rule, Matcher}`, `index::{Index, NodeId}`, `safety::{Safety, is_protected}`, `overrides::Overrides`, `usage::UsageLookup` (Task 4; tests pass a fake with fixed dates).
@@ -180,10 +183,16 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
   - `junk::Context<'a> { index: &'a Index, home: &'a str, now: i64, usage: &'a dyn UsageLookup, installed_apps: &'a HashSet<String>, excluded: &'a [PathBuf] }`
   - `junk::evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Finding>`
   - testkit: `Fixture::project(&self, rel: &str, marker: &str) -> PathBuf`, `Fixture::file_aged(&self, rel: &str, bytes: u64, days_old: u32) -> PathBuf`
+  - `Matcher::ToolchainNotDefault(Toolchain)`, `Toolchain { Nvm, Rustup, Pyenv }` (TOML `toolchain_not_default = "nvm"`); `Context` gains `toolchain_defaults: &'a HashMap<Toolchain, String>` filled by `toolchains::read_defaults(home)` from `~/.nvm/alias/default` (an alias such as `node` or `lts/*` resolves to the newest installed matching version), `~/.rustup/settings.toml` (`default_toolchain`) and `~/.pyenv/version`. A tool with no readable default is absent from the map, and then the matcher matches nothing.
+  - **Specificity** (spec §3.3): `Rule::specificity() -> usize` = literal path components before the first wildcard in its `path_glob`, 0 without one.
 
 - [ ] **Step 1: Write the failing tests** (fixture tree, inline rules):
   - `path_glob_dir_name_and_file_ext_match`
-  - `outermost_match_wins`: a rule on `Caches/*` and one on `*.log` both match `Caches/app/x.log`, and only the folder is reported.
+  - `outermost_match_wins`: a rule on `Caches/*` and one on `*.log` both match `Caches/app/x.log`, and only the folder is reported (the `Caches/*` rule is also the more specific one).
+  - `specific_beats_broad_on_the_same_node`: `~/Library/Caches/*` (safe) and `~/Library/Caches/ms-playwright` (review) → `ms-playwright` is in the second rule's finding only.
+  - `specific_beats_broad_inside_a_folder`: `~/.cache/*` and `~/.cache/*/models` over `~/.cache/x/{models,other}` → `models` under the second rule; the first rule's items are `~/.cache/x/other` (narrowed), not `~/.cache/x`; the bytes of the two findings add up to `~/.cache/x` exactly once.
+  - `equal_specificity_ties_go_to_the_first_loaded`
+  - `toolchain_not_default_skips_the_default`: fixture `~/.nvm/versions/node/{v23.7.0,v24.13.0,v25.6.0}` with `alias/default` = `v25.6.0` → the other two match; `alias/default` = `node` → the newest stays; no `alias/default` → nothing matches. One case each for rustup (`settings.toml`) and pyenv (`version`).
   - `protected_managed_and_package_contents_never_match`
   - `user_exclusions_never_match`
   - `a_rule_turned_off_finds_nothing`
@@ -192,15 +201,17 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
   - `app_not_installed_matches_leftovers_only`: `~/Library/Application Support/OldApp` with `OldApp` not in `installed_apps` matches; an installed app's folder does not.
   - `in_downloads_and_older_than_days`
 - [ ] **Step 2: Run** `cargo test -p grain-core --features testkit junk::`. Expected: FAIL.
-- [ ] **Step 3: Implement:** one pass over live nodes. The prefilter maps lowercased dir names / extensions / glob literal prefixes → candidate rules, so most nodes check no rule. Skip descendants of a matched node (outermost wins). Each item's evidence: `Evidence { claim: rule.title, source: format!("{} rule", rule.pack), reliable: true }`, plus usage evidence where an age matcher fired.
+- [ ] **Step 3: Implement:** one pass over live nodes. The prefilter maps lowercased dir names / extensions / glob literal prefixes → candidate rules, so most nodes check no rule. Skip descendants of a matched node (outermost wins) unless a more specific rule is a candidate below it: collect the matches, then resolve them so each node goes to its most specific rule and a broader ancestor match is narrowed to the ancestor's remaining children along the path. Each item's evidence: `Evidence { claim: rule.title, source: format!("{} rule", rule.pack), reliable: true }`, plus usage evidence where an age matcher fired.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(core): junk rule evaluation over the index`.
 
 ### Task 6: Built-in packs (trash rules) with a fixture test per rule
 
 **Files:**
-- Create: `rules/caches.toml`, `rules/xcode.toml`, `rules/projects.toml`, `rules/package-managers.toml`, `rules/installers.toml`, `rules/leftovers.toml`, `rules/ios.toml`, `core/tests/rule_packs.rs` (`required-features = ["testkit"]`)
-- Modify: `core/src/rules/mod.rs` (`builtin()` lists them), `core/Cargo.toml` (`[[test]]`)
+- Create: `rules/caches.toml`, `rules/xcode.toml`, `rules/projects.toml`, `rules/package-managers.toml`, `rules/installers.toml`, `rules/leftovers.toml`, `rules/ios.toml`, and (amendment 2026-11-11) `rules/app-extras.toml`, `rules/ai-models.toml`, `rules/virtual-machines.toml`, `rules/dev-tools.toml`, `rules/updaters.toml`, `rules/assistants.toml`, `rules/downloads.toml`; `core/tests/rule_packs.rs` (`required-features = ["testkit"]`)
+- Modify: `core/src/rules/mod.rs` (`builtin()` lists them), `core/src/rules/model.rs` and `load.rs` (`Rule.stays: Option<String>`, TOML `stays`), `rules/README.md` (document `stays` and `toolchain_not_default`), `core/Cargo.toml` (`[[test]]`)
+
+Every built-in rule has a `stays` sentence (checked by the test below); user rules may leave it out. Titles name what is removed, never only the tool: "Homebrew download cache", not "Homebrew".
 
 Rules, ids and values exactly as spec §3.2:
 
@@ -212,17 +223,31 @@ Rules, ids and values exactly as spec §3.2:
 | `xcode.device_support` | review | automatically |
 | `projects.build_output` (`project_untouched_days = 183`) | safe | automatically |
 | `projects.dependencies` (`project_untouched_days = 183`) | review | `{ by_command = "npm install" }` (per ecosystem in the explanation) |
-| `pkg.npm`, `pkg.pnpm`, `pkg.yarn`, `pkg.pip`, `pkg.cargo_registry`, `pkg.homebrew` | safe; `review` where `classify::keeps_review` applies | automatically |
+| `pkg.npm`, `pkg.pnpm`, `pkg.yarn`, `pkg.pip`, `pkg.uv` (`~/.cache/uv`), `pkg.bun` (`~/.bun/install/cache`), `pkg.cargo_registry`, `pkg.go_build` (`~/Library/Caches/go-build`), `pkg.gradle` (`~/.gradle/caches`), `pkg.cocoapods` (`~/Library/Caches/CocoaPods`), `pkg.homebrew` (title "Homebrew download cache", `stays` "Homebrew and the packages you installed with it") | safe; `review` where `classify::keeps_review` applies | automatically |
 | `installers.old` (`in_downloads`, `older_than_days = 30`, `.dmg`/`.pkg`) | review | no |
 | `leftovers.deleted_apps` (`app_not_installed`) | review | no |
 | `ios.software_updates` (`.ipsw`) | safe | automatically |
 | `ios.device_backups` (`MobileSync/Backup/*`) | review | no |
+| `extras.garageband_sounds` (`/Library/Application Support/GarageBand`, `/Library/Application Support/Logic`, `/Library/Audio/Apple Loops`), `extras.matlab_servicehost` (`~/Library/Application Support/MathWorks/ServiceHost`); title "Slim <App>", `stays` "<App> itself, its settings and your projects" | review | automatically |
+| `models.huggingface` (`~/.cache/huggingface/hub/*`), `models.lmstudio` (`~/.lmstudio/models/*`), `models.cache_models` (`~/.cache/*/models`) | review | automatically |
+| `models.ollama` (`~/.ollama/models`) | review | `{ by_command = "ollama pull <model>" }` |
+| `vms.app_managed` (`~/Library/Application Support/Claude/vm_bundles/*`) | review | automatically |
+| `vms.user` (`*.utm` under `~/Library/Containers/com.utmapp.UTM/Data/Documents`, `*.pvm` under `~/Parallels`) | review | no |
+| `devtools.browser_binaries` (`~/Library/Caches/ms-playwright*`, `~/.cache/puppeteer`) | review | `{ by_command = "npx playwright install" }` |
+| `devtools.xdg_cache` (`~/.cache/*`) | review | automatically |
+| `devtools.old_node` (`~/.nvm/versions/node/*`, `toolchain_not_default = "nvm"`), `devtools.old_rust` (`~/.rustup/toolchains/*`, `"rustup"`), `devtools.old_python` (`~/.pyenv/versions/*`, `"pyenv"`) | review | by command (`nvm install <version>` etc.) |
+| `updaters.leftovers` (`~/Library/Caches/*.ShipIt`, `~/Library/Caches/*-updater`) | safe | automatically |
+| `assistants.histories` (`~/.claude/projects/*`, `~/.codex/sessions/*`, `~/.gemini/tmp/*`, `older_than_days = 90`) | review | no |
+| `downloads.videos` (`in_downloads`, `older_than_days = 30`, `.mp4`/`.mkv`/`.mov`/`.avi`/`.webm`) | review | no |
 
 - [ ] **Step 1: Write the failing tests** in `core/tests/rule_packs.rs`:
   - `every_builtin_rule_loads_without_errors`: `rules::load(builtin(), None).errors.is_empty()`.
+  - `every_builtin_rule_says_what_stays`: `stays` is `Some` and non-empty on every built-in rule; a user rule without it loads.
+  - `docker_raw_matches_no_rule`: a fixture `~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw` is in no finding.
+  - `playwright_is_review_not_an_app_cache` and `cache_models_take_their_folder_from_xdg`: the specific-beats-broad cases of spec §7 over the real packs.
   - `every_builtin_rule_has_a_fixture_test`: the set of ids in `builtin()` equals the set of ids covered by the `case!` table in this file (so a new rule without a test fails).
   - One `case!(id, matches: [...], not: [...])` per rule above: the paths it must match in a fixture home and near-misses it must not, e.g. `projects.dependencies` matches `idle/node_modules` (git 200 days old) and not `active/node_modules` (10 days) or `idle/src`.
-  - `every_rule_has_consequence_comes_back_and_evidence` (non-empty strings).
+  - `every_rule_has_consequence_comes_back_evidence_and_stays` (non-empty strings).
 - [ ] **Step 2: Run** `cargo test -p grain-core --features testkit --test rule_packs`. Expected: FAIL.
 - [ ] **Step 3: Write the TOML packs.** Explanations and consequences in plain words, in the style of design plan §23's one-liners.
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -292,8 +317,9 @@ Rules, ids and values exactly as spec §3.2:
 **Interfaces:**
 - Consumes: `junk::{Finding, CommandFinding}`, `rules::RuleSet`, `usage::UsageLookup`, `overrides::Overrides`, `totals::of`, `explain::*`.
 - Produces:
-  - `suggest::Suggestion { id: String /* "<rule_id>:<root path>" */, rule_id, title, reason, top_evidence: Evidence, evidence: Vec<Evidence>, safety: Safety, confidence: Confidence, totals: Totals, items: Vec<SuggestionItem>, consequence, comes_back: ComesBack, action: RuleAction }`
-  - `SuggestionItem { target: ItemTarget, name, path, last_used: Option<i64>, totals: Totals }`; `ItemTarget { Node(NodeId), Command(String) }`
+  - `suggest::Suggestion { id: String /* "<rule_id>:<root path>" */, rule_id, title, reason, top_evidence: Evidence, evidence: Vec<Evidence>, safety: Safety, confidence: Confidence, totals: Totals, items: Vec<SuggestionItem>, consequence, comes_back: ComesBack, stays: Option<String>, action: RuleAction }`; `ExplainedFinding` gains `stays: Option<String>` with its `action` (spec §3.6)
+  - `SuggestionItem { target: ItemTarget, name, path, last_used: Option<i64>, totals: Totals, owner_app: Option<(String /* bundle id */, String /* name */)> }`; `ItemTarget { Node(NodeId), Command(String) }`. `owner_app` comes from the App lens; `needs_admin` is added at the FFI (Task 11), since it reads the disk.
+  - App extras: one suggestion per app ("Slim GarageBand"), reason "Keeps <App>; removes what it downloads again by itself".
   - `suggest::build(rules, findings, commands, index, usage, overrides) -> Vec<Suggestion>`, ranked
   - `suggest::confidence(evidence: &[Evidence], needs: &[EvidenceKind]) -> Confidence`
   - `suggest::combined(index, suggestions: &[&Suggestion]) -> Totals` (distinct files across all of them)
@@ -360,11 +386,12 @@ Safety: `min(rule.safety, node safety)`, then `Review` if confidence is Low. Ran
 - Produces (UniFFI records and `Engine` methods):
   - `SuggestionRow { id, title, reason, top_evidence: EvidenceRec, safety: SafetyLevel, confidence: ConfidenceLevel, reclaimable: u64, on_disk: u64, item_count: u32 }`
   - `EvidenceRec { claim, source, reliable: bool }`; `ConfidenceLevel { Low, Medium, High }`
-  - `SuggestionsPage { rows: Vec<SuggestionRow>, totals: TotalsRec, safe_totals: TotalsRec, safe_count: u32, purgeable: u64 }`; `TotalsRec { on_disk, reclaimable, shared }`
-  - `SuggestionDetail { row: SuggestionRow, items: Vec<DetailItem>, evidence: Vec<EvidenceRec>, consequence, comes_back: ComesBackRec, action: ActionRec, rule_id, rule_title }`
-  - `DetailItem { key: ItemKeyRec, node: Option<NodeRef>, command_item: Option<String>, name, path, last_used: Option<i64>, reclaimable, on_disk }`
+  - `SuggestionsPage { rows: Vec<SuggestionRow>, totals: TotalsRec, safe_totals: TotalsRec, safe_count: u32, purgeable: u64, in_trash: u64, needs_admin: u64 }`; `TotalsRec { on_disk, reclaimable, shared }`. `in_trash` is `~/.Trash` from the index; neither it nor `needs_admin` is in `totals` or `safe_totals`.
+  - `SuggestionDetail { row: SuggestionRow, items: Vec<DetailItem>, evidence: Vec<EvidenceRec>, consequence, comes_back: ComesBackRec, stays: Option<String>, action: ActionRec, rule_id, rule_title }`
+  - `DetailItem { key: ItemKeyRec, node: Option<NodeRef>, command_item: Option<String>, name, path, last_used: Option<i64>, reclaimable, on_disk, owner_bundle_id: Option<String>, owner_name: Option<String>, needs_admin: bool }`. `needs_admin` = the item's parent folder isn't writable by the user (`access(parent, W_OK) != 0`), checked when the page is built; such items are left out of every total.
   - `ComesBackRec { Automatically, ByCommand { command: String }, No }`; `ActionRec { Trash, Command { tool: String, args: Vec<String> } }`
-  - `JunkGroup { safety: SafetyLevel, rules: Vec<JunkRule> }`; `JunkRule { id, title, explanation, totals: TotalsRec, items: Vec<DetailItem> }`
+  - `JunkTier { NothingBreaks, ComesBack, GoneForGood }` (spec §5.3: safe; review that comes back automatically or by command; review with `no`)
+  - `JunkGroup { tier: JunkTier, rules: Vec<JunkRule> }`; `JunkRule { id, title, explanation, stays: Option<String>, totals: TotalsRec, items: Vec<DetailItem> }`
   - `RuleInfo { id, title, pack, on: bool, item_count: u32, problem: Option<String> }`; `RulesPage { rules: Vec<RuleInfo>, load_errors: Vec<String>, kept: Vec<KeptItem> }`
   - `Engine::suggestions() -> SuggestionsPage`, `suggestion_detail(id: String) -> SuggestionDetail` (`NotFound` when gone), `junk_findings() -> Vec<JunkGroup>`, `rules() -> RulesPage`, `set_rule_enabled(id, on)`, `keep(key)`, `not_now(key)`, `clear_override(key)`, `totals(nodes: Vec<NodeRef>) -> TotalsRec`, `overrides_notice() -> Option<String>`
   - Every method goes through `guard_ffi`. Override and rule changes save the file and clear `reclaim`.
@@ -375,6 +402,10 @@ Safety: `min(rule.safety, node safety)`, then `Review` if confidence is Low. Ran
   - `keep_hides_a_row_and_clear_brings_it_back`
   - `a_rule_turned_off_disappears_from_suggestions_and_junk`
   - `purgeable_is_reported_apart_and_not_in_totals`
+  - `the_trash_is_reported_apart_and_not_in_totals`
+  - `an_item_in_a_read_only_folder_needs_admin_and_is_left_out_of_totals` (fixture folder `chmod 0555`, restored after)
+  - `detail_items_carry_their_owning_app`
+  - `junk_groups_by_tier`: a safe rule → `NothingBreaks`; review + automatically and review + by command → `ComesBack`; review + no → `GoneForGood`
   - `a_stale_suggestion_id_is_not_found`
 - [ ] **Step 2: Run** `cargo test -p grain-ffi --features test-hooks --test reclaim`. Expected: FAIL.
 - [ ] **Step 3: Implement.** `Reclaim { version: u64, findings, commands, suggestions }` is built under a read lock of `content`. `usage` is gathered from the App lens's app list and the projects classify found. Command listing runs outside every lock.
@@ -414,7 +445,7 @@ Safety: `min(rule.safety, node safety)`, then `Review` if confidence is Low. Ran
 
 **Files:**
 - Modify: `app/Sources/Grain/Engine/EngineAPI.swift`, `app/Sources/Grain/Engine/EngineClient.swift`, `app/Tests/GrainTests/Support/FakeEngine.swift` (new methods with fixture data matching `docs/mockups/m3a`)
-- Create: `app/Sources/Grain/Reclaim/ReclaimModel.swift`, `app/Tests/GrainTests/ReclaimModelTests.swift`
+- Create: `app/Sources/Grain/Reclaim/ReclaimModel.swift`, `app/Sources/Grain/Reclaim/RunningApps.swift`, `app/Tests/GrainTests/ReclaimModelTests.swift`
 
 **Interfaces:**
 - Consumes: Task 11–12 FFI methods.
@@ -422,6 +453,10 @@ Safety: `min(rule.safety, node safety)`, then `Review` if confidence is Low. Ran
   - `@Observable @MainActor final class ReclaimModel`: `page: SuggestionsPage?`, `junk: [JunkGroup]`, `systemData: SystemDataPage?`, `detail: DetailState?`, `func reload() async`, `func open(_ id: String) async`, `func close()`, `func toggle(_ key: ItemKeyRec)`, `func keep(_ key) async`, `func notNow(_ key) async` (each shows an Undo toast through `ToastCenter`)
   - `struct DetailState { detail: SuggestionDetail; ticked: Set<ItemKeyRec>; frees: TotalsRec; canAct: Bool }`: `frees` comes from `engine.totals(tickedNodes)` (debounced 50 ms); `canAct == !ticked.isEmpty`
   - `ReclaimModel` reloads on the app's existing content-changed signal (the one the map uses after a trash or rescan)
+  - `protocol RunningApps: Sendable { func running() -> Set<String> /* bundle ids */; func changes() -> AsyncStream<Void> }`; `SystemRunningApps` reads `NSWorkspace.shared.runningApplications` and streams `didLaunch` / `didTerminate` notifications; tests use a fake.
+  - `DetailState` also has `openApps: [String]` (names of running apps that own ticked items); `canAct == !ticked.isEmpty && openApps.isEmpty`. Items with `needs_admin` start unticked and can't be ticked.
+
+Extra tests in Step 1 (amendment 2026-11-11): `needsAdminItemsCantBeTicked`, `anOpenAppDisablesTheActionUntilItQuits` (the fake reports the app running, then quit → `canAct` flips back), `cleanSafeItemsLeavesOutOpenAppsAndNeedsAdmin`.
 
 - [ ] **Step 1: Write the failing tests** (`ReclaimModelTests`, over `FakeEngine`, deadlines on every wait):
   - `openingADetailTicksEveryItem`
@@ -452,6 +487,7 @@ Safety: `min(rule.safety, node safety)`, then `Review` if confidence is Low. Ran
 
 **Files:**
 - Create: `app/Sources/Grain/Reclaim/SuggestionsView.swift`, `SuggestionRowView.swift`, `ReclaimHeader.swift` (shared with Junk files), `ConfidenceDots.swift`, `app/Sources/Grain/Inspector/SuggestionsInspector.swift`
+- Modify: `app/Sources/Grain/Actions/TrashService.swift`, `app/Sources/Grain/Actions/ConfirmSheet.swift` (progress, Stop, toast wording, "Stays")
 - Test: `app/Tests/GrainTests/ReclaimRenderTests.swift`
 
 Visuals exactly per design plan §34 and `docs/mockups/m3a/three-numbers.html` (A) and `confidence-on-rows.html` (C):
@@ -459,7 +495,11 @@ Visuals exactly per design plan §34 and `docs/mockups/m3a/three-numbers.html` (
 - **Row:** 34 pt icon tile; title (13 pt semibold); reason (12 pt ink3); evidence line (11 pt ink3, claim in ink2 500 · source); `ConfidenceDots` (5 pt, 2 pt gap, filled 0.9 / empty 0.25, `.help` "High confidence: 3 signals agree" / "Medium confidence: 1 signal" / "Low confidence: a signal is missing"); safety tag; size (15 pt semibold, `.help` "X on disk · Y freed" when they differ); action button ("Move to Trash" for safe, "Review" otherwise; both open the detail view; "Move to Trash" goes straight to the confirmation sheet).
 - **Empty state:** "All caught up. Grain will suggest more as things change."
 - **Inspector:** donut (`RingView` `.compactDonut` / regular as in M2) of safe vs review, centre = reclaimable, label "frees"; "Biggest wins" hbars; the "How suggestions work" text from the mockup (line 927).
-- **"Clean N safe items"** → M2 `ConfirmSheet` with "Frees" (bold), "Size on disk" and "X is shared with files that stay, so it isn't freed." when they differ, then `TrashService.trash(nodes, source: "Suggestions", shown:)`.
+- **"Clean N safe items"** → M2 `ConfirmSheet` with "Frees" (bold), "Size on disk" and "X is shared with files that stay, so it isn't freed." when they differ, and the "Stays" lines of the rules involved, then `TrashService.trash(nodes, source: "Suggestions", shown:)`. Items of open apps and items that need an administrator are left out, with a line saying how many.
+- **Trash pill:** when `in_trash > 0`, a second grey pill "X in the Trash · empty it to free the space" with a "Show Trash" link (`NSWorkspace.open` on `~/.Trash`). Never in the headline.
+- **TrashService (amendment 2026-11-11)**, in `app/Sources/Grain/Actions/TrashService.swift`: `trash(_:source:shown:)` gains a `progress` callback ("Moving N of M…") and a `stop` check read before each item; Stop finishes the item in progress and marks the rest `notStarted` in `TrashOutcome`. The success toast becomes "Moved X to the Trash · Empty the Trash to get the space back" everywhere (M2 call sites too); fix any M2 test that pins the old toast. The progress line and Stop show in the confirmation sheet while it runs.
+
+Extra tests in Step 1: `trashPillIsApartAndNotInTheHeadline`, `confirmSheetShowsStays`, `stopAfterTwoOfFiveMovesTwoAndReportsThreeNotStarted` (fake mover; history has 2 entries), `trashToastNeverSaysFreed`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `headerHidesOnDiskWhenEqual`, `headerShowsSharedLineWhenDifferent`
@@ -482,7 +522,8 @@ Visuals per `docs/mockups/m3a/suggestion-detail.html` (A) and design §34:
 - Title, safety tag, `ConfidenceDots` + `confidence.label` · "N of M signals".
 - Table columns: tick box, Item (name + mono path), Last used (relative date, or "unknown" in ink3), Frees, "Keep · Not now" links. Clicking a name flies to it in the map (M2 fly-to).
 - Footer: "N of M ticked", "Frees X" bold, then the action. The action is disabled when nothing is ticked.
-- **WhyInspector:** "Why Grain suggests this"; Evidence rows (✓ reliable / ? missing, source right-aligned ink3); "If you remove it"; "Comes back" ("Automatically" / "By command, when needed" + mono box / "No"); "Rule" + link "turn off in Settings › Cleanup".
+- **Rows that can't be moved:** `needs_admin` rows have a disabled tick box with `.help` "Needs an administrator · comes with the admin helper (milestone 4)", and the footer adds "X needs an administrator" in ink3. When `openApps` isn't empty the footer reads "<App> is open. Quit it first." and the action is disabled.
+- **WhyInspector:** "Why Grain suggests this"; Evidence rows (✓ reliable / ? missing, source right-aligned ink3); "If you remove it"; "Stays" (the rule's `stays`, hidden when none); "Comes back" ("Automatically" / "By command, when needed" + mono box / "No"); "Rule" + link "turn off in Settings › Cleanup".
 - **Action:** Trash → M2 confirm + `TrashService` with `source: "Suggestions"`; Command → Task 17's sheet.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -491,6 +532,9 @@ Visuals per `docs/mockups/m3a/suggestion-detail.html` (A) and design §34:
   - `nothingTickedDisablesAction`: the button is disabled and the footer says "Frees Zero KB".
   - `backReturnsToTheListAtTheSameScroll`
   - `whyInspectorShowsCommandForByCommand`
+  - `whyInspectorShowsStays`
+  - `needsAdminRowIsDisabledWithItsHelp`
+  - `footerSaysWhichAppIsOpen`
   - Keyboard: `escClosesDetail`, `cmdBracketClosesDetail`
 - [ ] **Step 2: Run** `scripts/swift-test.sh --package-path app --filter 'ReclaimRenderTests|KeyboardTests'`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
@@ -507,7 +551,7 @@ Visuals per `docs/mockups/m3a/suggestion-detail.html` (A) and design §34:
   - `protocol ProcessLauncher: Sendable { func run(_ tool: String, _ args: [String], timeout: Duration, output: @Sendable (String) -> Void) async -> Int32 }`; `SystemProcessLauncher` uses `Process` with `executableURL` = the plan's `tool_path`, no shell, and terminates on timeout (exit −1)
   - `@MainActor final class CommandRunner`: `run(_ plan: CommandPlan) async -> CommandResult` = `measure_command` → launch → `measure_command` → `record_command`
   - `CommandResult { exit: Int32, freed: UInt64, output: String }`
-  - **Sheet:** the exact command in a mono box (args joined with spaces, each quoted when it has a space); "Affects N items"; "This can't be undone"; Cancel / Run. While running, live output (mono, last 200 lines). Afterwards, "Freed X" or "<tool> failed (exit N)" with the output.
+  - **Sheet:** the exact command in a mono box (args joined with spaces, each quoted when it has a space); "Affects N items"; "This can't be undone"; Cancel / Run. While running, live output (mono, last 200 lines). Afterwards, "Freed X" or "<tool> failed (exit N)" with the output. For `docker.*` rules a successful result adds "Docker may take a while to hand this space back to macOS." (ink3); test `dockerResultAddsTheSpaceNote`.
 
 - [ ] **Step 1: Write the failing tests** (a fake `ProcessLauncher`, plus one real run of a temp script):
   - `aRunRecordsMeasuredBytes`: before 10 GB, after 7 GB → `freed == 3 GB`, recorded once.
@@ -526,9 +570,9 @@ Visuals per `docs/mockups/m3a/suggestion-detail.html` (A) and design §34:
 - Create: `app/Sources/Grain/Reclaim/JunkView.swift`, `app/Sources/Grain/Inspector/JunkInspector.swift`
 - Test: `ReclaimRenderTests.swift`
 
-Per design plan §18 and the mockup's Junk screen (mockup line ~932 for the inspector): groups "Safe" and "Review"; each rule row has a tick box, title, explanation, size and a disclosure that expands to its items (name, path, size, Keep · Not now). The `ReclaimHeader` total follows the ticked rules (via `engine.totals`). The action is "Move N to Trash" (trash rules only; command rules show "Run…" per rule). Build output and dependencies are separate rows.
+Per design plan §18 and the mockup's Junk screen (mockup line ~932 for the inspector): three tier groups (spec §5.3, amended 2026-11-11), "Nothing breaks", "Comes back if you need it" and "Gone for good", from `JunkGroup.tier`, each hidden when empty; each rule row has a tick box, title, explanation, size and a disclosure that expands to its items (name, path, size, Keep · Not now). The `ReclaimHeader` total follows the ticked rules (via `engine.totals`). The action is "Move N to Trash" (trash rules only; command rules show "Run…" per rule). Build output and dependencies are separate rows.
 
-- [ ] **Step 1: Write the failing tests:** `junkGroupsBySafety`, `untickingARuleUpdatesTheHeader`, `buildOutputAndDependenciesAreSeparateRows`, `expandingARuleListsItsItems`.
+- [ ] **Step 1: Write the failing tests:** `junkGroupsByTier` (three groups, in that order, empty ones hidden), `untickingARuleUpdatesTheHeader`, `buildOutputAndDependenciesAreSeparateRows`, `expandingARuleListsItsItems`.
 - [ ] **Step 2: Run** `scripts/swift-test.sh --package-path app --filter ReclaimRenderTests`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same command. Expected: PASS.
@@ -575,7 +619,7 @@ Content: rules grouped by pack, each with a switch (`set_rule_enabled`), its ite
 ### Task 21: UI audit coverage and the mockup
 
 **Files:**
-- Modify: `app/Sources/Grain/Debug/AuditScene.swift` (states `suggestions`, `suggestionDetail`, `suggestionDetailNothingTicked`, `junk`, `junkExpanded`, `systemData`, `macOS`, `commandSheet(running: Bool)`, `settings(.cleanup)`, `gallery(cards)`), `app/Tests/GrainTests/UIAuditTests.swift`, `docs/mockups/grain-disk-map.html` (fold in design §34: row evidence line + dots, header A, detail view A, split build output / dependencies, simulators → review)
+- Modify: `app/Sources/Grain/Debug/AuditScene.swift` (states `suggestions`, `suggestionsWithTrash`, `suggestionDetail`, `suggestionDetailNothingTicked`, `suggestionDetailNeedsAdmin`, `suggestionDetailAppOpen`, `trashRunning(stop: true)`, `junk`, `junkExpanded`, `systemData`, `macOS`, `commandSheet(running: Bool)`, `settings(.cleanup)`, `gallery(cards)`), `app/Tests/GrainTests/UIAuditTests.swift`, `docs/mockups/grain-disk-map.html` (fold in design §34: row evidence line + dots, header A, detail view A, split build output / dependencies, simulators → review)
 
 - [ ] **Step 1: Add the audit states.** Each renders from `FakeEngine` at 1000, 1280 and 1728 pt widths, light → dark → light. Gallery cards join the audit (M2 backlog).
 - [ ] **Step 2: Run** `scripts/swift-test.sh --package-path app --filter UIAuditTests`, then `scripts/ui-audit.sh`. Expected: any issue is fixed in its owning view until `audit-done N views, 0 issues`.
@@ -590,7 +634,7 @@ Content: rules grouped by pack, each with a switch (`set_rule_enabled`), its ite
 - Modify: `docs/next-session-prompt.md`
 
 - [ ] **Step 1:** `make app`; check `codesign -dv build.noindex/Grain.app` says "Grain Development".
-- [ ] **Step 2:** `GRAIN_REAL_DISK=1 cargo run --release -p grain-cli -- suggestions` on the real disk. Record the top 10 rows (title, safety, confidence, reclaimable) and `suggestions_ms` from `make perf` in the results.
+- [ ] **Step 2:** `GRAIN_REAL_DISK=1 cargo run --release -p grain-cli -- suggestions` on the real disk. Record the top 10 rows (title, safety, confidence, reclaimable) and `suggestions_ms` from `make perf` in the results. Also confirm the 2026-11-11 packs fire where the content exists on this Mac (spec §8): Claude `vm_bundles`, `~/.cache`, the nvm versions that aren't the default, "Slim GarageBand" with its sound library as needs-administrator, and that `Docker.raw` and Homebrew itself appear nowhere.
 - [ ] **Step 3: Controller only, with the user's OK for ~2 minutes of screen.** Open Suggestions and confirm real items with evidence lines and dots. Open a safe suggestion's detail, untick all but one small item, move it to the Trash, and Put it back from Cleanup history. Keep an item, then un-keep it in Settings › Cleanup. Open System Data and confirm every row has an explanation and an action. Prefer keyboard (⌘[, ⌘1, ⌘2) over synthetic clicks.
 - [ ] **Step 4:** write `docs/m3a-results.md`: suite results, perf, the real-disk table, the screen check, and open findings.
 - [ ] **Step 5: Commit** `docs: milestone 3a results`.

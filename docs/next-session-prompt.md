@@ -1,8 +1,9 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-09 — milestone 3a build started; Tasks 1–3 of 22 done)
+STATE (last updated: 2026-11-11 — milestone 3a build started; Tasks 1–3 of 22 done; spec and plan amended)
 - Milestones 1 and 2 DONE on main: main = origin/main = 9775573.
 - Milestone 3 is split in two stages: 3a (rules, Suggestions + explainable detail, Junk files, System Data/macOS, three numbers, command rules, Settings › Cleanup) and 3b later (duplicates, Settings › Categories). Storage Health and Live activity by owner stay in milestone 4.
+- 2026-11-11 AMENDMENT: spec §11 + plan folded in lessons from a real cleanup of this Mac (new packs, specific-beats-broad, `stays`, `toolchain_not_default`, "Slim <App>" app extras, needs_admin, running-app guard, Trash apart, stoppable trashes, three Junk tiers). Affected briefs in the ledger are regenerated; dispatch from them as usual.
 - Branch `m3-system-reclaim` (pushed to origin) holds:
   - 409fb7a: 3a spec docs/superpowers/specs/2026-11-09-m3a-system-reclaim-design.md + design plan §34 (revision 10) + chosen mockups docs/mockups/m3a/ (confidence on rows = C, three numbers = A, suggestion detail = A)
   - f25d8a5: plan docs/superpowers/plans/2026-11-09-m3a-system-reclaim.md (22 tasks)
