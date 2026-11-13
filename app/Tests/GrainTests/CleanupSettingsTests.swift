@@ -79,6 +79,40 @@ extension WindowRenderTests {
             #expect(!none.contains("Un-keep"))
         }
 
+        @Test func notNowItemsListAndShowAgain() async {
+            let r = ReclaimRig()
+            guard await started(r) else {
+                Issue.record("suggestions never loaded")
+                return
+            }
+            await r.reclaim.notNow(FakeReclaim.matlabKey)
+            #expect(await reclaimWait { !r.reclaim.rows.contains { $0.id == FakeReclaim.matlab } })
+            let model = CleanupSettingsModel(app: r.app)
+            await model.load()
+            #expect(model.page?.notNow.map(\.key) == [FakeReclaim.matlabKey])
+            #expect(model.page?.kept.isEmpty == true, "Not now isn't Keep")
+            let item = model.page!.notNow[0]
+            let strings = await page(model, name: "cleanup-not-now")
+            #expect(strings.contains(CleanupSettings.notNowHeading))
+            #expect(strings.contains("MATLAB_R2024a.app"))
+            #expect(strings.contains(CleanupSettingsModel.backLine(item)))
+            #expect(strings.contains("Show again"))
+            await model.showAgain(item)
+            #expect(model.page?.notNow.isEmpty == true)
+            #expect(await reclaimWait { r.reclaim.rows.contains { $0.id == FakeReclaim.matlab } },
+                    "the item is suggested again")
+            let none = await page(model, name: "cleanup-not-now-none")
+            #expect(!none.contains("Show again"))
+        }
+
+        @Test func backLineSaysTheDay() {
+            let item = NotNowItem(key: FakeReclaim.matlabKey, name: "MATLAB_R2024a.app", until: 1_796_000_000)
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(identifier: "UTC")!
+            #expect(CleanupSettingsModel.backLine(item, calendar: utc, locale: Locale(identifier: "en_GB"))
+                == "Suggested again from 30 November")
+        }
+
         @Test func aSkippedRuleShowsItsReason() async {
             let r = ReclaimRig()
             r.fake.reclaim.setProblem("docker.unused_images", "Docker isn't running")

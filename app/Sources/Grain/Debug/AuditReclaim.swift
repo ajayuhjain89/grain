@@ -331,7 +331,8 @@ enum AuditReclaim {
     // MARK: - Settings › Cleanup
 
     /// The Cleanup tab with the real disk's packs: a rule off, a tool that
-    /// isn't running, a skipped rule file, two kept items, the notice.
+    /// isn't running, a skipped rule file, two kept items, two put off
+    /// with Not now, the notice.
     static func cleanup(_ app: AppModel) -> CleanupSettingsModel {
         func rule(_ id: String, _ title: String, on: Bool = true, _ count: UInt32, problem: String? = nil) -> RuleInfo {
             RuleInfo(id: id, title: title, pack: String(id.prefix { $0 != "." }), on: on, itemCount: count,
@@ -355,8 +356,15 @@ enum AuditReclaim {
                      name: "com.microsoft.VSCode.ShipIt", keptAt: 0),
         ]
         let model = CleanupSettingsModel(app: app)
+        let now = Int64(Date().timeIntervalSince1970)
+        let notNow = [
+            NotNowItem(key: ItemKeyRec(path: "/Users/me/Library/Caches/com.spotify.client", inode: 22),
+                       name: "com.spotify.client", until: now + 21 * 86_400),
+            NotNowItem(key: ItemKeyRec(path: "/Users/me/Developer/old-site/node_modules", inode: 83),
+                       name: "node_modules", until: now + 29 * 86_400),
+        ]
         model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept,
-                                  notNow: []),
+                                  notNow: notNow),
                         notice: nil)
         return model
     }

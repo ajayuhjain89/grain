@@ -5,7 +5,8 @@ import SwiftUI
 
 /// Settings › Cleanup (spec §5, design §19): the rules by pack, each with
 /// a switch, what it finds and why it finds nothing; the kept items with
-/// Un-keep; the user rules folder; and the overrides notice.
+/// Un-keep; the items put off with Not now, with Show again; the user
+/// rules folder; and the overrides notice.
 @MainActor
 @Observable
 final class CleanupSettingsModel {
@@ -109,6 +110,33 @@ final class CleanupSettingsModel {
         app.rulesChanged()
     }
 
+    /// Show again: an item put off with Not now may be suggested at once
+    /// (user decision D3).
+    func showAgain(_ item: NotNowItem) async {
+        guard let engine = app.engine else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await engine.clearOverride(key: item.key)
+        } catch {
+            report("couldn't show \(item.key.path) again", error)
+            app.toasts.show(Toast("Couldn't show \(item.name) again. Nothing was changed.", kind: .info, host: .settings))
+            return
+        }
+        await load()
+        app.rulesChanged()
+    }
+
+    /// "Suggested again from 30 November": when a Not now ends.
+    static func backLine(_ item: NotNowItem, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let f = DateFormatter()
+        f.locale = locale
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.setLocalizedDateFormatFromTemplate("dMMMM")
+        return "Suggested again from \(f.string(from: Date(timeIntervalSince1970: TimeInterval(item.until))))"
+    }
+
     /// Finder at the user rules folder, made first if it isn't there.
     func openRulesFolder(open: (URL) -> Void = { NSWorkspace.shared.open($0) }) {
         do {
@@ -141,6 +169,7 @@ struct CleanupSettings: View {
     let model: CleanupSettingsModel
 
     static let rulesNote = "Rules you add as TOML files in the rules folder appear here after the next scan."
+    static let notNowHeading = "Hidden for 30 days"
 
     var body: some View {
         ScrollView {
@@ -213,6 +242,17 @@ struct CleanupSettings: View {
                         }
                     }
                 }
+                if let notNow = model.page?.notNow, !notNow.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsHeading(Self.notNowHeading)
+                        SettingsGroup {
+                            ForEach(Array(notNow.enumerated()), id: \.element.key) { i, item in
+                                if i > 0 { SettingsDivider() }
+                                notNowRow(item)
+                            }
+                        }
+                    }
+                }
                 HStack(spacing: 10) {
                     Button { model.openRulesFolder() } label: { Text("Open rules folder").auditText() }
                     Text(Self.rulesNote).auditText()
@@ -254,6 +294,34 @@ struct CleanupSettings: View {
                 .controlSize(.small)
                 .disabled(model.busy)
                 .accessibilityLabel(rule.title)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+    }
+
+    private func notNowRow(_ item: NotNowItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).auditText(allowsTruncation: true)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Text(item.key.path).auditText(allowsTruncation: true)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(item.key.path)
+                Text(CleanupSettingsModel.backLine(item)).auditText()
+                    .font(.system(size: 11))
+                    .foregroundStyle(Tokens.ink3)
+            }
+            Spacer(minLength: 0)
+            Button { Task { await model.showAgain(item) } } label: { Text("Show again").auditText() }
+                .controlSize(.small)
+                .disabled(model.busy)
+                .help("Grain may suggest it again now")
+                .accessibilityLabel("Show \(item.name) again")
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 14)
