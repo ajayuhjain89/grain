@@ -19,5 +19,6 @@ pub mod store;
 #[cfg(any(test, feature = "testkit", feature = "bench-tree"))]
 pub mod testkit;
 pub mod units;
+pub mod usage;
 
 pub use error::{GrainError, Result};
