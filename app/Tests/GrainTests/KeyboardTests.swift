@@ -399,11 +399,14 @@ private func escapeEvent() throws -> NSEvent {
 @Test @MainActor func cmdBracketClosesDetail() async {
     let r = ReclaimRig()
     let router = r.app.commands
-    // As the Suggestions screen attaches: ⌘[ and Esc only.
+    // As the Suggestions screen attaches: ⌘[, Esc and ⌘⌫ (the detail's
+    // Move to Trash) only.
     let owner = router.attach({ r.model.perform($0) }, actions: SuggestionsModel.actions)
     defer { router.detach(owner) }
     #expect(router.isAvailable(.back))
-    #expect(!router.isAvailable(.search) && !router.isAvailable(.trash))
+    #expect(!router.isAvailable(.search) && router.isAvailable(.trash))
+    // Without a window to trash from (no trash context), ⌘⌫ does nothing.
+    #expect(!router.trashAllowed())
     await r.reclaim.open(FakeReclaim.derivedData)
     #expect(r.reclaim.detail != nil)
     router.perform(.back)

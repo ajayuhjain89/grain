@@ -132,8 +132,21 @@ final class SuggestionsModel {
 
     // MARK: - keys
 
-    /// The actions the screen answers while it shows.
-    static let actions: Set<AppAction> = [.back, .escape]
+    /// The actions the screen answers while it shows: ⌘⌫ is the detail's
+    /// Move to Trash.
+    static let actions: Set<AppAction> = [.back, .escape, .trash]
+
+    /// The window the screen is in (its key monitor's).
+    @ObservationIgnored weak var hostWindow: NSWindow?
+
+    /// Where ⌘⌫ was pressed: only in the screen's own window, outside a
+    /// text field, with no confirmation or command sheet up.
+    func trashKeyContext() -> TrashKey.Context {
+        let key = NSApp.keyWindow
+        return TrashKey.Context(mainWindowIsKey: hostWindow != nil && key === hostWindow && key?.attachedSheet == nil,
+                                editingText: key?.firstResponder is NSText, searchOpen: false,
+                                confirming: app.trash?.confirmation != nil || commandSheet != nil)
+    }
 
     /// ⌘[ and Esc: Esc first closes the confirmation (or stops its
     /// trash); either closes the detail. False when there was nothing to
@@ -159,6 +172,13 @@ final class SuggestionsModel {
             guard reclaim.detail != nil, commandSheet == nil else { return false }
             back()
             return true
+        case .trash:
+            // ⌘⌫ in the detail view: its Move to Trash (the confirmation
+            // asks first); nothing in the list or for a command rule.
+            guard let d = reclaim.detail, d.canAct, case .trash = d.detail.action, commandSheet == nil,
+                  !trashing, app.trash?.confirmation == nil else { return false }
+            Task { await trashTicked() }
+            return true
         default:
             return false
         }
@@ -177,18 +197,22 @@ final class SuggestionsModel {
 }
 
 /// The window's key monitor for a screen without the map: hands every key
-/// down in its window to `onKey` (which returns whether it used it).
+/// down in its window to `onKey` (which returns whether it used it), and
+/// tells `onWindow` the window it is in.
 struct WindowKeyMonitor: NSViewRepresentable {
+    var onWindow: (NSWindow?) -> Void = { _ in }
     var onKey: (NSEvent) -> Bool
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
         view.onKey = onKey
+        view.onWindow = onWindow
         return view
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.onKey = onKey
+        view.onWindow = onWindow
     }
 
     static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
@@ -197,10 +221,12 @@ struct WindowKeyMonitor: NSViewRepresentable {
 
     final class MonitorView: NSView {
         var onKey: (NSEvent) -> Bool = { _ in false }
+        var onWindow: (NSWindow?) -> Void = { _ in }
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            onWindow(window)
             detach()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in

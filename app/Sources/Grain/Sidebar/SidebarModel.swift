@@ -118,7 +118,8 @@ final class SidebarModel {
         let bytes: UInt64?
         switch item {
         case .suggestions: bytes = reclaim.page?.totals.reclaimable
-        case .junk: bytes = reclaim.junkTotals?.reclaimable
+        // What Junk files ticks when it opens (its header), not all it lists (D6).
+        case .junk: bytes = reclaim.page?.junkTicked.reclaimable
         case .macOS: bytes = app.disk.map(\.macos)
         case .systemData: bytes = reclaim.systemData?.total ?? app.disk.map(\.systemData)
         case .disk, .history: bytes = nil

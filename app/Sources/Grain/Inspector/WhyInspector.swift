@@ -31,17 +31,23 @@ struct WhyInspector: View {
                 InspectorHeading("Evidence")
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(detail.evidence.enumerated()), id: \.offset) { _, e in
+                        // The source goes under the claim: beside it, a long
+                        // source squeezed the claim until it broke mid-word.
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(e.reliable ? "✓" : "?").auditText()
                                 .foregroundStyle(e.reliable ? Tokens.ok : Tokens.ink3)
-                            Text(e.claim).auditText()
-                                .foregroundStyle(e.reliable ? Tokens.ink : Tokens.ink3)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 6)
-                            Text(e.source.isEmpty ? "—" : e.source).auditText()
-                                .font(.system(size: 11))
-                                .foregroundStyle(Tokens.ink3)
-                                .fixedSize()
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(e.claim).auditText()
+                                    .foregroundStyle(e.reliable ? Tokens.ink : Tokens.ink3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !e.source.isEmpty {
+                                    Text(e.source).auditText()
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Tokens.ink3)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.system(size: 12))
                         .accessibilityElement(children: .combine)

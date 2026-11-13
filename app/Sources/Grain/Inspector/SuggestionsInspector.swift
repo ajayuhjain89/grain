@@ -3,8 +3,9 @@ import SwiftUI
 
 /// The Suggestions list's inspector (spec §5.2; mockup `refinedInsp`
 /// "foryou"): the donut of safe vs review with what they free in its
-/// centre labelled "frees", "Biggest wins" as bars, and "How suggestions
-/// work".
+/// centre labelled "frees", "Biggest wins" as a donut of the largest rows
+/// (user decision D2: proportions in the right panel are rings), and "How
+/// suggestions work".
 struct SuggestionsInspector: View {
     let rows: [SuggestionRow]
     var binary = false
@@ -24,8 +25,53 @@ struct SuggestionsInspector: View {
     /// one rule), so this is the same number.
     var total: UInt64 { safeBytes.saturatingAdd(reviewBytes) }
 
-    /// The five rows that free the most, largest first.
-    var biggest: [SuggestionRow] { Array(rows.sorted { $0.reclaimable > $1.reclaimable }.prefix(5)) }
+    /// How many rows "Biggest wins" names; the rest are one "N more" arc.
+    static let winsShown = 4
+
+    /// The rows that free the most, largest first.
+    var biggest: [SuggestionRow] {
+        Array(rows.sorted { $0.reclaimable > $1.reclaimable }.prefix(Self.winsShown))
+    }
+
+    /// What the other rows free together.
+    var restBytes: UInt64 {
+        let shown = Set(biggest.map(\.id))
+        return rows.filter { !shown.contains($0.id) }.reduce(0) { $0.saturatingAdd($1.reclaimable) }
+    }
+
+    /// "Biggest wins": an arc per row in its safety's ramp, one tone per
+    /// row so neighbours stay apart, and a grey "N more"; the centre is
+    /// the largest row's share of everything.
+    var wins: (arcs: [Ring.Arc], legend: [Ring.LegendItem]) {
+        var shares: [Ring.Share] = []
+        var legend: [Ring.LegendItem] = []
+        var tones: [SafetyLevel: Int] = [:]
+        for (i, row) in biggest.enumerated() {
+            let category = Self.winCategory(row.safety)
+            let tone = tones[row.safety, default: 0]
+            tones[row.safety] = tone + 1
+            shares.append(Ring.Share(key: i, category: category, tone: tone, bytes: row.reclaimable))
+            legend.append(Ring.LegendItem(name: row.title, bytes: row.reclaimable, category: category, tone: tone))
+        }
+        let others = rows.count - biggest.count
+        if restBytes > 0 {
+            shares.append(Ring.Share(key: Self.winsShown, category: nil, tone: 2, bytes: restBytes))
+            legend.append(Ring.LegendItem(name: "\(others) more", bytes: restBytes, isRest: true))
+        }
+        return (Ring.arcs(shares, total: total, style: .donut), legend)
+    }
+
+    /// The ramp a row's arc takes: teal for safe, amber for review (the
+    /// categories whose ramps those are).
+    static func winCategory(_ safety: SafetyLevel) -> GrainCategory {
+        safety == .safe ? .photos : .projects
+    }
+
+    /// "38%": the largest row's share of what every row frees.
+    var topShare: String {
+        guard let top = biggest.first, total > 0 else { return "0%" }
+        return "\(Int((Double(top.reclaimable) / Double(total) * 100).rounded()))%"
+    }
 
     var body: some View {
         ScrollView {
@@ -41,7 +87,7 @@ struct SuggestionsInspector: View {
                 } else {
                     donut
                     InspectorHeading("Biggest wins")
-                    WinBars(rows: biggest, binary: binary)
+                    winsDonut
                 }
                 InspectorAbout(title: "How suggestions work", text: Self.howItWorks)
                     .padding(.top, 30)
@@ -65,46 +111,12 @@ struct SuggestionsInspector: View {
                               + "\(format(reviewBytes)) to review first",
                           binary: binary)
     }
-}
 
-/// "Biggest wins": a row's title and size over a bar of its share of the
-/// largest, in its safety's chart colour (mockup `P.hbars`).
-struct WinBars: View {
-    let rows: [SuggestionRow]
-    var binary = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let theme: ThemeID = colorScheme == .dark ? .dark : .light
-        let top = max(1, rows.map(\.reclaimable).max() ?? 1)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(rows, id: \.id) { row in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(row.title).auditText()
-                            .font(.system(size: 12))
-                            .foregroundStyle(Tokens.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        Text(ByteFormat.string(row.reclaimable, binary: binary)).auditText()
-                            .font(.system(size: 12, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Tokens.ink)
-                            .fixedSize()
-                    }
-                    GeometryReader { geo in
-                        Capsule().fill(Tokens.hover)
-                            .overlay(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color(nsColor: Palette.chartSafety(row.safety.grain, theme: theme).nsColor))
-                                    .frame(width: max(4, geo.size.width * CGFloat(Double(row.reclaimable) / Double(top))))
-                            }
-                    }
-                    .frame(height: 5)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
+    private var winsDonut: some View {
+        let w = wins
+        let label = "Biggest wins: " + w.legend.map { "\($0.name) \(format($0.bytes))" }.joined(separator: ", ")
+        return DonutChart(arcs: w.arcs, value: topShare, caption: "the biggest", legend: w.legend,
+                          accessibilityLabel: label, binary: binary)
     }
 }
 

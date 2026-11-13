@@ -15,6 +15,24 @@ struct SuggestionRowText: Equatable {
     /// The whole evidence line.
     var evidence: String { claim + source }
 
+    /// Whether the evidence line shows: not when it says what the reason
+    /// already says (a "Couldn't tell" app's "Last used: unknown" under
+    /// "Couldn't tell when it was last opened").
+    var showsEvidence: Bool {
+        let c = claim.lowercased()
+        guard !c.isEmpty, c != row.reason.lowercased() else { return false }
+        return !(row.couldntTell && c.contains("unknown"))
+    }
+
+    /// What VoiceOver reads for the row (its open button): "App caches,
+    /// 14 GB, Safe, Sure. Apps rebuild them when needed. Cache folders ·
+    /// Caches rule".
+    var accessibilityLabel: String {
+        var out = "\(row.title), \(size), \(row.safety.tag), \(row.confidence.label). \(row.reason)."
+        if showsEvidence { out += " \(evidence)" }
+        return out
+    }
+
     /// What it frees: the size the row shows.
     var size: String { format(row.reclaimable) }
 
@@ -51,7 +69,8 @@ struct SuggestionRowText: Equatable {
 /// tile; the title (13 pt semibold), the reason (12 pt `ink3`) and the
 /// evidence line (11 pt `ink3`, the claim in `ink2` 500 · its source);
 /// the confidence dots and the safety tag; the size (15 pt semibold, its
-/// on-disk size on hover); and the action. A click anywhere opens it.
+/// on-disk size on hover); and the action. A click anywhere but the action
+/// opens it.
 struct SuggestionRowView: View {
     let row: SuggestionRow
     var binary = false
@@ -63,6 +82,31 @@ struct SuggestionRowView: View {
 
     var body: some View {
         let text = SuggestionRowText(row: row, binary: binary)
+        HStack(spacing: 12) {
+            // A press anywhere but the action opens the row, never more
+            // (a VoiceOver press too: the action is an element of its own).
+            Button(action: open) {
+                summary(text)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(text.accessibilityLabel)
+            .accessibilityHint("Opens it")
+            Button(action: act) {
+                Text(text.actionTitle).auditText()
+                    .frame(minWidth: 92)
+            }
+            .controlSize(.regular)
+            .fixedSize()
+            .accessibilityLabel("\(text.actionTitle): \(row.title)")
+        }
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Tokens.line).frame(height: 0.5)
+        }
+    }
+
+    private func summary(_ text: SuggestionRowText) -> some View {
         HStack(spacing: 12) {
             Image(systemName: text.symbol)
                 .symbolRenderingMode(.hierarchical)
@@ -79,20 +123,22 @@ struct SuggestionRowView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 0) {
-                    Text(text.claim).auditText(allowsTruncation: true)
-                        .fontWeight(.medium)
-                        .foregroundStyle(Tokens.ink2)
-                        .layoutPriority(1)
-                    if !text.source.isEmpty {
-                        Text(text.source).auditText(allowsTruncation: true)
-                            .foregroundStyle(Tokens.ink3)
+                if text.showsEvidence {
+                    HStack(spacing: 0) {
+                        Text(text.claim).auditText(allowsTruncation: true)
+                            .fontWeight(.medium)
+                            .foregroundStyle(Tokens.ink2)
+                            .layoutPriority(1)
+                        if !text.source.isEmpty {
+                            Text(text.source).auditText(allowsTruncation: true)
+                                .foregroundStyle(Tokens.ink3)
+                        }
                     }
+                    .font(.system(size: 11))
+                    .lineLimit(1)
+                    .help(text.evidence)
+                    .padding(.top, 1)
                 }
-                .font(.system(size: 11))
-                .lineLimit(1)
-                .help(text.evidence)
-                .padding(.top, 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
@@ -109,21 +155,6 @@ struct SuggestionRowView: View {
                 .fixedSize()
                 .frame(minWidth: 64, alignment: .trailing)
                 .help(text.sizeHelp ?? "")
-            Button(action: act) {
-                Text(text.actionTitle).auditText()
-                    .frame(minWidth: 92)
-            }
-            .controlSize(.regular)
-            .fixedSize()
         }
-        .padding(.vertical, 12)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.line).frame(height: 0.5)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: open)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction(named: "Open", open)
     }
 }

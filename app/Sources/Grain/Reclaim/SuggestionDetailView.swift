@@ -5,6 +5,9 @@ import SwiftUI
 enum DetailText {
     /// A disabled tick box's hover text.
     static let adminHelp = "Needs an administrator · comes with the admin helper (milestone 4)"
+    /// The header tick box's name and hover text.
+    static let tickAll = "Tick all items"
+    static let untickAll = "Untick all items"
 
     /// "Last used": "yesterday", "4 months ago", or "unknown" when no
     /// reliable date exists (never a guess).
@@ -153,7 +156,8 @@ struct SuggestionDetailView: View {
     private var table: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Color.clear.frame(width: 18, height: 1)
+                tickAllBox
+                    .frame(width: 18)
                 Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
                 Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
                 Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
@@ -210,9 +214,16 @@ struct SuggestionDetailView: View {
                 .foregroundStyle(ink)
                 .frame(width: Self.freesWidth, alignment: .trailing)
             HStack(spacing: 4) {
-                link("Keep", help: "Never suggest this item again") { await model.reclaim.keep(item.key) }
-                Text("·").auditText().foregroundStyle(Tokens.ink3)
-                link("Not now", help: "Hide it for 30 days") { await model.reclaim.notNow(item.key) }
+                // An all-or-nothing command removes every item anyway.
+                if item.canKeep {
+                    link("Keep", help: "Never suggest this item again", label: "Keep \(item.name)") {
+                        await model.reclaim.keep(item.key)
+                    }
+                    Text("·").auditText().foregroundStyle(Tokens.ink3).accessibilityHidden(true)
+                    link("Not now", help: "Hide it for 30 days", label: "Not now: \(item.name)") {
+                        await model.reclaim.notNow(item.key)
+                    }
+                }
             }
             .font(.system(size: 11))
             .frame(width: Self.linksWidth, alignment: .trailing)
@@ -227,21 +238,41 @@ struct SuggestionDetailView: View {
             // The command removes every item or none: no tick boxes.
             Color.clear.frame(width: 14, height: 14)
         } else {
-            Toggle(isOn: Binding(get: { ticked }, set: { _ in model.reclaim.toggle(item.key) })) { EmptyView() }
+            // The item's name is the box's label (hidden): VoiceOver reads it.
+            Toggle(item.name, isOn: Binding(get: { ticked }, set: { _ in model.reclaim.toggle(item.key) }))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
                 .disabled(!state.isTickable(item))
                 .help(item.needsAdmin ? DetailText.adminHelp : "")
-                .accessibilityLabel(item.name)
         }
     }
 
-    private func link(_ title: String, help: String, _ run: @escaping @MainActor () async -> Void) -> some View {
+    /// The header's box: ticks every tickable item, or none; mixed while
+    /// some are ticked.
+    @ViewBuilder private var tickAllBox: some View {
+        let tickable = detail.items.filter(state.isTickable)
+        if detail.allOrNothing || tickable.isEmpty {
+            Color.clear.frame(width: 14, height: 1)
+        } else {
+            let sources = tickable.map { item in
+                Binding(get: { state.ticked.contains(item.key) },
+                        set: { on in if on != state.ticked.contains(item.key) { model.reclaim.toggle(item.key) } })
+            }
+            Toggle(sources: sources, isOn: \.self) { Text(DetailText.tickAll) }
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help(state.allTicked == .none ? DetailText.tickAll : DetailText.untickAll)
+        }
+    }
+
+    private func link(_ title: String, help: String, label: String,
+                      _ run: @escaping @MainActor () async -> Void) -> some View {
         Button { Task { await run() } } label: {
             Text(title).auditText().foregroundStyle(Tokens.accent)
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(label)
     }
 
     // MARK: - the footer

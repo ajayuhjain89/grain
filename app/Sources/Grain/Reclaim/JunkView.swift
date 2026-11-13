@@ -31,24 +31,38 @@ extension JunkTier {
 }
 
 extension JunkRule {
-    /// Run by a command (its items are the tool's, with no node), not
-    /// moved to the Trash.
-    var isCommand: Bool { !items.isEmpty && items.allSatisfy { $0.node == nil } }
+    /// Run by a command (`plan_command`), not moved to the Trash.
+    var isCommand: Bool {
+        if case .command = action { return true }
+        return false
+    }
+
+    /// The command's tool ("docker"), for a command rule.
+    var tool: String? {
+        if case let .command(tool, _) = action { return tool }
+        return nil
+    }
+
+    /// The items a tick can take: not those that need an administrator.
+    var tickable: [DetailItem] { items.filter { !$0.needsAdmin } }
 }
 
-/// Free up space › Junk files (spec §5.3): its tiers, which rules are
-/// ticked, which are open, what the ticked ones free, and the trashes and
-/// command runs it starts.
+/// Free up space › Junk files (spec §5.3): its tiers, which items are
+/// ticked, which rules are open, what the ticked items free, and the
+/// trashes and command runs it starts.
 @MainActor
 @Observable
 final class JunkModel {
     let reclaim: ReclaimModel
-    /// Ticked rule ids. A rule first seen in "Nothing breaks" starts
-    /// ticked; the review tiers start unticked (mockup `junkOff`).
-    private(set) var ticked: Set<String> = []
+    /// Ticked items. An item first seen starts ticked when the engine
+    /// ticks it by default (`DetailItem.tickedByDefault`, user decision
+    /// D4); a rule's box is ticked while any of its items is.
+    private(set) var tickedItems: Set<ItemKeyRec> = []
     /// Rules whose items show.
     private(set) var expanded: Set<String> = []
-    /// What the ticked rules free, each file once (`Engine.totals`).
+    /// What the ticked items free, each file once (`Engine.totals`), plus
+    /// what the tool says the ticked command items take: when Junk files
+    /// opens, the sidebar's Junk value (`SuggestionsPage.junkTicked`, D6).
     private(set) var totals = TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
     /// A trash this screen started is running.
     private(set) var trashing = false
@@ -65,7 +79,7 @@ final class JunkModel {
     /// Off: the header sums the items itself (the UI audit's seeded junk,
     /// whose nodes the audit's engine doesn't have).
     @ObservationIgnored var totalsFromEngine = true
-    @ObservationIgnored private var seen: Set<String> = []
+    @ObservationIgnored private var seen: Set<ItemKeyRec> = []
     @ObservationIgnored private var totalsRun = 0
 
     static let source = "Junk files"
@@ -99,12 +113,19 @@ final class JunkModel {
 
     var rules: [JunkRule] { groups.flatMap(\.rules) }
 
-    func isTicked(_ rule: JunkRule) -> Bool { !rule.isCommand && ticked.contains(rule.id) }
+    /// A rule's box: ticked while any of its items is.
+    func isTicked(_ rule: JunkRule) -> Bool { rule.tickable.contains { tickedItems.contains($0.key) } }
+
+    /// The ids of the rules whose box is ticked.
+    var tickedRules: Set<String> { Set(rules.filter(isTicked).map(\.id)) }
+
+    /// A rule's ticked items (an all-or-nothing command's: all or none).
+    func ticked(in rule: JunkRule) -> [DetailItem] { rule.tickable.filter { tickedItems.contains($0.key) } }
 
     /// The ticked trash rules' items that can move now: not those that
     /// need an administrator, not those of an open app.
     var movable: [DetailItem] {
-        let items = rules.filter(isTicked).flatMap(\.items).filter { $0.node != nil && !$0.needsAdmin }
+        let items = rules.filter { !$0.isCommand }.flatMap(ticked(in:)).filter { $0.node != nil }
         let open = Set(reclaim.openApps(items))
         return items.filter { item in
             guard let owner = item.ownerBundleId else { return true }
@@ -129,24 +150,35 @@ final class JunkModel {
 
     // MARK: - ticks
 
-    /// New rules take their tier's default; known ones keep the user's
-    /// choice; gone ones are forgotten. Call after every reload.
+    /// Items first seen take the engine's default; known ones keep the
+    /// user's choice; gone ones are forgotten. Call after every reload.
     func adopt() {
-        var fresh = Set<String>()
-        for group in groups {
-            for rule in group.rules {
-                fresh.insert(rule.id)
-                if !seen.contains(rule.id), group.tier == .nothingBreaks, !rule.isCommand { ticked.insert(rule.id) }
+        var fresh = Set<ItemKeyRec>()
+        var rules = Set<String>()
+        for rule in self.rules {
+            rules.insert(rule.id)
+            for item in rule.tickable {
+                fresh.insert(item.key)
+                if !seen.contains(item.key), item.tickedByDefault { tickedItems.insert(item.key) }
             }
         }
         seen = fresh
-        ticked.formIntersection(fresh)
-        expanded.formIntersection(fresh)
+        tickedItems.formIntersection(fresh)
+        expanded.formIntersection(rules)
     }
 
+    /// A rule's box: unticks every item while any is ticked, else ticks
+    /// them all.
     func toggle(_ rule: JunkRule) {
-        guard !rule.isCommand else { return }
-        if ticked.contains(rule.id) { ticked.remove(rule.id) } else { ticked.insert(rule.id) }
+        let keys = rule.tickable.map(\.key)
+        if isTicked(rule) { tickedItems.subtract(keys) } else { tickedItems.formUnion(keys) }
+        Task { await refreshTotals() }
+    }
+
+    /// An item's own box (not for an all-or-nothing command's items).
+    func toggleItem(_ item: DetailItem, in rule: JunkRule) {
+        guard !item.needsAdmin, !rule.allOrNothing else { return }
+        if tickedItems.contains(item.key) { tickedItems.remove(item.key) } else { tickedItems.insert(item.key) }
         Task { await refreshTotals() }
     }
 
@@ -154,26 +186,18 @@ final class JunkModel {
         if expanded.contains(rule.id) { expanded.remove(rule.id) } else { expanded.insert(rule.id) }
     }
 
-    /// The header's numbers again: `Engine.totals` over the ticked rules'
-    /// nodes (each file once). Zero at once with nothing ticked.
+    /// The header's numbers again: `Engine.totals` over the ticked items'
+    /// nodes (each file once) plus the ticked command items' sizes. Zero at
+    /// once with nothing ticked.
     func refreshTotals() async {
         totalsRun += 1
         let mine = totalsRun
-        let items = rules.filter(isTicked).flatMap(\.items).filter { !$0.needsAdmin }
-        nonisolated(unsafe) let nodes = Array(Set(items.compactMap(\.node)))
-        guard !nodes.isEmpty, totalsFromEngine, let engine = app.engine else {
-            let r = items.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
-            let d = items.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
-            if mine == totalsRun { totals = TotalsRec(onDisk: d, reclaimable: r, shared: d.saturatingSubtract(r)) }
-            return
-        }
+        let items = rules.flatMap(ticked(in:))
         let fresh: TotalsRec
-        if let t = try? await engine.totals(nodes: nodes) {
-            fresh = t
+        if totalsFromEngine, let engine = app.engine {
+            fresh = await ReclaimModel.frees(of: items, engine: engine)
         } else {
-            let r = items.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
-            let d = items.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
-            fresh = TotalsRec(onDisk: d, reclaimable: r, shared: d.saturatingSubtract(r))
+            fresh = ReclaimModel.sums(items)
         }
         if mine == totalsRun { totals = fresh }
     }
@@ -185,19 +209,19 @@ final class JunkModel {
     /// out.
     func moveTicked() async {
         guard !trashing, let service = app.trash else { return }
-        let ticked = rules.filter(isTicked)
-        let all = ticked.flatMap(\.items).filter { $0.node != nil }
+        let chosenRules = rules.filter { !$0.isCommand && isTicked($0) }
+        let chosen = chosenRules.flatMap(ticked(in:)).filter { $0.node != nil }
         let moving = movable
         var seenNodes = Set<NodeRef>()
         let nodes = moving.compactMap(\.node).filter { seenNodes.insert($0).inserted }
         guard !nodes.isEmpty else { return }
-        let admin = all.filter(\.needsAdmin).count
-        let openItems = all.filter { !$0.needsAdmin }.count - moving.count
-        let openApps = reclaim.openApps(all.filter { !$0.needsAdmin })
+        let admin = chosenRules.flatMap(\.items).filter { $0.node != nil && $0.needsAdmin }.count
+        let openItems = chosen.count - moving.count
+        let openApps = reclaim.openApps(chosen)
         let leftOut = SafeClean(nodes: [], frees: totals, openApps: openApps, openAppItems: openItems,
                                 needsAdminItems: admin).leftOutLine
         var stays: [String] = []
-        for rule in ticked { if let s = rule.stays, !stays.contains(s) { stays.append(s) } }
+        for rule in chosenRules { if let s = rule.stays, !stays.contains(s) { stays.append(s) } }
         trashing = true
         defer { trashing = false }
         nonisolated(unsafe) let asked = nodes
@@ -206,19 +230,18 @@ final class JunkModel {
         await service.trash(nodes, source: Self.source, shown: onDisk, ask: TrashAsk(stays: stays, leftOut: leftOut))
     }
 
-    /// "Run…" on a command rule: the command sheet, for all its items.
+    /// "Run…" on a command rule: the command sheet, for its ticked items
+    /// (an all-or-nothing command's: all of them).
     func run(_ rule: JunkRule) {
-        let items = rule.items.filter { !$0.needsAdmin }
-        let ids = items.compactMap(\.commandItem)
-        guard rule.isCommand, !ids.isEmpty else { return }
-        commandRequest = CommandRequest(ruleId: rule.id, title: rule.title, tool: Self.tool(rule.id), items: ids,
-                                        allOrNothing: false, stays: rule.stays)
+        guard let tool = rule.tool else { return }
+        let ids = (rule.allOrNothing ? rule.tickable : ticked(in: rule)).compactMap(\.commandItem)
+        guard !ids.isEmpty else { return }
+        commandRequest = CommandRequest(ruleId: rule.ruleId, title: rule.title, tool: tool, items: ids,
+                                        allOrNothing: rule.allOrNothing, stays: rule.stays)
     }
 
-    /// The tool's name until the plan names it.
-    static func tool(_ ruleId: String) -> String {
-        ruleId.hasPrefix("simulators.") ? "xcrun" : String(ruleId.prefix { $0 != "." })
-    }
+    /// Whether "Run…" can run anything: an item is ticked.
+    func canRun(_ rule: JunkRule) -> Bool { rule.isCommand && isTicked(rule) }
 
     func closeCommand() {
         guard let sheet = commandSheet, sheet.canClose else { return }
@@ -377,7 +400,7 @@ struct JunkList: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if reclaim.junkTotals == nil, reclaim.junk.isEmpty {
+        if !reclaim.junkLoaded, reclaim.junk.isEmpty {
             Text("Finding junk…").auditText()
                 .font(.system(size: 13))
                 .foregroundStyle(Tokens.ink2)
@@ -470,18 +493,13 @@ struct JunkRuleRow: View {
                 .buttonStyle(.plain)
                 .help(open ? "Hide its items" : "Show its items")
                 .accessibilityLabel(open ? "Hide items of \(rule.title)" : "Show items of \(rule.title)")
-                if rule.isCommand {
-                    Color.clear.frame(width: 16, height: 16)
-                } else {
-                    Toggle(isOn: Binding(get: { ticked }, set: { _ in model.toggle(rule) })) { EmptyView() }
-                        .toggleStyle(.checkbox)
-                        .labelsHidden()
-                        .accessibilityLabel(rule.title)
-                }
+                Toggle(rule.title, isOn: Binding(get: { ticked }, set: { _ in model.toggle(rule) }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rule.title).auditText(allowsTruncation: true)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(ticked || rule.isCommand ? Tokens.ink : Tokens.ink2)
+                        .foregroundStyle(ticked ? Tokens.ink : Tokens.ink2)
                         .lineLimit(1)
                     Text(rule.explanation).auditText(allowsTruncation: true)
                         .font(.system(size: 12))
@@ -495,7 +513,7 @@ struct JunkRuleRow: View {
                 Text(format(rule.totals.reclaimable)).auditText()
                     .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(ticked || rule.isCommand ? Tokens.ink : Tokens.ink3)
+                    .foregroundStyle(ticked ? Tokens.ink : Tokens.ink3)
                     .help(rule.totals.onDisk != rule.totals.reclaimable
                         ? "\(format(rule.totals.onDisk)) on disk · \(format(rule.totals.reclaimable)) freed" : "")
                     .frame(minWidth: 70, alignment: .trailing)
@@ -504,7 +522,9 @@ struct JunkRuleRow: View {
                     if rule.isCommand {
                         Button { model.run(rule) } label: { Text("Run…").auditText() }
                             .controlSize(.small)
+                            .disabled(!model.canRun(rule))
                             .help("Shows the exact command first")
+                            .accessibilityLabel("Run \(rule.title)…")
                     } else {
                         Color.clear.frame(height: 1)
                     }
@@ -521,10 +541,10 @@ struct JunkRuleRow: View {
                             .padding(.bottom, 4)
                     }
                     ForEach(rule.items, id: \.key) { item in
-                        JunkItemRow(model: model, item: item, binary: binary)
+                        JunkItemRow(model: model, rule: rule, item: item, binary: binary)
                     }
                 }
-                .padding(.leading, 54)
+                .padding(.leading, 26)
                 .padding(.bottom, 8)
             }
         }
@@ -532,15 +552,28 @@ struct JunkRuleRow: View {
     }
 }
 
-/// An item of an open rule: name, mono path, size, Keep · Not now.
+/// An item of an open rule: its tick box (none for an all-or-nothing
+/// command's), name, mono path, size, Keep · Not now (when it can be kept).
 struct JunkItemRow: View {
     let model: JunkModel
+    let rule: JunkRule
     let item: DetailItem
     var binary = false
 
     var body: some View {
         let ink = item.needsAdmin ? Tokens.ink3 : Tokens.ink
         HStack(spacing: 10) {
+            if rule.allOrNothing {
+                Color.clear.frame(width: 18, height: 1)
+            } else {
+                Toggle(item.name, isOn: Binding(get: { model.tickedItems.contains(item.key) },
+                                                set: { _ in model.toggleItem(item, in: rule) }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .disabled(item.needsAdmin)
+                    .help(item.needsAdmin ? DetailText.adminHelp : "")
+                    .frame(width: 18)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).auditText(allowsTruncation: true)
                     .foregroundStyle(ink)
@@ -561,9 +594,15 @@ struct JunkItemRow: View {
                 .foregroundStyle(ink)
                 .frame(width: 76, alignment: .trailing)
             HStack(spacing: 4) {
-                link("Keep", help: "Never suggest this item again") { await model.reclaim.keep(item.key) }
-                Text("·").auditText().foregroundStyle(Tokens.ink3)
-                link("Not now", help: "Hide it for 30 days") { await model.reclaim.notNow(item.key) }
+                if item.canKeep {
+                    link("Keep", help: "Never suggest this item again", label: "Keep \(item.name)") {
+                        await model.reclaim.keep(item.key)
+                    }
+                    Text("·").auditText().foregroundStyle(Tokens.ink3).accessibilityHidden(true)
+                    link("Not now", help: "Hide it for 30 days", label: "Not now: \(item.name)") {
+                        await model.reclaim.notNow(item.key)
+                    }
+                }
             }
             .font(.system(size: 11))
             .frame(width: 112, alignment: .trailing)
@@ -572,11 +611,13 @@ struct JunkItemRow: View {
         .padding(.vertical, 5)
     }
 
-    private func link(_ title: String, help: String, _ run: @escaping @MainActor () async -> Void) -> some View {
+    private func link(_ title: String, help: String, label: String,
+                      _ run: @escaping @MainActor () async -> Void) -> some View {
         Button { Task { await run() } } label: {
             Text(title).auditText().foregroundStyle(Tokens.accent)
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(label)
     }
 }

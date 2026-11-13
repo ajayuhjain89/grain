@@ -82,7 +82,7 @@ private func summary() -> ScanSummary {
     #expect(r.model.page?.safeCount == 6)
     #expect(r.model.junk.map(\.tier) == [.nothingBreaks, .comesBack])
     // Every junk file once: 41 GB of files and 14 GB of Docker.
-    #expect(r.model.junkTotals?.reclaimable == 55 * gb)
+    #expect(r.model.page?.junkTicked.reclaimable == 55 * gb)
     #expect(r.model.systemData?.total == 22 * gb)
     #expect(r.model.macos.count == 2)
 }
@@ -327,4 +327,61 @@ private func summary() -> ScanSummary {
     let told = r.fake.runningApps.count
     await r.model.reload()
     #expect(r.fake.runningApps.count == told)
+}
+
+@Test @MainActor func aDetailTicksWhatTheEngineTicksByDefault() async {
+    let r = rig()
+    // MATLAB: low confidence, so the engine ticks nothing (D4).
+    await r.model.open(FakeReclaim.matlab)
+    guard let d = r.model.detail else {
+        Issue.record("the detail didn't open")
+        return
+    }
+    #expect(d.ticked.isEmpty)
+    #expect(!d.canAct)
+    #expect(d.frees.reclaimable == 0)
+    #expect(d.allTicked == .none)
+    // The header box ticks every tickable item, then none.
+    r.model.tickAll(true)
+    #expect(r.model.detail?.ticked == [FakeReclaim.matlabKey])
+    #expect(r.model.detail?.allTicked == .all)
+    r.model.tickAll(false)
+    #expect(r.model.detail?.ticked.isEmpty == true)
+    #expect(r.model.detail?.frees.reclaimable == 0)
+    // App caches: everything but the item that needs an administrator,
+    // which the header box never ticks either.
+    await r.model.open(FakeReclaim.appCaches)
+    #expect(r.model.detail?.ticked.count == 3)
+    #expect(r.model.detail?.allTicked == .all)
+    r.model.toggle(FakeReclaim.slackCache)
+    #expect(r.model.detail?.allTicked == .some)
+    r.model.tickAll(true)
+    #expect(r.model.detail?.ticked.count == 3)
+    #expect(r.model.detail?.ticked.contains(FakeReclaim.iconServices) == false)
+}
+
+@Test @MainActor func couldntTellAppsAreOnTheirOwnLineAndNeverCleaned() async {
+    let r = rig()
+    await r.model.reload()
+    #expect(r.model.couldntTellRows.map(\.id) == [FakeReclaim.zoom])
+    #expect(!r.model.rows.contains { $0.id == FakeReclaim.zoom })
+    #expect(!r.model.adminOnlyRows.contains { $0.id == FakeReclaim.zoom })
+    // Out of "You could free" and of "Clean N safe items".
+    #expect(r.model.page?.totals.reclaimable == 58 * gb)
+    let clean = await r.model.safeClean()
+    #expect(!clean.nodes.contains(FakeReclaim.node(32)))
+    // Its detail starts with nothing ticked.
+    await r.model.open(FakeReclaim.zoom)
+    #expect(r.model.detail?.ticked.isEmpty == true)
+}
+
+@Test @MainActor func allOrNothingItemsCantBeKept() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.buildCache)
+    let item = r.model.detail?.detail.items.first
+    #expect(item?.canKeep == false)
+    // Asked anyway, the engine refuses and nothing changes.
+    await r.model.keep(item!.key)
+    #expect(r.model.detail?.detail.items.count == 1)
+    #expect(r.app.toasts.current?.text.hasPrefix("Couldn't change") == true)
 }

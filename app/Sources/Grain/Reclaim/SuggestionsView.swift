@@ -69,11 +69,11 @@ struct SuggestionsScreen: View {
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.commandSheet?.id)
         .toasts(app.toasts)
-        .background(WindowKeyMonitor { model.handleKey($0) })
+        .background(WindowKeyMonitor(onWindow: { [model] in model.hostWindow = $0 }) { model.handleKey($0) })
         .onAppear {
             commandsOwner = app.commands.attach({ action in
                 if action == .inspector { overlayShown.toggle() } else { model.perform(action) }
-            }, actions: SuggestionsModel.actions.union([.inspector]))
+            }, trashContext: { [model] in model.trashKeyContext() }, actions: SuggestionsModel.actions.union([.inspector]))
         }
         .onDisappear { app.commands.detach(commandsOwner) }
     }
@@ -110,6 +110,10 @@ struct SuggestionsList: View {
     let model: SuggestionsModel
 
     static let emptyText = "All caught up. Grain will suggest more as things change."
+    /// The line of apps Spotlight has no date for (user decision, I3).
+    static let couldntTellTitle = "Couldn't tell"
+    static let couldntTellText = "Spotlight has no date for these apps, so Grain can't say whether you use them. "
+        + "They aren't in what you could free, and nothing in them is ticked."
 
     private var reclaim: ReclaimModel { model.reclaim }
     private var binary: Bool { reclaim.app.settings.binary }
@@ -139,6 +143,27 @@ struct SuggestionsList: View {
                                       open: { Task { await model.open(row) } },
                                       act: { Task { await model.open(row, act: row.safety == .safe) } })
                         .id(row.id)
+                }
+                let unsure = reclaim.couldntTellRows
+                if !unsure.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(Self.couldntTellTitle).auditText()
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Tokens.ink)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(Self.couldntTellText).auditText()
+                            .font(.system(size: 12))
+                            .foregroundStyle(Tokens.ink3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 22)
+                    .padding(.bottom, 2)
+                    ForEach(unsure, id: \.id) { row in
+                        SuggestionRowView(row: row, binary: binary,
+                                          open: { Task { await model.open(row) } },
+                                          act: { Task { await model.open(row) } })
+                            .id(row.id)
+                    }
                 }
                 if let note = Self.adminNote(reclaim.adminOnlyRows) {
                     Text(note).auditText()

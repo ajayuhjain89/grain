@@ -87,8 +87,8 @@ struct SafeClean: Equatable {
 final class ReclaimModel {
     private(set) var page: SuggestionsPage?
     private(set) var junk: [JunkGroup] = []
-    /// Over every junk item, each file once ("Junk files" in the sidebar).
-    private(set) var junkTotals: TotalsRec?
+    /// Junk files has been read once.
+    private(set) var junkLoaded = false
     private(set) var systemData: SystemDataPage?
     private(set) var macos: [SystemDataItem] = []
     /// The open suggestion, if any.
@@ -132,12 +132,18 @@ final class ReclaimModel {
 
     // MARK: - the list
 
-    /// The rows that free something, in the engine's order.
-    var rows: [SuggestionRow] { page?.rows.filter { $0.reclaimable > 0 } ?? [] }
+    /// The rows that free something, in the engine's order, without the
+    /// "Couldn't tell" ones.
+    var rows: [SuggestionRow] { page?.rows.filter { $0.reclaimable > 0 && !$0.couldntTell } ?? [] }
+
+    /// Apps Spotlight has no date for: Grain couldn't tell whether they are
+    /// used. Their own line below the rows; never ticked, never in "Clean
+    /// N safe items" or a total.
+    var couldntTellRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable > 0 && $0.couldntTell } ?? [] }
 
     /// Rows whose every item needs an administrator ("Slim GarageBand" at
     /// Zero KB): left out of `rows`, for a quiet note of their own.
-    var adminOnlyRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable == 0 } ?? [] }
+    var adminOnlyRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable == 0 && !$0.couldntTell } ?? [] }
 
     /// Read everything again whenever the index or the rules change
     /// (Settings › Cleanup), and now when an index is loaded.
@@ -180,11 +186,9 @@ final class ReclaimModel {
             report("couldn't read suggestions", error)
         }
         if let groups = try? await engine.junkFindings() {
-            let totals = await Self.frees(of: groups.flatMap { $0.rules.flatMap(\.items) }.filter { !$0.needsAdmin },
-                                          engine: engine)
             guard current() else { return }
             junk = groups
-            junkTotals = totals
+            junkLoaded = true
         }
         let system = try? await engine.systemData()
         guard current() else { return }
@@ -203,13 +207,14 @@ final class ReclaimModel {
 
     // MARK: - the detail
 
-    /// Open suggestion `id` with every tickable item ticked.
+    /// Open suggestion `id` with the items the engine ticks by default
+    /// ticked (`DetailItem.tickedByDefault`).
     func open(_ id: String) async {
         guard let engine else { return }
         opening = id
         do {
             let fetched = try await engine.suggestionDetail(id: id)
-            let ticked = Set(fetched.items.filter { DetailState.startsTicked($0) }.map(\.key))
+            let ticked = Set(fetched.items.filter { DetailState.startsTicked($0, in: fetched) }.map(\.key))
             let frees = await Self.frees(of: fetched.items.filter { ticked.contains($0.key) }, engine: engine)
             guard opening == id else { return }
             freesTask?.cancel()
@@ -245,6 +250,19 @@ final class ReclaimModel {
         if !d.ticked.isEmpty { scheduleFrees() }
     }
 
+    /// The header tick box: tick every tickable item (`on`), or none.
+    func tickAll(_ on: Bool) {
+        guard var d = detail, !d.detail.allOrNothing else { return }
+        d.ticked = on ? Set(d.detail.items.filter(d.isTickable).map(\.key)) : []
+        d.openApps = openApps(d.tickedItems)
+        if d.ticked.isEmpty {
+            freesTask?.cancel()
+            d.frees = TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
+        }
+        detail = d
+        if !d.ticked.isEmpty { scheduleFrees() }
+    }
+
     private func scheduleFrees() {
         freesTask?.cancel()
         guard let engine, let d = detail else { return }
@@ -264,7 +282,8 @@ final class ReclaimModel {
     }
 
     /// The open detail again (after a reload): items Grain still lists keep
-    /// their tick, new ones come ticked; gone entirely, the detail closes.
+    /// their tick, new ones take their default; gone entirely, the detail
+    /// closes.
     private func refreshDetail(_ id: String) async {
         guard let engine else { return }
         do {
@@ -272,7 +291,10 @@ final class ReclaimModel {
             guard let old = detail, old.detail.row.id == id else { return }
             let known = Set(old.detail.items.map(\.key))
             let ticked = Set(fetched.items.filter { item in
-                DetailState.startsTicked(item) && (!known.contains(item.key) || old.ticked.contains(item.key))
+                guard known.contains(item.key), !fetched.allOrNothing else {
+                    return DetailState.startsTicked(item, in: fetched)
+                }
+                return old.ticked.contains(item.key) && !item.needsAdmin
             }.map(\.key))
             let chosen = fetched.items.filter { ticked.contains($0.key) }
             let frees = await Self.frees(of: chosen, engine: engine)
@@ -351,11 +373,13 @@ final class ReclaimModel {
         var openItems = 0
         var adminItems = 0
         var stays: [String] = []
-        for row in page.rows where row.safety == .safe && row.reclaimable > 0 {
+        for row in page.rows where row.safety == .safe && row.reclaimable > 0 && !row.couldntTell {
             guard let d = try? await engine.suggestionDetail(id: row.id), case .trash = d.action else { continue }
             var took = false
             for item in d.items {
                 guard let node = item.node else { continue }
+                // Only what the detail view would tick (D4).
+                guard item.tickedByDefault || item.needsAdmin else { continue }
                 if item.needsAdmin {
                     adminItems += 1
                     continue
@@ -435,10 +459,19 @@ final class ReclaimModel {
 
     private static let zero = TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
 
+    /// The items' own sums, leaving out those that need an administrator
+    /// (no engine to count shared files once).
+    static func sums(_ items: [DetailItem]) -> TotalsRec {
+        let usable = items.filter { !$0.needsAdmin }
+        let r = usable.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        let d = usable.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
+        return TotalsRec(onDisk: d, reclaimable: r, shared: d.saturatingSubtract(r))
+    }
+
     /// What `items` free: `Engine.totals` over their nodes (each file
     /// once) plus what the tool says each command item takes. If the engine
     /// can't answer, the items' own sums.
-    private static func frees(of items: [DetailItem], engine: any EngineAPI) async -> TotalsRec {
+    static func frees(of items: [DetailItem], engine: any EngineAPI) async -> TotalsRec {
         let commands = items.filter { $0.node == nil }
         var reclaimable = commands.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
         var onDisk = commands.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
@@ -487,17 +520,29 @@ extension ReclaimModel {
     func auditSeedJunk(_ groups: [JunkGroup], page: SuggestionsPage? = nil) {
         reloads += 1
         junk = groups
+        junkLoaded = true
         if let page { self.page = page }
-        let items = groups.flatMap { $0.rules.flatMap(\.items) }.filter { !$0.needsAdmin }
-        let r = items.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
-        let d = items.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
-        junkTotals = TotalsRec(onDisk: d, reclaimable: r, shared: d.saturatingSubtract(r))
     }
 }
 #endif
 
 extension DetailState {
-    /// Whether `item` starts ticked: every item that doesn't need an
-    /// administrator (an all-or-nothing command's too, without a tick box).
-    static func startsTicked(_ item: DetailItem) -> Bool { !item.needsAdmin }
+    /// Whether `item` starts ticked: what the engine ticks by default
+    /// (never an item that needs an administrator, a "Couldn't tell" app or
+    /// a low-confidence one, user decision D4). An all-or-nothing command's
+    /// items have no tick box: all of them that don't need an administrator.
+    static func startsTicked(_ item: DetailItem, in detail: SuggestionDetail) -> Bool {
+        guard !item.needsAdmin else { return false }
+        return detail.allOrNothing || item.tickedByDefault
+    }
+
+    /// The header tick box: every tickable item ticked, none, or some.
+    enum AllTicked: Equatable { case all, none, some }
+
+    var allTicked: AllTicked {
+        let tickable = detail.items.filter(isTickable)
+        let n = tickable.filter { ticked.contains($0.key) }.count
+        if n == 0 { return .none }
+        return n == tickable.count ? .all : .some
+    }
 }

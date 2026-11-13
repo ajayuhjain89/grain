@@ -64,12 +64,12 @@ enum AuditReclaim {
 
     private static func row(_ id: String, _ title: String, _ reason: String, _ claim: String, _ source: String,
                             _ safety: SafetyLevel, _ confidence: ConfidenceLevel, _ reclaimable: Double,
-                            onDisk: Double? = nil, items: UInt32 = 3) -> SuggestionRow {
+                            onDisk: Double? = nil, items: UInt32 = 3, couldntTell: Bool = false) -> SuggestionRow {
         SuggestionRow(id: id, title: title, reason: reason,
                       topEvidence: EvidenceRec(claim: claim, source: source, reliable: true), safety: safety,
                       confidence: confidence, reclaimable: UInt64(reclaimable * Double(gb)),
                       onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), itemCount: items,
-                      couldntTell: false)
+                      couldntTell: couldntTell)
     }
 
     static let rows: [SuggestionRow] = [
@@ -87,12 +87,19 @@ enum AuditReclaim {
             .review, .low, 9.7, onDisk: 10.4, items: 1),
         row("apps.extras:/Applications/GarageBand.app", "Slim GarageBand", "Sound library you can download again",
             "Downloadable content", "GarageBand rule", .review, .medium, 0, items: 1),
+        row("apps.unused:/Applications/zoom.us.app", "zoom.us", "Couldn't tell when it was last opened",
+            "Last used: unknown", "Spotlight", .review, .low, 1.5, items: 1, couldntTell: true),
+        row("apps.unused:/Applications/Microsoft Remote Desktop Beta Preview.app",
+            "Microsoft Remote Desktop Beta Preview", "Couldn't tell when it was last opened", "Last used: unknown",
+            "Spotlight", .review, .low, 0.4, items: 1, couldntTell: true),
     ]
 
     static func page(empty: Bool) -> SuggestionsPage {
         let shown = empty ? [] : rows
-        let reclaimable = shown.reduce(UInt64(0)) { $0 + $1.reclaimable }
-        let onDisk = shown.reduce(UInt64(0)) { $0 + $1.onDisk }
+        // "Couldn't tell" rows are never in a total.
+        let counted = shown.filter { !$0.couldntTell }
+        let reclaimable = counted.reduce(UInt64(0)) { $0 + $1.reclaimable }
+        let onDisk = counted.reduce(UInt64(0)) { $0 + $1.onDisk }
         let safe = shown.filter { $0.safety == .safe }
         let safeR = safe.reduce(UInt64(0)) { $0 + $1.reclaimable }
         let safeD = safe.reduce(UInt64(0)) { $0 + $1.onDisk }
@@ -121,14 +128,15 @@ enum AuditReclaim {
     }
 
     private static func item(_ path: String, node: UInt32?, command: String? = nil, _ reclaimable: Double,
-                             daysAgo: Int64?, owner: (String, String)? = nil, needsAdmin: Bool = false) -> DetailItem {
+                             daysAgo: Int64?, owner: (String, String)? = nil, needsAdmin: Bool = false,
+                             ticked: Bool = true, canKeep: Bool = true) -> DetailItem {
         let now = Int64(Date().timeIntervalSince1970)
         return DetailItem(key: ItemKeyRec(path: command.map { "docker:\($0)" } ?? path, inode: UInt64(node ?? 0)),
                           node: node.map { NodeRef(generation: 1, id: $0) }, commandItem: command,
                           name: command ?? URL(filePath: path).lastPathComponent, path: command == nil ? path : "",
                           lastUsed: daysAgo.map { now - $0 * 86_400 }, reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64(reclaimable * Double(gb)), ownerBundleId: owner?.0, ownerName: owner?.1,
-                          needsAdmin: needsAdmin, tickedByDefault: !needsAdmin, canKeep: true)
+                          needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin, canKeep: canKeep)
     }
 
     static func detail(_ kind: AuditSuggestions) -> DetailState? {
@@ -191,13 +199,14 @@ enum AuditReclaim {
     // MARK: - Junk files
 
     private static func junkRule(_ id: String, _ title: String, _ explanation: String, stays: String?,
+                                 action: ActionRec = .trash, allOrNothing: Bool = false,
                                  _ items: [DetailItem]) -> JunkRule {
         let usable = items.filter { !$0.needsAdmin }
         let r = usable.reduce(UInt64(0)) { $0 + $1.reclaimable }
         let d = usable.reduce(UInt64(0)) { $0 + $1.onDisk }
-        return JunkRule(id: id, ruleId: id, title: title, explanation: explanation, stays: stays,
+        return JunkRule(id: id, ruleId: String(id.prefix { $0 != ":" }), title: title, explanation: explanation, stays: stays,
                         totals: TotalsRec(onDisk: d, reclaimable: r, shared: d - r), items: items,
-                        action: .trash, allOrNothing: false,
+                        action: action, allOrNothing: allOrNothing,
                         tickedByDefault: items.contains { $0.tickedByDefault })
     }
 
@@ -227,12 +236,16 @@ enum AuditReclaim {
                          [item("\(dev)/old-site/node_modules", node: 83, 2.2, daysAgo: 300)]),
                 junkRule("docker.build_cache", "Docker build cache", "Rebuilt by the next docker build.",
                          stays: "Images, containers and volumes",
-                         [item("", node: nil, command: "build-cache", 8.6, daysAgo: nil)]),
+                         action: .command(tool: "docker", args: ["builder", "prune", "--force"]), allOrNothing: true,
+                         [item("", node: nil, command: "build-cache", 8.6, daysAgo: nil, canKeep: false)]),
             ]),
             JunkGroup(tier: .goneForGood, rules: [
                 junkRule("downloads.installers", "Old installers in Downloads",
                          "Disk images and packages for apps you already have.", stays: "The apps themselves",
-                         [item("/Users/me/Downloads/Xcode_26.dmg", node: 91, 4.1, daysAgo: 90)]),
+                         [item("/Users/me/Downloads/Xcode_26.dmg", node: 91, 4.1, daysAgo: 90, ticked: false)]),
+                junkRule("apps.unused:/Applications/MATLAB_R2026b.app", "MATLAB_R2026b",
+                         "Not opened in 7 months.", stays: nil,
+                         [item("/Applications/MATLAB_R2026b.app", node: 92, 9.7, daysAgo: 210, ticked: false)]),
                 junkRule("apps.extras", "Slim GarageBand", "Sound library you can download again.",
                          stays: "GarageBand",
                          [item("/Library/Application Support/GarageBand", node: 41, 1.2, daysAgo: nil,

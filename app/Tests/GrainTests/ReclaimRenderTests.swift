@@ -354,6 +354,26 @@ extension WindowRenderTests {
             #expect(rep.drawnSamples(pointWidth: 1052) > 500)
         }
 
+        @Test @MainActor func biggestWinsIsADonutOfTheLargestRows() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let inspector = SuggestionsInspector(rows: r.reclaim.rows)
+            let w = inspector.wins
+            // DerivedData 27, App caches 14, Docker build cache 8.6, Docker
+            // images 5.4; MATLAB folded into "1 more". No "Couldn't tell" row.
+            #expect(w.legend.map(\.name) == ["Xcode DerivedData", "App caches", "Docker build cache",
+                                              "Docker images not used by any container", "1 more"])
+            #expect(w.arcs.count == 5)
+            #expect(inspector.topShare == "47%")
+            // Neighbouring safe rows differ in tone.
+            #expect(w.legend[0].tone != w.legend[1].tone)
+            let (strings, _) = await shownStrings(inspector.frame(width: 300, height: 800).background(Tokens.sheet),
+                                                  size: CGSize(width: 300, height: 800), name: "suggestions-inspector")
+            #expect(strings.contains("Biggest wins"))
+            #expect(strings.contains("the biggest"))
+            #expect(strings.contains("47%"))
+        }
+
         @Test @MainActor func emptyListSaysAllCaughtUp() async {
             let r = ReclaimRig()
             r.reclaim.auditSeed(page: SuggestionsPage(rows: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
@@ -644,29 +664,81 @@ extension WindowRenderTests {
             let r = ReclaimRig()
             await r.reclaim.reload()
             let model = JunkModel(reclaim: r.reclaim)
-            // "Nothing breaks" starts ticked; the review tiers and commands
-            // don't.
-            #expect(model.ticked == ["xcode.derived_data", "caches.apps"])
+            // What the engine ticks by default (D4): here every rule, the
+            // commands too.
+            #expect(model.tickedRules == ["xcode.derived_data", "caches.apps", "docker.unused_images",
+                                          "docker.build_cache"])
             await model.refreshTotals()
-            #expect(model.totals.reclaimable == 41 * gb, "27 GB DerivedData + 14 GB App caches, each file once")
-            #expect(model.totals.onDisk == 43 * gb)
+            // The header counts what the sidebar does (D6): 27 GB
+            // DerivedData + 14 GB App caches, each file once, + 14 GB of
+            // Docker.
+            #expect(model.totals.reclaimable == 55 * gb)
+            #expect(model.totals.reclaimable == r.reclaim.page?.junkTicked.reclaimable)
+            #expect(model.totals.onDisk == 57 * gb)
             #expect(model.actionTitle == "Move 6 items to Trash")
             let caches = model.rules.first { $0.id == "caches.apps" }!
             model.toggle(caches)
             // The header follows on its own (Engine.totals, off the main
             // thread).
-            #expect(await reclaimWait { model.totals.reclaimable == 27 * gb })
+            #expect(await reclaimWait { model.totals.reclaimable == 41 * gb })
             #expect(model.actionTitle == "Move 3 items to Trash")
             let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 800),
                                                   name: "junk-unticked")
-            #expect(strings.contains("27 GB"))
-            #expect(strings.contains("of 28 GB on disk · 1.0 GB is shared with other files"))
+            #expect(strings.contains("41 GB"))
+            #expect(strings.contains("of 42 GB on disk · 1.0 GB is shared with other files"))
             // Nothing ticked: nothing to move, and the header says so.
-            model.toggle(model.rules.first { $0.id == "xcode.derived_data" }!)
+            for id in ["xcode.derived_data", "docker.unused_images", "docker.build_cache"] {
+                model.toggle(model.rules.first { $0.id == id }!)
+            }
             #expect(await reclaimWait { model.totals.reclaimable == 0 })
             #expect(model.movable.isEmpty)
             await model.moveTicked()
             #expect(r.app.trash?.confirmation == nil, "never an empty trash")
+            // And a command rule with nothing ticked runs nothing.
+            let docker = model.rules.first { $0.id == "docker.unused_images" }!
+            #expect(!model.canRun(docker))
+            model.run(docker)
+            #expect(model.commandRequest == nil)
+        }
+
+        @Test func junkTicksItemsByTheirDefaultAndOneAppIsOneEntry() async {
+            let r = ReclaimRig()
+            let lib = "/Users/me/Library"
+            func item(_ path: String, _ node: UInt32, ticked: Bool) -> DetailItem {
+                DetailItem(key: ItemKeyRec(path: path, inode: UInt64(node)), node: NodeRef(generation: 1, id: node),
+                           commandItem: nil, name: URL(filePath: path).lastPathComponent, path: path, lastUsed: nil,
+                           reclaimable: gb, onDisk: gb, ownerBundleId: nil, ownerName: nil, needsAdmin: false,
+                           tickedByDefault: ticked, canKeep: true)
+            }
+            let leftovers = [item("\(lib)/Application Support/com.old.App", 1, ticked: false),
+                             item("\(lib)/Containers/com.old.App", 2, ticked: false)]
+            let apps = [item("/Applications/Old.app", 3, ticked: false)]
+            func rule(_ id: String, _ ruleId: String, _ title: String, _ items: [DetailItem]) -> JunkRule {
+                JunkRule(id: id, ruleId: ruleId, title: title, explanation: "", stays: nil,
+                         totals: TotalsRec(onDisk: UInt64(items.count) * gb, reclaimable: UInt64(items.count) * gb,
+                                           shared: 0),
+                         items: items, action: .trash, allOrNothing: false, tickedByDefault: false)
+            }
+            r.reclaim.auditSeedJunk([JunkGroup(tier: .goneForGood, rules: [
+                rule("leftovers.deleted_apps", "leftovers.deleted_apps", "Leftovers of deleted apps", leftovers),
+                rule("apps.unused:/Applications/Old.app", "apps.unused", "Old", apps),
+            ])])
+            let model = JunkModel(reclaim: r.reclaim)
+            model.totalsFromEngine = false
+            // Nothing the engine leaves unticked starts ticked.
+            #expect(model.tickedItems.isEmpty)
+            #expect(model.movable.isEmpty)
+            // One app is one entry: ticking it takes that app alone.
+            model.toggle(model.rules.first { $0.ruleId == "apps.unused" }!)
+            #expect(model.movable.map(\.path) == ["/Applications/Old.app"])
+            // An item's own box takes one item.
+            let rule = model.rules.first { $0.ruleId == "leftovers.deleted_apps" }!
+            model.toggleItem(leftovers[1], in: rule)
+            #expect(model.isTicked(rule))
+            #expect(Set(model.movable.map(\.path)) == ["/Applications/Old.app", "\(lib)/Containers/com.old.App"])
+            // The rule's box with one item ticked unticks it.
+            model.toggle(rule)
+            #expect(!model.isTicked(rule))
         }
 
         @Test func buildOutputAndDependenciesAreSeparateRows() async {
@@ -821,6 +893,100 @@ extension WindowRenderTests {
             #expect(strings.contains("Can it get smaller?"))
         }
 
+        // MARK: - keyboard and accessibility (final review I7, I9, M5)
+
+        @Test func commandDeleteInTheDetailAsksToMoveTheTickedItems() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            #expect(SuggestionsModel.actions.contains(.trash))
+            #expect(!r.model.perform(.trash), "the list has nothing ⌘⌫ trashes")
+            await r.reclaim.open(FakeReclaim.derivedData)
+            #expect(r.model.perform(.trash))
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
+                Issue.record("⌘⌫ asked nothing")
+                return
+            }
+            #expect(ask.freesText == "27 GB")
+            #expect(!ask.returnMoves, "Return doesn't trash from a reclaim screen")
+            r.app.trash?.answer(false)
+            #expect(await reclaimWait { r.app.trash?.confirmation == nil })
+            #expect(r.mover.calls.isEmpty)
+            // A command rule's detail: ⌘⌫ runs nothing.
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            #expect(!r.model.perform(.trash))
+            #expect(r.model.commandRequest == nil)
+            // The map's confirmation still answers Return.
+            #expect(TrashConfirmation(bytes: 1, names: ["a"]).returnMoves)
+        }
+
+        @Test func aVoiceOverPressOnARowOnlyOpensIt() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let host = OffscreenHost(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                     size: CGSize(width: 1052, height: 800))
+            defer { host.close() }
+            let elements = await settledAccessibility(host)
+            let labels = elements.compactMap { $0.accessibilityLabel() }
+            guard let row = elements.first(where: { ($0.accessibilityLabel() ?? "").hasPrefix("Xcode DerivedData, ") })
+            else {
+                Issue.record("no named element for the row: \(labels)")
+                return
+            }
+            #expect(row.accessibilityRole() == .button)
+            #expect(labels.contains("Move to Trash: Xcode DerivedData"), "the row's action is its own element")
+            _ = row.accessibilityPerformPress()
+            guard await reclaimWait({ r.reclaim.detail?.detail.row.id == FakeReclaim.derivedData }) else {
+                Issue.record("pressing the row didn't open it")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(r.app.trash?.confirmation == nil, "a press on the row never asks to trash")
+        }
+
+        @Test func everyTickBoxInTheDetailHasAName() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.appCaches)
+            let host = OffscreenHost(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                     size: CGSize(width: 1052, height: 800))
+            defer { host.close() }
+            let boxes = await settledAccessibility(host).filter { $0.accessibilityRole() == .checkBox }
+            let names = boxes.map { $0.accessibilityLabel() ?? "" }
+            #expect(boxes.count == 5, "the header box and four items: \(names)")
+            #expect(names.allSatisfy { !$0.isEmpty && !$0.contains(", ") }, "named once each: \(names)")
+            #expect(names.contains(DetailText.tickAll))
+            #expect(names.contains("com.tinyspeck.slackmacgap"))
+        }
+
+        @Test func allOrNothingItemsOfferNoKeep() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.buildCache)
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                  name: "suggestion-detail-all-or-nothing")
+            #expect(strings.contains("build-cache"))
+            #expect(!strings.contains("Keep"))
+            #expect(!strings.contains("Not now"))
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            let (docker, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                 name: "suggestion-detail-keep")
+            #expect(docker.contains("Keep") && docker.contains("Not now"))
+        }
+
+        @Test func couldntTellAppsShowOnTheirOwnLine() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                                  size: CGSize(width: 1052, height: 1400), name: "suggestions-couldnt-tell")
+            #expect(strings.contains(SuggestionsList.couldntTellTitle))
+            #expect(strings.contains(SuggestionsList.couldntTellText))
+            #expect(strings.contains("zoom.us"))
+            // Its reason says it once: no "Last used: unknown" under it.
+            #expect(strings.contains("Couldn't tell when it was last opened"))
+            #expect(!strings.contains("Last used: unknown"))
+            let text = SuggestionRowText(row: r.reclaim.couldntTellRows[0])
+            #expect(!text.showsEvidence)
+            #expect(text.actionTitle == "Review")
+        }
+
         @Test func moveToTrashOnASafeRowGoesStraightToTheConfirmation() async {
             let r = ReclaimRig()
             await r.reclaim.reload()
@@ -837,6 +1003,53 @@ extension WindowRenderTests {
             await run.value
         }
     }
+}
+
+/// An accessibility element of a hosted SwiftUI view, asked through the
+/// Objective-C accessibility methods (SwiftUI's nodes aren't
+/// `NSAccessibilityElement`s).
+@MainActor
+struct AXNode {
+    let object: AnyObject
+
+    func accessibilityLabel() -> String? { object.accessibilityLabel?() }
+    func accessibilityRole() -> NSAccessibility.Role? { object.accessibilityRole?() }
+    @discardableResult
+    func accessibilityPerformPress() -> Bool { object.accessibilityPerformPress?() ?? false }
+    var children: [Any] { (object.accessibilityChildren?() ?? nil) ?? [] }
+}
+
+/// Every accessibility element under `root`, depth first.
+@MainActor
+func accessibilityElements(_ root: NSView) -> [AXNode] {
+    var out: [AXNode] = []
+    func walk(_ node: AXNode, depth: Int) {
+        guard depth < 60 else { return }
+        for child in node.children {
+            let n = AXNode(object: child as AnyObject)
+            out.append(n)
+            walk(n, depth: depth + 1)
+        }
+    }
+    walk(AXNode(object: root), depth: 0)
+    return out
+}
+
+/// The hosted view's accessibility elements once SwiftUI has built them.
+@MainActor
+func settledAccessibility<V: View>(_ host: OffscreenHost<V>) async -> [AXNode] {
+    // What an assistive app sets: without it SwiftUI builds no tree.
+    NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXManualAccessibility"))
+    await host.settle()
+    var out = accessibilityElements(host.host)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline {
+        await host.settle(.milliseconds(100))
+        out = accessibilityElements(host.host)
+        if out.contains(where: { !($0.accessibilityLabel() ?? "").isEmpty }) { break }
+    }
+    return out
 }
 
 /// A plan for System Data's cache targets (3 GB each) that records what

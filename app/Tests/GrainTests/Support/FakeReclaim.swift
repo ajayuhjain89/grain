@@ -14,9 +14,10 @@ import Foundation
 ///   icon services 0.5 under `/Library` (needs an administrator)
 /// - Docker images, review, command: postgres:15 1.9, node:18-bullseye 1.1, grain-dev 2.4
 /// - Docker build cache, review, command, all-or-nothing: 8.6
-/// - MATLAB, review, low confidence: 3 / 4
+/// - MATLAB, review, low confidence: 3 / 4, unticked by default
 /// - Slim GarageBand, review: 1.2 GB that needs an administrator (a row
 ///   at Zero KB, as the real disk shows)
+/// - zoom.us, review, low confidence, "Couldn't tell": 1.5, never in a total
 final class FakeReclaim: @unchecked Sendable {
     static let gb: UInt64 = 1_000_000_000
 
@@ -34,6 +35,8 @@ final class FakeReclaim: @unchecked Sendable {
         var consequence: String
         var stays: String?
         var allOrNothing = false
+        /// An app with no last-used date: the "Couldn't tell" line.
+        var couldntTell = false
         /// Listed in Junk files under this tier; `nil`: Suggestions only.
         var tier: JunkTier?
         var items: [DetailItem]
@@ -43,6 +46,8 @@ final class FakeReclaim: @unchecked Sendable {
     private var _rules: [Rule]
     /// Kept or not-now items, as the engine's overrides.
     private var _hidden: [ItemKeyRec: String] = [:]
+    /// When each not-now item comes back (seconds since 1970).
+    private var _until: [ItemKeyRec: Int64] = [:]
     /// Rules turned off in Settings › Cleanup (by rule id).
     private var _off: Set<String> = []
     /// Why a rule finds nothing (by rule id).
@@ -60,6 +65,7 @@ final class FakeReclaim: @unchecked Sendable {
     static let buildCache = "docker.build_cache:docker"
     static let matlab = "apps.unused:/Applications/MATLAB_R2024a.app"
     static let garageBand = "apps.extras:/Applications/GarageBand.app"
+    static let zoom = "apps.unused:/Applications/zoom.us.app"
 
     static func node(_ id: UInt32) -> NodeRef { NodeRef(generation: 1, id: id) }
     static func key(_ path: String) -> ItemKeyRec { ItemKeyRec(path: path, inode: 1) }
@@ -102,18 +108,21 @@ final class FakeReclaim: @unchecked Sendable {
         let t = sums(r.items)
         return SuggestionRow(id: r.id, title: r.title, reason: r.reason, topEvidence: r.evidence[0], safety: r.safety,
                              confidence: r.confidence, reclaimable: t.reclaimable, onDisk: t.onDisk,
-                             itemCount: UInt32(r.items.count), couldntTell: false)
+                             itemCount: UInt32(r.items.count), couldntTell: r.couldntTell)
     }
 
     func page() -> SuggestionsPage {
         let rules = visible()
-        let all = rules.flatMap(\.items)
+        // "Couldn't tell" rows are listed, never in a total.
+        let all = rules.filter { !$0.couldntTell }.flatMap(\.items)
         let safe = rules.filter { $0.safety == .safe }.flatMap(\.items)
         let admin = all.filter(\.needsAdmin).reduce(UInt64(0)) { $0 + $1.reclaimable }
+        let junkTicked = rules.filter { $0.tier != nil && !$0.couldntTell }.flatMap(\.items)
+            .filter { $0.tickedByDefault }
         return SuggestionsPage(rows: rules.map(Self.row), totals: Self.sums(all), safeTotals: Self.sums(safe),
                                safeCount: UInt32(safe.filter { !$0.needsAdmin }.count), purgeable: 4 * Self.gb,
                                inTrash: 6_200_000_000, needsAdmin: admin,
-                               junkTicked: Self.sums(all))
+                               junkTicked: Self.sums(junkTicked))
     }
 
     func detail(_ id: String) throws -> SuggestionDetail {
@@ -128,8 +137,8 @@ final class FakeReclaim: @unchecked Sendable {
         return [JunkTier.nothingBreaks, .comesBack, .goneForGood].compactMap { tier in
             let these = rules.filter { $0.tier == tier }.map { r in
                 JunkRule(id: r.ruleId, ruleId: r.ruleId, title: r.ruleTitle, explanation: r.reason, stays: r.stays,
-                         totals: Self.sums(r.items), items: r.items, action: .trash, allOrNothing: false,
-                         tickedByDefault: true)
+                         totals: Self.sums(r.items), items: r.items, action: r.action, allOrNothing: r.allOrNothing,
+                         tickedByDefault: r.items.contains { $0.tickedByDefault })
             }
             return these.isEmpty ? nil : JunkGroup(tier: tier, rules: these)
         }
@@ -150,10 +159,14 @@ final class FakeReclaim: @unchecked Sendable {
     }
 
     func hide(_ key: ItemKeyRec, as why: String) throws {
-        guard rules.contains(where: { $0.items.contains { $0.key == key } }) else {
+        guard let item = rules.flatMap(\.items).first(where: { $0.key == key }) else {
             throw FfiError.NotFound(path: key.path)
         }
-        lock.withLock { _hidden[key] = why }
+        guard item.canKeep else { throw FfiError.Invalid(message: "the command removes it anyway") }
+        lock.withLock {
+            _hidden[key] = why
+            _until[key] = Int64(Date().timeIntervalSince1970) + 30 * 86_400
+        }
     }
 
     // MARK: - Settings › Cleanup
@@ -180,7 +193,10 @@ final class FakeReclaim: @unchecked Sendable {
             let kept = _hidden.filter { $0.value == "keep" }.keys.sorted { $0.path < $1.path }.map {
                 KeptItem(key: $0, name: URL(filePath: $0.path).lastPathComponent, keptAt: 0)
             }
-            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept, notNow: [])
+            let notNow = _hidden.filter { $0.value == "notNow" }.keys.sorted { $0.path < $1.path }.map {
+                NotNowItem(key: $0, name: URL(filePath: $0.path).lastPathComponent, until: _until[$0] ?? 0)
+            }
+            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept, notNow: notNow)
         }
     }
 
@@ -230,7 +246,7 @@ final class FakeReclaim: @unchecked Sendable {
                 }
             }
         }
-        let freed = rec.exit == 0 ? rec.bytesBefore - min(rec.bytesBefore, rec.bytesAfter) : 0
+        let freed = rec.exit == 0 || rec.stopped ? rec.bytesBefore - min(rec.bytesBefore, rec.bytesAfter) : 0
         return HistoryEntry(kind: .command, id: "c\(rec.ruleId)", time: 0, source: rec.ruleId, originalPath: "",
                             trashPath: "", bytes: freed, reclaimable: freed, dev: 0, inode: 0, putBackAt: nil,
                             command: ["docker"] + rec.args, exit: rec.exit, stopped: rec.stopped)
@@ -273,13 +289,14 @@ final class FakeReclaim: @unchecked Sendable {
 
     private static func item(_ path: String, node: UInt32? = nil, command: String? = nil, _ reclaimable: Double,
                              onDisk: Double? = nil, lastUsed: Int64? = nil, owner: (String, String)? = nil,
-                             needsAdmin: Bool = false) -> DetailItem {
+                             needsAdmin: Bool = false, ticked: Bool = true, canKeep: Bool = true) -> DetailItem {
         let name = command ?? URL(filePath: path).lastPathComponent
         return DetailItem(key: key(command.map { "docker:\($0)" } ?? path), node: node.map(Self.node), commandItem: command,
                           name: name, path: command == nil ? path : "", lastUsed: lastUsed,
                           reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), ownerBundleId: owner?.0,
-                          ownerName: owner?.1, needsAdmin: needsAdmin, tickedByDefault: !needsAdmin, canKeep: true)
+                          ownerName: owner?.1, needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin,
+                          canKeep: canKeep)
     }
 
     private static func fixture() -> [Rule] {
@@ -324,19 +341,26 @@ final class FakeReclaim: @unchecked Sendable {
                  action: .command(tool: "docker", args: ["builder", "prune", "--force"]),
                  comesBack: .byCommand(command: "docker build"), consequence: "The next build takes longer.",
                  stays: "Images, containers and volumes", allOrNothing: true, tier: .comesBack,
-                 items: [item("", command: "build-cache", 8.6)]),
+                 items: [item("", command: "build-cache", 8.6, canKeep: false)]),
             Rule(id: matlab, title: "MATLAB", reason: "Not opened in 7 months",
                  evidence: [EvidenceRec(claim: "Last opened 12 April", source: "Spotlight", reliable: true)],
                  safety: .review, confidence: .low, ruleId: "apps.unused", ruleTitle: "Apps you don't use",
                  action: .trash, comesBack: .no, consequence: "You'd need to install MATLAB again.", stays: nil,
                  items: [item("/Applications/MATLAB_R2024a.app", node: 31, 3, onDisk: 4, lastUsed: now - 7 * month,
-                              owner: ("com.mathworks.matlab", "MATLAB"))]),
+                              owner: ("com.mathworks.matlab", "MATLAB"), ticked: false)]),
             Rule(id: garageBand, title: "Slim GarageBand", reason: "Sound library you can download again",
                  evidence: [EvidenceRec(claim: "Downloadable content", source: "GarageBand rule", reliable: true)],
                  safety: .review, confidence: .medium, ruleId: "apps.extras", ruleTitle: "App extras", action: .trash,
                  comesBack: .byCommand(command: "GarageBand › Sound Library"),
                  consequence: "GarageBand downloads the sounds again when you use them.", stays: "GarageBand",
                  items: [item("/Library/Application Support/GarageBand", node: 41, 1.2, needsAdmin: true)]),
+            Rule(id: zoom, title: "zoom.us", reason: "Couldn't tell when it was last opened",
+                 evidence: [EvidenceRec(claim: "Last used: unknown", source: "Spotlight", reliable: false)],
+                 safety: .review, confidence: .low, ruleId: "apps.unused", ruleTitle: "Apps you don't use",
+                 action: .trash, comesBack: .no, consequence: "You'd need to install zoom.us again.", stays: nil,
+                 couldntTell: true,
+                 items: [item("/Applications/zoom.us.app", node: 32, 1.5, owner: ("us.zoom.xos", "zoom.us"),
+                              ticked: false)]),
         ]
     }
 }

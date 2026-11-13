@@ -57,6 +57,12 @@ struct TrashConfirmation: Identifiable, Equatable {
 
     static let note = "You can put everything back from Cleanup history."
 
+    /// Return answers "Move to Trash" (the map's trash, design §32). Not
+    /// for a reclaim screen's trash (`frees` set): there a press that
+    /// reached the sheet by accident (a VoiceOver press on a row, ⌘⌫) must
+    /// not be one Return away from trashing; Cancel has the focus.
+    var returnMoves: Bool { frees == nil }
+
     static func == (a: TrashConfirmation, b: TrashConfirmation) -> Bool { a.id == b.id }
 }
 
@@ -137,7 +143,7 @@ struct ConfirmSheet: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Tokens.line2, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.3), radius: 40, y: 30)
-        .onAppear { moveFocused = true }
+        .onAppear { moveFocused = confirmation.returnMoves }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
@@ -217,7 +223,7 @@ struct ConfirmSheet: View {
             }
             .controlSize(.large)
             .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(confirmation.returnMoves ? .defaultAction : nil)
             .focused($moveFocused)
         }
         .padding(.top, 20)
