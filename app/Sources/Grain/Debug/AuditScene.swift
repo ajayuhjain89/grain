@@ -659,7 +659,7 @@ final class AuditScene {
     }
 
     /// Cleanup history with a few trashes: still in the Trash, put back,
-    /// emptied, from each source.
+    /// emptied, from each source; and two command runs, one stopped.
     static func historyModel() -> HistoryModel {
         let now = Date()
         func entry(_ id: String, hoursAgo: Double, bytes: UInt64, source: String, name: String,
@@ -670,13 +670,22 @@ final class AuditScene {
                                 inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil,
                                 stopped: false)
         }
+        func command(_ id: String, hoursAgo: Double, bytes: UInt64, stopped: Bool) -> HistoryEntry {
+            let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
+            return HistoryEntry(kind: .command, id: id, time: t, source: "docker.unused_images", originalPath: "",
+                                trashPath: "", bytes: bytes, reclaimable: bytes, dev: 0, inode: 0, putBackAt: nil,
+                                command: ["docker", "image", "rm", "--force", "postgres:15", "node:18-bullseye"],
+                                exit: stopped ? 15 : 0, stopped: stopped)
+        }
         let entries = [
             entry("a", hoursAgo: 1, bytes: 4_200_000_000, source: "Disk map",
                   name: "Screen Recording 2024-03-02 at 10.41.22.mov"),
             entry("b", hoursAgo: 3, bytes: 812_000_000, source: "Gallery", name: "IMG_2041.heic", putBack: true),
             entry("c", hoursAgo: 20, bytes: 21_000_000_000, source: "List", name: "Old projects"),
             entry("d", hoursAgo: 16 * 24, bytes: 2_000_000_000, source: "Disk map", name: "Wedding edit.fcpbundle"),
-        ]
+            command("e", hoursAgo: 2, bytes: 1_400_000_000, stopped: true),
+            command("f", hoursAgo: 26, bytes: 3_000_000_000, stopped: false),
+        ].sorted { $0.time > $1.time }
         return HistoryModel(entries: entries, inTrash: ["a", "d"])
     }
 }

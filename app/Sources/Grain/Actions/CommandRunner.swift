@@ -239,8 +239,9 @@ final class CommandRunner {
 
     #if DEBUG
     /// The UI audit's running sheet: output so far, nothing launched.
-    func auditSeed(lines: [String]) {
+    func auditSeed(lines: [String], stopping: Bool = false) {
         self.lines = lines
+        self.stopping = stopping
     }
     #endif
 

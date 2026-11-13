@@ -23,8 +23,12 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     /// the output.
     case commandDone
     /// The command sheet while the tool runs: its output so far, the
-    /// 10-minute note.
+    /// 10-minute note, Stop.
     case commandRunning
+    /// Stop pressed, the tool not gone yet: "Stopping…", Stop disabled.
+    case commandStopping
+    /// The command sheet after Stop: "Stopped · freed X", the note.
+    case commandStopped
     /// The trash detail with every item unticked: "Frees Zero KB", the
     /// action disabled.
     case detailNothingTicked
@@ -33,7 +37,9 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     case trashStopping
 
     /// Whether the state shows the command detail under a command sheet.
-    var showsCommandSheet: Bool { self == .commandSheet || self == .commandDone || self == .commandRunning }
+    var showsCommandSheet: Bool {
+        [.commandSheet, .commandDone, .commandRunning, .commandStopping, .commandStopped].contains(self)
+    }
 }
 
 /// A Junk files state the UI audit shows.
@@ -398,6 +404,12 @@ enum AuditReclaim {
             model.commandSheet?.auditSeed(.ready(plan))
         case .commandRunning:
             model.commandSheet?.auditSeed(.running(plan), lines: Array(output.prefix(3)))
+        case .commandStopping:
+            model.commandSheet?.auditSeed(.running(plan), lines: Array(output.prefix(3)), stopping: true)
+        case .commandStopped:
+            model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 15, freed: 1_400_000_000,
+                                                                    output: output.prefix(2).joined(separator: "\n"),
+                                                                    stopped: true)))
         default:
             model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 0, freed: 2_900_000_000,
                                                                     output: output.joined(separator: "\n"))))

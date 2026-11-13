@@ -957,6 +957,25 @@ extension WindowRenderTests {
             #expect(names.contains("com.tinyspeck.slackmacgap"))
         }
 
+        @Test func everyPutBackInCleanupHistoryIsReachable() async {
+            let model = AuditScene.historyModel()
+            let pressed = Locked<[String]>([])
+            let host = OffscreenHost(HistoryPage(model: model, putBack: { e in pressed.mutate { $0.append(e.id) } })
+                .background(Tokens.sheet), size: CGSize(width: 900, height: 1200))
+            defer { host.close() }
+            let elements = await settledAccessibility(host)
+            let putBack = elements.filter { ($0.accessibilityLabel() ?? "").hasPrefix("Put back ") }
+            // "a" (today) and "d" (16 days ago) are still in the Trash.
+            #expect(putBack.count == 2, "\(elements.compactMap { $0.accessibilityLabel() })")
+            // The older one can be pressed on its own.
+            guard let older = putBack.first(where: { $0.accessibilityLabel() == "Put back Wedding edit.fcpbundle" }) else {
+                Issue.record("the older Put back isn't reachable")
+                return
+            }
+            older.accessibilityPerformPress()
+            #expect(await reclaimWait { pressed.value == ["d"] }, "pressed: \(pressed.value)")
+        }
+
         @Test func allOrNothingItemsOfferNoKeep() async {
             let r = ReclaimRig()
             await r.reclaim.open(FakeReclaim.buildCache)
