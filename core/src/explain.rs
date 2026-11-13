@@ -4,6 +4,7 @@
 //! Suggestions use these now; Storage Health findings (milestone 4) reuse the
 //! same types and the same detail-view layout (spec §3.6). Plain data only.
 
+use crate::rules::RuleAction;
 use serde::{Deserialize, Serialize};
 
 /// How sure Grain is about a finding. Ordered `Low < Medium < High`.
@@ -64,6 +65,10 @@ pub struct ExplainedFinding {
     /// What happens if it's removed.
     pub consequence: String,
     pub comes_back: ComesBack,
+    /// What is never touched, in one sentence, when the rule says.
+    pub stays: Option<String>,
+    /// How it is removed: moved to the Trash, or a command.
+    pub action: RuleAction,
     /// Whether Keep / Not now are offered.
     pub dismissable: bool,
 }
@@ -95,6 +100,11 @@ mod tests {
             confidence: Confidence::Medium,
             consequence: "Next build is slower".into(),
             comes_back: ComesBack::ByCommand("npm install".into()),
+            stays: Some("Xcode and your projects".into()),
+            action: RuleAction::Command {
+                tool: "docker".into(),
+                args: vec!["image".into(), "rm".into()],
+            },
             dismissable: true,
         };
         let json = serde_json::to_string(&f).unwrap();

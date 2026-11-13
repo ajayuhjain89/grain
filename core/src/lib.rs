@@ -17,6 +17,7 @@ pub mod safety;
 pub mod scan;
 pub mod search;
 pub mod store;
+pub mod suggest;
 #[cfg(any(test, feature = "testkit", feature = "bench-tree"))]
 pub mod testkit;
 pub mod totals;

@@ -36,7 +36,7 @@ pub mod prefilter;
 pub mod toolchains;
 pub mod tools;
 
-pub use apps::evaluate_unused_apps;
+pub use apps::{evaluate_unused_apps, installed_names};
 pub use commands::{evaluate_commands, item_key, CommandFinding, CommandItem};
 
 use crate::classify::{app_data_folders, push_component};
@@ -76,8 +76,9 @@ pub struct Context<'a> {
     /// Unix seconds.
     pub now: i64,
     pub usage: &'a dyn UsageLookup,
-    /// Names of the installed apps, any case (for `app_not_installed`).
-    /// Empty means unknown, and then `app_not_installed` matches nothing.
+    /// Names of the installed apps, any case (for `app_not_installed`):
+    /// build it with [`installed_names`] from the App lens. Empty means
+    /// unknown, and then `app_not_installed` matches nothing.
     pub installed_apps: &'a HashSet<String>,
     /// The user's exclusions: nothing at or below them matches.
     pub excluded: &'a [PathBuf],

@@ -10,10 +10,13 @@
 //! on its own.
 
 use super::{eligible, Context, Finding, FindingItem};
+use crate::classify::app_data_owner_with_home;
 use crate::explain::Evidence;
+use crate::index::Index;
 use crate::lens::apps::InstalledApp;
 use crate::overrides::{ItemKey, Overrides};
 use crate::rules::{Matcher, Rule, RuleAction, RuleSet};
+use std::collections::HashSet;
 
 const DAY: i64 = 86_400;
 
@@ -50,29 +53,38 @@ pub fn evaluate_unused_apps(
                 .iter()
                 .filter_map(|&b| cx.usage.app_last_used(&index.display_path(b)))
                 .max();
-            let spotlight = match last {
+            // With no date the rule's title ("Apps you haven't opened in 6
+            // months") would claim what nobody knows, so the rule's evidence
+            // then says only what it saw.
+            let (claim, spotlight) = match last {
                 Some(t) => {
                     let unused = (cx.now - t) / DAY;
                     if unused < i64::from(days) {
                         continue;
                     }
-                    Evidence {
-                        claim: format!("Last opened {unused} days ago"),
-                        source: "Spotlight".into(),
-                        reliable: true,
-                        observed_at: Some(t),
-                    }
+                    (
+                        rule.title.clone(),
+                        Evidence {
+                            claim: format!("Last opened {unused} days ago"),
+                            source: "Spotlight".into(),
+                            reliable: true,
+                            observed_at: Some(t),
+                        },
+                    )
                 }
-                None => Evidence {
-                    claim: "Last opened: unknown".into(),
-                    source: "Spotlight".into(),
-                    reliable: false,
-                    observed_at: None,
-                },
+                None => (
+                    "Installed in an Applications folder".to_string(),
+                    Evidence {
+                        claim: "Last used: unknown".into(),
+                        source: "Spotlight".into(),
+                        reliable: false,
+                        observed_at: None,
+                    },
+                ),
             };
             let evidence = vec![
                 Evidence {
-                    claim: rule.title.clone(),
+                    claim,
                     source: format!("{} rule", rule.pack),
                     reliable: true,
                     observed_at: None,
@@ -110,6 +122,44 @@ pub fn evaluate_unused_apps(
     out
 }
 
+/// The names `app_not_installed` compares app data folders with
+/// ([`Context::installed_apps`]), lowercased, from the App lens: each
+/// installed app's name, its bundles' ids and names, and the owner names of
+/// the data folders the lens gives it (so `MathWorks` counts as installed
+/// while MATLAB is, though no bundle is called that).
+pub fn installed_names(
+    index: &Index,
+    home: Option<&str>,
+    apps: &[InstalledApp],
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut add = |s: &str| {
+        if !s.is_empty() {
+            names.insert(s.to_lowercase());
+        }
+    };
+    for app in apps {
+        add(&app.name);
+        for &b in &app.bundles {
+            if let Some(info) = index.bundle(b) {
+                add(&info.id);
+                add(&info.name);
+                add(&info.display_name);
+            }
+        }
+        for &d in &app.data {
+            if !index.is_live(d) {
+                continue;
+            }
+            let path = index.display_path(d);
+            if let Some(owner) = app_data_owner_with_home(&path, home) {
+                add(owner);
+            }
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,7 +168,7 @@ mod tests {
     use crate::overrides::Clock;
     use crate::rules;
     use crate::usage::UsageLookup;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -241,10 +291,72 @@ mod tests {
         let found = eval(&w, &usage, &ov);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].items.len(), 3);
-        let spotlight = &found[0].items[0].evidence[1];
+        let ev = &found[0].items[0].evidence;
+        let spotlight = &ev[1];
         assert_eq!(spotlight.source, "Spotlight");
-        assert!(spotlight.claim.contains("unknown"), "{}", spotlight.claim);
+        assert_eq!(spotlight.claim, "Last used: unknown");
         assert!(!spotlight.reliable);
+        // Nothing says it wasn't opened: the rule's own title would.
+        assert!(
+            ev.iter()
+                .all(|e| !e.claim.contains("haven't opened") && !e.claim.contains("Not opened")),
+            "{ev:?}"
+        );
+    }
+
+    #[test]
+    fn installed_names_take_the_data_folders_the_app_lens_gives_each_app() {
+        let mut t = Tree::new();
+        t.package("Applications/MATLAB_R2024b.app");
+        t.file("Applications/MATLAB_R2024b.app/Contents/MacOS/matlab", MB);
+        t.file(&format!("{SUPPORT}/MathWorks/MATLAB/R2024b/x"), MB);
+        t.file(&format!("{SUPPORT}/OldApp/db"), MB);
+        let mut index = t.finish();
+        let node = index
+            .find(Path::new("/Applications/MATLAB_R2024b.app"))
+            .unwrap();
+        index.set_bundle(
+            node,
+            BundleInfo {
+                id: "com.mathworks.matlab".into(),
+                name: "MATLAB".into(),
+                display_name: "MATLAB R2024b".into(),
+            },
+        );
+        let w = World::new(index);
+        let apps = crate::lens::apps::installed(&w.ctx());
+        let names = installed_names(&w.index, Some("/Users/me"), &apps);
+        for name in [
+            "matlab",
+            "matlab r2024b",
+            "com.mathworks.matlab",
+            "mathworks",
+        ] {
+            assert!(names.contains(name), "{name} not in {names:?}");
+        }
+        assert!(!names.contains("oldapp"), "{names:?}");
+
+        let set = rules::load(rules::builtin(), None);
+        let defaults = HashMap::new();
+        let usage = FakeUsage::default();
+        let cx = Context {
+            index: &w.index,
+            home: "/Users/me",
+            now: NOW,
+            usage: &usage,
+            installed_apps: &names,
+            excluded: &[],
+            toolchain_defaults: &defaults,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (ov, _) = Overrides::load(dir.path(), Arc::new(FixedClock));
+        let found = crate::junk::evaluate(&set, &cx, &ov);
+        let leftovers: Vec<String> = found
+            .iter()
+            .filter(|f| f.rule_id == "leftovers.deleted_apps")
+            .flat_map(|f| paths(&w, f))
+            .collect();
+        assert_eq!(leftovers, [format!("/{SUPPORT}/OldApp")]);
     }
 
     #[test]

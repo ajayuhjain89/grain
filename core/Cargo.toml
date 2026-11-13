@@ -45,3 +45,7 @@ required-features = ["testkit"]
 [[test]]
 name = "rule_packs"
 required-features = ["testkit"]
+
+[[test]]
+name = "suggest_rules"
+required-features = ["testkit"]

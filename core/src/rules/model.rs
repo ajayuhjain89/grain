@@ -37,7 +37,7 @@ pub enum RuleSafety {
 }
 
 /// How the matched content is removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RuleAction {
     /// Move to the Trash.
     Trash,
