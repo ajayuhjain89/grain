@@ -195,6 +195,10 @@ struct MapArea: View {
                                     if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                 })
                     .transition(.opacity)
+                    #if DEBUG
+                    .onAppear { AuditHooks.shared.gallery = gallery }
+                    .onDisappear { if AuditHooks.shared.gallery === gallery { AuditHooks.shared.gallery = nil } }
+                    #endif
                 }
                 if shownStyle == .list, let list {
                     ChildListView(model: list, open: { row in Task { await map.open(row: row, under: list.parent(of: row)) } },

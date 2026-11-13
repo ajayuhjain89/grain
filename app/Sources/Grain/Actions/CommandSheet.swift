@@ -125,9 +125,10 @@ final class CommandSheetModel: Identifiable {
 
     #if DEBUG
     /// The UI audit's sheet, without running anything.
-    func auditSeed(_ phase: Phase) {
+    func auditSeed(_ phase: Phase, lines: [String] = []) {
         planned = true
         self.phase = phase
+        runner?.auditSeed(lines: lines)
     }
     #endif
 }

@@ -22,6 +22,18 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     /// The command sheet after a Docker run: "Freed X", the Docker note,
     /// the output.
     case commandDone
+    /// The command sheet while the tool runs: its output so far, the
+    /// 10-minute note.
+    case commandRunning
+    /// The trash detail with every item unticked: "Frees Zero KB", the
+    /// action disabled.
+    case detailNothingTicked
+    /// "Clean N safe items" moving, Stop pressed: "Stopping after this
+    /// item…".
+    case trashStopping
+
+    /// Whether the state shows the command detail under a command sheet.
+    var showsCommandSheet: Bool { self == .commandSheet || self == .commandDone || self == .commandRunning }
 }
 
 /// A Junk files state the UI audit shows.
@@ -160,9 +172,18 @@ enum AuditReclaim {
                                      ruleId: "docker.unused_images", ruleTitle: "Docker", allOrNothing: false)
             return DetailState(detail: d, ticked: Set([items[0].key, items[1].key]),
                                frees: TotalsRec(onDisk: 3 * gb, reclaimable: 3 * gb, shared: 0), openApps: [])
+        case .detailNothingTicked:
+            guard let d = detail(.detailTrash) else { return nil }
+            return DetailState(detail: d.detail, ticked: [], frees: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                               openApps: [])
         default:
             return nil
         }
+    }
+
+    /// The trash sheet's progress for `kind` (Stop pressed on item 3 of 6).
+    static func progress(_ kind: AuditSuggestions) -> TrashProgress? {
+        kind == .trashStopping ? TrashProgress(current: 3, total: 6, stopping: true) : nil
     }
 
     // MARK: - Junk files
@@ -327,7 +348,7 @@ enum AuditReclaim {
     }
 
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
-        let shown: AuditSuggestions = kind == .commandSheet || kind == .commandDone ? .detailCommand : kind
+        let shown: AuditSuggestions = kind.showsCommandSheet ? .detailCommand : kind
         reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(),
                           detail: detail(shown))
     }
@@ -335,19 +356,23 @@ enum AuditReclaim {
     /// The command sheet of `kind`, over the command detail, without
     /// running anything.
     static func seedCommand(_ model: SuggestionsModel, _ kind: AuditSuggestions) {
-        guard kind == .commandSheet || kind == .commandDone, let d = detail(.detailCommand) else { return }
+        guard kind.showsCommandSheet, let d = detail(.detailCommand) else { return }
         model.commandRequest = CommandRequest(ruleId: d.detail.ruleId, title: d.detail.row.title, tool: "docker",
                                               items: d.tickedItems.compactMap(\.commandItem), allOrNothing: false,
                                               stays: d.detail.stays)
         let plan = CommandPlan(ruleId: d.detail.ruleId, toolPath: "/usr/local/bin/docker",
                                args: ["image", "rm", "--force"] + d.tickedItems.compactMap(\.commandItem),
                                items: d.tickedItems, estimated: 3 * gb, undoable: false, allOrNothing: false)
-        if kind == .commandSheet {
+        let output = ["Untagged: postgres:15", "Deleted: sha256:4f6b1a0c2e9d", "Untagged: node:18-bullseye",
+                      "Deleted: sha256:9a2c7e5b1d03"]
+        switch kind {
+        case .commandSheet:
             model.commandSheet?.auditSeed(.ready(plan))
-        } else {
-            let output = ["Untagged: postgres:15", "Deleted: sha256:4f6b1a0c2e9d", "Untagged: node:18-bullseye",
-                          "Deleted: sha256:9a2c7e5b1d03"].joined(separator: "\n")
-            model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 0, freed: 2_900_000_000, output: output)))
+        case .commandRunning:
+            model.commandSheet?.auditSeed(.running(plan), lines: Array(output.prefix(3)))
+        default:
+            model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 0, freed: 2_900_000_000,
+                                                                    output: output.joined(separator: "\n"))))
         }
     }
 }

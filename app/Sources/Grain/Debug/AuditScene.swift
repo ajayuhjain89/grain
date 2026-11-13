@@ -11,6 +11,8 @@ final class AuditHooks {
     weak var map: MapViewModel?
     weak var inspector: InspectorModel?
     weak var search: SearchModel?
+    /// The gallery while it shows (the grid style at a level of files).
+    weak var gallery: GalleryModel?
     /// The map canvas's frame in its window's content view (top-left
     /// origin), for the pixel checks.
     var canvasFrame: CGRect = .zero
@@ -19,6 +21,7 @@ final class AuditHooks {
         map = nil
         inspector = nil
         search = nil
+        gallery = nil
         canvasFrame = .zero
     }
 }
@@ -46,6 +49,10 @@ enum AuditSurface: Hashable, Sendable {
     /// The Type root with block `n` hovered.
     case hovered(Int)
     case listRoot, listFolder, gallery
+    /// The gallery's cards: Photos › Screenshots › 2025 (2,000 files) shown
+    /// as a grid (`gallery` is the first level of files the largest blocks
+    /// reach, which opens as a list).
+    case galleryCards
     case inspector(AuditInspectorKind)
     case filterPopover
     case search(String)
@@ -91,7 +98,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
             for mode in ColorMode.allCases { surfaces.append(.mapRoot(lens, mode)) }
         }
         for n in 0..<rootBlocks { surfaces += [.inside(n), .below(n), .hovered(n)] }
-        surfaces += [.listRoot, .listFolder, .gallery]
+        surfaces += [.listRoot, .listFolder, .gallery, .galleryCards]
         surfaces += AuditInspectorKind.allCases.map(AuditSurface.inspector)
         surfaces += [.search("screen"), .search(noMatches), .confirm, .undoToast, .infoToast,
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
@@ -117,6 +124,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .listRoot: return "list-root\(w)"
         case .listFolder: return "list-folder\(w)"
         case .gallery: return "gallery\(w)"
+        case .galleryCards: return "gallery-cards\(w)"
         case let .inspector(kind): return "inspector-\(kind.rawValue)\(w)"
         case .filterPopover: return "filter-popover"
         case let .search(q): return "search-\(q == Self.noMatches ? "none" : q)\(w)"
@@ -222,7 +230,8 @@ final class AuditScene {
     func view(for state: AuditState) -> AnyView {
         let width = state.width
         switch state.surface {
-        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .search, .undoToast, .infoToast,
+        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .galleryCards, .search, .undoToast,
+             .infoToast,
              .partialAccess:
             return AnyView(AuditWindow(sidebar: sidebar) { MapArea(model: self.app, windowWidth: width) })
         case .confirm:
@@ -274,8 +283,9 @@ final class AuditScene {
             return AnyView(AuditWindow(sidebar: sidebar) {
                 SuggestionsScreen(reclaim: reclaim, windowWidth: width, model: model)
                     .overlay {
-                        if kind == .confirm {
-                            ConfirmSheet(confirmation: AuditReclaim.confirmation()) { _ in }
+                        if kind == .confirm || kind == .trashStopping {
+                            ConfirmSheet(confirmation: AuditReclaim.confirmation(),
+                                         progress: AuditReclaim.progress(kind)) { _ in }
                         }
                     }
             })
@@ -337,7 +347,8 @@ final class AuditScene {
     /// SwiftUI catch up.
     func prepare(_ state: AuditState, settle: () async -> Void) async throws {
         switch state.surface {
-        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .search, .undoToast, .infoToast,
+        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .galleryCards, .search, .undoToast,
+             .infoToast,
              .partialAccess, .confirm:
             let map = try await mapReady(settle)
             try await drive(state.surface, map: map, settle: settle)
@@ -422,6 +433,27 @@ final class AuditScene {
                 await settle()
             }
             if map.levelKind != .files { throw Missing(description: "a level of files") }
+        case .galleryCards:
+            // The Photos category, then its screenshots of 2025 (the
+            // fixture's gallery folder), as the gallery.
+            guard let photos = map.blocks.first(where: { $0.category == GrainCategory.photos.rawValue && $0.kind.opens })
+            else { throw Missing(description: "the Photos block") }
+            await map.zoom(into: photos)
+            await settle()
+            // The fixture's photos outside the library, then its folders
+            // down to Screenshots › 2025.
+            let way = ["2025", "Screenshots", "Photos", "Other photos"]
+            for _ in 0..<6 where map.levelKind != .files {
+                let next = way.lazy.compactMap { name in map.blocks.first { $0.name == name && $0.kind.opens } }.first
+                guard let next else { throw Missing(description: "the way to Screenshots in \(map.blocks.map(\.name))") }
+                await map.zoom(into: next)
+                await settle()
+            }
+            if map.levelKind != .files { throw Missing(description: "the screenshots' level of files") }
+            if AuditHooks.shared.gallery == nil { app.commands.perform(.mapOrGrid) }
+            await settle()
+            for _ in 0..<100 where AuditHooks.shared.gallery?.rows.isEmpty != false { await settle() }
+            if AuditHooks.shared.gallery?.rows.isEmpty != false { throw Missing(description: "the gallery's cards") }
         case let .search(query):
             guard let search = AuditHooks.shared.search else { throw Missing(description: "the search model") }
             search.open()

@@ -58,6 +58,12 @@ import Testing
             #expect(issues.isEmpty, "\(state.name) \(theme): \(issues.map { "\($0.kind): \($0.detail)" })")
             #expect(!texts.isEmpty || state.surface == .gallery || state.drawsMap,
                     "\(state.name) \(theme): no probed text was laid out")
+            if state.surface == .galleryCards {
+                // The cards' own names were laid out (and checked), not
+                // only the gallery's header.
+                #expect(audit.shownStrings(screen: state.name).contains { $0.hasPrefix("Screenshot ") },
+                        "\(state.name) \(theme): no gallery card was laid out")
+            }
         }
     }
 

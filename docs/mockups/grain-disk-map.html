@@ -142,6 +142,16 @@ button{cursor:pointer}
 .card2{display:flex;gap:16px;align-items:center;padding:18px 20px;border-radius:14px;box-shadow:inset 0 0 0 .5px var(--line2);margin-bottom:12px;animation:fadein .3s var(--spring) backwards;transition:opacity .25s,transform .3s var(--spring),margin .3s,padding .3s,height .3s}
 .card2.gone{opacity:0;transform:translateX(40px)}
 .tag{font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.cdots{display:inline-flex;gap:2px}.cdots i{width:5px;height:5px;border-radius:50%;background:var(--ink2);opacity:.25}.cdots i.on{opacity:.9}
+.evl{font-size:11px;color:var(--ink3);margin-top:3px}.evl b{color:var(--ink2);font-weight:500}
+.pill3{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2);background:var(--hover);padding:5px 10px;border-radius:999px}.pill3 .ti{font-size:14px;color:var(--ink3)}.pill3 .lnk{margin-left:6px}
+.lnk{color:var(--accent);cursor:pointer;background:none;border:0;font:inherit;padding:0}
+.crumbs2{display:flex;align-items:center;gap:6px;font-size:13px}.crumbs2 .lnk{display:inline-flex;align-items:center;gap:2px;color:var(--ink2)}
+.sugt{width:100%;border-collapse:collapse;margin-top:18px;font-size:13px}.sugt th{font-size:11px;font-weight:500;color:var(--ink3);text-align:left;padding:0 6px 8px;border-bottom:.5px solid var(--line2)}.sugt td{padding:9px 6px;border-bottom:.5px solid var(--line);vertical-align:middle}.sugt .r{text-align:right}.sugt .mono{font-size:11px;color:var(--ink3);margin-top:2px}.sugt tr.off td{color:var(--ink3)}.sugt .lnk{font-size:12px}
+.sfoot{display:flex;align-items:center;gap:14px;padding:14px 0 4px;border-top:.5px solid var(--line2);margin-top:18px;font-size:13px}
+.ev2{display:flex;gap:8px;font-size:12px;padding:4px 0;align-items:baseline}.ev2.miss{color:var(--ink3)}
+.code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:var(--hover);border-radius:8px;padding:9px 11px;margin-top:6px;line-height:1.5;word-break:break-all}
+.csheet{width:420px;background:var(--pop);border-radius:16px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.25),inset 0 0 0 .5px var(--line2)}
 .ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex:none}
 .page{padding:16px 44px 56px;max-width:860px}
 .phead{display:flex;align-items:flex-end;justify-content:space-between;gap:24px}
@@ -460,7 +470,7 @@ async function zoomOut(from){
  const ov=document.createElement('div');ov.className='zov';ov.style.background=getComputedStyle(el).backgroundColor;tm.appendChild(ov);
  tm.querySelectorAll('.tb').forEach(b=>b.animate([{opacity:0},{opacity:b.classList.contains('dim')?.16:1}],{duration:380,easing:'ease-out',fill:'backwards'}));
  await ov.animate([{left:'0px',top:'0px',width:tm.clientWidth+'px',height:tm.clientHeight+'px',borderRadius:'14px',opacity:1},{left:el.style.left,top:el.style.top,width:el.style.width,height:el.style.height,borderRadius:'12px',opacity:.4}],{duration:420,easing:'cubic-bezier(.2,.85,.25,1)'}).finished;ov.remove()}
-function goBack(){if(!isMapScr()||!S.path.length)return;const from=S.path.pop();S.sel.clear();zoomOut(from)}
+function goBack(){if(S.scr==='foryou'&&closeSug())return;if(!isMapScr()||!S.path.length)return;const from=S.path.pop();S.sel.clear();zoomOut(from)}
 /* ---------- FLIP ---------- */
 function flip(container,renderFn){const before={};container.querySelectorAll('[data-key]').forEach(e=>before[e.dataset.key]=e.getBoundingClientRect());renderFn();if(S.rm)return;
  container.querySelectorAll('[data-key]').forEach(e=>{const b=before[e.dataset.key];if(!b){e.animate([{opacity:0},{opacity:1}],{duration:200});return}const a=e.getBoundingClientRect(),dx=b.left-a.left,dy=b.top-a.top;if(dx||dy)e.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'none'}],{duration:380,easing:'cubic-bezier(.2,.9,.25,1)'})})}
@@ -551,30 +561,84 @@ function finishScan(){S.scanning=false;$('prog').style.opacity=0;setTimeout(()=>
  const wk=6.1,mo=Math.round(FREE/wk/4.35);$('fcast').innerHTML=`<b>Full in about ${mo} months</b>At +${wk} GB a week, mostly Docker images.`;$('fcast').style.display='block';$('fcast').animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}],{duration:320,easing:'cubic-bezier(.2,.9,.25,1)'});
  if(S.scr==='disk'){if(!S.path.length&&S.view==='map')drawMap();if(!S.path.length)summary()}}
 /* ---------- For you ---------- */
-const SUGS=[['Xcode DerivedData',['DerivedData'],'Build products Xcode recreates the next time you build.','safe','ti-hammer','Move to Trash'],
- ['Dependencies and build output in idle projects',['storefront-web','ml-experiments','game-jam-2025'],'node_modules, .venv and target folders in projects untouched for 6+ months. Reinstall when you return.','safe','ti-package','Move to Trash',x=>x.saf==='safe'],
- ['Docker images and build cache',['Build cache','Images'],'Images not run in 4 months, plus the build cache. Grain runs docker system prune for you.','review','ti-brand-docker','Review'],
- ['Package manager caches',['Package managers'],'npm, Cargo, Homebrew and others re-download these when needed.','safe','ti-package-export','Move to Trash'],
- ['Old iOS device support',['iOS 17.5','iOS 18.5'],'Debug symbols for iOS versions you haven\'t connected a device with in months.','safe','ti-device-mobile','Move to Trash',x=>x.p&&x.p.n==='Device support'],
- ['Browser and app caches',['Browser caches','App caches'],'Re-created automatically as you use them.','safe','ti-world','Move to Trash'],
- ['Ollama model qwen3 32B',['qwen3 32B'],'Not run in 5 months. Pull it again with ollama pull.','review','ti-brain','Review'],
- ['macOS installers you no longer need',['macOS installers'],'Installers for macOS versions you already have.','review','ti-brand-apple','Review'],
- ['iOS software updates',['iOS software updates'],'Downloaded .ipsw files for devices that are already updated.','safe','ti-download','Move to Trash'],
- ['Unavailable simulators',['Unavailable'],'Simulators for runtimes that are no longer installed. Grain runs xcrun simctl delete unavailable.','safe','ti-devices','Move to Trash'],
- ['Trash',['Trash'],'Already in the Trash. Grain never empties it for you; open it in Finder when you\'re ready.','review','ti-trash','Open Trash']];
-function sugs(){return SUGS.map(s=>{const nodes=s[1].flatMap(nm=>ALL.filter(x=>x.n===nm&&(!s[6]||s[6](x))&&(nm!=='Images'||x.p.n==='Docker')));const lv=nodes.flatMap(leavesOf).filter(x=>!s[6]||x.saf==='safe'||s[3]==='review');return{t:s[0],nodes,why:s[2],saf:s[3],ic:s[4],act:s[5],size:(s[6]?lv:nodes).reduce((a,x)=>a+x.s,0)}}).filter(s=>s.size>0&&!S.cleaned.has(s.t)).sort((a,b)=>(b.size*(b.saf==='safe'?1.6:1))-(a.size*(a.saf==='safe'?1.6:1)))}
+/* Revision 10 (design §34): rows carry an evidence line and confidence dots; one headline number (reclaimable)
+   with on-disk beside it only when it differs, purgeable and the Trash in their own pills; a row opens its detail in
+   place; build output and dependencies are separate rows; unavailable simulators are review. */
+const IDLE=['storefront-web','ml-experiments','game-jam-2025'];
+/* [title, node names, reason, safety, icon, action, node filter, [evidence, source], confidence dots 1–3] */
+const SUGS=[['Xcode DerivedData',['DerivedData'],'Rebuilt on the next build.','safe','ti-hammer','Move to Trash',null,['Build cache','Xcode rule · 3 signals agree'],3],
+ ['Build output in idle projects',['Build output'],'target, build and dist folders in projects untouched for 6+ months. Rebuilt on the next build.','safe','ti-hammer','Move to Trash',x=>x.p&&IDLE.includes(x.p.n),['Git untouched for 7+ months','git · 3 projects'],3],
+ ['Dependencies in idle projects',['Dependencies'],'Downloaded again with npm install.','review','ti-package','Review',x=>x.p&&IDLE.includes(x.p.n),['Git untouched for 7+ months','git · 2 projects'],2],
+ ['Docker images and build cache',['Build cache','Images'],'Downloaded again with docker pull; the cache is rebuilt by docker build.','review','ti-brand-docker','Review',null,['No container uses them','docker'],2],
+ ['Package manager caches',['Package managers'],'npm, Cargo, Homebrew and others re-download these when needed.','safe','ti-package-export','Move to Trash',null,['Download caches','npm, Cargo and Homebrew'],3],
+ ['Old iOS device support',['iOS 17.5','iOS 18.5'],'Debug symbols for iOS versions you haven\'t connected a device with in months.','safe','ti-device-mobile','Move to Trash',x=>x.p&&x.p.n==='Device support',['No device on these versions in 10 months','Xcode'],2],
+ ['Browser and app caches',['Browser caches','App caches'],'Re-created automatically as you use them.','safe','ti-world','Move to Trash',null,['Cache folders','Caches rule'],3],
+ ['Ollama model qwen3 32B',['qwen3 32B'],'Not run in 5 months. Pull it again with ollama pull.','review','ti-brain','Review',null,['Last run 9 June','ollama'],2],
+ ['macOS installers you no longer need',['macOS installers'],'Installers for macOS versions you already have.','review','ti-brand-apple','Review',null,['Older than the macOS you run','Installer version'],2],
+ ['iOS software updates',['iOS software updates'],'Downloaded .ipsw files for devices that are already updated.','safe','ti-download','Move to Trash',null,['Devices already updated','Finder device list'],2],
+ ['Unavailable simulators',['Unavailable'],'Simulators for runtimes that are no longer installed. Their data doesn\'t come back.','review','ti-devices','Review',null,['Runtime no longer installed','xcrun simctl'],3]];
+/* The detail's "why": what removing it does and how it comes back (a command, "auto", or "no"). */
+const SUGWHY={'Xcode DerivedData':['The next build of each project takes longer once.','auto','Your projects and Xcode'],
+ 'Build output in idle projects':['The next build of these projects takes longer once.','auto','Your source code'],
+ 'Dependencies in idle projects':['You run npm install (or your package manager) when you return to a project.','npm install','Your source code'],
+ 'Docker images and build cache':['The next docker run of these images downloads them again (minutes, a few GB of bandwidth). Containers and volumes are not touched.','docker pull postgres:15 node:18-bullseye','Containers and volumes',['docker','image rm --force']],
+ 'Package manager caches':['The next install downloads packages again.','auto','Installed packages'],
+ 'Old iOS device support':['Xcode copies the symbols again the next time you connect a device on that version.','auto','Xcode'],
+ 'Browser and app caches':['Apps may start a little slower once while they rebuild their caches.','auto','Your apps and their settings'],
+ 'Ollama model qwen3 32B':['You pull it again before running it (about 20 GB of download).','ollama pull qwen3:32b','Your other models',['ollama','rm qwen3:32b']],
+ 'macOS installers you no longer need':['You download the installer again if you need it.','no','The macOS you run'],
+ 'iOS software updates':['Finder downloads the update again if a device needs it.','auto','Your device backups'],
+ 'Unavailable simulators':['Their apps and data are gone for good.','no','Simulators for installed runtimes',['xcrun','simctl delete unavailable']]};
+S.sugOff=new Set();
+const SHARED=3;
+const trashGB=()=>(ALL.find(x=>x.n==='Trash')||{s:0}).s;
+const dots=(n)=>`<span class="cdots" title="${['','Low confidence: 1 signal','Medium confidence: 2 of 3 signals agree','High confidence: 3 signals agree'][n]}">${[1,2,3].map(i=>`<i class="${i<=n?'on':''}"></i>`).join('')}</span>`;
+const confLine=n=>`${['','Not sure','Fairly sure','Sure'][n]} · ${n} of 3 signals`;
+function sugs(){return SUGS.map(s=>{const nodes=s[1].flatMap(nm=>ALL.filter(x=>x.n===nm&&(!s[6]||s[6](x))&&(nm!=='Images'||x.p.n==='Docker')));const lv=nodes.flatMap(leavesOf).filter(x=>!s[6]||x.saf==='safe'||s[3]==='review');return{t:s[0],nodes,why:s[2],saf:s[3],ic:s[4],act:s[5],ev:s[7],conf:s[8],size:(s[6]?lv:nodes).reduce((a,x)=>a+x.s,0)}}).filter(s=>s.size>0&&!S.cleaned.has(s.t)).sort((a,b)=>(b.size*(b.saf==='safe'?1.6:1))-(a.size*(a.saf==='safe'?1.6:1)))}
 function fyTotal(safeOnly){return sugs().filter(s=>!safeOnly||s.saf==='safe').reduce((a,s)=>a+s.size,0)}
 function drawForYou(){const st=$('stage'),L=sugs(),safe=L.filter(s=>s.saf==='safe');
- st.innerHTML=`<div class="page"><div style="display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:6px"><div><div class="num h1n">${fmt(L.reduce((a,s)=>a+s.size,0))}</div><div style="font-size:12px;color:var(--ink2)">you could free · ${fmt(safe.reduce((a,s)=>a+s.size,0))} of it is safe</div></div>${safe.length?`<button class="btn" id="cleanSafe">Clean ${safe.length} safe items</button>`:''}</div>
+ if(S.sug&&L.find(x=>x.t===S.sug)){drawSugDetail(L.find(x=>x.t===S.sug));return}S.sug=null;
+ const tot=L.reduce((a,s)=>a+s.size,0),onDisk=tot+(L.length?SHARED:0),stot=safe.reduce((a,s)=>a+s.size,0),tr=trashGB();
+ st.innerHTML=`<div class="page"><div style="font-size:12px;color:var(--ink2)">You could free</div>
+ <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><div class="num h1n">${fmt(tot)}</div>${onDisk!==tot?`<div style="font-size:12px;color:var(--ink3)">of ${fmt(onDisk)} on disk · ${fmt(SHARED)} is shared with other files</div>`:''}</div>
+ <div style="display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap">${safe.length?`<button class="btn" id="cleanSafe">Clean ${safe.length} safe item${safe.length>1?'s':''} · ${fmt(stot)}</button>`:''}<span style="flex:1"></span>${PURGE?`<span class="pill3"><i class="ti ti-circle-dashed"></i>Also ${fmt(PURGE)} purgeable · macOS frees it by itself</span>`:''}</div>
+ ${tr?`<div style="display:flex;justify-content:flex-end;margin-top:8px"><span class="pill3"><i class="ti ti-trash"></i>${fmt(tr)} in the Trash · empty it to free the space<button class="lnk" id="showTrash">Show Trash</button></span></div>`:''}
  <div style="height:18px"></div>
- <div id="sgl">${L.map((s,i)=>`<div class="card2" data-t="${s.t}" style="animation-delay:${i*35}ms"><div class="ico" style="background:var(--hover)"><i class="ti ${s.ic}" style="font-size:19px;color:var(--ink2)"></i></div><div style="flex:1;min-width:0"><div style="font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px" data-fly="${s.nodes[0].id}" title="Show in map">${s.t}<i class="ti ti-chevron-right mut" style="font-size:12px"></i></div><div style="font-size:12px;color:var(--ink3);margin-top:2px;line-height:1.4">${s.why}</div></div><div style="width:64px;text-align:right;flex:none"><span class="tag" style="${tagStyle(s.saf)}">${s.saf}</span></div><div class="num" style="font-size:16px;font-weight:600;width:64px;text-align:right;flex:none">${fmt(s.size)}</div><div style="display:flex;width:112px;justify-content:flex-end;flex:none"><button class="btn2" data-do="${s.t}">${s.act}</button></div></div>`).join('')||'<div style="padding:40px;text-align:center;color:var(--ink3)">All caught up. Grain will suggest more as things change.</div>'}</div></div>`;
+ <div id="sgl">${L.map((s,i)=>`<div class="card2" data-t="${s.t}" data-open="${s.t}" style="animation-delay:${i*35}ms;cursor:pointer"><div class="ico" style="background:var(--hover)"><i class="ti ${s.ic}" style="font-size:19px;color:var(--ink2)"></i></div><div style="flex:1;min-width:0"><div style="font-weight:600">${s.t}</div><div style="font-size:12px;color:var(--ink3);margin-top:2px;line-height:1.4">${s.why}</div><div class="evl"><b>${s.ev[0]}</b> · ${s.ev[1]}</div></div><div style="width:92px;display:flex;align-items:center;justify-content:flex-end;gap:7px;flex:none">${dots(s.conf)}<span class="tag" style="${tagStyle(s.saf)}">${s.saf}</span></div><div class="num" style="font-size:16px;font-weight:600;width:64px;text-align:right;flex:none" title="${fmt(s.size)} freed">${fmt(s.size)}</div><div style="display:flex;width:112px;justify-content:flex-end;flex:none"><button class="btn2" data-do="${s.t}">${s.act}</button></div></div>`).join('')||'<div style="padding:40px;text-align:center;color:var(--ink3)">All caught up. Grain will suggest more as things change.</div>'}</div></div>`;
+ st.querySelectorAll('[data-open]').forEach(r=>r.onclick=e=>{if(e.target.closest('button'))return;openSug(r.dataset.open)});
+ const stb=$('showTrash');if(stb)stb.onclick=()=>toast('Opens the Trash in Finder',null,1);
  st.querySelectorAll('[data-fly]').forEach(b=>b.onclick=()=>flyTo(ALL.find(x=>x.id===b.dataset.fly)));
- st.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>{const s=L.find(x=>x.t===b.dataset.do);if(s.saf!=='safe'){flyTo(s.nodes[0]);return}cleanSug([s])});
+ st.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>{const s=L.find(x=>x.t===b.dataset.do);if(s.saf!=='safe'){openSug(s.t);return}cleanSug([s])});
  const cs=$('cleanSafe');if(cs)cs.onclick=()=>cleanSug(safe);
  $('insp').innerHTML=`<div class="fade-in"><div class="ititle">How suggestions work</div><p style="font-size:12px;color:var(--ink2);line-height:1.6;margin-top:10px">A personal cleanup list, rebuilt after every scan.</p>
  <div class="k">Where suggestions come from</div>${[['ti-hammer','Rebuildable','Build output, caches and downloads that apps re-create.'],['ti-clock','Unused','Things you haven\'t opened in months.'],['ti-unlink','Leftovers','Data from apps, devices and macOS versions you no longer have.']].map(x=>`<div class="ir" style="align-items:flex-start"><i class="ti ${x[0]}" style="font-size:16px;color:var(--ink2);margin-top:1px"></i><span><b style="font-weight:600">${x[1]}</b><br><span class="mut">${x[2]}</span></span></div>`).join('')}
  <div class="k">Safety levels</div>${[['safe','Rebuilt or re-downloaded automatically.'],['review','Probably unused. Look first.']].map(x=>`<div class="ir"><span class="tag" style="${tagStyle(x[0])}">${x[0]}</span><span class="mut">${x[1]}</span></div>`).join('')}
  <p style="font-size:12px;color:var(--ink3);line-height:1.6;margin-top:18px">Each rule is listed in Settings › Cleanup, where you can turn it off.</p></div>`}
+/* The suggestion's detail, opened in place like a zoom (design §34, detail A). */
+function openSug(t){S.sug=t;S.sugOff=new Set();drawForYou();refinedInsp();if(!S.rm)$('stage').animate([{opacity:0,transform:'scale(.985)'},{opacity:1,transform:'none'}],{duration:240,easing:'cubic-bezier(.2,.8,.2,1)'})}
+function closeSug(){if(!S.sug)return false;S.sug=null;drawForYou();refinedInsp();return true}
+const sugItems=s=>s.nodes.flatMap(n=>n.c&&n.c.length<=6?n.c:[n]).slice(0,8);
+const sugTool=s=>(SUGWHY[s.t]||[])[3];
+function drawSugDetail(s){const st=$('stage'),items=sugItems(s),on=items.filter(n=>!S.sugOff.has(n.id)),fr=on.reduce((a,n)=>a+n.s,0),tool=sugTool(s);
+ const used=n=>{const m=n.m??(n.p&&n.p.m);return m==null||n.un?'<span class="mut">unknown</span>':m<1?'this month':m===1?'1 month ago':m<12?m+' months ago':Math.floor(m/12)+' year'+(m>=24?'s':'')+' ago'};
+ st.innerHTML=`<div class="page" style="display:flex;flex-direction:column;min-height:100%"><div class="crumbs2"><span class="lnk" id="sugBack"><i class="ti ti-chevron-left"></i>Suggestions</span><i class="ti ti-chevron-right mut" style="font-size:11px"></i><b>${s.t}</b></div>
+ <div style="font-size:20px;font-weight:600;margin-top:10px">${s.t}</div>
+ <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><span class="tag" style="${tagStyle(s.saf)}">${s.saf}</span>${dots(s.conf)}<span class="mut" style="font-size:12px">${confLine(s.conf)}</span></div>
+ <table class="sugt"><tr><th style="width:22px"></th><th>Item</th><th style="width:120px">Last used</th><th class="r" style="width:76px">Frees</th><th style="width:118px"></th></tr>
+ ${items.map(n=>{const off=S.sugOff.has(n.id);return`<tr class="${off?'off':''}"><td><i class="ti ${off?'ti-square':'ti-square-check'}" data-tick="${n.id}" style="font-size:18px;cursor:pointer;color:${off?'var(--ink3)':'var(--accent)'}"></i></td><td><div style="font-weight:500">${n.n}</div><div class="mono">${tool?tool[0]+' · '+n.n:disp(n)}</div></td><td>${used(n)}</td><td class="r num">${fmt(n.s)}</td><td class="r"><span class="lnk" data-keep="${n.id}">Keep</span> · <span class="lnk" data-not="${n.id}">Not now</span></td></tr>`}).join('')}</table>
+ <div style="flex:1"></div>
+ <div class="sfoot"><span class="mut">${on.length} of ${items.length} ticked</span><span style="flex:1"></span><span style="font-weight:600">Frees ${on.length?fmt(fr):'Zero KB'}</span><button class="btn" id="sugAct" ${on.length?'':'disabled style="opacity:.4"'}>${tool?`Run ${tool[0]} command…`:'Move to Trash'}</button></div></div>`;
+ $('sugBack').onclick=closeSug;
+ st.querySelectorAll('[data-tick]').forEach(b=>b.onclick=()=>{const id=b.dataset.tick;S.sugOff.has(id)?S.sugOff.delete(id):S.sugOff.add(id);drawSugDetail(s)});
+ st.querySelectorAll('[data-keep],[data-not]').forEach(b=>b.onclick=()=>{const id=b.dataset.keep||b.dataset.not;S.sugOff.add(id);drawSugDetail(s);toast(b.dataset.keep?'Kept. Grain won\'t suggest it again.':'Hidden for 30 days.',()=>{S.sugOff.delete(id);drawSugDetail(s)})});
+ $('sugAct').onclick=()=>{if(!on.length)return;if(tool){cmdSheet(s,tool,on,fr);return}S.sug=null;cleanSug([s])}}
+function cmdSheet(s,tool,on,fr){closeLayer();const v=document.createElement('div');v.className='veil';
+ v.innerHTML=`<div class="csheet"><div style="font-size:15px;font-weight:600;text-align:center">Run this command?</div><div class="mut" style="text-align:center;font-size:12px;margin-top:3px">${s.t}</div>
+ <div class="code" style="margin-top:14px;user-select:text">${tool[0]} ${tool[1]}${tool[0]==='docker'?' '+on.map(n=>n.n).join(' '):''}</div>
+ <div style="font-size:12px;margin-top:10px">Affects ${on.length} item${on.length>1?'s':''} · about ${fmt(fr)}</div><div class="mut" style="font-size:12px;margin-top:3px">Stays: ${(SUGWHY[s.t]||[])[2]||''}</div>
+ <div style="font-size:12px;font-weight:600;margin-top:10px">This can't be undone</div>
+ <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn2" id="cmNo">Cancel</button><button class="btn" id="cmYes">Run</button></div></div>`;
+ $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};$('cmNo').onclick=closeLayer;$('cmYes').onclick=()=>{closeLayer();S.sug=null;S.cleaned.add(s.t);drawForYou();$('fyv').textContent=fmt(fyTotal());toast(`Freed ${fmt(fr)}`,null,1)}}
 function cleanSug(list){const tot=list.reduce((a,s)=>a+s.size,0);list.forEach(s=>{const el=document.querySelector(`.card2[data-t="${CSS.escape(s.t)}"]`);if(el){el.classList.add('gone')}});
  setTimeout(()=>{list.forEach(s=>S.cleaned.add(s.t));drawForYou();$('fyv').textContent=fmt(fyTotal());toast(`Moved ${fmt(tot)} to Trash`,()=>{list.forEach(s=>S.cleaned.delete(s.t));drawForYou();$('fyv').textContent=fmt(fyTotal())})},300)}
 let tt=null;function toast(msg,undo,info){const t=$('toast');t.innerHTML=`<div><span>${msg}</span>${info?'':'<button id="undo">Undo</button>'}</div>`;t.classList.add('on');const u=$('undo');if(u)u.onclick=()=>{t.classList.remove('on');undo&&undo();setTimeout(()=>toast('Put back where it was',null,1),260)};clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),info?2600:4200)}
@@ -799,7 +863,7 @@ function finishNow(){if(S.scanning){clearInterval(scanTimer);TREE.forEach(t=>S.p
 function go(scr){closeLayer();if(scr!=='disk')finishNow();S.paths=S.paths||{};S.paths[S.scr]=S.path;S.path=S.paths[scr]||[];
  if(scr!==S.scr)S.color=scr==='sysdata'?'safety':'kind';S.scr=scr;S.sel.clear();sideSel();render(true)}
 function sideSel(){const sc={shrink:'organize',tmx:'organize'}[S.scr]||S.scr;document.querySelectorAll('[data-scr]').forEach(r=>r.classList.toggle('on',r.dataset.scr===sc))}
-document.querySelectorAll('.side [data-scr]').forEach(r=>r.onclick=()=>{if(r.dataset.scr===S.scr&&isMapScr()){if(S.path.length){const from=S.path[0];S.path=[];zoomOut(from)}return}go(r.dataset.scr)});
+document.querySelectorAll('.side [data-scr]').forEach(r=>r.onclick=()=>{if(r.dataset.scr==='foryou'&&S.sug){closeSug();return}S.sug=null;if(r.dataset.scr===S.scr&&isMapScr()){if(S.path.length){const from=S.path[0];S.path=[];zoomOut(from)}return}go(r.dataset.scr)});
 function ctxMenu(e,n,el){closeLayer();const wr=$('win').getBoundingClientRect(),sc=wr.width/1280,p=document.createElement('div');p.className='popv';p.style.minWidth='210px';
  const canTrash=n.saf==='safe'||n.saf==='review',items=[['ti-zoom-in','Open','open'],['ti-list','Show as list','list'],null,['ti-external-link','Reveal in Finder','reveal'],['ti-copy','Copy path','copy'],['ti-eye-off','Exclude from scans','excl'],null,canTrash&&!n.syn?['ti-trash','Move to Trash','trash']:['ti-lock',n.saf==='managed'?'Managed by macOS':'Protected','none']];
  p.innerHTML=`<div class="mh" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${n.n} · ${fmt(n.s)}</div>`+items.map(i=>i?`<button class="mi" data-a="${i[2]}" ${i[2]==='none'?'style="opacity:.5;pointer-events:none"':''}><i class="ti ${i[0]}" style="font-size:15px;width:16px"></i>${i[1]}</button>`:'<div style="height:.5px;background:var(--line2);margin:4px 8px"></div>').join('');
@@ -923,8 +987,13 @@ P.spark=(vals,c,h=70)=>{const mx=Math.max(...vals,.001),W=248;return`<svg viewBo
 const catC=k=>tone(KR[k]||'gray',DK?0:1);
 const cs=v=>({safe:DK?'#1D9E75':'#5DCAA5',review:DK?'#BA7517':'#EF9F27',managed:DK?'#378ADD':'#85B7EB',protected:DK?'#5F5E5A':'#B4B2A9'})[v]||'var(--ink3)';
 function refinedInsp(){const sc=S.scr;syncTheme();
+ if(sc==='foryou'&&S.sug){const x=sugs().find(s=>s.t===S.sug);if(x){const w=SUGWHY[x.t]||['','auto',''],ev=[[1,x.ev[0],x.ev[1].split(' · ')[0]],[x.conf>=2?1:0,x.saf==='safe'?'Comes back without you':'Comes back by command or download',x.conf>=2?'rule':'—'],[x.conf>=3?1:0,x.conf>=3?'Signals agree':'Last used: unknown for some items',x.conf>=3?x.ev[1].split(' · ').pop():'—']];
+  setInsp(`<div class="pe">Why Grain suggests this</div><div class="k">Evidence</div>${ev.map(e=>`<div class="ev2${e[0]?'':' miss'}"><span>${e[0]?'<i class="ti ti-check" style="color:var(--ok)"></i>':'?'}</span><span style="flex:1">${e[1]}</span><span class="mut">${e[2]}</span></div>`).join('')}
+  <div class="k">If you remove it</div><p class="ip">${w[0]}</p>${w[2]?`<div class="k">Stays</div><p class="ip">${w[2]}</p>`:''}
+  <div class="k">Comes back</div><p class="ip">${w[1]==='auto'?'Automatically':w[1]==='no'?'No':'By command, when needed'}</p>${w[1]!=='auto'&&w[1]!=='no'?`<div class="code">${w[1]}</div>`:''}
+  <div class="k">Rule</div><p class="ip">${x.t} (${x.saf}) · <span class="lnk" id="ruleSet">turn off in Settings › Cleanup</span></p>`);const rs=$('ruleSet');if(rs)rs.onclick=openSettings;return}}
  if(sc==='foryou'){const L=sugs();$('fyv').textContent=fmt(L.reduce((a,x)=>a+x.size,0));const safe=L.filter(x=>x.saf==='safe').reduce((a,x)=>a+x.size,0),rev=L.filter(x=>x.saf!=='safe').reduce((a,x)=>a+x.size,0);
-  setInsp(`<div class="pe">Suggestions</div>`+P.donut([{v:safe,c:cs('safe'),l:'Safe to clean'},{v:rev,c:cs('review'),l:'Review first'}],fmt(safe+rev),`${L.length} items`)+P.sec('Biggest wins',P.hbars(L.slice(0,5).map(x=>({l:x.t,v:x.size,c:cs(x.saf)}))))+P.about('Suggestions come from rules for rebuildable data, things you haven’t used in months, and leftovers from apps and devices you no longer have. Each rule can be turned off in Settings › Cleanup. Everything goes to the Trash.'));return}
+  setInsp(`<div class="pe">Suggestions</div>`+P.donut([{v:safe,c:cs('safe'),l:'Safe to clean'},{v:rev,c:cs('review'),l:'Review first'}],fmt(safe+rev),'frees')+P.sec('Biggest wins',P.hbars(L.slice(0,5).map(x=>({l:x.t,v:x.size,c:cs(x.saf)}))))+P.about('Suggestions come from rules for rebuildable data, things you haven’t used in months, and leftovers from apps and devices you no longer have. Each rule can be turned off in Settings › Cleanup. Everything goes to the Trash.'));return}
  if(sc==='dupes'){if(S.dupDone){setInsp(P.head('Duplicates','0 GB','Nothing left to remove')+P.about('Grain compares sizes, then the first and last 16 KB, then a full fingerprint. One copy is always kept.'));return}
   const by={};DUPS.forEach(g=>by[g.k]=(by[g.k]||0)+g.s*(g.c.length-1));const n=DUPS.reduce((a,g)=>a+g.c.length-1,0);
   setInsp(`<div class="pe">Duplicates</div>`+P.donut(Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([k,v])=>({v,c:catC(k),l:k})),fmt(dupTotal()),`${n} extra copies`)+P.sec('Largest groups',P.hbars(DUPS.slice().sort((a,b)=>b.s*(b.c.length-1)-a.s*(a.c.length-1)).map(g=>({l:g.n,v:g.s*(g.c.length-1),c:catC(g.k),sub:`${g.c.length} copies · keeps ${{newest:'newest',oldest:'oldest',shortest:'shortest path'}[S.keep]}`}))))+P.about('Files are matched by exact size, then the first and last 16 KB, then a full BLAKE3 fingerprint. Grain always keeps one copy. APFS clones share space, so they are never counted.'));return}
@@ -947,7 +1016,7 @@ function refinedInsp(){const sc=S.scr;syncTheme();
   setInsp(`<div class="pe">Freed with Grain</div><div class="ph">${fmt(tot)}</div><div class="ps">${items.length} cleanups</div>`+P.sec('By month',P.cols([['May',4.2],['Jun',11.6],['Jul',2.1],['Aug',8.9],['Sep',0],['Oct',tot]].map((m,i)=>({l:m[0],v:m[1],c:'var(--ok)',dim:i<5}))))+P.sec('By source',P.hbars(Object.entries(src).sort((a,b)=>b[1]-a[1]).map(([k,v])=>({l:k,v,c:'var(--ok)'}))))+P.about('Grain only ever moves things to the Trash. While an item is still there, Put back returns it to exactly where it was.'));return}
 }
 function itemInsp(kind,key){syncTheme();
- if(kind==='sug'){const x=sugs().find(s=>s.t===key);if(!x)return;const lv=x.nodes;setInsp(P.item(x.ic,'var(--hover)','var(--ink2)',x.t,'Suggestion')+`<div class="ph" style="margin-top:16px">${fmt(x.size)}</div>`+P.chips([{saf:x.saf}])+`<p class="ip" style="margin-top:12px">${x.why}</p>`+P.sec('What’s included',P.hbars(lv.slice(0,5).map(n=>({l:n.n,v:n.s,c:catC(n.k),sub:n.p?disp(n.p):''}))))+P.what(x.saf==='safe'?`<b>Moves ${lv.length} item${lv.length>1?'s':''} to the Trash.</b> Apps recreate them when needed. Undo anytime.`:`<b>Opens it in the map</b> so you can decide what to remove.`));return}
+ if(kind==='sug'){const x=sugs().find(s=>s.t===key);if(!x)return;const lv=x.nodes;setInsp(P.item(x.ic,'var(--hover)','var(--ink2)',x.t,'Suggestion')+`<div class="ph" style="margin-top:16px">${fmt(x.size)}</div>`+P.chips([{saf:x.saf}])+`<p class="ip" style="margin-top:12px">${x.why}</p>`+P.sec('What’s included',P.hbars(lv.slice(0,5).map(n=>({l:n.n,v:n.s,c:catC(n.k),sub:n.p?disp(n.p):''}))))+P.what(x.saf==='safe'?`<b>Moves ${lv.length} item${lv.length>1?'s':''} to the Trash.</b> Apps recreate them when needed. Undo anytime.`:`<b>Opens its detail</b> so you can tick what to remove and see why.`));return}
  if(kind==='dup'){const g=DUPS[+key];if(!g)return;const ki=keepIdx(g,+key);setInsp(P.item(g.folder?'ti-folders':ICON[g.k],tone(KR[g.k],2),inkOf(KR[g.k]),g.n,`${g.c.length} identical ${g.folder?'folders':'copies'}`)+`<div class="ph" style="margin-top:16px">${fmt(g.s*(g.c.length-1))}</div><div class="ps">to free · ${fmt(g.s)} each</div>`+P.sec('Space now and after',P.cmp(g.s*g.c.length,g.s,'All copies','Keeping one','var(--ink3)','var(--ok)'))+P.sec('Copies',g.c.map((c,i)=>P.row(`<span class="ppath">${c[0]}</span>`,i===ki?'Keep':'Remove',{vc:i===ki?'var(--ok)':'var(--ink3)',sub:`opened ${fage(c[1])}`})).join('')));return}
  if(kind==='junk'){const j=JUNK.find(x=>x[1]===key);if(!j)return;const parts=(JPATH[j[1]]||[]).map((p,i,a)=>({l:p.split('/').pop(),v:j[3]*(i?0.38:0.62)/(a.length>1?1:0.62),c:cs(j[0]),sub:p}));setInsp(P.item(j[4],'var(--hover)','var(--ink2)',j[1],'Junk rule')+`<div class="ph" style="margin-top:16px">${fmt(j[3])}</div>`+P.chips([{saf:j[0]}])+`<p class="ip" style="margin-top:12px">${j[2]}</p>`+P.sec('Where it is',P.hbars(parts))+P.what(S.junkOff.has(j[1])?'<b>Not selected.</b> Click the row to include it.':'<b>Selected.</b> Moves to the Trash when you clean.'));return}
  if(kind==='rv'){const [gk]=key.split(':');const G=[...RV.files,...RV.shots].find(g=>g.g===gk&&g.items.some(i=>rvKey(g,i)===key));if(!G)return;const i=G.items.find(i=>rvKey(G,i)===key),r=KR[i[1]]||'gray',keep=G.g==='keep';
@@ -983,13 +1052,14 @@ function confirmBig(gb,title,detail,go){if(gb<10||S.confirmPass){S.confirmPass=f
  <div class="ip" style="margin-top:12px;font-size:11px;color:var(--ink3)">You can put everything back from Cleanup history.</div>
  <div style="display:flex;gap:10px;margin-top:20px"><button class="btn2" id="cfNo" style="flex:1;justify-content:center;padding:8px">Cancel</button><button class="btn" id="cfYes" style="flex:1;padding:8px">Move to Trash</button></div></div>`;
  $('layer').appendChild(v);v.onmousedown=e=>{if(e.target===v)closeLayer()};$('cfNo').onclick=closeLayer;$('cfYes').onclick=()=>{closeLayer();S.confirmPass=true;go()};setTimeout(()=>$('cfYes')&&$('cfYes').focus(),50)}
-document.addEventListener('click',e=>{if(S.confirmPass)return;const b=e.target.closest('#junkGo,#rvGo,#trash,#cleanSafe,[data-do],[data-cl],#qlTr,.popv [data-a="trash"],#dupGo');if(!b)return;
+document.addEventListener('click',e=>{if(S.confirmPass)return;const b=e.target.closest('#junkGo,#rvGo,#trash,#cleanSafe,#sugAct,[data-do],[data-cl],#qlTr,.popv [data-a="trash"],#dupGo');if(!b)return;
  let gb=0,title='',detail='';
  if(b.id==='junkGo'){gb=gbIn(b.innerText);title='Junk from the selected rules.'}
  else if(b.id==='rvGo'){gb=gbIn($('stage').querySelector('.h1n').innerText);title=b.innerText.replace('Move ','').replace(' to Trash','')+' files you may not need.'}
  else if(b.id==='dupGo'){gb=dupTotal();title='Extra copies of duplicate files. One copy of each is kept.'}
  else if(b.id==='trash'){gb=gbIn(b.closest('div').innerText.split('frees')[1]||'');title='The selected files.'}
  else if(b.id==='cleanSafe'){const L=sugs().filter(x=>x.saf==='safe');gb=L.reduce((a,x)=>a+x.size,0);title='All safe suggestions.';detail=L.slice(0,3).map(x=>x.t).join(', ')+(L.length>3?'…':'')}
+ else if(b.id==='sugAct'){const x=sugs().find(s=>s.t===S.sug);if(!x||sugTool(x))return;gb=gbIn(b.closest('.sfoot').innerText.split('Frees')[1]||'');title=x.t+'.'}
  else if(b.dataset.do){const x=sugs().find(s=>s.t===b.dataset.do);if(!x||x.saf!=='safe')return;gb=x.size;title=x.t+'.'}
  else if(b.dataset.cl){const n=ALL.find(x=>x.id===b.dataset.cl);gb=n.s;title=n.n+'.'}
  else if(b.id==='qlTr'){gb=gbIn(document.querySelector('#ql .num').innerText);title=document.querySelector('#ql [style*="font-size:16px"]').innerText+'.'}

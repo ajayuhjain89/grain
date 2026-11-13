@@ -184,6 +184,13 @@ final class CommandRunner {
     private(set) var lines: [String] = []
     private(set) var running = false
 
+    #if DEBUG
+    /// The UI audit's running sheet: output so far, nothing launched.
+    func auditSeed(lines: [String]) {
+        self.lines = lines
+    }
+    #endif
+
     @ObservationIgnored private let engine: any EngineAPI
     @ObservationIgnored private let launcher: any ProcessLauncher
     @ObservationIgnored private let timeout: Duration

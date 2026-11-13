@@ -125,7 +125,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
     #expect(sidebar.value(for: .history) == nil)
 }
 
-@Test @MainActor func selectingEachItemRoutesToItsScreen() throws {
+@Test @MainActor func selectingEachItemRoutesToItsScreen() {
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
                          probe: FullDiskAccess(), settings: .scratch())
     let sidebar = SidebarModel(app: model)
@@ -136,13 +136,8 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
         #expect(sidebar.screen == expected[item])
         #expect(SidebarItem(place: item.place) == item)
     }
-    // The new screens render (placeholders until their own tasks).
-    for screen in [DetailScreen.suggestions, .junk, .macOS, .systemData] {
-        let rep = try Offscreen.render(ReclaimScreen(screen: screen, reclaim: sidebar.reclaim),
-                                       size: CGSize(width: 800, height: 600), appearance: .aqua,
-                                       savingAs: "reclaim-\(screen)")
-        #expect(rep.pixelsWide >= 800)
-    }
+    // Each screen's rendering is covered by the UI audit and
+    // ReclaimRenderTests.
 }
 
 @Test @MainActor func selectionStartsOnTheDisk() {
