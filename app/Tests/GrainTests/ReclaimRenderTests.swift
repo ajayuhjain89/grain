@@ -924,7 +924,10 @@ extension WindowRenderTests {
             await r.reclaim.reload()
             let host = OffscreenHost(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
                                      size: CGSize(width: 1052, height: 800))
-            defer { host.close() }
+            defer {
+                host.close()
+                setAppAccessibility(false)
+            }
             let elements = await settledAccessibility(host)
             let labels = elements.compactMap { $0.accessibilityLabel() }
             guard let row = elements.first(where: { ($0.accessibilityLabel() ?? "").hasPrefix("Xcode DerivedData, ") })
@@ -948,7 +951,10 @@ extension WindowRenderTests {
             await r.reclaim.open(FakeReclaim.appCaches)
             let host = OffscreenHost(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
                                      size: CGSize(width: 1052, height: 800))
-            defer { host.close() }
+            defer {
+                host.close()
+                setAppAccessibility(false)
+            }
             let boxes = await settledAccessibility(host).filter { $0.accessibilityRole() == .checkBox }
             let names = boxes.map { $0.accessibilityLabel() ?? "" }
             #expect(boxes.count == 5, "the header box and four items: \(names)")
@@ -962,7 +968,10 @@ extension WindowRenderTests {
             let pressed = Locked<[String]>([])
             let host = OffscreenHost(HistoryPage(model: model, putBack: { e in pressed.mutate { $0.append(e.id) } })
                 .background(Tokens.sheet), size: CGSize(width: 900, height: 1200))
-            defer { host.close() }
+            defer {
+                host.close()
+                setAppAccessibility(false)
+            }
             let elements = await settledAccessibility(host)
             let putBack = elements.filter { ($0.accessibilityLabel() ?? "").hasPrefix("Put back ") }
             // "a" (today) and "d" (16 days ago) are still in the Trash.
@@ -1054,16 +1063,23 @@ func accessibilityElements(_ root: NSView) -> [AXNode] {
     return out
 }
 
-/// The hosted view's accessibility elements once SwiftUI has built them.
+/// Turn the app's accessibility tree on or off, as an assistive app does
+/// (the old attribute setter, by selector: it is deprecated). Off again
+/// after each test: left on, it slows every later window render.
+@MainActor
+func setAppAccessibility(_ on: Bool) {
+    let set = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+    for attribute in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
+        _ = NSApplication.shared.perform(set, with: NSNumber(value: on), with: attribute as NSString)
+    }
+}
+
+/// The hosted view's accessibility elements once SwiftUI has built them;
+/// the caller turns the tree off again (`setAppAccessibility(false)`).
 @MainActor
 func settledAccessibility<V: View>(_ host: OffscreenHost<V>) async -> [AXNode] {
     // What an assistive app sets: without it SwiftUI builds no tree.
-    // (The old attribute setter, by selector: it is deprecated, and it is
-    // what an assistive app's AXUIElementSetAttributeValue reaches.)
-    let set = NSSelectorFromString("accessibilitySetValue:forAttribute:")
-    for attribute in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
-        _ = NSApplication.shared.perform(set, with: NSNumber(value: true), with: attribute as NSString)
-    }
+    setAppAccessibility(true)
     await host.settle()
     var out = accessibilityElements(host.host)
     let deadline = ContinuousClock.now + .seconds(5)

@@ -396,6 +396,9 @@ extension WindowRenderTests {
         let card = CGRect(x: 280, y: 170, width: 340, height: 180)
         let toast = CGRect(x: 230, y: 528, width: 440, height: 40)
         for (appearance, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            // Shown again for each theme: late in the window suite a render
+            // can outlast the toast's 5 s.
+            center.show(Toast("Moved Screen Recording 2024-03-02.mov to Trash · 4.2 GB", kind: .trash, undo: {}))
             let rep = try await Offscreen.renderInWindow(view, size: CGSize(width: 900, height: 600),
                                                          appearance: appearance, savingAs: "trash-confirm-\(name)")
             // Most of each area differs from the veil: they are drawn.
