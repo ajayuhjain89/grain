@@ -593,6 +593,134 @@ extension WindowRenderTests {
             #expect(strings.contains("Done"))
         }
 
+        // MARK: - Junk files (Task 18)
+
+        private func junkView(_ r: ReclaimRig, _ model: JunkModel) -> some View {
+            JunkScreen(reclaim: r.reclaim, windowWidth: 1280, model: model)
+        }
+
+        /// The rig with the audit's junk (all three tiers, build output and
+        /// dependencies apart), totals summed without the engine.
+        private func seededJunk() -> (ReclaimRig, JunkModel) {
+            let r = ReclaimRig()
+            r.reclaim.auditSeedJunk(AuditReclaim.junkGroups())
+            let model = JunkModel(reclaim: r.reclaim)
+            model.totalsFromEngine = false
+            return (r, model)
+        }
+
+        @Test func junkGroupsByTier() async {
+            let groups = AuditReclaim.junkGroups()
+            // In order, whatever order they come in.
+            #expect(JunkModel.tiers(groups.reversed()).map(\.tier) == [.nothingBreaks, .comesBack, .goneForGood])
+            // An empty tier, or one whose rules all need an administrator,
+            // is hidden.
+            let noGone = groups.filter { $0.tier != .goneForGood }
+                + [JunkGroup(tier: .goneForGood, rules: groups[2].rules.filter { $0.totals.reclaimable == 0 })]
+            #expect(JunkModel.tiers(noGone).map(\.tier) == [.nothingBreaks, .comesBack])
+            #expect(JunkModel.tiers([]).isEmpty)
+            let (r, model) = seededJunk()
+            #expect(model.adminNote == "Slim GarageBand needs an administrator · Comes with the admin helper "
+                + "(milestone 4)")
+            let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 900),
+                                                  name: "junk-tiers")
+            #expect(strings.contains("Nothing breaks"))
+            #expect(strings.contains("Comes back if you need it"))
+            #expect(strings.contains("Gone for good"))
+            #expect(strings.contains("Run…"), "a command rule runs, it isn't trashed")
+            // Over the engine's junk (no "Gone for good" rule), two tiers.
+            let rig = ReclaimRig()
+            await rig.reclaim.reload()
+            let fake = JunkModel(reclaim: rig.reclaim)
+            #expect(fake.groups.map(\.tier) == [.nothingBreaks, .comesBack])
+            let (two, _) = await shownStrings(junkView(rig, fake), size: CGSize(width: 1280, height: 800),
+                                              name: "junk-two-tiers")
+            #expect(!two.contains("Gone for good"))
+        }
+
+        @Test func untickingARuleUpdatesTheHeader() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let model = JunkModel(reclaim: r.reclaim)
+            // "Nothing breaks" starts ticked; the review tiers and commands
+            // don't.
+            #expect(model.ticked == ["xcode.derived_data", "caches.apps"])
+            await model.refreshTotals()
+            #expect(model.totals.reclaimable == 41 * gb, "27 GB DerivedData + 14 GB App caches, each file once")
+            #expect(model.totals.onDisk == 43 * gb)
+            #expect(model.actionTitle == "Move 6 items to Trash")
+            let caches = model.rules.first { $0.id == "caches.apps" }!
+            model.toggle(caches)
+            // The header follows on its own (Engine.totals, off the main
+            // thread).
+            #expect(await reclaimWait { model.totals.reclaimable == 27 * gb })
+            #expect(model.actionTitle == "Move 3 items to Trash")
+            let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 800),
+                                                  name: "junk-unticked")
+            #expect(strings.contains("27 GB"))
+            #expect(strings.contains("of 28 GB on disk · 1.0 GB is shared with other files"))
+            // Nothing ticked: nothing to move, and the header says so.
+            model.toggle(model.rules.first { $0.id == "xcode.derived_data" }!)
+            #expect(await reclaimWait { model.totals.reclaimable == 0 })
+            #expect(model.movable.isEmpty)
+            await model.moveTicked()
+            #expect(r.app.trash?.confirmation == nil, "never an empty trash")
+        }
+
+        @Test func buildOutputAndDependenciesAreSeparateRows() async {
+            let (r, model) = seededJunk()
+            let build = model.groups.first { $0.rules.contains { $0.id == "projects.build_output" } }
+            let deps = model.groups.first { $0.rules.contains { $0.id == "projects.dependencies" } }
+            #expect(build?.tier == .nothingBreaks)
+            #expect(deps?.tier == .comesBack)
+            let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 900),
+                                                  name: "junk-build-deps")
+            #expect(strings.contains("Build output in idle projects"))
+            #expect(strings.contains("Dependencies in idle projects"))
+        }
+
+        @Test func expandingARuleListsItsItems() async {
+            let (r, model) = seededJunk()
+            let path = "/Users/me/Developer/rust-toy/target"
+            let (closed, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 900),
+                                                 name: "junk-closed")
+            #expect(!closed.contains(path))
+            let rule = model.rules.first { $0.id == "projects.build_output" }!
+            model.toggleExpanded(rule)
+            let (open, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 900),
+                                               name: "junk-expanded")
+            #expect(open.contains(path))
+            #expect(open.contains("target"))
+            #expect(open.contains("4.2 GB"))
+            #expect(open.contains("Keep") && open.contains("Not now"))
+            #expect(open.contains("Stays: Your source code"))
+        }
+
+        @Test func moveTickedAsksForTheTrashRulesOnly() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let model = JunkModel(reclaim: r.reclaim)
+            await model.refreshTotals()
+            let run = Task { await model.moveTicked() }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
+                Issue.record("no confirmation")
+                return
+            }
+            #expect(ask.names.count == 6, "DerivedData and App caches, not the icon cache that needs an admin")
+            #expect(ask.staysLines == ["Stays: Your projects and Xcode", "Stays: Your apps and their settings"])
+            #expect(ask.leftOut == "Left out: 1 item that needs an administrator")
+            r.app.trash?.answer(false)
+            await run.value
+            #expect(r.mover.calls.isEmpty)
+            // A command rule's "Run…" asks for the command sheet, every item.
+            let docker = model.rules.first { $0.id == "docker.unused_images" }!
+            model.run(docker)
+            #expect(model.commandRequest?.items == ["postgres:15", "node:18-bullseye", "grain-dev"])
+            #expect(model.commandSheet != nil)
+            #expect(model.perform(.escape))
+            #expect(model.commandSheet == nil)
+        }
+
         @Test func moveToTrashOnASafeRowGoesStraightToTheConfirmation() async {
             let r = ReclaimRig()
             await r.reclaim.reload()

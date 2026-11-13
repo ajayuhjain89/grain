@@ -257,9 +257,13 @@ private final class Lines: @unchecked Sendable {
     }
 
     @Test func aHungProcessIsTerminated() async {
-        let start = ContinuousClock.now
-        let exit = await SystemProcessLauncher().run("/bin/sleep", ["30"], timeout: .seconds(1)) { _ in }
-        let took = ContinuousClock.now - start
+        // Timed off the main actor: in the parallel run other tests keep
+        // it busy, and the hop back would count.
+        let (exit, took) = await Task.detached {
+            let start = ContinuousClock.now
+            let exit = await SystemProcessLauncher().run("/bin/sleep", ["30"], timeout: .seconds(1)) { _ in }
+            return (exit, ContinuousClock.now - start)
+        }.value
         #expect(exit == -1)
         #expect(took < .seconds(3), "took \(took)")
     }

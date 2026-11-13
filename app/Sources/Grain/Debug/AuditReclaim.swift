@@ -24,6 +24,16 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     case commandDone
 }
 
+/// A Junk files state the UI audit shows.
+enum AuditJunk: String, CaseIterable, Sendable {
+    /// The three tiers, a command rule with "Run…", the admin-only note.
+    case list
+    /// A rule open to its items.
+    case expanded
+    /// No junk left.
+    case empty
+}
+
 /// The audit's suggestions: the m3a mockups' rows (with the real disk's
 /// long titles), seeded into a `ReclaimModel` without an engine that has
 /// them.
@@ -143,6 +153,70 @@ enum AuditReclaim {
                                frees: TotalsRec(onDisk: 3 * gb, reclaimable: 3 * gb, shared: 0), openApps: [])
         default:
             return nil
+        }
+    }
+
+    // MARK: - Junk files
+
+    private static func junkRule(_ id: String, _ title: String, _ explanation: String, stays: String?,
+                                 _ items: [DetailItem]) -> JunkRule {
+        let usable = items.filter { !$0.needsAdmin }
+        let r = usable.reduce(UInt64(0)) { $0 + $1.reclaimable }
+        let d = usable.reduce(UInt64(0)) { $0 + $1.onDisk }
+        return JunkRule(id: id, title: title, explanation: explanation, stays: stays,
+                        totals: TotalsRec(onDisk: d, reclaimable: r, shared: d - r), items: items)
+    }
+
+    /// The tiers of the mockup's Junk screen, with the real disk's rules.
+    static func junkGroups() -> [JunkGroup] {
+        let lib = "/Users/me/Library"
+        let dev = "/Users/me/Developer"
+        return [
+            JunkGroup(tier: .nothingBreaks, rules: [
+                junkRule("caches.apps", "App caches", "Data apps keep for speed. Re-created as needed.",
+                         stays: "Your apps and their settings",
+                         [item("\(lib)/Caches/com.spotify.client", node: 22, 4, daysAgo: 40),
+                          item("\(lib)/Caches/com.google.Chrome", node: 23, 8.1, daysAgo: 1),
+                          item("/Library/Caches/com.apple.iconservices.store", node: 24, 0.5, daysAgo: nil,
+                               needsAdmin: true)]),
+                junkRule("xcode.derived_data", "Xcode DerivedData", "Build products Xcode makes again on the next build.",
+                         stays: "Your projects and Xcode",
+                         [item("\(lib)/Developer/Xcode/DerivedData/Grain-abcdef", node: 11, 14.6, daysAgo: 30)]),
+                junkRule("projects.build_output", "Build output in idle projects",
+                         "target/, build/ and dist/ folders in projects untouched for 6 months.", stays: "Your source code",
+                         [item("\(dev)/old-site/dist", node: 81, 1.3, daysAgo: 300),
+                          item("\(dev)/rust-toy/target", node: 82, 4.2, daysAgo: 400)]),
+            ]),
+            JunkGroup(tier: .comesBack, rules: [
+                junkRule("projects.dependencies", "Dependencies in idle projects",
+                         "Downloaded again with npm install (or your package manager).", stays: "Your source code",
+                         [item("\(dev)/old-site/node_modules", node: 83, 2.2, daysAgo: 300)]),
+                junkRule("docker.build_cache", "Docker build cache", "Rebuilt by the next docker build.",
+                         stays: "Images, containers and volumes",
+                         [item("", node: nil, command: "build-cache", 8.6, daysAgo: nil)]),
+            ]),
+            JunkGroup(tier: .goneForGood, rules: [
+                junkRule("downloads.installers", "Old installers in Downloads",
+                         "Disk images and packages for apps you already have.", stays: "The apps themselves",
+                         [item("/Users/me/Downloads/Xcode_26.dmg", node: 91, 4.1, daysAgo: 90)]),
+                junkRule("apps.extras", "Slim GarageBand", "Sound library you can download again.",
+                         stays: "GarageBand",
+                         [item("/Library/Application Support/GarageBand", node: 41, 1.2, daysAgo: nil,
+                               needsAdmin: true)]),
+            ]),
+        ]
+    }
+
+    static func seedJunk(_ reclaim: ReclaimModel, _ kind: AuditJunk) {
+        reclaim.auditSeedJunk(kind == .empty ? [] : junkGroups(), page: page(empty: kind == .empty))
+    }
+
+    /// The expanded state opens "Build output in idle projects".
+    static func prepareJunk(_ model: JunkModel, _ kind: AuditJunk) {
+        model.totalsFromEngine = false
+        model.adopt()
+        if kind == .expanded, let rule = model.rules.first(where: { $0.id == "projects.build_output" }) {
+            model.toggleExpanded(rule)
         }
     }
 

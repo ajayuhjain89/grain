@@ -62,7 +62,9 @@ struct MainWindow: View {
                         model.requestFly(to: node)
                         sidebar.selection = .disk
                     }
-                case .junk, .macOS, .systemData:
+                case .junk:
+                    JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
+                case .macOS, .systemData:
                     ReclaimScreen(screen: sidebar.screen, reclaim: sidebar.reclaim)
                 }
             }

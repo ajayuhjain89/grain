@@ -55,6 +55,8 @@ enum AuditSurface: Hashable, Sendable {
     case onboarding, partialAccess
     /// Free up space › Suggestions.
     case suggestions(AuditSuggestions)
+    /// Free up space › Junk files.
+    case junk(AuditJunk)
 }
 
 /// One state of the UI audit: a surface at a window width.
@@ -92,6 +94,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         surfaces += [.search("screen"), .search(noMatches), .confirm, .undoToast, .infoToast,
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
         surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
+        surfaces += AuditJunk.allCases.map(AuditSurface.junk)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -122,6 +125,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .onboarding: return "onboarding\(w)"
         case .partialAccess: return "partial-access\(w)"
         case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
+        case let .junk(kind): return "junk-\(kind.rawValue)\(w)"
         }
     }
 
@@ -270,6 +274,14 @@ final class AuditScene {
                         }
                     }
             })
+        case let .junk(kind):
+            let reclaim = ReclaimModel(app: app)
+            AuditReclaim.seedJunk(reclaim, kind)
+            let model = JunkModel(reclaim: reclaim)
+            AuditReclaim.prepareJunk(model, kind)
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
+            })
         }
     }
 
@@ -322,6 +334,8 @@ final class AuditScene {
             sidebar.selection = .history
         case .suggestions:
             sidebar.selection = .suggestions
+        case .junk:
+            sidebar.selection = .junk
         default:
             break
         }

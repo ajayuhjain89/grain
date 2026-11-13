@@ -49,16 +49,20 @@ struct SystemProcessLauncher: ProcessLauncher {
             return Self.couldNotStart
         }
         let pid = process.processIdentifier
-        let watchdog = Task.detached {
-            try await Task.sleep(for: timeout)
+        // On a dispatch queue, not the cooperative pool: a busy pool must
+        // not delay the stop.
+        let term = DispatchWorkItem {
             state.timedOut = true
             kill(pid, SIGTERM)
-            try await Task.sleep(for: .seconds(2))
-            kill(pid, SIGKILL)
         }
+        let killItem = DispatchWorkItem { kill(pid, SIGKILL) }
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        queue.asyncAfter(deadline: .now() + Self.seconds(timeout), execute: term)
+        queue.asyncAfter(deadline: .now() + Self.seconds(timeout) + 2, execute: killItem)
         var status: Int32 = Self.couldNotStart
         for await s in exited.stream { status = s }
-        watchdog.cancel()
+        term.cancel()
+        killItem.cancel()
         // What it printed last: wait for the end of its output, briefly (a
         // child it left behind may hold the pipe open).
         let deadline = ContinuousClock.now + .seconds(1)
@@ -68,6 +72,12 @@ struct SystemProcessLauncher: ProcessLauncher {
         pipe.fileHandleForReading.readabilityHandler = nil
         state.flush()
         return state.timedOut ? Self.timedOut : status
+    }
+}
+
+extension SystemProcessLauncher {
+    static func seconds(_ d: Duration) -> Double {
+        Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
     }
 }
 

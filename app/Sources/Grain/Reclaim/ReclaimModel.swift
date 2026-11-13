@@ -377,7 +377,7 @@ final class ReclaimModel {
     // MARK: - running apps
 
     /// Names of running apps that own any of `items`, sorted.
-    private func openApps(_ items: [DetailItem]) -> [String] {
+    func openApps(_ items: [DetailItem]) -> [String] {
         let owners = items.compactMap { item in item.ownerBundleId.map { ($0, item.ownerName ?? $0) } }
         guard !owners.isEmpty else { return [] }
         let running = runningApps.running()
@@ -442,6 +442,18 @@ extension ReclaimModel {
         self.safe = safe
         self.detail = detail
         error = nil
+    }
+
+    /// Junk files without an engine that has them (the UI audit, render
+    /// tests).
+    func auditSeedJunk(_ groups: [JunkGroup], page: SuggestionsPage? = nil) {
+        reloads += 1
+        junk = groups
+        if let page { self.page = page }
+        let items = groups.flatMap { $0.rules.flatMap(\.items) }.filter { !$0.needsAdmin }
+        let r = items.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        let d = items.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
+        junkTotals = TotalsRec(onDisk: d, reclaimable: r, shared: d.saturatingSubtract(r))
     }
 }
 #endif
