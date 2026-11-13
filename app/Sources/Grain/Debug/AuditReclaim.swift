@@ -34,6 +34,15 @@ enum AuditJunk: String, CaseIterable, Sendable {
     case empty
 }
 
+/// A Your Mac screen the UI audit shows.
+enum AuditYourMac: String, CaseIterable, Sendable {
+    /// System Data: the four groups, every action, the unattributed line,
+    /// the container in the inspector.
+    case systemData = "system-data"
+    /// macOS: the sealed parts, Details only.
+    case macOS = "macos"
+}
+
 /// The audit's suggestions: the m3a mockups' rows (with the real disk's
 /// long titles), seeded into a `ReclaimModel` without an engine that has
 /// them.
@@ -218,6 +227,71 @@ enum AuditReclaim {
         if kind == .expanded, let rule = model.rules.first(where: { $0.id == "projects.build_output" }) {
             model.toggleExpanded(rule)
         }
+    }
+
+    // MARK: - System Data and macOS
+
+    private static func sys(_ group: SystemGroup, _ name: String, _ explanation: String, _ path: String,
+                            _ gbs: Double, _ action: SystemAction, node: UInt32? = nil,
+                            targets: [UInt32] = []) -> SystemDataItem {
+        SystemDataItem(group: group, name: name, explanation: explanation, path: path,
+                       bytes: UInt64(gbs * Double(gb)), action: action,
+                       node: node.map { NodeRef(generation: 1, id: $0) },
+                       targets: targets.map { NodeRef(generation: 1, id: $0) })
+    }
+
+    /// The mockup's System Data, with the real disk's long paths.
+    static func systemDataPage() -> SystemDataPage {
+        let items = [
+            sys(.shrinksOnItsOwn, "Swap and sleep image", "Memory macOS moved to disk. It shrinks when apps quit.",
+                "/System/Volumes/VM", 6.4, .details),
+            sys(.shrinksOnItsOwn, "Spotlight index", "Makes search fast. macOS rebuilds it automatically.",
+                "/System/Volumes/Data/.Spotlight-V100", 1.8, .details),
+            sys(.shrinksOnItsOwn, "Apple Intelligence models", "Models macOS downloads and removes as it needs them.",
+                "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_GenerativeModels", 4.9, .details),
+            sys(.safeToClear, "App caches", "Data apps keep for speed. Re-created as needed.",
+                "/Users/me/Library/Caches", 5.2, .trash, node: 50, targets: [51, 52]),
+            sys(.safeToClear, "Logs and crash reports", "App logs and crash reports. Safe to remove.",
+                "/Users/me/Library/Logs", 0.6, .trash, node: 53, targets: [54]),
+            sys(.worthReviewing, "Temporary files", "Files apps left in the temporary folder.",
+                "/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T", 3.1, .showInMap, node: 60),
+            sys(.worthReviewing, "Docker", "Docker's virtual disk: images, volumes and build cache.",
+                "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data", 9.4, .showInMap, node: 61),
+            sys(.needsAdmin, "Other accounts", "Files in other users' home folders. Only an administrator can "
+                + "remove them.", "/Users/guest", 2.2, .unlock, node: 70),
+            sys(.needsAdmin, "System caches", "Caches macOS keeps for every user. Only an administrator can "
+                + "remove them.", "/Library/Caches", 1.3, .unlock, node: 71),
+        ]
+        let sum = items.reduce(UInt64(0)) { $0 + $1.bytes }
+        let unattributed: UInt64 = 1_200_000_000
+        let container = ContainerRec(capacity: 994 * gb, free: 103 * gb, purgeable: 21 * gb,
+                                     volumes: [VolumeRec(name: "Macintosh HD", roles: ["System"], inUse: 14 * gb),
+                                               VolumeRec(name: "Macintosh HD – Data", roles: ["Data"],
+                                                         inUse: 846 * gb),
+                                               VolumeRec(name: "Preboot", roles: ["Preboot"], inUse: 7 * gb),
+                                               VolumeRec(name: "Recovery", roles: ["Recovery"],
+                                                         inUse: 1_300_000_000),
+                                               VolumeRec(name: "VM", roles: ["VM"], inUse: 6_400_000_000)],
+                                     snapshots: ["com.apple.TimeMachine.2026-11-13-090000.local"])
+        return SystemDataPage(total: sum + unattributed, unattributed: unattributed, items: items,
+                              container: container)
+    }
+
+    static func macosItems() -> [SystemDataItem] {
+        [
+            sys(.shrinksOnItsOwn, "Sealed system volume",
+                "A read-only snapshot of macOS, cryptographically verified at every start.", "/", 14.2, .details),
+            sys(.shrinksOnItsOwn, "Preboot", "Files needed before macOS starts, plus Cryptexes.",
+                "/System/Volumes/Preboot", 7.1, .details),
+            sys(.shrinksOnItsOwn, "Recovery", "macOS Recovery, used to repair or reinstall.",
+                "/System/Volumes/Recovery", 1.3, .details),
+            sys(.shrinksOnItsOwn, "Update", "A downloaded macOS update waiting to install.",
+                "/System/Volumes/Update", 0.4, .details),
+        ]
+    }
+
+    static func seedYourMac(_ reclaim: ReclaimModel) {
+        reclaim.auditSeedSystem(systemDataPage(), macos: macosItems())
     }
 
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {

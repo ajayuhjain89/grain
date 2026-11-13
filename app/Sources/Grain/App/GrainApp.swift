@@ -64,8 +64,14 @@ struct MainWindow: View {
                     }
                 case .junk:
                     JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
-                case .macOS, .systemData:
-                    ReclaimScreen(screen: sidebar.screen, reclaim: sidebar.reclaim)
+                case .systemData:
+                    SystemDataScreen(reclaim: sidebar.reclaim, windowWidth: width) { node in
+                        // Show in map flies to it.
+                        model.requestFly(to: node)
+                        sidebar.selection = .disk
+                    }
+                case .macOS:
+                    MacOSScreen(reclaim: sidebar.reclaim, windowWidth: width) { sidebar.selection = .systemData }
                 }
             }
         }

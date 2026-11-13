@@ -57,6 +57,8 @@ enum AuditSurface: Hashable, Sendable {
     case suggestions(AuditSuggestions)
     /// Free up space › Junk files.
     case junk(AuditJunk)
+    /// Your Mac › System Data or macOS.
+    case yourMac(AuditYourMac)
 }
 
 /// One state of the UI audit: a surface at a window width.
@@ -95,6 +97,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
         surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
         surfaces += AuditJunk.allCases.map(AuditSurface.junk)
+        surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -126,6 +129,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .partialAccess: return "partial-access\(w)"
         case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
         case let .junk(kind): return "junk-\(kind.rawValue)\(w)"
+        case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         }
     }
 
@@ -282,6 +286,15 @@ final class AuditScene {
             return AnyView(AuditWindow(sidebar: sidebar) {
                 JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
             })
+        case let .yourMac(kind):
+            let reclaim = ReclaimModel(app: app)
+            AuditReclaim.seedYourMac(reclaim)
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                switch kind {
+                case .systemData: SystemDataScreen(reclaim: reclaim, windowWidth: width)
+                case .macOS: MacOSScreen(reclaim: reclaim, windowWidth: width)
+                }
+            })
         }
     }
 
@@ -336,6 +349,10 @@ final class AuditScene {
             sidebar.selection = .suggestions
         case .junk:
             sidebar.selection = .junk
+        case .yourMac(.systemData):
+            sidebar.selection = .systemData
+        case .yourMac(.macOS):
+            sidebar.selection = .macOS
         default:
             break
         }

@@ -444,6 +444,14 @@ extension ReclaimModel {
         error = nil
     }
 
+    /// System Data and macOS without an engine that has them (the UI
+    /// audit).
+    func auditSeedSystem(_ page: SystemDataPage?, macos: [SystemDataItem]) {
+        reloads += 1
+        systemData = page
+        self.macos = macos
+    }
+
     /// Junk files without an engine that has them (the UI audit, render
     /// tests).
     func auditSeedJunk(_ groups: [JunkGroup], page: SuggestionsPage? = nil) {

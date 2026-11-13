@@ -721,6 +721,104 @@ extension WindowRenderTests {
             #expect(model.commandSheet == nil)
         }
 
+        // MARK: - System Data and macOS (Task 19)
+
+        @Test func everySystemDataItemHasAnExplanationAndAnAction() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            guard let page = r.reclaim.systemData else {
+                Issue.record("no System Data")
+                return
+            }
+            // Items and unattributed add up to System Settings' figure.
+            #expect(page.items.reduce(UInt64(0)) { $0 + $1.bytes } + page.unattributed == page.total)
+            for item in page.items {
+                #expect(!item.explanation.isEmpty, "\(item.name) explains itself")
+                #expect(!SystemActionSpec.of(item).title.isEmpty)
+            }
+            let flown = Locked<[NodeRef]>([])
+            let model = SystemDataModel(reclaim: r.reclaim) { node in flown.mutate { $0.append(node) } }
+            let (strings, _) = await shownStrings(SystemDataScreen(reclaim: r.reclaim, windowWidth: 1280, model: model),
+                                                  size: CGSize(width: 1280, height: 900), name: "system-data")
+            #expect(strings.contains("22 GB"), "System Settings' figure")
+            #expect(strings.contains("4 items, each measured and explained"))
+            for g in SystemGroup.ordered { #expect(strings.contains(g.title)) }
+            for item in page.items {
+                #expect(strings.contains(item.name))
+                #expect(strings.contains(item.explanation))
+                #expect(strings.contains(item.path))
+            }
+            for title in ["Details", "Move to Trash", "Show in map", "Unlock"] { #expect(strings.contains(title)) }
+            #expect(strings.contains { $0.hasPrefix("Plus 1.0 GB unattributed") })
+            #expect(strings.contains("Why System Data is big"))
+            #expect(strings.contains("Whole disk · APFS container"))
+
+            // Move to Trash plans the item's targets, never its node.
+            let asked = Locked<[NodeRef]>([])
+            r.fake.planTrashHandler = systemDataPlan(recording: asked)
+            let caches = page.items.first { $0.group == .safeToClear }!
+            let run = Task { await model.trash(caches) }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
+                Issue.record("no confirmation")
+                return
+            }
+            #expect(asked.value == [FakeReclaim.node(51), FakeReclaim.node(52)])
+            #expect(ask.freesText == "6.0 GB")
+            #expect(model.perform(.escape), "Esc cancels")
+            await run.value
+            #expect(r.mover.calls.isEmpty)
+            // Show in map flies to the node.
+            model.show(page.items.first { $0.group == .worthReviewing }!)
+            #expect(flown.value == [FakeReclaim.node(60)])
+        }
+
+        @Test func unlockIsDisabledWithItsHelp() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let admin = r.reclaim.systemData!.items.first { $0.group == .needsAdmin }!
+            let spec = SystemActionSpec.of(admin)
+            #expect(spec == SystemActionSpec(title: "Unlock", enabled: false, help: "Comes with the admin helper"))
+            // Nothing a click on it can start.
+            let model = SystemDataModel(reclaim: r.reclaim)
+            await model.trash(admin)
+            #expect(r.app.trash?.confirmation == nil)
+        }
+
+        @Test func managedItemsSayMacOSFreesThis() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let (strings, _) = await shownStrings(SystemDataScreen(reclaim: r.reclaim, windowWidth: 1280),
+                                                  size: CGSize(width: 1280, height: 900), name: "system-data-managed")
+            #expect(strings.contains("macOS frees this"))
+            #expect(strings.contains("Swap"))
+            // Only beside the managed item, and never a "you could free".
+            #expect(!strings.contains(ReclaimNumbers.label))
+            #expect(!strings.contains { $0.contains("You could free") })
+            let managed = r.reclaim.systemData!.items.filter { $0.group == .shrinksOnItsOwn }
+            #expect(managed.allSatisfy { SystemActionSpec.of($0).title == "Details" })
+        }
+
+        @Test func macOSHasNoDestructiveActions() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            #expect(!r.reclaim.macos.isEmpty)
+            // Even an item the engine marks otherwise is Details here.
+            var odd = r.reclaim.macos[0]
+            odd.action = .trash
+            for item in r.reclaim.macos + [odd] {
+                #expect(SystemActionSpec.of(item, readOnly: true).title == "Details")
+            }
+            let (strings, _) = await shownStrings(MacOSScreen(reclaim: r.reclaim, windowWidth: 1280),
+                                                  size: CGSize(width: 1280, height: 800), name: "macos")
+            #expect(strings.contains(MacOSVersion.sealedLine))
+            #expect(strings.contains("Details"))
+            #expect(strings.contains("13 GB"), "the parts' sum")
+            for title in ["Move to Trash", "Show in map", "Unlock", "macOS frees this"] {
+                #expect(!strings.contains(title))
+            }
+            #expect(strings.contains("Can it get smaller?"))
+        }
+
         @Test func moveToTrashOnASafeRowGoesStraightToTheConfirmation() async {
             let r = ReclaimRig()
             await r.reclaim.reload()
@@ -736,6 +834,18 @@ extension WindowRenderTests {
             r.app.trash?.answer(false)
             await run.value
         }
+    }
+}
+
+/// A plan for System Data's cache targets (3 GB each) that records what
+/// it was asked for. Made off the main actor: the engine's queue calls it.
+private func systemDataPlan(recording asked: Locked<[NodeRef]>) -> @Sendable ([NodeRef]) throws -> TrashPlan {
+    { nodes in
+        asked.mutate { $0 = nodes }
+        return TrashPlan(items: nodes.map {
+            TrashItem(node: $0, path: "/Users/me/Library/Caches/c\($0.id)", displayPath: "~/Library/Caches",
+                      name: "c\($0.id)", bytes: 3 * gb, reclaimable: 3 * gb)
+        }, bytes: 6 * gb, reclaimable: 6 * gb, onDisk: 6 * gb, shared: 0, refused: [])
     }
 }
 
