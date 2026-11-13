@@ -13,10 +13,38 @@ mod model;
 
 pub use load::load;
 pub use model::{
-    EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet, Toolchain,
+    glob_specificity, EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet,
+    Toolchain,
 };
 
-/// The built-in packs as `(file name, TOML)`.
+/// The built-in packs as `(file name, TOML)`, in load order.
+///
+/// The order matters where two rules score the same specificity (ties go to
+/// the rule loaded first): every specific pack comes before `caches.toml`,
+/// whose `~/Library/Caches/*` ties with `~/Library/Caches/*.ShipIt`
+/// (`updaters.toml`), and `dev-tools.toml` (whose `~/.cache/*` is the broad
+/// rule there) comes after the AI model and package manager packs.
+/// `tests/rule_packs.rs` pins both.
 pub fn builtin() -> &'static [(&'static str, &'static str)] {
-    &[]
+    macro_rules! pack {
+        ($name:literal) => {
+            ($name, include_str!(concat!("../../../rules/", $name)))
+        };
+    }
+    &[
+        pack!("xcode.toml"),
+        pack!("projects.toml"),
+        pack!("package-managers.toml"),
+        pack!("installers.toml"),
+        pack!("leftovers.toml"),
+        pack!("ios.toml"),
+        pack!("app-extras.toml"),
+        pack!("ai-models.toml"),
+        pack!("virtual-machines.toml"),
+        pack!("updaters.toml"),
+        pack!("assistants.toml"),
+        pack!("downloads.toml"),
+        pack!("dev-tools.toml"),
+        pack!("caches.toml"),
+    ]
 }

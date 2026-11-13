@@ -1,0 +1,29 @@
+pack = "App extras"
+
+[[rule]]
+id = "extras.garageband_sounds"
+title = "Slim GarageBand"
+safety = "review"
+explanation = "The sound library GarageBand and Logic Pro download: instruments, loops and drummers."
+consequence = "GarageBand downloads the sounds again when a project or instrument needs them, which can take a while."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "GarageBand itself, its settings and your projects"
+action = "trash"
+match = { path_glob = [
+    "/Library/Application Support/GarageBand",
+    "/Library/Application Support/Logic",
+    "/Library/Audio/Apple Loops",
+] }
+
+[[rule]]
+id = "extras.matlab_servicehost"
+title = "Slim MATLAB"
+safety = "review"
+explanation = "MATLAB's service host, a helper MATLAB downloads to connect to MathWorks services."
+consequence = "MATLAB downloads it again the next time it needs it."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "MATLAB itself, its settings and your projects"
+action = "trash"
+match = { path_glob = "~/Library/Application Support/MathWorks/ServiceHost" }

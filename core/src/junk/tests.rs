@@ -603,3 +603,54 @@ fn globs_without_a_literal_folder_and_dotted_extensions() {
     let found = w.eval(&rule("ipsw", "review", "path_glob = \"/**/*.IPSW\""));
     assert_eq!(w.items(&found, "ipsw"), ["a/b/iPhone.IPSW"]);
 }
+
+#[test]
+fn each_glob_of_a_rule_has_its_own_specificity_and_one_finding() {
+    let mut f = Fixture::new();
+    f.file("Library/Caches/ms-playwright/chromium/chrome", 8192)
+        .file("Library/Caches/com.app/blob", 4096)
+        .file(".cache/puppeteer/chrome/x", 4096)
+        .file(".cache/other/x", 4096);
+    let w = World::new(f);
+    // The browser rule loads last: its `~/Library/Caches/ms-playwright` (4)
+    // still beats app caches (3), and its `~/.cache/puppeteer` (3) beats
+    // `~/.cache/*` (2), though the rule's broadest glob would tie neither.
+    let found = w.eval(
+        &(rule("app_caches", "safe", "path_glob = \"~/Library/Caches/*\"")
+            + &rule("xdg", "review", "path_glob = \"~/.cache/*\"")
+            + &rule(
+                "browsers",
+                "review",
+                "path_glob = [\"~/Library/Caches/ms-playwright\", \"~/.cache/puppeteer\"]",
+            )),
+    );
+    assert_eq!(
+        w.items(&found, "browsers"),
+        [".cache/puppeteer", "Library/Caches/ms-playwright"]
+    );
+    assert_eq!(found.iter().filter(|f| f.rule_id == "browsers").count(), 1);
+    assert_eq!(w.items(&found, "app_caches"), ["Library/Caches/com.app"]);
+    assert_eq!(w.items(&found, "xdg"), [".cache/other"]);
+}
+
+#[test]
+fn project_part_takes_only_what_classify_made_that_part() {
+    let mut f = Fixture::new();
+    f.project("code/app", "package.json");
+    f.file("code/app/node_modules/a/index.js", 100)
+        .file("code/app/node_modules/a/node_modules/b/index.js", 100)
+        .file("code/app/build/out.js", 100)
+        .file("code/app/src/build/script.sh", 100)
+        .file("loose/build/out.js", 100);
+    let w = World::new(f);
+    let found = w.eval(
+        &(rule("deps", "review", "project_part = \"dependencies\"")
+            + &rule(
+                "out",
+                "safe",
+                "dir_name = \"build\", project_part = \"build_output\"",
+            )),
+    );
+    assert_eq!(w.items(&found, "deps"), ["code/app/node_modules"]);
+    assert_eq!(w.items(&found, "out"), ["code/app/build"]);
+}

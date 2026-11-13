@@ -8,6 +8,7 @@
 use super::model::{
     EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet, Toolchain,
 };
+use crate::classify::ProjectPart;
 use crate::explain::ComesBack;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -33,6 +34,7 @@ const RULE_KEYS: &[&str] = &[
     "comes_back",
     "evidence",
     "action",
+    "stays",
     "match",
 ];
 
@@ -194,6 +196,15 @@ fn parse_rule(pack: &str, table: Table) -> Result<Rule, Vec<String>> {
     let title = f.string("title");
     let explanation = f.string("explanation");
     let consequence = f.string("consequence");
+    // Optional: required on built-in rules by a test, not by the loader.
+    let stays = match f.table.remove("stays") {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s),
+        Some(_) => {
+            f.fail("`stays` must be a non-empty string (leave it out otherwise)".into());
+            None
+        }
+    };
     let safety = match f.take("safety") {
         Some(Value::String(s)) if s == "safe" => Some(RuleSafety::Safe),
         Some(Value::String(s)) if s == "review" => Some(RuleSafety::Review),
@@ -271,6 +282,7 @@ fn parse_rule(pack: &str, table: Table) -> Result<Rule, Vec<String>> {
                 comes_back,
                 evidence,
                 action,
+                stays,
                 matchers,
             })
         }
@@ -357,6 +369,7 @@ const MATCHER_KEYS: &[&str] = &[
     "app_not_installed",
     "in_downloads",
     "toolchain_not_default",
+    "project_part",
 ];
 
 fn matchers(v: Value) -> Result<Vec<Matcher>, Vec<String>> {
@@ -390,12 +403,19 @@ fn matchers(v: Value) -> Result<Vec<Matcher>, Vec<String>> {
 
 fn matcher(key: &str, v: Value) -> Result<Matcher, String> {
     match key {
-        "path_glob" => match v {
-            Value::String(s) if !s.is_empty() => match globset::Glob::new(&s) {
-                Ok(_) => Ok(Matcher::PathGlob(s)),
-                Err(e) => Err(format!("`path_glob` {s:?} is not a valid glob: {e}")),
-            },
-            _ => Err("`path_glob` must be a string".into()),
+        "path_glob" => {
+            let globs = names(key, v)?;
+            for g in &globs {
+                if let Err(e) = globset::Glob::new(g) {
+                    return Err(format!("`path_glob` {g:?} is not a valid glob: {e}"));
+                }
+            }
+            Ok(Matcher::PathGlob(globs))
+        }
+        "project_part" => match v.as_str() {
+            Some("dependencies") => Ok(Matcher::ProjectPart(ProjectPart::Dependencies)),
+            Some("build_output") => Ok(Matcher::ProjectPart(ProjectPart::BuildOutput)),
+            _ => Err("`project_part` must be \"dependencies\" or \"build_output\"".into()),
         },
         "dir_name" => names(key, v).map(Matcher::DirName),
         "file_ext" => names(key, v).map(Matcher::FileExt),
@@ -505,9 +525,9 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
         assert_eq!(dd.action, RuleAction::Trash);
         assert_eq!(
             dd.matchers,
-            vec![Matcher::PathGlob(
+            vec![Matcher::PathGlob(vec![
                 "~/Library/Developer/Xcode/DerivedData/*".into()
-            )]
+            ])]
         );
         let sim = &set.rules[1];
         assert_eq!(sim.safety, RuleSafety::Review);
@@ -540,7 +560,7 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
         assert_eq!(
             r.matchers,
             vec![
-                Matcher::PathGlob("~/x/*".into()),
+                Matcher::PathGlob(vec!["~/x/*".into()]),
                 Matcher::DirName(vec!["node_modules".into(), ".venv".into()]),
                 Matcher::FileExt(vec!["dmg".into()]),
                 Matcher::InsideProject,
@@ -779,6 +799,75 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
         assert_eq!(spec(Some("~/.cache/*")), 2);
         assert_eq!(spec(Some("~/.cache/*/models")), 3);
         assert_eq!(spec(Some("/Library/**/*.log")), 1);
+    }
+
+    #[test]
+    fn stays_is_optional_but_never_empty() {
+        let with = pack(&format!(
+            "{SAFE_BODY}stays = \"Homebrew itself\"\nmatch = {{ dir_name = \"x\" }}"
+        ));
+        let set = builtin_only(&with);
+        assert!(set.errors.is_empty(), "{:?}", set.errors);
+        assert_eq!(set.rules[0].stays.as_deref(), Some("Homebrew itself"));
+        let without = pack(&format!("{SAFE_BODY}match = {{ dir_name = \"x\" }}"));
+        assert_eq!(builtin_only(&without).rules[0].stays, None);
+        for bad in ["stays = \"  \"", "stays = 3"] {
+            let set = builtin_only(&pack(&format!(
+                "{SAFE_BODY}{bad}\nmatch = {{ dir_name = \"x\" }}"
+            )));
+            assert!(set.rules.is_empty(), "{bad}");
+            assert!(set.errors[0].reason.contains("stays"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn path_glob_takes_a_list_and_each_glob_has_its_own_specificity() {
+        let set = builtin_only(&pack(&format!(
+            "{SAFE_BODY}match = {{ path_glob = [\"~/Library/Caches/ms-playwright\", \"~/.cache/puppeteer\"] }}"
+        )));
+        assert!(set.errors.is_empty(), "{:?}", set.errors);
+        let r = &set.rules[0];
+        assert_eq!(
+            r.matchers,
+            vec![Matcher::PathGlob(vec![
+                "~/Library/Caches/ms-playwright".into(),
+                "~/.cache/puppeteer".into()
+            ])]
+        );
+        assert_eq!(
+            r.globs().collect::<Vec<_>>(),
+            ["~/Library/Caches/ms-playwright", "~/.cache/puppeteer"]
+        );
+        assert_eq!(r.specificity(), 4);
+        assert_eq!(glob_specificity("~/.cache/puppeteer"), 3);
+        for bad in ["[]", "[\"~/a/[\"]", "[3]"] {
+            let set = builtin_only(&pack(&format!(
+                "{SAFE_BODY}match = {{ path_glob = {bad} }}"
+            )));
+            assert!(set.rules.is_empty(), "{bad}");
+            assert!(set.errors[0].reason.contains("path_glob"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn project_part_parses_dependencies_and_build_output_only() {
+        for (name, part) in [
+            ("dependencies", ProjectPart::Dependencies),
+            ("build_output", ProjectPart::BuildOutput),
+        ] {
+            let set = builtin_only(&pack(&format!(
+                "{SAFE_BODY}match = {{ project_part = \"{name}\" }}"
+            )));
+            assert!(set.errors.is_empty(), "{name}: {:?}", set.errors);
+            assert_eq!(set.rules[0].matchers, vec![Matcher::ProjectPart(part)]);
+        }
+        for bad in ["\"source\"", "true"] {
+            let set = builtin_only(&pack(&format!(
+                "{SAFE_BODY}match = {{ project_part = {bad} }}"
+            )));
+            assert!(set.rules.is_empty(), "{bad}");
+            assert!(set.errors[0].reason.contains("project_part"), "{bad}");
+        }
     }
 
     #[test]

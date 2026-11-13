@@ -1,0 +1,15 @@
+# `~/Library/Caches/*.ShipIt` scores 3, the same as app caches
+# (`~/Library/Caches/*`); this pack loads before caches.toml to win the tie.
+pack = "App updaters"
+
+[[rule]]
+id = "updaters.leftovers"
+title = "App updater leftovers"
+safety = "safe"
+explanation = "Updates apps downloaded and already installed, left behind by their updater."
+consequence = "Nothing changes; the next update is downloaded when it's out."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The apps themselves and their settings"
+action = "trash"
+match = { path_glob = ["~/Library/Caches/*.ShipIt", "~/Library/Caches/*-updater"] }

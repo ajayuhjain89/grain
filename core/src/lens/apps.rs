@@ -643,6 +643,16 @@ fn data_key(raw: &str, installed: &Installed) -> Key {
     Key::Named(readable)
 }
 
+/// Whether app data named `raw` (`com.apple.Safari`, `MobileSync`,
+/// `CrashReporter`) is macOS's or one of Apple's built-in apps' by name
+/// alone, with no installed app to match: never a deleted app's leftover.
+pub(crate) fn is_macos_data(raw: &str) -> bool {
+    matches!(
+        data_key(raw, &Installed::default()),
+        Key::Apple(_) | Key::Services
+    )
+}
+
 /// Whether bundle `id` is in one of macOS's own places (`/System`,
 /// `/Library/Apple`, `/usr`): an Apple bundle there is macOS's, while one
 /// anywhere else (`Xcode.app` in Downloads) is a user's download, an app of

@@ -329,7 +329,7 @@ pub(super) const RULES: &[Rule] = &[
 ];
 
 /// Names that make a directory a project root (besides `*.xcodeproj`).
-pub(super) const PROJECT_MARKERS: [&str; 11] = [
+pub(super) const PROJECT_MARKERS: [&str; 12] = [
     ".git",
     "Cargo.toml",
     "package.json",
@@ -341,6 +341,8 @@ pub(super) const PROJECT_MARKERS: [&str; 11] = [
     "build.gradle",
     "Package.swift",
     "CMakeLists.txt",
+    // CocoaPods: `Pods/` beside it is dependencies (`pod install`).
+    "Podfile",
 ];
 
 /// Folder names that are dependencies when a direct child of a project root.

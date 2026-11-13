@@ -1,5 +1,6 @@
 //! The rule types a pack loads into. See `rules/README.md` for the TOML.
 
+use crate::classify::ProjectPart;
 use crate::explain::ComesBack;
 
 /// One cleanup rule from a pack.
@@ -19,6 +20,10 @@ pub struct Rule {
     /// The signals the rule reads.
     pub evidence: Vec<EvidenceKind>,
     pub action: RuleAction,
+    /// What the rule never touches, in one sentence ("Homebrew and the
+    /// packages you installed with it"). Required on built-in rules (checked
+    /// by `tests/rule_packs.rs`), optional on user rules.
+    pub stays: Option<String>,
     /// All must match.
     pub matchers: Vec<Matcher>,
 }
@@ -66,8 +71,9 @@ impl EvidenceKind {
 /// One condition on a node; a rule matches when all its matchers match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Matcher {
-    /// A glob on the full path; `~` is the home folder.
-    PathGlob(String),
+    /// Globs on the full path, `~` for the home folder; any one matching is
+    /// a match. A pack gives one (`path_glob = "..."`) or a list.
+    PathGlob(Vec<String>),
     /// The node's name is one of these (exact, case-insensitive).
     DirName(Vec<String>),
     /// The file's extension is one of these (without the dot).
@@ -88,6 +94,11 @@ pub enum Matcher {
     /// A version folder of `Toolchain` that isn't the tool's default. When
     /// the default can't be read, nothing matches.
     ToolchainNotDefault(Toolchain),
+    /// The topmost node of a project's dependencies or build output, as
+    /// classify decides it: a folder named in its lists directly in a project
+    /// root (`node_modules` next to `package.json`, not `src/build`). Only
+    /// [`ProjectPart::Dependencies`] and [`ProjectPart::BuildOutput`].
+    ProjectPart(ProjectPart),
 }
 
 /// A version manager whose old versions a rule can find
@@ -117,25 +128,36 @@ impl Toolchain {
 
 impl Rule {
     /// How specific the rule is, for "specific beats broad" (spec §3.3): the
-    /// number of literal components (no `*`, `?`, `[` or `{`) in its
-    /// `path_glob`, 0 without one. `~` counts as one.
-    ///
-    /// Every literal component counts, not only those before the first
-    /// wildcard: `~/.cache/*/models` (3) must beat `~/.cache/*` (2), which
-    /// counting only up to the first wildcard would make a tie (2 and 2).
+    /// highest [`glob_specificity`] of its `path_glob`s, 0 without one.
+    /// Evaluation scores each glob on its own: a node takes the specificity
+    /// of the glob that matched it.
     pub fn specificity(&self) -> usize {
+        self.globs().map(glob_specificity).max().unwrap_or(0)
+    }
+
+    /// The rule's `path_glob`s, none when it has no such matcher.
+    pub fn globs(&self) -> impl Iterator<Item = &str> {
         self.matchers
             .iter()
-            .find_map(|m| match m {
-                Matcher::PathGlob(g) => Some(
-                    g.split('/')
-                        .filter(|c| !c.is_empty() && !c.contains(['*', '?', '[', '{']))
-                        .count(),
-                ),
+            .filter_map(|m| match m {
+                Matcher::PathGlob(g) => Some(g),
                 _ => None,
             })
-            .unwrap_or(0)
+            .flatten()
+            .map(String::as_str)
     }
+}
+
+/// How specific one `path_glob` is: the number of literal components (no
+/// `*`, `?`, `[` or `{`) in it. `~` counts as one.
+///
+/// Every literal component counts, not only those before the first
+/// wildcard: `~/.cache/*/models` (3) must beat `~/.cache/*` (2), which
+/// counting only up to the first wildcard would make a tie (2 and 2).
+pub fn glob_specificity(glob: &str) -> usize {
+    glob.split('/')
+        .filter(|c| !c.is_empty() && !c.contains(['*', '?', '[', '{']))
+        .count()
 }
 
 /// Every rule that loaded, and every problem found.

@@ -1,0 +1,25 @@
+pack = "Projects"
+
+[[rule]]
+id = "projects.build_output"
+title = "Build output in idle projects"
+safety = "safe"
+explanation = "Folders a build tool makes (target, build, dist, .next) in projects you haven't touched in 6 months."
+consequence = "The next build of the project takes longer while it rebuilds them."
+comes_back = "automatically"
+evidence = ["rule", "git"]
+stays = "Your source code, the project's git history and its settings"
+action = "trash"
+match = { dir_name = ["target", "build", "dist", ".next", "DerivedData", "__pycache__", ".gradle"], project_part = "build_output", project_untouched_days = 183 }
+
+[[rule]]
+id = "projects.dependencies"
+title = "Downloaded dependencies in idle projects"
+safety = "review"
+explanation = "Libraries a package manager downloaded into projects you haven't touched in 6 months: node_modules (npm install), .venv or venv (pip install), Pods (pod install) or vendor (composer install, bundle install, go mod vendor)."
+consequence = "Before the project runs again you need to install them again, which downloads them."
+comes_back = { by_command = "npm install" }
+evidence = ["rule", "git"]
+stays = "Your source code, the project's git history and the files that list its dependencies"
+action = "trash"
+match = { dir_name = ["node_modules", ".venv", "venv", "Pods", "vendor"], project_part = "dependencies", project_untouched_days = 183 }

@@ -340,7 +340,7 @@ pub fn apply(index: &mut Index) {
 
 /// [`apply`] as the user whose home is `home`, with no running app, for
 /// tests outside this module that build `/Users/<name>` trees.
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
     apply_in(index, &Env { home, app: None });
 }

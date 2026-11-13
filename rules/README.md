@@ -13,6 +13,7 @@ explanation = "Build products and indexes Xcode makes for each project."
 consequence = "The next build of each project takes longer while Xcode rebuilds them."
 comes_back = "automatically"
 evidence = ["rule"]
+stays = "Xcode, your projects and their source code"
 action = "trash"
 match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
 ```
@@ -35,11 +36,13 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
 
 **`evidence`** (required, at least one): the signals the rule reads, from `"rule"` (the match itself), `"spotlight"` (last-used date), `"git"` (project activity), `"tool"` (an external tool such as `docker` or `xcrun`) and `"mtime"` (modification time). Every signal except `mtime` counts as reliable; confidence comes from how many reliable signals agree.
 
+**`stays`** (required on built-in rules, optional on user rules): one sentence on what the rule never touches, shown in the detail and the confirmation so a title is never read as removing the tool itself: "Homebrew and the packages you installed with it" for the Homebrew download cache. Titles name what is removed ("Homebrew download cache"), never only the tool. `tests/rule_packs.rs` fails when a built-in rule has none; when given, it must be a non-empty string.
+
 **`action`** (required): `"trash"` (move to the Trash, with Undo) or `{ command = "xcrun", args = ["simctl", "delete", "unavailable"] }` (run that tool with those arguments, passed as an array and never through a shell).
 
 **`match`** (required, at least one matcher): a table of matchers; the rule matches a node when all of them match. Unknown matchers are an error.
 
-- **`path_glob`**: a glob on the full path, with `~` for the home folder, e.g. `"~/Library/Caches/*"`.
+- **`path_glob`**: a glob on the full path, with `~` for the home folder, e.g. `"~/Library/Caches/*"`, or a list of globs, any one of which may match (`["~/Library/Caches/ms-playwright", "~/.cache/puppeteer"]`). Start each glob from a literal folder (`~/…`, `/Library/…`) or end it in a literal name or `*.ext`: a glob with neither, such as `/**/foo*`, is checked on every node of the disk and costs seconds per pass.
 - **`dir_name`**: a name or list of names the node must have, e.g. `["node_modules", ".venv"]`.
 - **`file_ext`**: an extension or list of extensions without the dot, e.g. `["dmg", "pkg"]`.
 - **`inside_project`** (`true`): the node is inside a project folder (one with a marker such as `package.json` or `Cargo.toml`).
@@ -48,8 +51,11 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
 - **`project_untouched_days`** (days above 0): the enclosing project's git was untouched for that many days. It picks which projects to look in, not which files are safe, so it is allowed on a `safe` rule whose content comes back automatically.
 - **`app_not_installed`** (`true`): the content belongs to an app that is no longer installed.
 - **`in_downloads`** (`true`): the node is in the Downloads folder.
+- **`project_part`** (`"dependencies"` or `"build_output"`): the folder classify gives that part of a project, a folder named in its lists directly in a project root (`node_modules`, `.venv`, `Pods`, `vendor`; `target`, `build`, `dist`, `.next`…), so `src/build` in a project never matches. A project root is a folder with a marker (`.git`, `package.json`, `Cargo.toml`, `Podfile`, `*.xcodeproj`…).
 - **`toolchain_not_default`** (`"nvm"`, `"rustup"` or `"pyenv"`): a version folder of that tool (`~/.nvm/versions/node/*`, `~/.rustup/toolchains/*`, `~/.pyenv/versions/*`) that isn't the tool's default, read from `~/.nvm/alias/default`, `~/.rustup/settings.toml` or `~/.pyenv/version`. When the default can't be read, nothing matches.
 
-When two rules match the same node, or one matches a folder and another something inside it, the more specific rule takes its node: the one with more literal components (no `*`, `?`, `[` or `{`) in its `path_glob` (a rule without one counts 0). Ties go to the rule loaded first, and between rules of equal specificity the outermost match wins. The broader rule keeps the rest of its folder.
+When two rules match the same node, or one matches a folder and another something inside it, the more specific rule takes its node: the one with more literal components (no `*`, `?`, `[` or `{`) in the `path_glob` that matched (each glob of a list counts on its own; a rule without one counts 0). Ties go to the rule loaded first, and between rules of equal specificity the outermost match wins. The broader rule keeps the rest of its folder.
+
+Built-in packs load in the order `rules::builtin` lists them: every specific pack before `caches.toml` (`~/Library/Caches/*` ties with `~/Library/Caches/*.ShipIt` at 3), and `dev-tools.toml` (whose `~/.cache/*` is the broad rule there) after the AI model and package manager packs. User packs load after all of them.
 
 The flag matchers take only `true`; leave them out otherwise.

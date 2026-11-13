@@ -1,0 +1,42 @@
+pack = "Xcode"
+
+[[rule]]
+id = "xcode.derived_data"
+title = "Xcode DerivedData"
+safety = "safe"
+explanation = "Build products and indexes Xcode makes for each project."
+consequence = "The next build of each project takes longer while Xcode rebuilds them."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Xcode, your projects and their source code"
+action = "trash"
+match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
+
+[[rule]]
+id = "xcode.archives"
+title = "Xcode archives"
+safety = "review"
+explanation = "Builds you archived in Xcode to submit or share, with the symbols that read their crash reports."
+consequence = "You can't resubmit these builds or read crash reports from them any more."
+comes_back = "no"
+evidence = ["rule"]
+stays = "Xcode, your projects and their source code"
+action = "trash"
+match = { path_glob = "~/Library/Developer/Xcode/Archives/*" }
+
+[[rule]]
+id = "xcode.device_support"
+title = "Xcode device support files"
+safety = "review"
+explanation = "Debugging files Xcode copies from each iPhone, iPad or Watch version you've connected."
+consequence = "The first time you connect a device on one of these versions, Xcode copies its files again, which takes a few minutes."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Xcode, your devices and your projects"
+action = "trash"
+match = { path_glob = [
+    "~/Library/Developer/Xcode/iOS DeviceSupport/*",
+    "~/Library/Developer/Xcode/watchOS DeviceSupport/*",
+    "~/Library/Developer/Xcode/tvOS DeviceSupport/*",
+    "~/Library/Developer/Xcode/visionOS DeviceSupport/*",
+] }

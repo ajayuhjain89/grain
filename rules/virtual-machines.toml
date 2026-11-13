@@ -1,0 +1,28 @@
+pack = "Virtual machines"
+
+[[rule]]
+id = "vms.app_managed"
+title = "Claude's virtual machine image"
+safety = "review"
+explanation = "A virtual machine image the Claude app downloads to run tools on your Mac."
+consequence = "Claude downloads the image again the next time you use the feature, several gigabytes."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The Claude app, your chats and its settings"
+action = "trash"
+match = { path_glob = "~/Library/Application Support/Claude/vm_bundles/*" }
+
+[[rule]]
+id = "vms.user"
+title = "Virtual machines"
+safety = "review"
+explanation = "Virtual machines you made in UTM or Parallels, each a whole computer in one file."
+consequence = "Everything inside the virtual machine is gone: its system, apps and files."
+comes_back = "no"
+evidence = ["rule"]
+stays = "UTM and Parallels themselves, and the other virtual machines"
+action = "trash"
+match = { path_glob = [
+    "~/Library/Containers/com.utmapp.UTM/Data/Documents/*.utm",
+    "~/Parallels/*.pvm",
+] }

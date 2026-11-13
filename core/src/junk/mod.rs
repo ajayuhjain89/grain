@@ -360,6 +360,7 @@ fn check(
             Matcher::DirName(names) => matchers::dir_name(names, n),
             Matcher::FileExt(exts) => matchers::file_ext(exts, n),
             Matcher::InsideProject => matchers::inside_project(n),
+            Matcher::ProjectPart(part) => matchers::project_part(cx.index, *part, n),
             Matcher::OlderThanDays(d) => matchers::older_than_days(cx, n, *d),
             Matcher::UnusedDays(d) => matchers::unused_days(cx.usage, cx.now, n, *d),
             Matcher::ProjectUntouchedDays(d) => matchers::project_untouched_days(cx, memo, n, *d),
@@ -420,9 +421,15 @@ fn resolve(
         })
     };
 
-    let mut items: Vec<Vec<FindingItem>> = (0..pf.rules.len()).map(|_| Vec::new()).collect();
+    // One list per rule: a rule with several globs has several entries.
+    let rule_count = pf.rules.last().map_or(0, |c| c.rule_ix as usize + 1);
+    let mut items: Vec<Vec<FindingItem>> = (0..rule_count).map(|_| Vec::new()).collect();
+    let mut rules: Vec<Option<&Rule>> = vec![None; rule_count];
+    for c in &pf.rules {
+        rules[c.rule_ix as usize] = Some(c.rule);
+    }
     for (i, m) in matches.into_iter().enumerate() {
-        let out = &mut items[m.rule as usize];
+        let out = &mut items[pf.rules[m.rule as usize].rule_ix as usize];
         match cuts.get(&i) {
             None => {
                 if !hidden(m.node) {
@@ -445,14 +452,15 @@ fn resolve(
             }
         }
     }
-    pf.rules
-        .iter()
+    rules
+        .into_iter()
         .zip(items)
+        .filter_map(|(rule, items)| Some((rule?, items)))
         .filter(|(_, items)| !items.is_empty())
-        .map(|(c, mut items)| {
+        .map(|(rule, mut items)| {
             items.sort_by_key(|it| it.node);
             Finding {
-                rule_id: c.rule.id.clone(),
+                rule_id: rule.id.clone(),
                 items,
             }
         })

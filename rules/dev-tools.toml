@@ -1,0 +1,65 @@
+# `devtools.xdg_cache` (`~/.cache/*`) is the broad rule for ~/.cache: it is
+# listed after browser_binaries here, and this pack loads after the AI model
+# and package manager packs, so their ~/.cache folders never land under it
+# (they also score higher; see `rules::builtin`).
+pack = "Developer tools"
+
+[[rule]]
+id = "devtools.browser_binaries"
+title = "Browser test binaries"
+safety = "review"
+explanation = "Browsers Playwright and Puppeteer downloaded to run automated tests."
+consequence = "Tests that drive a browser fail until you download the browsers again (npx playwright install, npx puppeteer browsers install)."
+comes_back = { by_command = "npx playwright install" }
+evidence = ["rule"]
+stays = "Playwright, Puppeteer, your tests and the browsers you use yourself"
+action = "trash"
+match = { path_glob = ["~/Library/Caches/ms-playwright", "~/Library/Caches/ms-playwright-go", "~/.cache/puppeteer"] }
+
+[[rule]]
+id = "devtools.old_node"
+title = "Old Node versions"
+safety = "review"
+explanation = "Node versions nvm installed that aren't your default."
+consequence = "A project that needs one of these versions needs nvm install <version> first, and the global packages installed for it are gone."
+comes_back = { by_command = "nvm install <version>" }
+evidence = ["rule"]
+stays = "nvm, your default Node version and its global packages"
+action = "trash"
+match = { path_glob = "~/.nvm/versions/node/*", toolchain_not_default = "nvm" }
+
+[[rule]]
+id = "devtools.old_rust"
+title = "Old Rust toolchains"
+safety = "review"
+explanation = "Rust toolchains rustup installed that aren't your default."
+consequence = "A project pinned to one of these toolchains downloads it again (rustup toolchain install <name>)."
+comes_back = { by_command = "rustup toolchain install <name>" }
+evidence = ["rule"]
+stays = "rustup, your default toolchain and the tools you installed with cargo"
+action = "trash"
+match = { path_glob = "~/.rustup/toolchains/*", toolchain_not_default = "rustup" }
+
+[[rule]]
+id = "devtools.old_python"
+title = "Old Python versions"
+safety = "review"
+explanation = "Python versions pyenv installed that aren't your default."
+consequence = "A project that needs one of these versions needs pyenv install <version> first, and the packages installed in it are gone."
+comes_back = { by_command = "pyenv install <version>" }
+evidence = ["rule"]
+stays = "pyenv, your default Python version and its packages"
+action = "trash"
+match = { path_glob = "~/.pyenv/versions/*", toolchain_not_default = "pyenv" }
+
+[[rule]]
+id = "devtools.xdg_cache"
+title = "Other caches in ~/.cache"
+safety = "review"
+explanation = "Files command line tools keep in ~/.cache, the shared cache folder, to work faster."
+consequence = "Tools rebuild or download what they need again the next time they run."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The tools themselves and their settings, which live elsewhere"
+action = "trash"
+match = { path_glob = "~/.cache/*" }

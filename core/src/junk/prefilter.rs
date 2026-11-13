@@ -1,6 +1,8 @@
 //! Which rules a node could match, without checking any of them (spec §3.3).
 //!
-//! Each rule is filed under one key, the most selective it has: the literal
+//! A rule is compiled once per `path_glob` (once when it has none), and each
+//! compiled entry keeps that glob's own specificity. Each entry is filed
+//! under one key, the most selective it has: the literal
 //! folder its `path_glob` starts with, else its `dir_name`s, else its
 //! `file_ext`s, else the literal name or extension its glob ends with
 //! (`**/models`, `**/*.ipsw`), else the folder its other matchers are
@@ -13,15 +15,19 @@
 //! Most nodes have no candidate at all.
 
 use super::toolchains::versions_dir;
-use crate::rules::{Matcher, Rule};
+use crate::rules::{glob_specificity, Matcher, Rule};
 use globset::{GlobBuilder, GlobMatcher};
 use std::collections::HashMap;
 
-/// A rule ready to evaluate.
+/// A rule ready to evaluate, with one of its `path_glob`s.
 pub(crate) struct Compiled<'r> {
     pub rule: &'r Rule,
+    /// Which rule, in load order (several entries share it when the rule has
+    /// several globs).
+    pub rule_ix: u32,
+    /// The specificity of this entry's glob (0 without one).
     pub spec: usize,
-    /// The `path_glob` with `~` expanded, `*` not crossing `/`.
+    /// This entry's `path_glob` with `~` expanded, `*` not crossing `/`.
     pub glob: Option<GlobMatcher>,
     /// Path components a match has, when the glob fixes it (no `**`).
     pub glob_depth: Option<usize>,
@@ -53,7 +59,10 @@ pub(crate) const TRIE_ROOT: u32 = 0;
 /// Relative cost of checking a matcher; cheap ones run first.
 fn cost(m: &Matcher) -> u8 {
     match m {
-        Matcher::DirName(_) | Matcher::FileExt(_) | Matcher::InsideProject => 0,
+        Matcher::DirName(_)
+        | Matcher::FileExt(_)
+        | Matcher::InsideProject
+        | Matcher::ProjectPart(_) => 0,
         Matcher::PathGlob(_) | Matcher::InDownloads | Matcher::ToolchainNotDefault(_) => 1,
         Matcher::AppNotInstalled => 2,
         Matcher::ProjectUntouchedDays(_) | Matcher::UnusedDays(_) => 3,
@@ -83,12 +92,17 @@ impl<'r> Prefilter<'r> {
             max_spec: 0,
         };
         let home = home.trim_end_matches('/');
-        for (i, &rule) in rules.iter().enumerate() {
-            let i = i as u32;
-            let expanded = rule.matchers.iter().find_map(|m| match m {
-                Matcher::PathGlob(g) => Some(expand(g, home)),
-                _ => None,
-            });
+        let entries = rules.iter().enumerate().flat_map(|(ix, &rule)| {
+            let globs: Vec<Option<&'r str>> = if rule.globs().next().is_some() {
+                rule.globs().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            globs.into_iter().map(move |g| (ix as u32, rule, g))
+        });
+        for (rule_ix, rule, raw_glob) in entries {
+            let i = pf.rules.len() as u32;
+            let expanded = raw_glob.map(|g| expand(g, home));
             let glob = expanded.as_deref().and_then(|g| {
                 GlobBuilder::new(g)
                     .literal_separator(true)
@@ -102,7 +116,7 @@ impl<'r> Prefilter<'r> {
                 .map(|g| components(g).count());
             let mut matchers: Vec<&Matcher> = rule.matchers.iter().collect();
             matchers.sort_by_key(|m| cost(m));
-            let spec = rule.specificity();
+            let spec = raw_glob.map_or(0, glob_specificity);
             pf.max_spec = pf.max_spec.max(spec);
 
             // The key the rule is filed under.
@@ -180,6 +194,7 @@ impl<'r> Prefilter<'r> {
 
             pf.rules.push(Compiled {
                 rule,
+                rule_ix,
                 spec,
                 glob,
                 glob_depth,

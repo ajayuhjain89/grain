@@ -1,0 +1,25 @@
+pack = "iPhone and iPad"
+
+[[rule]]
+id = "ios.software_updates"
+title = "iPhone and iPad software updates"
+safety = "safe"
+explanation = "System updates the Finder downloaded to install on an iPhone or iPad."
+consequence = "The next update or restore downloads the software again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Your devices, their backups and their data"
+action = "trash"
+match = { path_glob = "~/Library/iTunes/*Software Updates/*.ipsw" }
+
+[[rule]]
+id = "ios.device_backups"
+title = "iPhone and iPad backups"
+safety = "review"
+explanation = "Backups of an iPhone or iPad made on this Mac."
+consequence = "You can't restore a device from this backup any more; anything not also in iCloud or on the device is lost."
+comes_back = "no"
+evidence = ["rule"]
+stays = "Your devices and their iCloud backups"
+action = "trash"
+match = { path_glob = "~/Library/Application Support/MobileSync/Backup/*" }

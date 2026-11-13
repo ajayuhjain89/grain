@@ -2,7 +2,7 @@
 //! the age matchers, says why: the usage evidence that fired.
 
 use super::Context;
-use crate::classify::{app_data_owner_with_home, Category};
+use crate::classify::{app_data_owner_with_home, Category, ProjectPart};
 use crate::explain::Evidence;
 use crate::index::{Index, Node, NodeId};
 use crate::rules::Toolchain;
@@ -82,6 +82,16 @@ pub(crate) fn file_ext(exts: &[String], n: &NodeRef) -> Hit {
 /// Inside a project, below its root (classify gave it a project part).
 pub(crate) fn inside_project(n: &NodeRef) -> Hit {
     hit(n.node.part != 0)
+}
+
+/// The topmost node of project part `part`: classify gave it that part and
+/// its parent another (the parent is the project root, so `src/build` is
+/// source, not build output).
+pub(crate) fn project_part(index: &Index, part: ProjectPart, n: &NodeRef) -> Hit {
+    let parent = n.node.parent;
+    hit(n.node.part == part as u8
+        && parent != u32::MAX
+        && index.node(NodeId(parent)).part != part as u8)
 }
 
 /// The root of the project `id` is in: the nearest ancestor classify made a
@@ -186,8 +196,9 @@ pub(crate) fn unused_days(usage: &dyn UsageLookup, now: i64, n: &NodeRef, days: 
 /// The folder (or file) an app keeps in an app data folder, such as
 /// `~/Library/Application Support/<App>`, for an app not in `installed`
 /// (lowercased names). Only the app's own top item matches, not what is
-/// inside it. With no installed apps known, nothing matches: an empty list
-/// means "unknown", not "everything was deleted".
+/// inside it, and never macOS's own data (`MobileSync`, `com.apple.*`). With
+/// no installed apps known, nothing matches: an empty list means "unknown",
+/// not "everything was deleted".
 pub(crate) fn app_not_installed(home: &str, installed: &HashSet<String>, n: &NodeRef) -> Hit {
     if installed.is_empty() {
         return Hit::Miss;
@@ -198,6 +209,12 @@ pub(crate) fn app_not_installed(home: &str, installed: &HashSet<String>, n: &Nod
     };
     let parent = path.rsplit_once('/').map_or("", |(p, _)| p);
     if app_data_owner_with_home(parent, Some(home)).is_some() {
+        return Hit::Miss;
+    }
+    // macOS's own data (`MobileSync`, `com.apple.*`) belongs to no app the
+    // installed list would name.
+    let raw = path.rsplit('/').next().unwrap_or_default();
+    if crate::lens::apps::is_macos_data(raw) {
         return Hit::Miss;
     }
     hit(!installed.contains(&owner.to_lowercase()))

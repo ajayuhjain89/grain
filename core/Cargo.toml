@@ -41,3 +41,7 @@ peak_alloc = { workspace = true }
 [[test]]
 name = "scan_integration"
 required-features = ["testkit"]
+
+[[test]]
+name = "rule_packs"
+required-features = ["testkit"]

@@ -1,0 +1,49 @@
+pack = "AI models"
+
+[[rule]]
+id = "models.huggingface"
+title = "Hugging Face model downloads"
+safety = "review"
+explanation = "Models and datasets programs downloaded from Hugging Face."
+consequence = "A program that uses one of these models downloads it again when it next loads it, often many gigabytes."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Your Hugging Face sign-in and the programs that use the models"
+action = "trash"
+match = { path_glob = "~/.cache/huggingface/hub/*" }
+
+[[rule]]
+id = "models.lmstudio"
+title = "LM Studio models"
+safety = "review"
+explanation = "Models you downloaded in LM Studio."
+consequence = "LM Studio downloads a model again when you choose it, often many gigabytes."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "LM Studio, its settings and your chats"
+action = "trash"
+match = { path_glob = "~/.lmstudio/models/*" }
+
+[[rule]]
+id = "models.cache_models"
+title = "Downloaded AI models"
+safety = "review"
+explanation = "Models a program downloaded into its folder in ~/.cache."
+consequence = "The program downloads the model again when it next loads it, often many gigabytes."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The programs that use the models and the rest of their folders"
+action = "trash"
+match = { path_glob = "~/.cache/*/models" }
+
+[[rule]]
+id = "models.ollama"
+title = "Ollama models"
+safety = "review"
+explanation = "Models you pulled with Ollama."
+consequence = "To use a model again you pull it again, often many gigabytes."
+comes_back = { by_command = "ollama pull <model>" }
+evidence = ["rule"]
+stays = "Ollama and its settings"
+action = "trash"
+match = { path_glob = "~/.ollama/models" }
