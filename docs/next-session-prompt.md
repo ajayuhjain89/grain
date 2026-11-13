@@ -1,29 +1,21 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-13 — milestone 3a: Tasks 1–10 done, Tasks 11–12 in progress or just finished; stage 3b designed and planned)
+STATE (last updated: 2026-11-14 — milestone 3a DONE on branch m3-system-reclaim, pushed; not merged)
 - Milestones 1 and 2 DONE on main: main = origin/main = 9775573.
-- Milestone 3 is now three stages:
-  - **3a** (in progress): rules, Suggestions + explainable detail, Junk files, System Data/macOS, three numbers, command rules, Settings › Cleanup.
+- Milestone 3 is three stages:
+  - **3a DONE** (2026-11-14): rules, Suggestions + explainable detail, Junk files, System Data/macOS, three numbers, command rules with Stop, Settings › Cleanup. Branch `m3-system-reclaim` at the commit after cceaad4 (docs). Results docs/m3a-results.md, rulings docs/m3a-rulings.md. make lint && make test green at cceaad4. Final opus review (2 Critical, 10 Important) fixed in two passes.
   - **3b** (approved 2026-11-13): Smart suggestions. Spec docs/superpowers/specs/2026-11-13-smart-suggestions-design.md, plan docs/superpowers/plans/2026-11-13-smart-suggestions.md (13 tasks).
   - **3c:** duplicates + Settings › Categories.
-  - Storage Health and Live activity stay in milestone 4. Milestone 5 keeps Organize, backup exclusions and external disks; its relevance work moved to 3b.
-- Branch `m3-system-reclaim` (local commits not yet pushed since 356ff20):
-  - Spec amendment a4666f8 (spec §11).
-  - Swift hang fix 1ae9bca.
-  - Tasks 4–5 7614143, 10856ab; specificity wording bcb74bd; Tasks 6–7 4d9da5a, 2022fe8.
-  - Credential fix 48f4b22; Tasks 8–10 0e639e0, 9ff0203, 7c13a8c.
-  - 3b spec fd6b023, 3b plan 64cbff5, handoff 52cb59f.
-  - Tasks 11–12 (+ a fix commit) were dispatched with BASE 7c13a8c. Check `git log 7c13a8c..HEAD` and the ledger for whether they completed.
-- Verified 2026-11-13: full `make test` green at 1ae9bca (Rust, FFI, Swift 205, renders, UI audit, perf). Core suite green after Task 10 (418 lib + cli 12 + rule_packs 17 + suggest_rules 12 + others). `make doctor` was needed once (build.noindex/sdkroot).
-- Ledger (git-ignored, local only): .superpowers/sdd/2026-11-09-m3a-system-reclaim/progress.md. It holds every task completion, every Ruling, and interface changes for later tasks. Reports: task-1-3, 4-5, 6-7, 8-10, 11-12-report.md. Briefs task-N-brief.md (regenerated after amendments); common.md is the shared dispatch context. READ THE LEDGER FIRST.
-- Grain.app (build.noindex/Grain.app) HAS Full Disk Access. Window 1280×800. For GUI checks use keyboard shortcuts via osascript (⌘[ back, ⌘1 map, ⌘2 list); synthetic CGEvent clicks landed ~150 pt below screenshot coordinates. Check Grain is frontmost first. `ls` is aliased to eza — use /bin/ls. macOS has no `timeout`: use `perl -e 'alarm N; exec @ARGV' cmd`.
+  - Storage Health and Live activity stay in milestone 4. Milestone 5 keeps Organize, backup exclusions and external disks.
+- The 3a follow-up (remove ios.device_backups / assistants.histories, protect MobileSync/Backup, ~/.claude/projects, ~/.codex/sessions, ~/.gemini/tmp) is DONE (3ab8e7a).
+- 3a ledger (git-ignored): .superpowers/sdd/2026-11-09-m3a-system-reclaim/progress.md (+ final-review.md, fix-1/2-report.md).
+- User decisions 2026-11-14 (in spec): Low-confidence rows rank last; Apple's own daemon caches never offered; sidebar Junk total = Junk header (ticked by default); Stop for command runs. From prefs: Biggest wins donut; Not now list with Show again; Low/irreversible review rules start unticked; unknown-date apps on a "Couldn't tell" line.
+- Open 3a findings (carry into 3b or a small follow-up): review Minor M10, M11, M12, M14 (CLI total includes needs-admin bytes); Junk rule box has no mixed state; Suggestions reloads on every app launch/quit (debounce); history Put back a11y unproven; Docker freed bytes use Docker's sizes; perf margin ~26 ms; window render suite slows over its run.
+- Grain.app (build.noindex/Grain.app) HAS Full Disk Access. Window 1280×800. GUI checks: drive by accessibility (System Events `perform action "AXPress"`, sidebar = buttons of group 1 of splitter group 1 of group 1 of window 1; Suggestions rows/list = UI element 1 of scroll area 1 of group 2 …). Synthetic clicks don't work. The user's Spaces switching hides the window — ask them to stay off the Mac during a screen check. `ls` is aliased to eza — use /bin/ls. macOS has no `timeout`: use `perl -e 'alarm N; exec @ARGV' cmd`.
 
 NEXT
-1. Confirm Tasks 11–12: `git log --oneline 7c13a8c..HEAD`, read task-11-12-report.md, run `cargo test -p grain-ffi --features test-hooks` and the core suite. Log "Task 11/12: complete" plus rulings in the ledger. If they didn't finish, re-dispatch from the briefs (BASE = last commit), carrying the ledger rulings for 11–12.
-2. Continue 3a in groups: 13–14, 15–16, 17–18, 19–20, 21, 22. Each dispatch gets common.md + the task briefs + report file `task-A-B-report.md` + the interface changes and carry-ins logged in the ledger. Before Swift tasks, run `make ffi` if bindings changed.
-3. Task 22 needs the user's OK for ~2 min of screen. Then one final opus review over 9775573..HEAD + one fix pass. Collect every `Ruling:` line into docs/m3a-rulings.md, push `m3-system-reclaim`, and ask before touching main.
-4. **3a follow-up** (the user decided "protect completely"): remove the rules `ios.device_backups` and `assistants.histories`, and protect `~/Library/Application Support/MobileSync/Backup`, `~/.claude/projects`, `~/.codex/sessions` and `~/.gemini/tmp` in safety.rs. One small task with tests.
-5. **Stage 3b:** cut `m3b-smart-suggestions` from `m3-system-reclaim`, start a new ledger for the 3b plan, and build its 13 tasks the same way.
+1. Ask the user whether to merge `m3-system-reclaim` into main (never touch main without asking).
+2. **Stage 3b:** cut `m3b-smart-suggestions` from `m3-system-reclaim` (or main after merge), start a new ledger .superpowers/sdd/2026-11-14-m3b-smart-suggestions/, run the pre-flight scan against the 3b plan (check it against 3a's final interfaces: setRunningApps, tickedByDefault, couldntTell, JunkRule.action, RulesPage.notNow, ranking bands), and build its 13 tasks in groups the same way.
 - Optional, ask the user: `cargo clean` (target/ ~12 GB); delete ~401 empty ~/Library/Preferences/grain-test-*.plist; show "245 GB usable of a 256 GB drive".
 
 MY STANDING PREFERENCES
