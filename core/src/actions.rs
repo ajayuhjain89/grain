@@ -6,8 +6,10 @@
 //!
 //! - a trash: `{"v":1,"kind":"trash","id":…,"time":…,"source":…,"original":…,"trash":…,"bytes":…,"reclaimable":…,"dev":…,"inode":…}`
 //! - a Put back: `{"v":1,"kind":"put_back","ref":<id of the trash>,"time":…}`
-//! - a command run: `{"v":1,"kind":"command","id":…,"time":…,"rule":…,"command":[…],"exit":…,"freed":…}`,
-//!   `freed` measured (`bytes_before - bytes_after`), 0 for a failed run.
+//! - a command run: `{"v":1,"kind":"command","id":…,"time":…,"rule":…,"command":[…],"exit":…,"bytes_before":…,"bytes_after":…,"freed":…}`
+//!   (spec §3.8), `freed` measured (`bytes_before - bytes_after`), 0 for a
+//!   failed run. Lines written before `bytes_before` / `bytes_after` were
+//!   added still read (without them).
 //!   A command can't be undone, so Put back refuses it.
 //!
 //! A line without `kind` (none was ever written so, but a hand-edited or
@@ -95,6 +97,10 @@ pub struct CommandRun {
     pub rule_id: String,
     pub command: Vec<String>,
     pub exit: i32,
+    /// What the tool reported before and after the run; `None` on a line
+    /// written before they were recorded.
+    pub bytes_before: Option<u64>,
+    pub bytes_after: Option<u64>,
 }
 
 /// A trash or a command run as [`History::entries`] reads it back.
@@ -206,6 +212,8 @@ impl History {
                 rule_id: run.rule_id.clone(),
                 command: run.command.clone(),
                 exit: run.exit,
+                bytes_before: Some(run.bytes_before),
+                bytes_after: Some(run.bytes_after),
             }),
         };
         let mut lines = Vec::new();
@@ -219,6 +227,8 @@ impl History {
                 rule: &run.rule_id,
                 command: &run.command,
                 exit: run.exit,
+                bytes_before: run.bytes_before,
+                bytes_after: run.bytes_after,
                 freed,
             },
         )
@@ -299,6 +309,8 @@ impl History {
                         rule_id: c.rule,
                         command: c.command,
                         exit: c.exit,
+                        bytes_before: c.bytes_before,
+                        bytes_after: c.bytes_after,
                     }),
                 }),
                 Some(Line::PutBack(p)) if p.v == LINE_VERSION => {
@@ -417,6 +429,8 @@ struct CommandLine<'a> {
     rule: &'a str,
     command: &'a [String],
     exit: i32,
+    bytes_before: u64,
+    bytes_after: u64,
     freed: u64,
 }
 
@@ -451,6 +465,10 @@ struct CommandIn {
     rule: String,
     command: Vec<String>,
     exit: i32,
+    #[serde(default)]
+    bytes_before: Option<u64>,
+    #[serde(default)]
+    bytes_after: Option<u64>,
     freed: u64,
 }
 
@@ -758,6 +776,10 @@ mod tests {
         assert_eq!(cmd.rule_id, "docker.unused_images");
         assert_eq!(cmd.command[0], "docker");
         assert_eq!(cmd.exit, 0);
+        assert_eq!(
+            (cmd.bytes_before, cmd.bytes_after),
+            (Some(5_000), Some(1_000))
+        );
         assert_eq!(ok.time, 40);
 
         let text = std::fs::read_to_string(&h.path).unwrap();
@@ -765,7 +787,7 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                r#"{{"v":1,"kind":"command","id":"{}","time":40,"rule":"docker.unused_images","command":["docker","image","rm","sha256:aaa"],"exit":0,"freed":4000}}"#,
+                r#"{{"v":1,"kind":"command","id":"{}","time":40,"rule":"docker.unused_images","command":["docker","image","rm","sha256:aaa"],"exit":0,"bytes_before":5000,"bytes_after":1000,"freed":4000}}"#,
                 ok.id
             )
         );
@@ -800,16 +822,24 @@ mod tests {
                 "\n",
                 r#"{"v":1,"kind":"trash","id":"00000000000000bb","time":6,"source":"Large files","original":"/Users/me/b","trash":"/Users/me/.Trash/b","bytes":8,"reclaimable":8,"dev":1,"inode":10}"#,
                 "\n",
+                // A command line from before `bytes_before` / `bytes_after`.
+                r#"{"v":1,"kind":"command","id":"00000000000000cc","time":7,"rule":"docker.build_cache","command":["docker","builder","prune","--force"],"exit":0,"freed":900}"#,
+                "\n",
             ),
         )
         .unwrap();
         let all = h.entries().unwrap();
-        assert_eq!(all.len(), 2);
-        assert!(all
+        assert_eq!(all.len(), 3);
+        let old = &all[0];
+        assert_eq!(old.kind, EntryKind::Command);
+        assert_eq!(old.reclaimable, 900);
+        let run = old.command.as_ref().unwrap();
+        assert_eq!((run.bytes_before, run.bytes_after), (None, None));
+        assert!(all[1..]
             .iter()
             .all(|e| e.kind == EntryKind::Trash && e.command.is_none()));
-        assert_eq!(all[1].id, "00000000000000aa");
-        assert_eq!(all[1].bytes, 7);
+        assert_eq!(all[2].id, "00000000000000aa");
+        assert_eq!(all[2].bytes, 7);
     }
 
     #[test]

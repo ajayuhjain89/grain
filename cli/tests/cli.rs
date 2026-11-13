@@ -12,9 +12,13 @@ fn fixture() -> Fixture {
     Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")))
 }
 
+/// `grain` with its own empty Grain folder (`GRAIN_SUPPORT_DIR`), never the
+/// developer's `~/Library/Application Support/Grain`.
 fn grain(args: &[&str]) -> Output {
+    let support = tempfile::tempdir().expect("temp dir");
     Command::new(env!("CARGO_BIN_EXE_grain"))
         .args(args)
+        .env("GRAIN_SUPPORT_DIR", support.path())
         .output()
         .expect("run grain")
 }
@@ -230,12 +234,39 @@ fn idle_project() -> Fixture {
 
 /// `grain` with no tools on `PATH`, so command rules skip at once.
 fn grain_without_tools(args: &[&str]) -> Output {
+    let support = tempfile::tempdir().expect("temp dir");
+    grain_without_tools_in(support.path(), args)
+}
+
+/// [`grain_without_tools`] with `support` as its Grain folder.
+fn grain_without_tools_in(support: &Path, args: &[&str]) -> Output {
     let empty = tempfile::tempdir().expect("temp dir");
     Command::new(env!("CARGO_BIN_EXE_grain"))
         .args(args)
         .env("PATH", empty.path())
+        .env("GRAIN_SUPPORT_DIR", support)
         .output()
         .expect("run grain")
+}
+
+#[test]
+fn the_grain_folder_comes_from_the_environment() {
+    let f = idle_project();
+    let support = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        support.path().join("overrides.json"),
+        r#"{"v":1,"rules_off":["projects.build_output"]}"#,
+    )
+    .unwrap();
+    let json = stdout_json(&grain_without_tools_in(
+        support.path(),
+        &["suggestions", root(&f), "--json"],
+    ));
+    let rows = json["suggestions"].as_array().expect("suggestions array");
+    assert!(
+        rows.iter().all(|r| r["rule"] != "projects.build_output"),
+        "the rule turned off in the temp folder still shows: {json}"
+    );
 }
 
 #[test]

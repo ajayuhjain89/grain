@@ -885,6 +885,49 @@ fn credential_files_stay_when_the_whole_folder_matches() {
     assert_eq!(items, [full("~/.cache/huggingface/xet")], "{findings:?}");
 }
 
+#[test]
+fn credential_looking_files_anywhere_in_the_cache_folder_stay() {
+    // `devtools.xdg_cache` matches `~/.cache/gh` and `~/.cache/tool` whole;
+    // their sign-in files are cut out, the rest is still offered.
+    let mut t = VirtualTree::new(NOW);
+    t.file("~/.cache/gh/token", 10, 1)
+        .file("~/.cache/gh/blobs/a", KB, 1)
+        .file("~/.cache/tool/deep/credentials.json", 10, 1)
+        .file("~/.cache/tool/deep/client.pem", 10, 1)
+        .file("~/.cache/tool/deep/auth.json", 10, 1)
+        .file("~/.cache/tool/deep/data.bin", KB, 1);
+    let index = t.finish();
+    let set = rules::load(builtin(), None);
+    let usage = FakeUsage::default();
+    let installed = HashSet::new();
+    let defaults = HashMap::new();
+    let ov_dir = tempfile::tempdir().unwrap();
+    let (ov, _) = Overrides::load(ov_dir.path(), Arc::new(FixedClock));
+    let cx = Context {
+        index: &index,
+        home: VIRTUAL_HOME,
+        now: NOW,
+        usage: &usage,
+        installed_apps: &installed,
+        excluded: &[],
+        toolchain_defaults: &defaults,
+    };
+    let findings = evaluate(&set, &cx, &ov);
+    let mut items: Vec<String> = findings
+        .iter()
+        .flat_map(|f| f.items.iter().map(|it| index.display_path(it.node)))
+        .collect();
+    items.sort();
+    assert_eq!(
+        items,
+        [
+            full("~/.cache/gh/blobs"),
+            full("~/.cache/tool/deep/data.bin")
+        ],
+        "{findings:?}"
+    );
+}
+
 /// Folders below `~/Library/Caches` and `~/.cache` that a specific rule
 /// owns, and the rule. Some tie with the broad rule on specificity, so this
 /// pins the load order too.

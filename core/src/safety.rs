@@ -104,6 +104,25 @@ pub const HOME_CREDENTIALS: [&str; 2] = [
     ".cache/huggingface/stored_tokens",
 ];
 
+/// The cache folder, relative to a home, where any file with a sign-in
+/// name ([`is_credential_name`]) is protected, at any depth.
+pub const HOME_CACHE: &str = ".cache";
+
+/// Whether a file name looks like a sign-in file: `token`,
+/// `stored_tokens`, `credentials*`, `*.pem`, `*.key` or `auth*.json` (any
+/// case). Such files under `~/.cache` ([`HOME_CACHE`]) are protected, with
+/// everything below them, so a broad cache rule never carries them away.
+pub fn is_credential_name(name: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let n = lower.as_slice();
+    n == b"token"
+        || n == b"stored_tokens"
+        || n.starts_with(b"credentials")
+        || n.ends_with(b".pem")
+        || n.ends_with(b".key")
+        || (n.starts_with(b"auth") && n.ends_with(b".json"))
+}
+
 /// Folder names that hold regenerable media inside a `*.fcpbundle`.
 const FCP_MEDIA: [&[u8]; 4] = [
     b"Render Files",
@@ -194,7 +213,8 @@ fn running_app() -> Option<&'static [u8]> {
 /// `/bin`, `/sbin`, `/usr` (but not `/usr/local`), `/private/etc`,
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
 /// exact paths `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`;
-/// Grain's own data directory; the sign-in files in [`HOME_CREDENTIALS`];
+/// Grain's own data directory; the sign-in files in [`HOME_CREDENTIALS`]
+/// and any file with a sign-in name under `~/.cache` ([`is_credential_name`]);
 /// every `*.photoslibrary`, inside and out; and
 /// the running app (the outermost `*.app` bundle around the current
 /// executable, or the executable itself outside a bundle).
@@ -238,6 +258,11 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
                 || HOME_CREDENTIALS
                     .iter()
                     .any(|c| strip_dir(rest, c.as_bytes()).is_some())
+                || strip_dir(rest, HOME_CACHE.as_bytes()).is_some_and(|inside| {
+                    inside
+                        .split(|&b| b == b'/')
+                        .any(|c| !c.is_empty() && is_credential_name(c))
+                })
         })
 }
 
@@ -1346,6 +1371,40 @@ mod tests {
             &no_env()
         ));
         assert!(HOME_CREDENTIALS.contains(&".cache/huggingface/token"));
+    }
+
+    #[test]
+    fn credential_looking_files_anywhere_under_the_cache_folder_are_protected() {
+        for p in [
+            "/Users/me/.cache/gh/token",
+            "/Users/me/.cache/tool/stored_tokens/a",
+            "/Users/me/.cache/gcloud/credentials.db",
+            "/Users/me/.cache/x/y/credentials",
+            "/Users/me/.cache/certs/client.pem",
+            "/Users/me/.cache/ssh/id.key",
+            "/Users/me/.cache/app/auth.json",
+            "/Users/me/.cache/app/auth_v2.json",
+            "/Users/me/.cache/app/Auth-Token.JSON",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/.cache",
+            "/Users/me/.cache/gh",
+            "/Users/me/.cache/app/tokens.txt",
+            "/Users/me/.cache/app/author.txt",
+            "/Users/me/.cache/app/keys",
+            "/Users/me/.cache/app/auth.jsonl",
+            // Only under `~/.cache`.
+            "/Users/me/Library/Caches/app/token",
+            "/Users/me/Projects/site/server.key",
+            "/Users/you/.cache/gh/token",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        assert!(is_credential_name(b"token"));
+        assert!(is_credential_name(b"credentials.json"));
+        assert!(!is_credential_name(b"tokenizer.json"));
     }
 
     #[test]
