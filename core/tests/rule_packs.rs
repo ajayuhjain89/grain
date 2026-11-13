@@ -5,8 +5,11 @@
 //! what stays.
 
 use grain_core::explain::ComesBack;
+use grain_core::index::derived::Derived;
 use grain_core::index::{Index, NodeId};
-use grain_core::junk::{evaluate, Context, Finding};
+use grain_core::junk::tools::{ToolError, ToolOutput, ToolRunner};
+use grain_core::junk::{evaluate, evaluate_commands, evaluate_unused_apps, Context, Finding};
+use grain_core::lens::{DiskTotals, LensCtx, ProjectionCache};
 use grain_core::overrides::{Clock, Overrides};
 use grain_core::rules::{self, builtin, glob_specificity, RuleSafety, RuleSet, Toolchain};
 use grain_core::testkit::{VirtualTree, VIRTUAL_HOME};
@@ -14,6 +17,7 @@ use grain_core::usage::UsageLookup;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// A fixed "now": 2026-10-31T00:00:00Z.
 const NOW: i64 = 1_793_404_800;
@@ -236,6 +240,12 @@ fn home_tree() -> Index {
         )
         .file("~/.pyenv/versions/3.11.9/bin/python", KB, 1)
         .file("~/.pyenv/versions/3.12.4/bin/python", KB, 1)
+        // Apps: one unused for 200 days with its data, one used this week.
+        .app("/Applications/Unused.app", "com.example.unused", KB)
+        .file("~/Library/Application Support/Unused/db", KB, 200)
+        .file("~/Library/Containers/com.example.unused/Data/x", KB, 200)
+        .app("/Applications/Daily.app", "com.example.daily", KB)
+        .file("~/Library/Application Support/Daily/db", KB, 1)
         // AI assistants.
         .file("~/.claude/projects/-Users-me-old/session.jsonl", KB, 120)
         .file("~/.claude/projects/-Users-me-new/session.jsonl", KB, 10)
@@ -266,6 +276,12 @@ impl World {
         ] {
             usage.projects.insert(full(root), NOW - days * DAY);
         }
+        usage
+            .apps
+            .insert("/Applications/Unused.app".into(), NOW - 200 * DAY);
+        usage
+            .apps
+            .insert("/Applications/Daily.app".into(), NOW - 3 * DAY);
         let installed: HashSet<String> = [
             "Slack",
             "MathWorks",
@@ -273,6 +289,8 @@ impl World {
             "Docker",
             "UTM",
             "GarageBand",
+            "Unused",
+            "Daily",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -297,7 +315,28 @@ impl World {
             excluded: &excluded,
             toolchain_defaults: &defaults,
         };
-        let findings = evaluate(&set, &cx, &ov);
+        let mut findings = evaluate(&set, &cx, &ov);
+        // Unused apps come from the App lens.
+        let derived = Derived::build(&index);
+        let disk = DiskTotals {
+            capacity: 0,
+            free: 0,
+            purgeable: None,
+            macos_volumes: Vec::new(),
+            vm: 0,
+            scanned: 0,
+        };
+        let cache = ProjectionCache::default();
+        let lens = LensCtx {
+            index: &index,
+            derived: &derived,
+            disk: &disk,
+            home: Some(VIRTUAL_HOME),
+            now: NOW,
+            cache: &cache,
+        };
+        let apps = grain_core::lens::apps::installed(&lens);
+        findings.extend(evaluate_unused_apps(&set, &cx, &apps, &ov));
         World {
             index,
             set,
@@ -462,6 +501,10 @@ const CASES: &[Case] = &[
     case!("assistants.histories",
         matches: ["~/.claude/projects/-Users-me-old", "~/.codex/sessions/2025", "~/.gemini/tmp/abc"],
         not: ["~/.claude/projects/-Users-me-new", "~/.claude/settings.json"]),
+    case!("apps.unused",
+        matches: ["/Applications/Unused.app", "~/Library/Application Support/Unused",
+                  "~/Library/Containers/com.example.unused"],
+        not: ["/Applications/Daily.app", "~/Library/Application Support/Daily"]),
     case!("downloads.videos",
         matches: ["~/Downloads/talk.mp4", "~/Downloads/clip.MOV"],
         not: ["~/Downloads/new.mkv", "~/Movies/old.mp4", "~/Downloads/Old.dmg"]),
@@ -574,6 +617,10 @@ fn safety_and_comes_back_are_as_the_spec_says() {
         ("updaters.leftovers", Safe, Automatically),
         ("assistants.histories", Review, No),
         ("downloads.videos", Review, No),
+        ("docker.unused_images", Review, by_cmd("docker pull")),
+        ("docker.build_cache", Review, Automatically),
+        ("simulators.unavailable", Review, No),
+        ("apps.unused", Review, No),
     ];
     for (id, safety, comes_back) in want {
         let r = set
@@ -606,18 +653,80 @@ fn safety_and_comes_back_are_as_the_spec_says() {
 #[test]
 fn every_builtin_rule_has_a_fixture_test() {
     let set = rules::load(builtin(), None);
-    let builtin_ids: HashSet<&str> = set
-        .rules
-        .iter()
-        .filter(|r| r.action == rules::RuleAction::Trash)
-        .map(|r| r.id.as_str())
-        .collect();
-    let cased: HashSet<&str> = CASES.iter().map(|c| c.id).collect();
-    assert_eq!(CASES.len(), cased.len(), "a rule has two cases");
+    let builtin_ids: HashSet<&str> = set.rules.iter().map(|r| r.id.as_str()).collect();
+    let ids = || {
+        CASES
+            .iter()
+            .map(|c| c.id)
+            .chain(COMMAND_CASES.iter().map(|c| c.0))
+    };
+    let cased: HashSet<&str> = ids().collect();
+    assert_eq!(ids().count(), cased.len(), "a rule has two cases");
     let untested: Vec<_> = builtin_ids.difference(&cased).collect();
     let unknown: Vec<_> = cased.difference(&builtin_ids).collect();
     assert!(untested.is_empty(), "rules without a case: {untested:?}");
     assert!(unknown.is_empty(), "cases for no rule: {unknown:?}");
+}
+
+/// Answers by `(tool, args joined by spaces)`, like a docker with two
+/// images (one used by a container) and an xcrun with one unavailable
+/// simulator; anything else is missing.
+struct FakeTools;
+
+impl ToolRunner for FakeTools {
+    fn run(&self, tool: &str, args: &[&str], _: Duration) -> Result<ToolOutput, ToolError> {
+        let stdout = match (tool, args.join(" ").as_str()) {
+            ("docker", "image ls --format {{json .}}") => concat!(
+                r#"{"ID":"aaa111","Repository":"node","Tag":"20","Size":"1.1GB"}"#,
+                "\n",
+                r#"{"ID":"bbb222","Repository":"postgres","Tag":"16","Size":"420MB"}"#,
+            ),
+            ("docker", "ps -a --format {{.Image}}") => "postgres:16\n",
+            ("docker", "system df --format {{json .}}") => {
+                r#"{"Reclaimable":"850MB","Size":"850MB","Type":"Build Cache"}"#
+            }
+            ("xcrun", "simctl list devices unavailable -j") => {
+                r#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-16-4":[{"udid":"A1","name":"iPhone 14"}]}}"#
+            }
+            _ => return Err(ToolError::Missing),
+        };
+        Ok(ToolOutput {
+            stdout: stdout.into(),
+            status: 0,
+        })
+    }
+}
+
+/// Each command rule's case: the item ids it lists from [`FakeTools`], and
+/// whether its command takes them all or none.
+const COMMAND_CASES: &[(&str, &[&str], bool)] = &[
+    ("docker.unused_images", &["aaa111"], false),
+    ("docker.build_cache", &["build-cache"], true),
+    ("simulators.unavailable", &["A1"], true),
+];
+
+#[test]
+fn every_command_rule_lists_its_items_from_its_tool() {
+    let set = rules::load(builtin(), None);
+    let dir = tempfile::tempdir().unwrap();
+    let (ov, _) = Overrides::load(dir.path(), Arc::new(FixedClock));
+    let found = evaluate_commands(&set, &FakeTools, &ov);
+    for &(id, items, all_or_nothing) in COMMAND_CASES {
+        let f = found
+            .iter()
+            .find(|f| f.rule_id == id)
+            .unwrap_or_else(|| panic!("no finding for {id}"));
+        let got: Vec<&str> = f.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(got, items, "{id}");
+        assert_eq!(f.all_or_nothing, all_or_nothing, "{id}");
+        assert_eq!(f.skipped, None, "{id}");
+        let rule = set.rules.iter().find(|r| r.id == id).unwrap();
+        assert!(
+            matches!(rule.action, rules::RuleAction::Command { .. }),
+            "{id}"
+        );
+        assert!(rule.evidence.contains(&rules::EvidenceKind::Tool), "{id}");
+    }
 }
 
 #[test]

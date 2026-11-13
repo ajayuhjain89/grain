@@ -116,9 +116,12 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// The id of `view`, registered in this generation.
+    /// The id of `view`, registered in this generation. An app level opened
+    /// by a unit the app is no longer known by gets the id of the app's
+    /// current level (`lens::canonical`), so one app has one view id.
     pub(crate) fn view_id(&self, view: &View) -> u64 {
-        self.loaded.view_id(view, &self.shared.next_view)
+        let view = grain_core::lens::canonical(&self.ctx, view);
+        self.loaded.view_id(&view, &self.shared.next_view)
     }
 
     /// The files at or below `e`: a node's from the derived counts, a

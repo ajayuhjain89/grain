@@ -560,27 +560,18 @@ fn in_downloads_and_older_than_days() {
     );
 }
 
+/// `unused_days` makes an app rule: it is evaluated over the installed apps
+/// (`evaluate_unused_apps`), and the tree pass finds nothing for it.
 #[test]
-fn unused_days_needs_a_spotlight_date() {
+fn app_rules_find_nothing_in_the_tree_pass() {
     let mut f = Fixture::new();
-    f.file("Applications/Old.app/Contents/MacOS/old", 100)
-        .file("Applications/Recent.app/Contents/MacOS/recent", 100)
-        .file("Applications/Unknown.app/Contents/MacOS/unknown", 100);
+    f.file("Applications/Old.app/Contents/MacOS/old", 100);
     let mut w = World::new(f);
     w.usage
         .apps
         .insert(w.path("Applications/Old.app"), now() - 400 * DAY);
-    w.usage
-        .apps
-        .insert(w.path("Applications/Recent.app"), now() - 3 * DAY);
-    let found = w.eval(&rule(
-        "unused",
-        "review",
-        "file_ext = \"app\", unused_days = 183",
-    ));
-    // Spotlight knowing nothing is "unknown", never "unused".
-    assert_eq!(w.items(&found, "unused"), ["Applications/Old.app"]);
-    assert_eq!(found[0].items[0].evidence[1].source, "Spotlight");
+    let found = w.eval(&rule("unused", "review", "unused_days = 183"));
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

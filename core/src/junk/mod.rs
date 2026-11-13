@@ -24,11 +24,19 @@
 //! doesn't offer them again as part of a folder.
 //!
 //! Command rules (`action = { command = ... }`) find nothing here: their items
-//! come from the tool they run.
+//! come from the tool they run ([`evaluate_commands`]). App rules (those with
+//! `unused_days`) find nothing here either: they are evaluated over the
+//! installed apps ([`evaluate_unused_apps`]).
 
+mod apps;
+mod commands;
 pub mod matchers;
 pub mod prefilter;
 pub mod toolchains;
+pub mod tools;
+
+pub use apps::evaluate_unused_apps;
+pub use commands::{evaluate_commands, item_key, CommandFinding, CommandItem};
 
 use crate::classify::{app_data_folders, push_component};
 use crate::explain::Evidence;
@@ -89,7 +97,11 @@ pub fn evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Fin
     let running: Vec<&Rule> = rules
         .rules
         .iter()
-        .filter(|r| overrides.rule_on(&r.id) && r.action == RuleAction::Trash)
+        .filter(|r| {
+            overrides.rule_on(&r.id)
+                && r.action == RuleAction::Trash
+                && apps::app_rule_days(r).is_none()
+        })
         .collect();
     if running.is_empty() {
         return Vec::new();

@@ -38,16 +38,16 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
 
 **`stays`** (required on built-in rules, optional on user rules): one sentence on what the rule never touches, shown in the detail and the confirmation so a title is never read as removing the tool itself: "Homebrew and the packages you installed with it" for the Homebrew download cache. Titles name what is removed ("Homebrew download cache"), never only the tool. `tests/rule_packs.rs` fails when a built-in rule has none; when given, it must be a non-empty string.
 
-**`action`** (required): `"trash"` (move to the Trash, with Undo) or `{ command = "xcrun", args = ["simctl", "delete", "unavailable"] }` (run that tool with those arguments, passed as an array and never through a shell).
+**`action`** (required): `"trash"` (move to the Trash, with Undo) or `{ command = "xcrun", args = ["simctl", "delete", "unavailable"] }` (run that tool with those arguments, passed as an array and never through a shell). Grain lists a command rule's items by asking its tool (`docker image ls`, `docker system df`, `xcrun simctl list`, 10 s at most); it can do that only for the built-in command rules, so a user command rule is listed in Settings › Cleanup as skipped.
 
-**`match`** (required, at least one matcher): a table of matchers; the rule matches a node when all of them match. Unknown matchers are an error.
+**`match`** (required on trash rules, at least one matcher; a command rule may leave it out, since its items come from its tool): a table of matchers; the rule matches a node when all of them match. Unknown matchers are an error.
 
 - **`path_glob`**: a glob on the full path, with `~` for the home folder, e.g. `"~/Library/Caches/*"`, or a list of globs, any one of which may match (`["~/Library/Caches/ms-playwright", "~/.cache/puppeteer"]`). Start each glob from a literal folder (`~/…`, `/Library/…`) or end it in a literal name or `*.ext`: a glob with neither, such as `/**/foo*`, is checked on every node of the disk and costs seconds per pass.
 - **`dir_name`**: a name or list of names the node must have, e.g. `["node_modules", ".venv"]`.
 - **`file_ext`**: an extension or list of extensions without the dot, e.g. `["dmg", "pkg"]`.
 - **`inside_project`** (`true`): the node is inside a project folder (one with a marker such as `package.json` or `Cargo.toml`).
 - **`older_than_days`** (days above 0): not modified for that many days. Not allowed on a `safe` rule.
-- **`unused_days`** (days above 0): not used, by Spotlight's last-used date, for that many days. Not allowed on a `safe` rule.
+- **`unused_days`** (days above 0): makes the rule an **app rule**: it lists each installed app (a bundle in an Applications folder) not opened, by Spotlight's last-used date, for that many days, with every data folder the App lens gives it, one finding per app. An app Spotlight has no date for is listed with "unknown" evidence, which is never more than low confidence. It can't be combined with other matchers, and it isn't allowed on a `safe` rule.
 - **`project_untouched_days`** (days above 0): the enclosing project's git was untouched for that many days. It picks which projects to look in, not which files are safe, so it is allowed on a `safe` rule whose content comes back automatically.
 - **`app_not_installed`** (`true`): the content belongs to an app that is no longer installed.
 - **`in_downloads`** (`true`): the node is in the Downloads folder.

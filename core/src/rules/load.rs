@@ -235,15 +235,31 @@ fn parse_rule(pack: &str, table: Table) -> Result<Rule, Vec<String>> {
             None
         }
     });
-    let matchers = f.take("match").and_then(|v| match matchers(v) {
-        Ok(m) => Some(m),
-        Err(errs) => {
-            for e in errs {
-                f.fail(e);
+    // A command rule's items come from its tool: it may leave `match` out.
+    let is_command = matches!(action, Some(RuleAction::Command { .. }));
+    let matchers = if is_command && !f.table.contains_key("match") {
+        Some(Vec::new())
+    } else {
+        f.take("match").and_then(|v| match matchers(v) {
+            Ok(m) => Some(m),
+            Err(errs) => {
+                for e in errs {
+                    f.fail(e);
+                }
+                None
             }
-            None
+        })
+    };
+    // `unused_days` picks installed apps (an app rule), not nodes: it can't
+    // be narrowed by node matchers.
+    if let Some(m) = &matchers {
+        if m.len() > 1 && m.iter().any(|m| matches!(m, Matcher::UnusedDays(_))) {
+            f.fail(
+                "`unused_days` picks unused apps and their data; it can't be combined with other matchers"
+                    .into(),
+            );
         }
-    });
+    }
 
     // The safety checks (spec §3.1): age never makes anything safe.
     if safety == Some(RuleSafety::Safe) {
@@ -547,7 +563,7 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
             "safety = \"review\"\nconsequence = \"c\"\ncomes_back = { by_command = \"npm install\" }\n\
              evidence = [\"rule\", \"spotlight\", \"git\", \"tool\", \"mtime\"]\n\
              match = { path_glob = \"~/x/*\", dir_name = [\"node_modules\", \".venv\"], file_ext = \"dmg\", \
-             inside_project = true, older_than_days = 30, unused_days = 183, project_untouched_days = 183, \
+             inside_project = true, older_than_days = 30, project_untouched_days = 183, \
              app_not_installed = true, in_downloads = true }",
         );
         let set = builtin_only(&src);
@@ -565,7 +581,6 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
                 Matcher::FileExt(vec!["dmg".into()]),
                 Matcher::InsideProject,
                 Matcher::OlderThanDays(30),
-                Matcher::UnusedDays(183),
                 Matcher::ProjectUntouchedDays(183),
                 Matcher::AppNotInstalled,
                 Matcher::InDownloads,
@@ -868,6 +883,40 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
             assert!(set.rules.is_empty(), "{bad}");
             assert!(set.errors[0].reason.contains("project_part"), "{bad}");
         }
+    }
+
+    #[test]
+    fn unused_days_stands_alone_and_command_rules_may_leave_out_match() {
+        let alone = pack(
+            "safety = \"review\"\nconsequence = \"c\"\ncomes_back = \"no\"\n\
+             evidence = [\"spotlight\"]\nmatch = { unused_days = 183 }",
+        );
+        let set = builtin_only(&alone);
+        assert!(set.errors.is_empty(), "{:?}", set.errors);
+        assert_eq!(set.rules[0].matchers, vec![Matcher::UnusedDays(183)]);
+        let combined = alone.replace(
+            "{ unused_days = 183 }",
+            "{ unused_days = 183, file_ext = \"app\" }",
+        );
+        let set = builtin_only(&combined);
+        assert!(set.rules.is_empty());
+        assert!(set.errors[0].reason.contains("unused_days"));
+
+        let command =
+            "pack = \"T\"\n\n[[rule]]\nid = \"t.cmd\"\ntitle = \"T\"\nsafety = \"review\"\n\
+             explanation = \"x\"\nconsequence = \"c\"\ncomes_back = \"no\"\nevidence = [\"tool\"]\n\
+             action = { command = \"docker\", args = [\"builder\", \"prune\", \"-f\"] }\n";
+        let set = builtin_only(command);
+        assert!(set.errors.is_empty(), "{:?}", set.errors);
+        assert!(set.rules[0].matchers.is_empty());
+        // A trash rule still needs one.
+        let trash = command.replace(
+            "action = { command = \"docker\", args = [\"builder\", \"prune\", \"-f\"] }",
+            "action = \"trash\"",
+        );
+        let set = builtin_only(&trash);
+        assert!(set.rules.is_empty());
+        assert!(set.errors[0].reason.contains("match"));
     }
 
     #[test]
