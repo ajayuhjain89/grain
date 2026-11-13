@@ -34,8 +34,8 @@ struct MainWindow: View {
     init(model: AppModel) {
         self.model = model
         let sidebar = SidebarModel(app: model)
-        if model.settings.openAt == .lastPlace, model.settings.lastPlace == SidebarItem.history.place {
-            sidebar.selection = .history
+        if model.settings.openAt == .lastPlace, let place = SidebarItem(place: model.settings.lastPlace) {
+            sidebar.selection = place
         }
         _sidebar = State(initialValue: sidebar)
     }
@@ -51,10 +51,13 @@ struct MainWindow: View {
             case .onboarding:
                 OnboardingView(model: model)
             case .scanning, .ready:
-                if sidebar.selection == .history {
+                switch sidebar.screen {
+                case .history:
                     HistoryScreen(app: model, windowWidth: width)
-                } else {
+                case .map:
                     MapArea(model: model, windowWidth: width)
+                case .suggestions, .junk, .macOS, .systemData:
+                    ReclaimScreen(screen: sidebar.screen, reclaim: sidebar.reclaim)
                 }
             }
         }
@@ -63,6 +66,8 @@ struct MainWindow: View {
         .onChange(of: sidebar.selection) { _, item in model.settings.lastPlace = item.place }
         .onAppear { model.windowAppeared() }
         .task {
+            // Suggestions and the rest follow every index from the first.
+            sidebar.reclaim.start()
             await model.launch()
             #if DEBUG
             if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }

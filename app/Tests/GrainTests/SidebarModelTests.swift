@@ -98,8 +98,51 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
     #expect(live.barSegments.map(\.1) == [0.2, 0.1])
 }
 
-@Test func onlyM2RowsExist() {
-    #expect(SidebarItem.allCases == [.disk, .history])
+@Test @MainActor func sidebarHasFreeUpSpaceAndYourMacSections() {
+    #expect(SidebarModel.sections.map(\.title) == ["Storage", "Free up space", "Your Mac", "Over time"])
+    #expect(SidebarModel.sections.map(\.items) == [[.disk], [.suggestions, .junk], [.macOS, .systemData], [.history]])
+    #expect(SidebarModel.sections.flatMap(\.items).dropFirst().map(\.title)
+        == ["Suggestions", "Junk files", "macOS", "System Data", "Cleanup history"])
+    // Every item is in exactly one section, and has its own place name.
+    #expect(SidebarModel.sections.flatMap(\.items) == SidebarItem.allCases)
+    #expect(Set(SidebarItem.allCases.map(\.place)).count == SidebarItem.allCases.count)
+}
+
+@Test @MainActor func suggestionsRowShowsReclaimable() async {
+    let fake = FakeEngine()
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
+                         probe: FullDiskAccess(), settings: .scratch())
+    let sidebar = SidebarModel(app: model)
+    // Nothing read yet: no trailing value.
+    #expect(sidebar.value(for: .suggestions) == nil)
+    #expect(sidebar.value(for: .disk) == nil)
+    model.scanFinished(summary(disk(macos: 12_000_000_000)))
+    await sidebar.reclaim.reload()
+    #expect(sidebar.value(for: .suggestions) == "58 GB")
+    #expect(sidebar.value(for: .junk) == "55 GB")
+    #expect(sidebar.value(for: .macOS) == "12 GB")
+    #expect(sidebar.value(for: .systemData) == "22 GB")
+    #expect(sidebar.value(for: .history) == nil)
+}
+
+@Test @MainActor func selectingEachItemRoutesToItsScreen() throws {
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
+                         probe: FullDiskAccess(), settings: .scratch())
+    let sidebar = SidebarModel(app: model)
+    let expected: [SidebarItem: DetailScreen] = [.disk: .map, .suggestions: .suggestions, .junk: .junk,
+                                                 .macOS: .macOS, .systemData: .systemData, .history: .history]
+    for item in SidebarItem.allCases {
+        sidebar.selection = item
+        #expect(sidebar.screen == expected[item])
+        #expect(SidebarItem(place: item.place) == item)
+    }
+    // The new screens render (placeholders until their own tasks).
+    for screen in [DetailScreen.suggestions, .junk, .macOS, .systemData] {
+        let rep = try Offscreen.render(ReclaimScreen(screen: screen, reclaim: sidebar.reclaim),
+                                       size: CGSize(width: 800, height: 600), appearance: .aqua,
+                                       savingAs: "reclaim-\(screen)")
+        #expect(rep.pixelsWide >= 800)
+    }
 }
 
 @Test @MainActor func selectionStartsOnTheDisk() {

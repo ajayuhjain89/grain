@@ -1,16 +1,23 @@
 import SwiftUI
 
-/// The sidebar (mockup `.side`): Storage › the disk card, Over time ›
-/// Cleanup history, and the footer with Rescan and Settings.
+/// The sidebar (mockup `.side`): Storage › the disk card, Free up space ›
+/// Suggestions and Junk files, Your Mac › macOS and System Data, Over time
+/// › Cleanup history, and the footer with Rescan and Settings.
 struct SidebarView: View {
     let model: SidebarModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "Storage", top: 2)
-            DiskCard(model: model)
-            SectionHeader(title: "Over time")
-            SidebarRow(title: "Cleanup history", symbol: "clock.arrow.circlepath", item: .history, model: model)
+            ForEach(Array(SidebarModel.sections.enumerated()), id: \.offset) { index, section in
+                SectionHeader(title: section.title, top: index == 0 ? 2 : 20)
+                ForEach(section.items, id: \.self) { item in
+                    if item == .disk {
+                        DiskCard(model: model)
+                    } else {
+                        SidebarRow(title: item.title, symbol: item.symbol, item: item, model: model)
+                    }
+                }
+            }
             Spacer(minLength: 12)
             HStack(spacing: 2) {
                 FooterButton(symbol: "arrow.clockwise", label: "Rescan", help: model.rescanHelp) { model.rescan() }
@@ -51,8 +58,9 @@ private struct SectionHeader: View {
     }
 }
 
-/// A 30 pt row: symbol and title; `active` when selected, `hover` under the
-/// pointer, the symbol in the accent colour when selected.
+/// A 30 pt row: symbol, title and its trailing value (11 pt `ink3`, tabular
+/// digits); `active` when selected, `hover` under the pointer, the symbol in
+/// the accent colour when selected.
 struct SidebarRow: View {
     let title: String
     let symbol: String
@@ -74,6 +82,13 @@ struct SidebarRow: View {
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if let value = model.value(for: item) {
+                Text(value).auditText()
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
