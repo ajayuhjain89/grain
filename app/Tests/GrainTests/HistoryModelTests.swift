@@ -134,7 +134,7 @@ private func run(_ id: String, hoursAgo: Double, bytes: UInt64, exit: Int32 = 0,
                         command: ["docker", "image", "rm", "--force", "my image"], exit: exit, stopped: stopped)
 }
 
-@Test func commandRunsShowWithStoppedAndNoPutBack() {
+@Test @MainActor func commandRunsShowWithStoppedAndNoPutBack() {
     let ran = run("c1", hoursAgo: 1, bytes: 2_000_000_000)
     let stopped = run("c2", hoursAgo: 2, bytes: 500_000_000, exit: 15, stopped: true)
     let failed = run("c3", hoursAgo: 3, bytes: 0, exit: 1)

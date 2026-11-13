@@ -811,7 +811,9 @@ extension WindowRenderTests {
                 #expect(!SystemActionSpec.of(item).title.isEmpty)
             }
             let flown = Locked<[NodeRef]>([])
-            let model = SystemDataModel(reclaim: r.reclaim) { node in flown.mutate { $0.append(node) } }
+            let reviewed = Locked(0)
+            let model = SystemDataModel(reclaim: r.reclaim, fly: { node in flown.mutate { $0.append(node) } },
+                                        review: { reviewed.mutate { $0 += 1 } })
             let (strings, _) = await shownStrings(SystemDataScreen(reclaim: r.reclaim, windowWidth: 1280, model: model),
                                                   size: CGSize(width: 1280, height: 900), name: "system-data")
             #expect(strings.contains("22 GB"), "System Settings' figure")
@@ -822,24 +824,22 @@ extension WindowRenderTests {
                 #expect(strings.contains(item.explanation))
                 #expect(strings.contains(item.path))
             }
-            for title in ["Details", "Move to Trash", "Show in map", "Unlock"] { #expect(strings.contains(title)) }
+            for title in ["Details", SystemActionSpec.trashTitle, "Show in map", "Unlock"] {
+                #expect(strings.contains(title))
+            }
             #expect(strings.contains { $0.hasPrefix("Plus 1.0 GB unattributed") })
             #expect(strings.contains("Why System Data is big"))
             #expect(strings.contains("Whole disk · APFS container"))
 
-            // Move to Trash plans the item's targets, never its node.
-            let asked = Locked<[NodeRef]>([])
-            r.fake.planTrashHandler = systemDataPlan(recording: asked)
+            // Move to Trash… never trashes at once: it opens the items'
+            // suggestion in Suggestions (per-item ticks, the open-app guard,
+            // "Stays"), and plans nothing.
             let caches = page.items.first { $0.group == .safeToClear }!
-            let run = Task { await model.trash(caches) }
-            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
-                Issue.record("no confirmation")
-                return
-            }
-            #expect(asked.value == [FakeReclaim.node(51), FakeReclaim.node(52)])
-            #expect(ask.freesText == "6.0 GB")
-            #expect(model.perform(.escape), "Esc cancels")
-            await run.value
+            await model.trash(caches)
+            #expect(r.reclaim.detail?.detail.row.id == FakeReclaim.appCaches)
+            #expect(reviewed.value == 1, "the window switches to Suggestions")
+            #expect(r.app.trash?.confirmation == nil)
+            #expect(!r.fake.calls.contains { $0.method == "planTrash" })
             #expect(r.mover.calls.isEmpty)
             // Show in map flies to the node.
             model.show(page.items.first { $0.group == .worthReviewing }!)
@@ -1039,8 +1039,12 @@ func accessibilityElements(_ root: NSView) -> [AXNode] {
 @MainActor
 func settledAccessibility<V: View>(_ host: OffscreenHost<V>) async -> [AXNode] {
     // What an assistive app sets: without it SwiftUI builds no tree.
-    NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-    NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXManualAccessibility"))
+    // (The old attribute setter, by selector: it is deprecated, and it is
+    // what an assistive app's AXUIElementSetAttributeValue reaches.)
+    let set = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+    for attribute in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
+        _ = NSApplication.shared.perform(set, with: NSNumber(value: true), with: attribute as NSString)
+    }
     await host.settle()
     var out = accessibilityElements(host.host)
     let deadline = ContinuousClock.now + .seconds(5)
@@ -1050,18 +1054,6 @@ func settledAccessibility<V: View>(_ host: OffscreenHost<V>) async -> [AXNode] {
         if out.contains(where: { !($0.accessibilityLabel() ?? "").isEmpty }) { break }
     }
     return out
-}
-
-/// A plan for System Data's cache targets (3 GB each) that records what
-/// it was asked for. Made off the main actor: the engine's queue calls it.
-private func systemDataPlan(recording asked: Locked<[NodeRef]>) -> @Sendable ([NodeRef]) throws -> TrashPlan {
-    { nodes in
-        asked.mutate { $0 = nodes }
-        return TrashPlan(items: nodes.map {
-            TrashItem(node: $0, path: "/Users/me/Library/Caches/c\($0.id)", displayPath: "~/Library/Caches",
-                      name: "c\($0.id)", bytes: 3 * gb, reclaimable: 3 * gb)
-        }, bytes: 6 * gb, reclaimable: 6 * gb, onDisk: 6 * gb, shared: 0, refused: [])
-    }
 }
 
 /// Prints `lines` and exits 0, running nothing.

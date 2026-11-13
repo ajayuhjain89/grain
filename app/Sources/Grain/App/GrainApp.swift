@@ -65,11 +65,14 @@ struct MainWindow: View {
                 case .junk:
                     JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
                 case .systemData:
-                    SystemDataScreen(reclaim: sidebar.reclaim, windowWidth: width) { node in
+                    SystemDataScreen(reclaim: sidebar.reclaim, windowWidth: width, fly: { node in
                         // Show in map flies to it.
                         model.requestFly(to: node)
                         sidebar.selection = .disk
-                    }
+                    }, review: {
+                        // Move to Trash… opened the items' suggestion.
+                        sidebar.selection = .suggestions
+                    })
                 case .macOS:
                     MacOSScreen(reclaim: sidebar.reclaim, windowWidth: width) { sidebar.selection = .systemData }
                 }

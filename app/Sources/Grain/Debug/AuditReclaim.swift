@@ -271,11 +271,11 @@ enum AuditReclaim {
 
     private static func sys(_ group: SystemGroup, _ name: String, _ explanation: String, _ path: String,
                             _ gbs: Double, _ action: SystemAction, node: UInt32? = nil,
-                            targets: [UInt32] = []) -> SystemDataItem {
+                            targets: [UInt32] = [], suggestions: [String] = []) -> SystemDataItem {
         SystemDataItem(group: group, name: name, explanation: explanation, path: path,
                        bytes: UInt64(gbs * Double(gb)), action: action,
                        node: node.map { NodeRef(generation: 1, id: $0) },
-                       targets: targets.map { NodeRef(generation: 1, id: $0) }, suggestionIds: [])
+                       targets: targets.map { NodeRef(generation: 1, id: $0) }, suggestionIds: suggestions)
     }
 
     /// The mockup's System Data, with the real disk's long paths.
@@ -288,9 +288,11 @@ enum AuditReclaim {
             sys(.shrinksOnItsOwn, "Apple Intelligence models", "Models macOS downloads and removes as it needs them.",
                 "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_GenerativeModels", 4.9, .details),
             sys(.safeToClear, "App caches", "Data apps keep for speed. Re-created as needed.",
-                "/Users/me/Library/Caches", 5.2, .trash, node: 50, targets: [51, 52]),
+                "/Users/me/Library/Caches", 5.2, .trash, node: 50, targets: [51, 52],
+                suggestions: ["caches.apps:~/Library/Caches"]),
             sys(.safeToClear, "Logs and crash reports", "App logs and crash reports. Safe to remove.",
-                "/Users/me/Library/Logs", 0.6, .trash, node: 53, targets: [54]),
+                "/Users/me/Library/Logs", 0.6, .trash, node: 53, targets: [54],
+                suggestions: ["logs.apps:~/Library/Logs"]),
             sys(.worthReviewing, "Temporary files", "Files apps left in the temporary folder.",
                 "/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T", 3.1, .showInMap, node: 60),
             sys(.worthReviewing, "Docker", "Docker's virtual disk: images, volumes and build cache.",

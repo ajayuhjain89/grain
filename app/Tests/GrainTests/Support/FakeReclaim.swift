@@ -260,7 +260,7 @@ final class FakeReclaim: @unchecked Sendable {
                            path: "/System/Volumes/VM", bytes: 4 * Self.gb, action: .details, node: nil, targets: [], suggestionIds: []),
             SystemDataItem(group: .safeToClear, name: "App caches", explanation: "Apps rebuild them when needed.",
                            path: "~/Library/Caches", bytes: 6 * Self.gb, action: .trash, node: Self.node(50),
-                           targets: [Self.node(51), Self.node(52)], suggestionIds: []),
+                           targets: [Self.node(21), Self.node(22), Self.node(23)], suggestionIds: [Self.appCaches]),
             SystemDataItem(group: .worthReviewing, name: "App data", explanation: "Settings and data of your apps.",
                            path: "~/Library/Application Support", bytes: 9 * Self.gb, action: .showInMap,
                            node: Self.node(60), targets: [], suggestionIds: []),

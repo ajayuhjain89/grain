@@ -275,11 +275,12 @@ final class CommandRunner {
         let buffer = LineBuffer(limit: Self.keptLines)
         let launcher = launcher
         let timeout = timeout
+        let heard: @Sendable (String) -> Void = { [weak self] line in
+            buffer.append(line)
+            Task { @MainActor in self?.show(line) }
+        }
         let task = Task { () -> Int32 in
-            await launcher.run(plan.toolPath, plan.args, timeout: timeout) { [weak self] line in
-                buffer.append(line)
-                Task { @MainActor in self?.show(line) }
-            }
+            await launcher.run(plan.toolPath, plan.args, timeout: timeout, output: heard)
         }
         launch = task
         // Stop pressed while measuring: the tool stops as soon as it starts.

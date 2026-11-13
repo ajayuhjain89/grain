@@ -49,7 +49,7 @@ extension SystemGroup {
         switch self {
         case .shrinksOnItsOwn: "macOS frees this by itself when space runs low. Grain only explains it."
         case .safeToClear: "macOS doesn't free it, but apps and tools rebuild it when they need it. Move to Trash "
-            + "frees it now."
+            + "opens its items in Suggestions, where you choose what goes."
         case .worthReviewing: "macOS doesn't free this by itself. Show it in the map to decide what to keep."
         case .needsAdmin: "Only an administrator can remove it. Comes with the admin helper."
         }
@@ -71,6 +71,8 @@ struct SystemActionSpec: Equatable {
 
     /// The copy for these rows (common contract).
     static let adminHelp = "Comes with the admin helper"
+    /// A Safe-to-clear row's action: it opens a view first.
+    static let trashTitle = "Move to Trash…"
     static let managedNote = "macOS frees this"
     /// How macOS frees a part of the sealed system (the macOS screen).
     static let macOSHowFreed = "macOS replaces this as a whole on every update. Removing anything would break the "
@@ -83,9 +85,11 @@ struct SystemActionSpec: Equatable {
         case .details:
             return SystemActionSpec(title: "Details", enabled: true, help: "What it is and how macOS frees it")
         case .trash:
-            return SystemActionSpec(title: "Move to Trash", enabled: !item.targets.isEmpty,
-                                    help: item.targets.isEmpty ? "Nothing here can move on its own"
-                                        : "Moves the folders that hold only this to the Trash")
+            // Never a one-press trash: it opens the items in Suggestions,
+            // with their ticks, the open-app guard and "Stays" (review C2).
+            return SystemActionSpec(title: trashTitle, enabled: !item.suggestionIds.isEmpty,
+                                    help: item.suggestionIds.isEmpty ? "Nothing here can move on its own"
+                                        : "Opens its items in Suggestions, to choose what moves to the Trash")
         case .showInMap:
             return SystemActionSpec(title: "Show in map", enabled: item.node != nil, help: "Opens it in the map")
         case .unlock:
@@ -106,13 +110,16 @@ final class SystemDataModel {
     private(set) var trashing = false
     /// Show in map: fly to a node (switches to the map).
     @ObservationIgnored var fly: (NodeRef) -> Void
+    /// Switch to Suggestions, where the detail `trash` opened shows.
+    @ObservationIgnored var review: () -> Void
 
     static let source = "System Data"
     static let actions: Set<AppAction> = [.escape]
 
-    init(reclaim: ReclaimModel, fly: @escaping (NodeRef) -> Void = { _ in }) {
+    init(reclaim: ReclaimModel, fly: @escaping (NodeRef) -> Void = { _ in }, review: @escaping () -> Void = {}) {
         self.reclaim = reclaim
         self.fly = fly
+        self.review = review
     }
 
     private var app: AppModel { reclaim.app }
@@ -139,13 +146,18 @@ final class SystemDataModel {
         n == 1 ? "1 item, measured and explained" : "\(n) items, each measured and explained"
     }
 
-    /// Move to Trash: the item's `targets` (the folders holding only it),
-    /// never its `node`, asked with "Frees" and "Size on disk".
+    /// Move to Trash…: the detail of the suggestion the row's items come
+    /// from, in Suggestions: per-item ticks, the open-app guard, "Stays",
+    /// Keep and the rules' switches all apply there, as they do to every
+    /// other trash of a suggestion (review C2). Several suggestions: the
+    /// first (the engine's order).
     func trash(_ item: SystemDataItem) async {
-        guard !trashing, case .trash = item.action, !item.targets.isEmpty, let service = app.trash else { return }
+        guard !trashing, case .trash = item.action, let id = item.suggestionIds.first else { return }
         trashing = true
         defer { trashing = false }
-        await service.trash(item.targets, source: Self.source, shown: item.bytes, ask: TrashAsk())
+        await reclaim.open(id)
+        guard reclaim.detail?.detail.row.id == id else { return }
+        review()
     }
 
     /// Show in map: fly to the item.
@@ -182,10 +194,10 @@ struct SystemDataScreen: View {
     @State private var overlayShown = false
 
     init(reclaim: ReclaimModel, windowWidth: CGFloat = 1280, model: SystemDataModel? = nil,
-         fly: @escaping (NodeRef) -> Void = { _ in }) {
+         fly: @escaping (NodeRef) -> Void = { _ in }, review: @escaping () -> Void = {}) {
         self.reclaim = reclaim
         self.windowWidth = windowWidth
-        _model = State(initialValue: model ?? SystemDataModel(reclaim: reclaim, fly: fly))
+        _model = State(initialValue: model ?? SystemDataModel(reclaim: reclaim, fly: fly, review: review))
     }
 
     private var app: AppModel { reclaim.app }
