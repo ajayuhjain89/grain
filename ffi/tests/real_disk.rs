@@ -53,6 +53,7 @@ fn real_snapshot_timings() {
     let engine = Engine::new(EngineConfig {
         data_dir: Some(data.path().to_string_lossy().into_owned()),
         fixture_root: None,
+        ..Default::default()
     })
     .unwrap();
     // The name index builds on all cores right after a load; hold it back

@@ -47,3 +47,8 @@ required-features = ["test-hooks"]
 name = "level_load"
 path = "tests/level_load.rs"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "reclaim"
+path = "tests/reclaim.rs"
+required-features = ["test-hooks"]

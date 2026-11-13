@@ -45,7 +45,9 @@ final class HistoryModel {
     @MainActor
     func load(engine: any EngineAPI, mover: any FileMover) async {
         do {
-            let fresh = try await engine.history()
+            // Command runs aren't shown here yet (they have no item to put
+            // back); the command sheet's milestone adds their rows.
+            let fresh = try await engine.history().filter { $0.kind == .trash }
             let total = try await engine.freedSince()
             nonisolated(unsafe) let all = fresh
             let present = await Task.detached { () -> Set<String> in
@@ -73,7 +75,7 @@ final class HistoryModel {
     /// Whether Put back can be offered: the item is still in the Trash and
     /// wasn't put back.
     func canPutBack(_ e: HistoryEntry) -> Bool {
-        e.putBackAt == nil && inTrash.contains(e.id)
+        e.kind == .trash && e.putBackAt == nil && inTrash.contains(e.id)
     }
 
     /// The item left the Trash (emptied, or moved away) without a Put back.

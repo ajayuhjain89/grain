@@ -143,9 +143,9 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         record()
         if let recordTrashedHandler { return try recordTrashedHandler(items) }
         return items.enumerated().map { i, item in
-            HistoryEntry(id: "e\(i)", time: 0, source: item.source, originalPath: item.originalPath,
+            HistoryEntry(kind: .trash, id: "e\(i)", time: 0, source: item.source, originalPath: item.originalPath,
                          trashPath: item.trashPath, bytes: item.bytes, reclaimable: item.reclaimable,
-                         dev: item.dev, inode: item.inode, putBackAt: nil)
+                         dev: item.dev, inode: item.inode, putBackAt: nil, command: [], exit: nil)
         }
     }
 
@@ -183,4 +183,16 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         guard let nodePathHandler else { throw unscripted() }
         return try nodePathHandler(node)
     }
+
+    // Suggestions, Junk files, rules and overrides: not scripted yet.
+    func suggestions() throws -> SuggestionsPage { record(); throw unscripted() }
+    func suggestionDetail(id: String) throws -> SuggestionDetail { record(); throw unscripted() }
+    func junkFindings() throws -> [JunkGroup] { record(); throw unscripted() }
+    func rules() throws -> RulesPage { record(); throw unscripted() }
+    func setRuleEnabled(id: String, on: Bool) throws { record(); throw unscripted() }
+    func keep(key: ItemKeyRec) throws { record(); throw unscripted() }
+    func notNow(key: ItemKeyRec) throws { record(); throw unscripted() }
+    func clearOverride(key: ItemKeyRec) throws { record(); throw unscripted() }
+    func totals(nodes: [NodeRef]) throws -> TotalsRec { record(); throw unscripted() }
+    func overridesNotice() throws -> String? { record(); return nil }
 }

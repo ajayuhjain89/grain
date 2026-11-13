@@ -89,6 +89,18 @@ pub struct Overrides {
 }
 
 impl Overrides {
+    /// No overrides at all: every rule on, nothing kept. For evaluating
+    /// rules before the user's overrides are applied; never saved.
+    pub fn empty(clock: Arc<dyn Clock>) -> Overrides {
+        Overrides {
+            dir: PathBuf::new(),
+            clock,
+            keep: HashMap::new(),
+            not_now: HashMap::new(),
+            rules_off: BTreeSet::new(),
+        }
+    }
+
     /// Load `dir/overrides.json`. A missing file gives empty overrides. A file
     /// that can't be read or parsed gives empty overrides and a notice; a bad
     /// file is first moved aside to `overrides.json.bad`. A leftover

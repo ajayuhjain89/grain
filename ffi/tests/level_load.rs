@@ -194,6 +194,7 @@ fn first_level_load_generated() {
     let engine = Engine::new(EngineConfig {
         data_dir: Some(data.path().to_string_lossy().into_owned()),
         fixture_root: Some(fixture.to_string_lossy().into_owned()),
+        ..Default::default()
     })
     .unwrap();
     // Not the Apps level: the generated tree puts Apps nodes in every folder,
@@ -235,6 +236,7 @@ fn first_level_load_real() {
     let engine = Engine::new(EngineConfig {
         data_dir: Some(data.path().to_string_lossy().into_owned()),
         fixture_root: None,
+        ..Default::default()
     })
     .unwrap();
     let samples = first_loads(&engine, "real", true);

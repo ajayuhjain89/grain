@@ -15,8 +15,8 @@ use crate::checked;
 use crate::engine::{lock, now_secs, read, spawn_named, write, Content, Loaded, Shared};
 use crate::map::with_cx;
 use crate::{
-    guard_ffi, shown, Engine, FfiError, HistoryEntry, NodeRef, Refusal, RefusalCode, TrashItem,
-    TrashPlan, TrashedItem, VerifiedTarget,
+    guard_ffi, shown, Engine, FfiError, HistoryEntry, HistoryKind, NodeRef, Refusal, RefusalCode,
+    TrashItem, TrashPlan, TrashedItem, VerifiedTarget,
 };
 use grain_core::actions::{self, NewEntry};
 use grain_core::index::{Index, NodeId};
@@ -187,6 +187,8 @@ fn after_change(loaded: &Loaded, content: &mut Content) {
     content.changed();
     loaded.projections.clear();
     loaded.caches.clear();
+    *lock(&loaded.reclaim_base) = None;
+    *lock(&loaded.reclaim) = None;
 }
 
 /// Warm the lens cache again (the next layout is a level's first) under a
@@ -304,7 +306,14 @@ fn verify_target(shared: &Shared, node: NodeRef) -> Result<VerifiedTarget, FfiEr
 /// A history entry as Swift sees it: paths as strings (invalid UTF-8,
 /// which only another tool could have written, replaced).
 fn entry(e: actions::HistoryEntry) -> HistoryEntry {
+    let (kind, command, exit) = match e.command {
+        Some(run) => (HistoryKind::Command, run.command, Some(run.exit)),
+        None => (HistoryKind::Trash, Vec::new(), None),
+    };
     HistoryEntry {
+        kind,
+        command,
+        exit,
         id: e.id,
         time: e.time,
         source: e.source,
@@ -521,6 +530,11 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|h| h.mark_put_back(ids, now_secs()).map_err(FfiError::from));
+    // A command run can't be put back: the log refuses the whole call
+    // (writing nothing), and nothing changes here either.
+    if let Err(refused @ FfiError::Protected { .. }) = &marked {
+        return Err(refused.clone());
+    }
     // A scan running now may have read the item in the Trash, or not at
     // home: its index is fixed up too (from the log's paths).
     let queued = || {
@@ -650,12 +664,9 @@ fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
-/// The trashes in the log. Command runs are left out until the bridge
-/// shows them (they have no paths and can't be put back).
+/// Every trash and command run in the log, newest first.
 fn history(shared: &Shared) -> Result<Vec<actions::HistoryEntry>, FfiError> {
-    let mut entries = shared.history()?.entries()?;
-    entries.retain(|e| e.kind == actions::EntryKind::Trash);
-    Ok(entries)
+    Ok(shared.history()?.entries()?)
 }
 
 #[uniffi::export]
@@ -679,7 +690,7 @@ impl Engine {
         guard_ffi(AssertUnwindSafe(|| record_trashed(&self.shared, items)))
     }
 
-    /// Every trash in the action log, newest first.
+    /// Every trash and command run in the action log, newest first.
     pub fn history(&self) -> Result<Vec<HistoryEntry>, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             Ok(history(&self.shared)?.into_iter().map(entry).collect())
@@ -687,6 +698,8 @@ impl Engine {
     }
 
     /// Record that the trashes `ids` were put back.
+    /// `Protected` (naming the entry) when one is a command run, which
+    /// can't be put back: then nothing is recorded.
     /// Their bytes stop counting as free (the folder refresh that follows
     /// puts them back in the index).
     pub fn record_put_back(&self, ids: Vec<String>) -> Result<(), FfiError> {
@@ -704,7 +717,8 @@ impl Engine {
     }
 
     /// What the trashes not put back free (their `reclaimable`, clone- and
-    /// hard-link-aware, as the map's Free counts them), over the whole log.
+    /// hard-link-aware, as the map's Free counts them), plus what command
+    /// runs freed (measured), over the whole log.
     pub fn freed_since(&self) -> Result<u64, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             Ok(history(&self.shared)?

@@ -1,0 +1,959 @@
+//! Suggestions, Junk files, Settings › Cleanup's rules and the user's
+//! overrides (spec §3.5–§3.7, §4).
+//!
+//! **Caching.** Three layers, each computed once and reused:
+//!
+//! - Command findings ([`Commands`]): what `docker` and `xcrun` list, once
+//!   per generation (and again after a command run). Listing runs on a
+//!   thread of its own as soon as a generation is installed ([`prefetch`]),
+//!   never under a lock of the content.
+//! - [`Base`], per content version: the installed apps (App lens), usage
+//!   (Spotlight, git) and the junk pass over the index. It is evaluated with
+//!   every rule on and nothing kept, so turning a rule off or keeping an item
+//!   never needs another pass (and a broader rule never takes over what a
+//!   narrower one turned off holds).
+//! - [`Reclaim`], per content version, overrides epoch and command listing:
+//!   `suggest::build` over the base with the user's overrides, which items
+//!   need an administrator, and the totals. Keep, Not now and rules turned
+//!   on or off bump the epoch, so only this layer is built again.
+//!
+//! A trash or a folder refresh (`trash::after_change`) clears the two
+//! per-version layers under the content's write lock.
+//!
+//! **Needs an administrator.** An item whose folder the user can't write
+//! (`access(parent, W_OK) != 0`) can't be moved to the Trash: it is listed
+//! with `needs_admin`, and left out of every total (rows, the header, Junk
+//! files), its size reported on its own.
+//!
+//! Lock order: [`ReclaimShared::commands`] (never while the content is
+//! locked); then the content's read lock; then `Loaded::reclaim`, then
+//! `Loaded::reclaim_base`, then [`ReclaimShared::overrides`].
+
+#![deny(unsafe_code)]
+
+use crate::checked;
+use crate::engine::{lock, read, spawn_named, Content, Loaded, Shared};
+use crate::map::Cx;
+use crate::{
+    guard_ffi, ActionRec, ComesBackRec, ConfidenceLevel, DetailItem, Engine, EvidenceRec, FfiError,
+    ItemKeyRec, JunkGroup, JunkRule, JunkTier, KeptItem, NodeRef, RuleInfo, RulesPage, SafetyLevel,
+    SuggestionDetail, SuggestionRow, SuggestionsPage, TotalsRec,
+};
+use grain_core::explain::{ComesBack, Confidence, Evidence};
+use grain_core::index::{Index, NodeId};
+use grain_core::junk::{self, tools::SystemTools, CommandFinding, Finding};
+use grain_core::lens::apps::InstalledApp;
+use grain_core::lens::{LensCtx, ProjectionCache};
+use grain_core::overrides::{ItemKey, Overrides, SystemClock};
+use grain_core::rules::{self, RuleAction, RuleSafety, RuleSet, Toolchain};
+use grain_core::safety::Safety;
+use grain_core::suggest::{self, ItemTarget, Suggestion};
+use grain_core::totals::{self, Totals};
+use grain_core::usage::{self, spotlight::MdItemSource, SpotlightSource, Usage};
+use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// Stands in for a missing home, so `~` globs match nothing.
+const NO_HOME: &str = "/nonexistent-home";
+
+/// Where usage dates come from.
+pub(crate) type Spotlight = Arc<dyn SpotlightSource + Send + Sync>;
+
+/// The user's overrides and how many times they changed.
+pub(crate) struct OverrideState {
+    pub(crate) overrides: Overrides,
+    /// Bumped by every change; a [`Reclaim`] of another epoch is stale.
+    pub(crate) epoch: u64,
+    /// "Your Keep list was damaged…", until the app asks for it once.
+    pub(crate) notice: Option<String>,
+}
+
+/// What every generation shares: rules, overrides, tools, Spotlight and
+/// the caches that outlive a content version.
+pub(crate) struct ReclaimShared {
+    /// Built-in packs and `<support>/rules/*.toml`, loaded once.
+    pub(crate) rules: RuleSet,
+    pub(crate) overrides: Mutex<OverrideState>,
+    pub(crate) tools: SystemTools,
+    pub(crate) spotlight: RwLock<Spotlight>,
+    /// The latest command listing.
+    pub(crate) commands: Mutex<Option<Arc<Commands>>>,
+    /// Stamps command listings (and forces a new one after a run).
+    command_stamp: AtomicU64,
+    /// Usage answers, carried across content versions of a generation (only
+    /// what changed is read again); a new generation reads all again.
+    usage: Mutex<Option<(u64, Usage)>>,
+    /// Junk passes and suggestion builds so far (the tests count them).
+    pub(crate) passes: AtomicU64,
+    pub(crate) builds: AtomicU64,
+    /// Test hook: the home for rules (`~`), the App lens and the Trash.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) home_override: Mutex<Option<String>>,
+}
+
+impl ReclaimShared {
+    /// Rules from the built-in packs and `<support>/rules`; overrides from
+    /// `<support>/overrides.json`; tools found on `tool_path` (else
+    /// `PATH`).
+    pub(crate) fn new(support: &Option<PathBuf>, tool_path: Option<&str>) -> ReclaimShared {
+        let user_rules = support.as_ref().map(|d| d.join("rules"));
+        let rules = rules::load(rules::builtin(), user_rules.as_deref());
+        let dir = support
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/nonexistent-grain-support"));
+        let (overrides, notice) = Overrides::load(&dir, Arc::new(SystemClock));
+        ReclaimShared {
+            rules,
+            overrides: Mutex::new(OverrideState {
+                overrides,
+                epoch: 0,
+                notice,
+            }),
+            tools: tool_path.map_or_else(SystemTools::default, SystemTools::with_path),
+            spotlight: RwLock::new(Arc::new(MdItemSource)),
+            commands: Mutex::new(None),
+            command_stamp: AtomicU64::new(0),
+            usage: Mutex::new(None),
+            passes: AtomicU64::new(0),
+            builds: AtomicU64::new(0),
+            #[cfg(feature = "test-hooks")]
+            home_override: Mutex::new(None),
+        }
+    }
+}
+
+/// One listing of the command rules' tools, with every rule on and nothing
+/// kept (the overrides apply in `suggest::build`).
+pub(crate) struct Commands {
+    pub(crate) generation: u64,
+    pub(crate) stamp: u64,
+    pub(crate) findings: Vec<CommandFinding>,
+}
+
+/// What one content version holds for cleanup: see the module docs.
+pub(crate) struct Base {
+    pub(crate) version: u64,
+    pub(crate) home: String,
+    pub(crate) apps: Vec<InstalledApp>,
+    installed: HashSet<String>,
+    defaults: HashMap<Toolchain, String>,
+    pub(crate) usage: Usage,
+    /// Every trash rule's findings, every rule on, nothing kept.
+    pub(crate) findings: Vec<Finding>,
+}
+
+/// The suggestions over a [`Base`] with the user's overrides.
+pub(crate) struct Reclaim {
+    version: u64,
+    epoch: u64,
+    commands_stamp: u64,
+    pub(crate) base: Arc<Base>,
+    pub(crate) commands: Arc<Commands>,
+    pub(crate) suggestions: Vec<Suggestion>,
+    /// Per suggestion, per item: it needs an administrator.
+    pub(crate) admin: Vec<Vec<bool>>,
+    /// Per suggestion: over its items that don't need an administrator.
+    pub(crate) row_totals: Vec<Totals>,
+    totals: Totals,
+    safe_totals: Totals,
+    safe_count: u32,
+    needs_admin: u64,
+    /// Items each rule would find with every rule on and nothing kept.
+    would_find: HashMap<String, u32>,
+}
+
+impl Shared {
+    /// The home rules, the App lens and the Trash are read against.
+    pub(crate) fn reclaim_home(&self) -> String {
+        #[cfg(feature = "test-hooks")]
+        if let Some(h) = lock(&self.reclaim.home_override).clone() {
+            return h.trim_end_matches('/').to_string();
+        }
+        match self.home.as_deref() {
+            Some(h) if !h.is_empty() => h.trim_end_matches('/').to_string(),
+            _ => NO_HOME.to_string(),
+        }
+    }
+}
+
+/// List the command rules' tools for `generation`, unless that listing is
+/// there already. Never called with the content locked: a tool may take
+/// its whole 10 s.
+pub(crate) fn commands(shared: &Shared, generation: u64) -> Arc<Commands> {
+    let r = &shared.reclaim;
+    let mut slot = lock(&r.commands);
+    if let Some(c) = slot.as_ref() {
+        if c.generation == generation {
+            return Arc::clone(c);
+        }
+    }
+    let neutral = Overrides::empty(Arc::new(SystemClock));
+    let findings = junk::evaluate_commands(&r.rules, &r.tools, &neutral);
+    let listed = Arc::new(Commands {
+        generation,
+        stamp: r.command_stamp.fetch_add(1, Ordering::Relaxed) + 1,
+        findings,
+    });
+    *slot = Some(Arc::clone(&listed));
+    listed
+}
+
+/// Start listing the command rules' tools for a newly installed
+/// generation, so Suggestions doesn't wait for them.
+pub(crate) fn prefetch(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
+    let shared = Arc::clone(shared);
+    let generation = loaded.generation;
+    let _ = spawn_named("grain-tools", move || {
+        let _ = guard_ffi(AssertUnwindSafe(|| {
+            if shared.loaded().map(|l| l.generation) == Some(generation) {
+                commands(&shared, generation);
+            }
+            Ok(())
+        }));
+    });
+}
+
+/// Run `f` with the current generation read-locked and its suggestions.
+pub(crate) fn with_reclaim<T>(
+    shared: &Shared,
+    f: impl FnOnce(&Cx, &Reclaim) -> Result<T, FfiError>,
+) -> Result<T, FfiError> {
+    let loaded = shared.current()?;
+    let commands = commands(shared, loaded.generation);
+    let content = read(&loaded.content);
+    let reclaim = reclaim_in(shared, &loaded, &content, commands);
+    let cx = Cx::new(shared, &loaded, &content);
+    f(&cx, &reclaim)
+}
+
+/// The suggestions of `content` (read-locked by the caller), built when
+/// the cached ones are of another version, epoch or listing.
+fn reclaim_in(
+    shared: &Shared,
+    loaded: &Loaded,
+    content: &Content,
+    commands: Arc<Commands>,
+) -> Arc<Reclaim> {
+    let mut slot = lock(&loaded.reclaim);
+    let epoch = lock(&shared.reclaim.overrides).epoch;
+    if let Some(r) = slot.as_ref() {
+        if r.version == content.version && r.epoch == epoch && r.commands_stamp == commands.stamp {
+            return Arc::clone(r);
+        }
+    }
+    let base = base_in(shared, loaded, content);
+    let built = Arc::new(build(shared, content, base, commands));
+    *slot = Some(Arc::clone(&built));
+    built
+}
+
+/// The [`Base`] of `content`, computed when the cached one is of another
+/// version.
+fn base_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Base> {
+    let mut slot = lock(&loaded.reclaim_base);
+    if let Some(b) = slot.as_ref() {
+        if b.version == content.version {
+            return Arc::clone(b);
+        }
+    }
+    let home = shared.reclaim_home();
+    let fresh = ProjectionCache::default();
+    // The generation's projections were made with the engine's own home.
+    let same_home = shared.home.as_deref().map(|h| h.trim_end_matches('/')) == Some(home.as_str());
+    let lens = LensCtx {
+        index: &content.index,
+        derived: &content.derived,
+        disk: &content.disk,
+        home: Some(&home),
+        now: content.now,
+        cache: if same_home {
+            &loaded.projections
+        } else {
+            &fresh
+        },
+    };
+    let index = &content.index;
+    let apps = grain_core::lens::apps::installed(&lens);
+    let bundles: Vec<String> = apps
+        .iter()
+        .flat_map(|a| a.bundles.iter().map(|&b| checked::display(index, b)))
+        .collect();
+    let projects = usage::project_roots(index);
+    let usage = usage_for(shared, loaded.generation, &bundles, &projects);
+    let installed = junk::installed_names(index, Some(&home), &apps);
+    let defaults = junk::toolchains::read_defaults(&home);
+    let neutral = Overrides::empty(Arc::new(SystemClock));
+    let findings = {
+        let cx = junk::Context {
+            index,
+            home: &home,
+            now: content.now,
+            usage: &usage,
+            installed_apps: &installed,
+            excluded: &content.source.excluded,
+            toolchain_defaults: &defaults,
+        };
+        junk::evaluate(&shared.reclaim.rules, &cx, &neutral)
+    };
+    shared.reclaim.passes.fetch_add(1, Ordering::Relaxed);
+    let base = Arc::new(Base {
+        version: content.version,
+        home,
+        apps,
+        installed,
+        defaults,
+        usage,
+        findings,
+    });
+    *slot = Some(Arc::clone(&base));
+    base
+}
+
+/// Usage for `bundles` and `projects`: read again only where something
+/// changed since the last time in this generation.
+fn usage_for(shared: &Shared, generation: u64, bundles: &[String], projects: &[String]) -> Usage {
+    let spotlight = Arc::clone(&*read(&shared.reclaim.spotlight));
+    let mut slot = lock(&shared.reclaim.usage);
+    let usage = match slot.take() {
+        Some((g, mut u)) if g == generation => {
+            u.refresh(bundles, projects, spotlight.as_ref());
+            u
+        }
+        _ => Usage::gather(bundles, projects, spotlight.as_ref()),
+    };
+    *slot = Some((generation, usage.clone()));
+    usage
+}
+
+/// `suggest::build` over `base` with the user's overrides, then which items
+/// need an administrator and the totals without them.
+fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Commands>) -> Reclaim {
+    let index = &content.index;
+    let r = &shared.reclaim;
+    let state = lock(&r.overrides);
+    let cx = junk::Context {
+        index,
+        home: &base.home,
+        now: content.now,
+        usage: &base.usage,
+        installed_apps: &base.installed,
+        excluded: &content.source.excluded,
+        toolchain_defaults: &base.defaults,
+    };
+    // App rules are cheap (no pass over the tree) and drop a kept app as a
+    // whole, so they run with the real overrides.
+    let unused = junk::evaluate_unused_apps(&r.rules, &cx, &base.apps, &state.overrides);
+    let mut findings = Vec::with_capacity(base.findings.len() + unused.len());
+    findings.extend(base.findings.iter().cloned());
+    findings.extend(unused.iter().cloned());
+    let suggestions = suggest::build(&suggest::Input {
+        rules: &r.rules,
+        findings: &findings,
+        commands: &commands.findings,
+        index,
+        usage: &base.usage,
+        overrides: &state.overrides,
+        apps: &base.apps,
+        home: &base.home,
+        now: content.now,
+    });
+    let epoch = state.epoch;
+    drop(state);
+    r.builds.fetch_add(1, Ordering::Relaxed);
+
+    let mut writable: HashMap<NodeId, bool> = HashMap::new();
+    let admin: Vec<Vec<bool>> = suggestions
+        .iter()
+        .map(|s| {
+            s.items
+                .iter()
+                .map(|it| match it.target {
+                    ItemTarget::Node(id) => needs_admin(index, id, &mut writable),
+                    ItemTarget::Command(_) => false,
+                })
+                .collect()
+        })
+        .collect();
+    let row_totals = suggestions
+        .iter()
+        .zip(&admin)
+        .map(|(s, a)| {
+            if a.iter().any(|&x| x) {
+                combine(index, [(s, a.as_slice())])
+            } else {
+                s.totals
+            }
+        })
+        .collect();
+    let all = suggestions.iter().zip(admin.iter().map(Vec::as_slice));
+    let totals = combine(index, all.clone());
+    let safe = all
+        .clone()
+        .filter(|(s, _)| s.safety == Safety::Safe)
+        .collect::<Vec<_>>();
+    let safe_totals = combine(index, safe.iter().copied());
+    let safe_count = safe
+        .iter()
+        .map(|(_, a)| a.iter().filter(|&&x| !x).count())
+        .sum::<usize>();
+    let admin_nodes: Vec<NodeId> = all
+        .flat_map(|(s, a)| s.items.iter().zip(a))
+        .filter(|(_, &x)| x)
+        .filter_map(|(it, _)| match it.target {
+            ItemTarget::Node(id) => Some(id),
+            ItemTarget::Command(_) => None,
+        })
+        .collect();
+    let needs_admin = totals::of(index, &admin_nodes).reclaimable;
+
+    let mut would_find: HashMap<String, u32> = HashMap::new();
+    for f in base.findings.iter().chain(&unused) {
+        *would_find.entry(f.rule_id.clone()).or_default() += count(f.items.len());
+    }
+    for c in &commands.findings {
+        *would_find.entry(c.rule_id.clone()).or_default() += count(c.items.len());
+    }
+
+    Reclaim {
+        version: content.version,
+        epoch,
+        commands_stamp: commands.stamp,
+        base,
+        commands,
+        suggestions,
+        admin,
+        row_totals,
+        totals,
+        safe_totals,
+        safe_count: count(safe_count),
+        needs_admin,
+        would_find,
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Whether the user can't move `id` to the Trash: its folder isn't
+/// writable (`access(parent, W_OK)`), checked once per folder.
+fn needs_admin(index: &Index, id: NodeId, writable: &mut HashMap<NodeId, bool>) -> bool {
+    let Some(parent) = checked::parent(index, id) else {
+        return false;
+    };
+    let ok = *writable.entry(parent).or_insert_with(|| {
+        checked::real_path(index, parent)
+            .is_none_or(|p| nix::unistd::access(&p, nix::unistd::AccessFlags::W_OK).is_ok())
+    });
+    !ok
+}
+
+/// [`Totals`] over the distinct files of the items of `parts` that don't
+/// need an administrator (a command item once per key).
+fn combine<'a>(
+    index: &Index,
+    parts: impl IntoIterator<Item = (&'a Suggestion, &'a [bool])>,
+) -> Totals {
+    let mut nodes = Vec::new();
+    let mut commands: HashMap<&ItemKey, u64> = HashMap::new();
+    for (s, admin) in parts {
+        for (it, &a) in s.items.iter().zip(admin) {
+            if a {
+                continue;
+            }
+            match &it.target {
+                ItemTarget::Node(id) => nodes.push(*id),
+                ItemTarget::Command(_) => {
+                    commands.insert(&it.key, it.totals.reclaimable);
+                }
+            }
+        }
+    }
+    let t = totals::of(index, &nodes);
+    let extra: u64 = commands.values().sum();
+    Totals {
+        on_disk: t.on_disk.saturating_add(extra),
+        reclaimable: t.reclaimable.saturating_add(extra),
+        shared: t.shared,
+    }
+}
+
+pub(crate) fn totals_rec(t: Totals) -> TotalsRec {
+    TotalsRec {
+        on_disk: t.on_disk,
+        reclaimable: t.reclaimable,
+        shared: t.shared,
+    }
+}
+
+fn evidence_rec(e: &Evidence) -> EvidenceRec {
+    EvidenceRec {
+        claim: e.claim.clone(),
+        source: e.source.clone(),
+        reliable: e.reliable,
+    }
+}
+
+fn safety_level(s: Safety) -> SafetyLevel {
+    match s {
+        Safety::Safe => SafetyLevel::Safe,
+        _ => SafetyLevel::Review,
+    }
+}
+
+fn confidence_level(c: Confidence) -> ConfidenceLevel {
+    match c {
+        Confidence::Low => ConfidenceLevel::Low,
+        Confidence::Medium => ConfidenceLevel::Medium,
+        Confidence::High => ConfidenceLevel::High,
+    }
+}
+
+fn comes_back_rec(c: &ComesBack) -> ComesBackRec {
+    match c {
+        ComesBack::Automatically => ComesBackRec::Automatically,
+        ComesBack::ByCommand(command) => ComesBackRec::ByCommand {
+            command: command.clone(),
+        },
+        ComesBack::No => ComesBackRec::No,
+    }
+}
+
+fn action_rec(a: &RuleAction) -> ActionRec {
+    match a {
+        RuleAction::Trash => ActionRec::Trash,
+        RuleAction::Command { tool, args } => ActionRec::Command {
+            tool: tool.clone(),
+            args: args.clone(),
+        },
+    }
+}
+
+fn key_rec(k: &ItemKey) -> ItemKeyRec {
+    ItemKeyRec {
+        path: k.path.clone(),
+        inode: k.inode,
+    }
+}
+
+fn item_key(k: ItemKeyRec) -> ItemKey {
+    ItemKey {
+        path: k.path,
+        inode: k.inode,
+    }
+}
+
+impl Reclaim {
+    fn row(&self, at: usize) -> SuggestionRow {
+        let s = &self.suggestions[at];
+        let t = self.row_totals[at];
+        SuggestionRow {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            reason: s.reason.clone(),
+            top_evidence: evidence_rec(&s.top_evidence),
+            safety: safety_level(s.safety),
+            confidence: confidence_level(s.confidence),
+            reclaimable: t.reclaimable,
+            on_disk: t.on_disk,
+            item_count: count(s.items.len()),
+        }
+    }
+
+    /// The items of suggestion `at`, as the detail and Junk files list
+    /// them.
+    fn items(&self, cx: &Cx, at: usize) -> Vec<DetailItem> {
+        let s = &self.suggestions[at];
+        s.items
+            .iter()
+            .zip(&self.admin[at])
+            .map(|(it, &admin)| {
+                let (node, command_item) = match &it.target {
+                    ItemTarget::Node(id) => (Some(cx.node_ref(*id)), None),
+                    ItemTarget::Command(c) => (None, Some(c.clone())),
+                };
+                let (owner_bundle_id, owner_name) = match &it.owner_app {
+                    Some((id, name)) => (Some(id.clone()), Some(name.clone())),
+                    None => (None, None),
+                };
+                DetailItem {
+                    key: key_rec(&it.key),
+                    node,
+                    command_item,
+                    name: it.name.clone(),
+                    path: it.path.clone(),
+                    last_used: it.last_used,
+                    reclaimable: it.totals.reclaimable,
+                    on_disk: it.totals.on_disk,
+                    owner_bundle_id,
+                    owner_name,
+                    needs_admin: admin,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn position(&self, id: &str) -> Option<usize> {
+        self.suggestions.iter().position(|s| s.id == id)
+    }
+}
+
+/// The size of `~/.Trash` in the index.
+fn in_trash(index: &Index, home: &str) -> u64 {
+    index
+        .find(Path::new(&format!("{home}/.Trash")))
+        .map_or(0, |id| checked::allocated(index, id))
+}
+
+fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
+    with_reclaim(shared, |cx, r| {
+        Ok(SuggestionsPage {
+            rows: (0..r.suggestions.len()).map(|at| r.row(at)).collect(),
+            totals: totals_rec(r.totals),
+            safe_totals: totals_rec(r.safe_totals),
+            safe_count: r.safe_count,
+            purgeable: cx.content.disk.purgeable.unwrap_or(0),
+            in_trash: in_trash(&cx.content.index, &r.base.home),
+            needs_admin: r.needs_admin,
+        })
+    })
+}
+
+fn suggestion_detail(shared: &Shared, id: &str) -> Result<SuggestionDetail, FfiError> {
+    with_reclaim(shared, |cx, r| {
+        let at = r.position(id).ok_or_else(FfiError::gone)?;
+        let s = &r.suggestions[at];
+        let rule_title = shared
+            .reclaim
+            .rules
+            .rules
+            .iter()
+            .find(|x| x.id == s.rule_id)
+            .map_or_else(|| s.title.clone(), |x| x.title.clone());
+        Ok(SuggestionDetail {
+            row: r.row(at),
+            items: r.items(cx, at),
+            evidence: s.evidence.iter().map(evidence_rec).collect(),
+            consequence: s.consequence.clone(),
+            comes_back: comes_back_rec(&s.comes_back),
+            stays: s.stays.clone(),
+            action: action_rec(&s.action),
+            rule_id: s.rule_id.clone(),
+            rule_title,
+        })
+    })
+}
+
+/// The Junk files tier of a rule (spec §5.3).
+fn tier(safety: RuleSafety, comes_back: &ComesBack) -> JunkTier {
+    match (safety, comes_back) {
+        (RuleSafety::Safe, _) => JunkTier::NothingBreaks,
+        (RuleSafety::Review, ComesBack::No) => JunkTier::GoneForGood,
+        (RuleSafety::Review, _) => JunkTier::ComesBack,
+    }
+}
+
+fn junk_findings(shared: &Shared) -> Result<Vec<JunkGroup>, FfiError> {
+    with_reclaim(shared, |cx, r| {
+        let rules = &shared.reclaim.rules.rules;
+        // Rules in ranking order, each with its suggestions (one per app
+        // for the unused-apps rule).
+        let mut order: Vec<&str> = Vec::new();
+        let mut of_rule: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (at, s) in r.suggestions.iter().enumerate() {
+            let list = of_rule.entry(s.rule_id.as_str()).or_default();
+            if list.is_empty() {
+                order.push(&s.rule_id);
+            }
+            list.push(at);
+        }
+        let mut groups: Vec<JunkGroup> = [
+            JunkTier::NothingBreaks,
+            JunkTier::ComesBack,
+            JunkTier::GoneForGood,
+        ]
+        .into_iter()
+        .map(|tier| JunkGroup {
+            tier,
+            rules: Vec::new(),
+        })
+        .collect();
+        for id in order {
+            let Some(rule) = rules.iter().find(|x| x.id == id) else {
+                continue;
+            };
+            let ats = &of_rule[id];
+            let parts = ats
+                .iter()
+                .map(|&at| (&r.suggestions[at], r.admin[at].as_slice()));
+            let junk = JunkRule {
+                id: rule.id.clone(),
+                title: rule.title.clone(),
+                explanation: rule.explanation.clone(),
+                stays: rule.stays.clone(),
+                totals: totals_rec(combine(&cx.content.index, parts)),
+                items: ats.iter().flat_map(|&at| r.items(cx, at)).collect(),
+            };
+            let t = tier(rule.safety, &rule.comes_back);
+            if let Some(g) = groups.iter_mut().find(|g| g.tier == t) {
+                g.rules.push(junk);
+            }
+        }
+        for g in &mut groups {
+            g.rules.sort_by(|a, b| {
+                b.totals
+                    .reclaimable
+                    .cmp(&a.totals.reclaimable)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        groups.retain(|g| !g.rules.is_empty());
+        Ok(groups)
+    })
+}
+
+fn rules_page(shared: &Shared) -> Result<RulesPage, FfiError> {
+    let r = &shared.reclaim;
+    let load_errors = r
+        .rules
+        .errors
+        .iter()
+        .map(|e| match e.line {
+            Some(l) => format!("{}:{l}: {}", e.file, e.reason),
+            None => format!("{}: {}", e.file, e.reason),
+        })
+        .collect();
+    let (on, kept) = {
+        let state = lock(&r.overrides);
+        let on: HashSet<String> = r
+            .rules
+            .rules
+            .iter()
+            .filter(|x| state.overrides.rule_on(&x.id))
+            .map(|x| x.id.clone())
+            .collect();
+        (on, state.overrides.kept())
+    };
+    let kept = kept
+        .into_iter()
+        .map(|(k, at)| KeptItem {
+            name: k.path.rsplit('/').next().unwrap_or(&k.path).to_string(),
+            key: key_rec(&k),
+            kept_at: at,
+        })
+        .collect();
+    let counts = |reclaim: Option<&Reclaim>| {
+        r.rules
+            .rules
+            .iter()
+            .map(|rule| {
+                let is_on = on.contains(&rule.id);
+                let (item_count, problem) = match reclaim {
+                    None => (0, None),
+                    Some(rc) => {
+                        let found = if is_on {
+                            rc.suggestions
+                                .iter()
+                                .filter(|s| s.rule_id == rule.id)
+                                .map(|s| count(s.items.len()))
+                                .sum()
+                        } else {
+                            rc.would_find.get(&rule.id).copied().unwrap_or(0)
+                        };
+                        let problem = rc
+                            .commands
+                            .findings
+                            .iter()
+                            .find(|c| c.rule_id == rule.id)
+                            .and_then(|c| c.skipped.clone());
+                        (found, problem)
+                    }
+                };
+                RuleInfo {
+                    id: rule.id.clone(),
+                    title: rule.title.clone(),
+                    pack: rule.pack.clone(),
+                    on: is_on,
+                    item_count,
+                    problem,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    // Before anything is loaded the rules are still listed, without counts.
+    let rules = match shared.loaded() {
+        Some(_) => with_reclaim(shared, |_, rc| Ok(counts(Some(rc))))?,
+        None => counts(None),
+    };
+    Ok(RulesPage {
+        rules,
+        load_errors,
+        kept,
+    })
+}
+
+/// Change the overrides with `change`, save them and bump the epoch, so the
+/// next call builds the suggestions again (without a junk pass).
+fn change_overrides(shared: &Shared, change: impl FnOnce(&mut Overrides)) -> Result<(), FfiError> {
+    let saved = {
+        let mut state = lock(&shared.reclaim.overrides);
+        change(&mut state.overrides);
+        state.epoch += 1;
+        state.overrides.save()
+    };
+    if let Some(loaded) = shared.loaded() {
+        *lock(&loaded.reclaim) = None;
+    }
+    saved.map_err(FfiError::from)
+}
+
+fn set_rule_enabled(shared: &Shared, id: &str, on: bool) -> Result<(), FfiError> {
+    if !shared.reclaim.rules.rules.iter().any(|r| r.id == id) {
+        return Err(FfiError::gone());
+    }
+    change_overrides(shared, |o| o.set_rule(id, on))
+}
+
+fn totals_of(shared: &Shared, nodes: Vec<NodeRef>) -> Result<TotalsRec, FfiError> {
+    crate::map::with_cx(shared, |cx| {
+        let ids = nodes
+            .into_iter()
+            .map(|n| cx.resolve(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(totals_rec(totals::of(&cx.content.index, &ids)))
+    })
+}
+
+#[uniffi::export]
+impl Engine {
+    /// Suggestions, ranked, with "You could free" (`totals`), the safe
+    /// rows' total and item count, and apart from them purgeable space,
+    /// the Trash and what needs an administrator. Computed once per index
+    /// change; Keep, Not now and rule changes build it again without a new
+    /// pass over the index.
+    pub fn suggestions(&self) -> Result<SuggestionsPage, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| suggestions(&self.shared)))
+    }
+
+    /// A suggestion's detail view. `NotFound` when it is gone (its items
+    /// trashed, kept or put off, its rule turned off).
+    pub fn suggestion_detail(&self, id: String) -> Result<SuggestionDetail, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| suggestion_detail(&self.shared, &id)))
+    }
+
+    /// Junk files: rules with what they found, in the three tiers (Nothing
+    /// breaks, Comes back if you need it, Gone for good), largest first.
+    pub fn junk_findings(&self) -> Result<Vec<JunkGroup>, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| junk_findings(&self.shared)))
+    }
+
+    /// Settings › Cleanup: every rule with its switch, item count and
+    /// problem; user rule files that didn't load; the kept items.
+    pub fn rules(&self) -> Result<RulesPage, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| rules_page(&self.shared)))
+    }
+
+    /// Turn a rule on or off (saved). `NotFound` for an unknown rule.
+    pub fn set_rule_enabled(&self, id: String, on: bool) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| set_rule_enabled(&self.shared, &id, on)))
+    }
+
+    /// Never suggest this item again, until `clear_override` (saved).
+    pub fn keep(&self, key: ItemKeyRec) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let key = item_key(key);
+            change_overrides(&self.shared, |o| o.keep(&key))
+        }))
+    }
+
+    /// Hide this item for 30 days (saved).
+    pub fn not_now(&self, key: ItemKeyRec) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let key = item_key(key);
+            change_overrides(&self.shared, |o| o.not_now(&key))
+        }))
+    }
+
+    /// Forget Keep or Not now for this item (saved).
+    pub fn clear_override(&self, key: ItemKeyRec) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let key = item_key(key);
+            change_overrides(&self.shared, |o| o.clear(&key))
+        }))
+    }
+
+    /// The three numbers over the distinct files of `nodes` ("Frees" for
+    /// what is ticked).
+    pub fn totals(&self, nodes: Vec<NodeRef>) -> Result<TotalsRec, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| totals_of(&self.shared, nodes)))
+    }
+
+    /// The one-time notice that the Keep and Not now list was damaged and
+    /// started empty; `None` after the first call.
+    pub fn overrides_notice(&self) -> Result<Option<String>, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            Ok(lock(&self.shared.reclaim.overrides).notice.take())
+        }))
+    }
+}
+
+/// Fixed Spotlight answers, for tests.
+#[cfg(feature = "test-hooks")]
+struct FakeSpotlight(HashMap<String, i64>);
+
+#[cfg(feature = "test-hooks")]
+impl SpotlightSource for FakeSpotlight {
+    fn last_used(&self, path: &str) -> Option<(i64, u32)> {
+        self.0.get(path).map(|&t| (t, 1))
+    }
+}
+
+/// Hooks for the Rust tests only.
+#[cfg(feature = "test-hooks")]
+#[uniffi::export]
+impl Engine {
+    /// The home rules (`~`), the App lens and the Trash use from now on
+    /// (`None`: the real one). Call before the first suggestions.
+    pub fn debug_set_home(&self, home: Option<String>) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            *lock(&self.shared.reclaim.home_override) = home;
+            Ok(())
+        }))
+    }
+
+    /// Spotlight answers `answers` (app path → last used) and nothing else.
+    pub fn debug_set_spotlight(&self, answers: HashMap<String, i64>) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            *crate::engine::write(&self.shared.reclaim.spotlight) =
+                Arc::new(FakeSpotlight(answers));
+            *lock(&self.shared.reclaim.usage) = None;
+            Ok(())
+        }))
+    }
+
+    /// Pretend macOS reports `bytes` of purgeable space.
+    pub fn debug_set_purgeable(&self, bytes: u64) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let loaded = self.shared.current()?;
+            crate::engine::write(&loaded.content).disk.purgeable = Some(bytes);
+            Ok(())
+        }))
+    }
+
+    /// How many junk passes over the index have run.
+    pub fn debug_reclaim_passes(&self) -> Result<u64, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            Ok(self.shared.reclaim.passes.load(Ordering::Relaxed))
+        }))
+    }
+
+    /// How many times the suggestions were built.
+    pub fn debug_suggest_builds(&self) -> Result<u64, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            Ok(self.shared.reclaim.builds.load(Ordering::Relaxed))
+        }))
+    }
+}

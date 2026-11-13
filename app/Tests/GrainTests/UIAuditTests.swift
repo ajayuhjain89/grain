@@ -364,4 +364,14 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
         try real.search(query: query, limit: limit, within: within)
     }
     func verifyTarget(node: NodeRef) throws -> VerifiedTarget { try real.verifyTarget(node: node) }
+    func suggestions() throws -> SuggestionsPage { try real.suggestions() }
+    func suggestionDetail(id: String) throws -> SuggestionDetail { try real.suggestionDetail(id: id) }
+    func junkFindings() throws -> [JunkGroup] { try real.junkFindings() }
+    func rules() throws -> RulesPage { try real.rules() }
+    func setRuleEnabled(id: String, on: Bool) throws { try real.setRuleEnabled(id: id, on: on) }
+    func keep(key: ItemKeyRec) throws { try real.keep(key: key) }
+    func notNow(key: ItemKeyRec) throws { try real.notNow(key: key) }
+    func clearOverride(key: ItemKeyRec) throws { try real.clearOverride(key: key) }
+    func totals(nodes: [NodeRef]) throws -> TotalsRec { try real.totals(nodes: nodes) }
+    func overridesNotice() throws -> String? { try real.overridesNotice() }
 }
