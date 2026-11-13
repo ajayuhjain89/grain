@@ -25,10 +25,48 @@ private let videos: [MapBlock] = [
 ]
 
 /// Hands out layouts per view; `gate`, when set, holds every layout call
-/// until signalled.
+/// until signalled. Read on the engine's queue and set by the test on the
+/// main actor, so its state sits behind a lock. It records each layout's
+/// view and width, and counts the calls held at the gate.
 private final class Script: @unchecked Sendable {
-    var layouts: [UInt64: [MapBlock]] = [10: typeRoot, 11: appRoot, 100: videos]
-    var gate: DispatchSemaphore?
+    private let lock = NSLock()
+    private var _layouts: [UInt64: [MapBlock]] = [10: typeRoot, 11: appRoot, 100: videos]
+    private var _gate: DispatchSemaphore?
+    private var _requests: [(view: UInt64, width: Float)] = []
+    private var _held = 0
+
+    var layouts: [UInt64: [MapBlock]] {
+        get { lock.withLock { _layouts } }
+        set { lock.withLock { _layouts = newValue } }
+    }
+    var gate: DispatchSemaphore? {
+        get { lock.withLock { _gate } }
+        set { lock.withLock { _gate = newValue } }
+    }
+    /// Every layout request so far: its view and width.
+    var requests: [(view: UInt64, width: Float)] { lock.withLock { _requests } }
+    /// Layout calls that have reached the gate (held or released).
+    var held: Int { lock.withLock { _held } }
+
+    func answer(_ req: LayoutRequest) -> [MapBlock] {
+        let gate: DispatchSemaphore? = lock.withLock {
+            _requests.append((req.view, req.w))
+            if _gate != nil { _held += 1 }
+            return _gate
+        }
+        gate?.wait()
+        return layouts[req.view] ?? []
+    }
+
+    /// Wait (2 s at most) until `n` layout calls have reached the gate.
+    func waitUntilHeld(_ n: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while held < n {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        return true
+    }
 }
 
 @MainActor
@@ -42,8 +80,7 @@ private func model(reduceMotion: Bool = false, script: Script = Script()) async 
         }
     }
     fake.layoutHandler = { req in
-        script.gate?.wait()
-        return script.layouts[req.view] ?? []
+        script.answer(req)
     }
     let vm = MapViewModel(engine: EngineClient(engine: fake), reduceMotion: reduceMotion)
     await vm.setCanvasSize(canvasSize)
@@ -114,16 +151,22 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     let script = Script()
     let (vm, fake) = await model(script: script)
     script.gate = DispatchSemaphore(value: 0)
-    // The zoom's layout is in flight; then the window is resized, whose
-    // layout of the root is fetched after it.
+    // The zoom's layout is held in the engine; then the window is resized,
+    // whose layout of the root queues behind it. Either may reach the main
+    // actor first once both are released.
     let zoom = Task { @MainActor in await vm.zoom(into: typeRoot[0]) }
-    await Task.yield()
+    guard await script.waitUntilHeld(1) else {
+        Issue.record("the zoom's layout never reached the engine")
+        script.gate?.signal()
+        return
+    }
     let wider = CGSize(width: canvasSize.width + 200, height: canvasSize.height)
     let resize = Task { @MainActor in await vm.setCanvasSize(wider) }
-    await Task.yield()
+    // The resize has begun (it sets the size before its layout).
+    for _ in 0..<100 where vm.canvasSize != wider { await Task.yield() }
+    #expect(vm.canvasSize == wider)
     let gate = script.gate
     script.gate = nil
-    gate?.signal()
     gate?.signal()
     await zoom.value
     await resize.value
@@ -131,7 +174,39 @@ private func canvasRect(_ b: MapBlock) -> CGRect {
     // new size; the root's late layout was dropped.
     #expect(vm.path.map(\.view) == [100])
     #expect(vm.blocks.map(\.key) == videos.map(\.key))
-    #expect(fake.calls.filter { $0.method == "layout" }.count == 4)
+    #expect(fake.calls.filter { $0.method == "layout" }.count == 4, "\(script.requests)")
+    let widerWidth = Float(MapGeometry.layoutSize(canvas: wider).width.rounded())
+    #expect(script.requests.last.map { [$0.view == 100, $0.width == widerWidth] } == [true, true])
+}
+
+/// The resize lands while the zoom's layout is in flight and finishes
+/// first (its root layout is cached, so it never waits): the child level
+/// that arrives afterwards was laid out at the old size and is laid out
+/// again at the new one.
+@Test @MainActor func aZoomFetchedBeforeAResizeIsLaidOutAgainAtTheNewSize() async {
+    let script = Script()
+    let (vm, _) = await model(script: script)
+    let wider = CGSize(width: canvasSize.width + 200, height: canvasSize.height)
+    // Both root sizes cached.
+    await vm.setCanvasSize(wider)
+    await vm.setCanvasSize(canvasSize)
+    script.gate = DispatchSemaphore(value: 0)
+    let zoom = Task { @MainActor in await vm.zoom(into: typeRoot[0]) }
+    guard await script.waitUntilHeld(1) else {
+        Issue.record("the zoom's layout never reached the engine")
+        script.gate?.signal()
+        return
+    }
+    await vm.setCanvasSize(wider)
+    let gate = script.gate
+    script.gate = nil
+    gate?.signal()
+    await zoom.value
+    #expect(vm.path.map(\.view) == [100])
+    #expect(vm.blocks.map(\.key) == videos.map(\.key))
+    let widerWidth = Float(MapGeometry.layoutSize(canvas: wider).width.rounded())
+    let childWidths = script.requests.filter { $0.view == 100 }.map(\.width)
+    #expect(childWidths.last == widerWidth, "\(childWidths)")
 }
 
 @Test @MainActor func zoomOutReturnsTheBlockToItsOriginalRect() async {
