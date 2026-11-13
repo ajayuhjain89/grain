@@ -59,6 +59,51 @@ fn full(path: &str) -> String {
     }
 }
 
+/// Real names from this Mac's `~/Library` that "Leftovers of deleted apps"
+/// offered (final review C1). None is a deleted app's: macOS's settings and
+/// services, Apple's apps (Shortcuts, TV), data of installed apps under a
+/// team id or group name (zoom.us, WhatsApp), and sign-ins.
+const NOT_LEFTOVERS: &[&str] = &[
+    "Preferences/.GlobalPreferences.plist",
+    "Preferences/.GlobalPreferences_m.plist",
+    "Preferences/loginwindow.plist",
+    "Preferences/pbs.plist",
+    "Preferences/corespotlightd.plist",
+    "Preferences/systemgroup.com.apple.icloud.searchpartyd.sharedsettings.plist",
+    "Application Support/iCloud",
+    "Application Support/identityservicesd",
+    "Application Support/contactsd",
+    "Application Support/icloudmailagent",
+    "Application Support/privatecloudcomputed",
+    "Application Support/networkserviceproxy",
+    "Application Support/ControlCenter",
+    "Application Support/Spotlight",
+    "Application Support/IntelligenceFlow",
+    "Application Support/familycircled",
+    "Application Support/tipsd",
+    "Application Support/stickersd",
+    "Application Support/Caches",
+    "Application Support/default.store",
+    "Application Support/default.store-wal",
+    "Application Support/default.store-shm",
+    "Application Support/docker-secrets-engine",
+    "Application Support/Requestly",
+    "Application Support/.DS_Store",
+    "Group Containers/BJ4HAAB9B3.ZoomClient3rd",
+    "Group Containers/group.net.whatsapp.family",
+    "Group Containers/group.is.workflow.shortcuts",
+    "Group Containers/group.is.workflow.my.app",
+    "Group Containers/group.tvappservices.container",
+    "Group Containers/group.com.apple.notes",
+    "Group Containers/UBF8T346G9.com.microsoft.oneauth",
+    "Group Containers/.SiriTodayViewExtension",
+    "HTTPStorages/us.zoom.updater",
+    "HTTPStorages/us.zoom.updater.binarycookies",
+    "HTTPStorages/askpermissiond",
+    "WebKit/us.zoom.ZoomHybridConf",
+    "Containers/.DS_Store",
+];
+
 /// The home every case below lives in.
 fn home_tree() -> Index {
     let mut t = VirtualTree::new(NOW);
@@ -153,6 +198,20 @@ fn home_tree() -> Index {
         .file("~/Movies/old.mp4", KB, 100)
         // App data: a leftover, installed apps, macOS's own.
         .file("~/Library/Application Support/OldApp/cache/x", KB, 1)
+        .file("~/Library/Containers/com.oldvendor.oldapp/Data/x", KB, 1)
+        .file("~/Library/Preferences/com.oldvendor.oldapp.plist", KB, 1)
+        .file(
+            "~/Library/Group Containers/ABCDE12345.group.com.oldvendor.shared/x",
+            KB,
+            1,
+        );
+    // What a real Mac holds that is no deleted app's (final review C1):
+    // macOS's settings and services, Apple's apps, data of installed apps
+    // under another name, and sign-ins.
+    for p in NOT_LEFTOVERS {
+        t.file(&format!("~/Library/{p}"), KB, 1);
+    }
+    t.file("~/Library/Preferences/ByHost/com.apple.x.ABCD.plist", KB, 1)
         .file("~/Library/Application Support/Slack/x", KB, 1)
         .file("~/Library/Application Support/CrashReporter/x.plist", KB, 1)
         .file("~/Library/Containers/com.apple.Notes/Data/x", KB, 1)
@@ -293,6 +352,9 @@ impl World {
             "GarageBand",
             "Unused",
             "Daily",
+            "us.zoom.xos",
+            "net.whatsapp.WhatsApp",
+            "Requestly API Client",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -445,16 +507,16 @@ const CASES: &[Case] = &[
         matches: ["~/Downloads/Old.dmg", "~/Downloads/sub/Tool.pkg"],
         not: ["~/Downloads/New.dmg", "~/Desktop/Old.dmg", "~/Downloads/notes.txt"]),
     case!("leftovers.deleted_apps",
-        matches: ["~/Library/Application Support/OldApp"],
-        not: ["~/Library/Application Support/Slack", "~/Library/Application Support/OldApp/cache",
+        matches: ["~/Library/Containers/com.oldvendor.oldapp",
+                  "~/Library/Preferences/com.oldvendor.oldapp.plist",
+                  "~/Library/Group Containers/ABCDE12345.group.com.oldvendor.shared"],
+        not: ["~/Library/Application Support/Slack", "~/Library/Application Support/OldApp",
+              "~/Library/Application Support/OldApp/cache",
               "~/Library/Application Support/CrashReporter", "~/Library/Containers/com.apple.Notes",
               "~/Library/Application Support/MobileSync"]),
     case!("ios.software_updates",
         matches: ["~/Library/iTunes/iPhone Software Updates/iPhone_17.0.ipsw"],
         not: ["~/Downloads/iPhone_17.0.ipsw", "~/Library/iTunes/iPhone Software Updates/notes.txt"]),
-    case!("ios.device_backups",
-        matches: ["~/Library/Application Support/MobileSync/Backup/00008030-ABC"],
-        not: ["~/Library/Application Support/MobileSync"]),
     case!("extras.garageband_sounds",
         matches: ["/Library/Application Support/GarageBand", "/Library/Application Support/Logic",
                   "/Library/Audio/Apple Loops"],
@@ -500,9 +562,6 @@ const CASES: &[Case] = &[
     case!("updaters.leftovers",
         matches: ["~/Library/Caches/com.example.app.ShipIt", "~/Library/Caches/example-updater"],
         not: ["~/Library/Caches/com.example.app"]),
-    case!("assistants.histories",
-        matches: ["~/.claude/projects/-Users-me-old", "~/.codex/sessions/2025", "~/.gemini/tmp/abc"],
-        not: ["~/.claude/projects/-Users-me-new", "~/.claude/settings.json"]),
     case!("apps.unused",
         matches: ["/Applications/Unused.app", "~/Library/Application Support/Unused",
                   "~/Library/Containers/com.example.unused"],
@@ -590,7 +649,6 @@ fn safety_and_comes_back_are_as_the_spec_says() {
         ("installers.old", Review, No),
         ("leftovers.deleted_apps", Review, No),
         ("ios.software_updates", Safe, Automatically),
-        ("ios.device_backups", Review, No),
         ("extras.garageband_sounds", Review, Automatically),
         ("extras.matlab_servicehost", Review, Automatically),
         ("models.huggingface", Review, Automatically),
@@ -617,7 +675,6 @@ fn safety_and_comes_back_are_as_the_spec_says() {
             by_cmd("pyenv install <version>"),
         ),
         ("updaters.leftovers", Safe, Automatically),
-        ("assistants.histories", Review, No),
         ("downloads.videos", Review, No),
         ("docker.unused_images", Review, by_cmd("docker pull")),
         ("docker.build_cache", Review, Automatically),
@@ -790,6 +847,41 @@ fn docker_raw_matches_no_rule() {
         w.covered("~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"),
         None
     );
+}
+
+/// "Leftovers of deleted apps" offers only folders named by the bundle id
+/// of an app that is gone: never macOS's settings, its services, Apple's
+/// apps, an installed app's data under a team id or group name, nor
+/// sign-ins (final review C1). When unsure, it doesn't offer.
+#[test]
+fn leftovers_never_offer_macos_settings_or_installed_apps_data() {
+    let w = World::new();
+    for p in NOT_LEFTOVERS
+        .iter()
+        .map(|p| format!("~/Library/{p}"))
+        .chain(["~/Library/Preferences/ByHost/com.apple.x.ABCD.plist".to_string()])
+    {
+        assert_eq!(w.covered(&p), None, "{p}");
+    }
+}
+
+/// Device backups and AI assistants' histories have no rule (user decision
+/// "protect completely"; `safety.rs` protects them too).
+#[test]
+fn device_backups_and_assistant_histories_match_no_rule() {
+    let w = World::new();
+    for p in [
+        "~/Library/Application Support/MobileSync/Backup/00008030-ABC/Manifest.db",
+        "~/.claude/projects/-Users-me-old/session.jsonl",
+        "~/.claude/projects/-Users-me-new/session.jsonl",
+        "~/.codex/sessions/2025/rollout.jsonl",
+        "~/.gemini/tmp/abc/chat.json",
+    ] {
+        assert_eq!(w.covered(p), None, "{p}");
+    }
+    for id in ["ios.device_backups", "assistants.histories"] {
+        assert!(w.set.rules.iter().all(|r| r.id != id), "{id} is back");
+    }
 }
 
 #[test]

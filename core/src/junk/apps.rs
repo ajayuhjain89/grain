@@ -312,6 +312,7 @@ mod tests {
         t.file("Applications/MATLAB_R2024b.app/Contents/MacOS/matlab", MB);
         t.file(&format!("{SUPPORT}/MathWorks/MATLAB/R2024b/x"), MB);
         t.file(&format!("{SUPPORT}/OldApp/db"), MB);
+        t.file(&format!("{SUPPORT}/com.oldapp.app/db"), MB);
         let mut index = t.finish();
         let node = index
             .find(Path::new("/Applications/MATLAB_R2024b.app"))
@@ -357,7 +358,7 @@ mod tests {
             .filter(|f| f.rule_id == "leftovers.deleted_apps")
             .flat_map(|f| paths(&w, f))
             .collect();
-        assert_eq!(leftovers, [format!("/{SUPPORT}/OldApp")]);
+        assert_eq!(leftovers, [format!("/{SUPPORT}/com.oldapp.app")]);
     }
 
     #[test]

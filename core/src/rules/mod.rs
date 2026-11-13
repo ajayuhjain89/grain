@@ -42,7 +42,6 @@ pub fn builtin() -> &'static [(&'static str, &'static str)] {
         pack!("ai-models.toml"),
         pack!("virtual-machines.toml"),
         pack!("updaters.toml"),
-        pack!("assistants.toml"),
         pack!("downloads.toml"),
         pack!("apps.toml"),
         pack!("docker.toml"),

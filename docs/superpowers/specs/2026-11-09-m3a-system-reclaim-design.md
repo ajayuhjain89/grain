@@ -62,9 +62,8 @@ From the product spec (§2.1, §7) and the 2026-11-08 amendments; not re-decided
 | Package manager caches (npm, pnpm, yarn, pip, uv, Bun, cargo registry, Go build cache, Gradle, CocoaPods, Homebrew's download cache) | safe, except where `classify::keeps_review` keeps them at review | automatically | trash. Titles name the cache, not the tool ("Homebrew download cache"), and `stays` names the tool and its packages |
 | Docker images not used by any container, build cache | review | by command (`docker pull`) | command `docker image rm <ticked image ids>` and `docker builder prune` (only what's ticked). Docker's own disk file (`Docker.raw`) is never matched by any rule: it holds every image, container and volume |
 | Old installers (`.dmg`, `.pkg` in Downloads, 30+ days) | review | no (may not be downloadable) | trash |
-| Leftovers of deleted apps (`app_not_installed`) | review | no | trash |
+| Leftovers of deleted apps (`app_not_installed`: only a folder or file named by the bundle id of an app that isn't installed, nor of an installed app's vendor; never macOS's settings or services, Apple's apps' data, or sign-ins — see `rules/README.md`) | review | no | trash |
 | iOS software updates (`.ipsw`) | safe | automatically | trash |
-| Device backups (`MobileSync/Backup`) | review | no | trash |
 | Unused apps (from `usage`, not opened in 6+ months) | review | no (reinstall) | trash: the app and every data folder the App lens gives it, each ticked separately |
 | App extras of installed apps: content the app downloads again by itself (GarageBand and Logic sound library in `/Library/Application Support/{GarageBand,Logic}` and `/Library/Audio/Apple Loops`; MATLAB's `~/Library/Application Support/MathWorks/ServiceHost`) | review | automatically (the app downloads it again when it needs it) | trash; **the app stays**. Titled "Slim <App>" |
 | AI model caches: Hugging Face (`~/.cache/huggingface/hub/*`), LM Studio (`~/.lmstudio/models/*`), any `~/.cache/*/models` | review | automatically (downloaded again when a program next loads it; often many GB) | trash |
@@ -75,8 +74,9 @@ From the product spec (§2.1, §7) and the 2026-11-08 amendments; not re-decided
 | Other caches in `~/.cache` (the XDG cache folder) | review | automatically | trash |
 | Old toolchain versions (`toolchain_not_default`: nvm Node versions, rustup toolchains, pyenv versions) | review | by command (`nvm install <version>`, `rustup toolchain install <name>`, `pyenv install <version>`) | trash |
 | App updater leftovers (`~/Library/Caches/*.ShipIt`, `~/Library/Caches/*-updater`) | safe | automatically (fetched again at the next update) | trash |
-| AI assistant histories (`~/.claude/projects/*`, `~/.codex/sessions/*`, `~/.gemini/tmp/*`, untouched 90+ days) | review | no | trash |
 | Videos in Downloads (`.mp4`, `.mkv`, `.mov`, `.avi`, `.webm`, 30+ days) | review | no | trash |
+
+Device backups (`~/Library/Application Support/MobileSync/Backup`) and AI assistant histories (`~/.claude/projects`, `~/.codex/sessions`, `~/.gemini/tmp`) have no rule: they are protected in `safety.rs` with everything below them (user decision 2026-11-13, "protect completely"): a backup can't be made again, and a session's age can't be read reliably from modification times.
 
 "Idle" is the `project_untouched_days` matcher fed by `usage` (§3.4). Build output is still `safe` with it: age only picks which projects to suggest, and the safety comes from build output being rebuilt by the next build. The load-time check allows an age matcher on a `safe` rule only when the matched content itself comes back automatically, and only with `project_untouched_days`, which picks projects, not files. `older_than_days` and `unused_days` are never allowed on a `safe` rule.
 

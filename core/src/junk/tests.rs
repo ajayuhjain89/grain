@@ -280,6 +280,7 @@ fn a_specific_match_deep_inside_narrows_every_folder_on_the_way() {
 fn equal_specificity_ties_go_to_the_first_loaded() {
     let mut f = Fixture::new();
     f.file("Library/Caches/com.app/blob", 100)
+        .file("Library/Stuff/com.app/blob", 100)
         .file("stuff/thing.cache/data", 100);
     let w = World::new(f);
     let a = rule("first", "safe", "path_glob = \"~/Library/Caches/*\"");
@@ -302,10 +303,13 @@ fn equal_specificity_ties_go_to_the_first_loaded() {
 
     // Nested at equal specificity: the outer match keeps everything.
     let found = w.eval(
-        &(rule("inner", "review", "path_glob = \"~/Library/*/com.app\"")
-            + &rule("outer", "review", "path_glob = \"~/Library/Caches\"")),
+        &(rule(
+            "inner",
+            "review",
+            "path_glob = \"~/Library/Stuff*/com.app\"",
+        ) + &rule("outer", "review", "path_glob = \"~/Library/Stuff\"")),
     );
-    assert_eq!(w.items(&found, "outer"), ["Library/Caches"]);
+    assert_eq!(w.items(&found, "outer"), ["Library/Stuff"]);
     assert!(w.items(&found, "inner").is_empty());
 }
 
@@ -519,17 +523,24 @@ fn inside_project_and_project_untouched_days() {
 #[test]
 fn app_not_installed_matches_leftovers_only() {
     let mut f = Fixture::new();
-    f.file("Library/Application Support/OldApp/data/x", 100)
-        .file("Library/Application Support/Installed/data/x", 100);
+    f.file("Library/Application Support/com.old.app/data/x", 100)
+        .file(
+            "Library/Application Support/com.maker.installed/data/x",
+            100,
+        )
+        .file("Library/Application Support/com.maker.helper/data/x", 100)
+        .file("Library/Application Support/OldApp/data/x", 100);
     let mut w = World::new(f);
     let leftovers = rule("leftovers", "review", "app_not_installed = true");
     // No list of installed apps: unknown, nothing matches.
     assert!(w.eval(&leftovers).is_empty());
-    w.installed = HashSet::from(["installed".to_string(), "Safari".to_string()]);
+    w.installed = HashSet::from(["com.maker.installed".to_string(), "Safari".to_string()]);
     let found = w.eval(&leftovers);
+    // A plain name (`OldApp`) is never sure to be an app's; a bundle id of
+    // the installed app's vendor is that vendor's.
     assert_eq!(
         w.items(&found, "leftovers"),
-        ["Library/Application Support/OldApp"]
+        ["Library/Application Support/com.old.app"]
     );
 }
 

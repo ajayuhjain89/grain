@@ -193,15 +193,126 @@ pub(crate) fn unused_days(usage: &dyn UsageLookup, now: i64, n: &NodeRef, days: 
     })
 }
 
+/// What `app_not_installed` compares app data with: the installed apps'
+/// names and bundle ids (lowercased), and their vendors (the first two
+/// components of each bundle id: `us.zoom`, `net.whatsapp`).
+#[derive(Debug, Default)]
+pub(crate) struct InstalledSet {
+    names: HashSet<String>,
+    vendors: HashSet<String>,
+}
+
+impl InstalledSet {
+    /// From [`Context::installed_apps`] (any case).
+    pub(crate) fn new(installed: &HashSet<String>) -> InstalledSet {
+        let names: HashSet<String> = installed.iter().map(|a| a.to_lowercase()).collect();
+        let vendors = names
+            .iter()
+            .filter(|n| is_reverse_dns(n))
+            .filter_map(|n| vendor(n))
+            .collect();
+        InstalledSet { names, vendors }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+/// `id`'s first two components (`us.zoom` of `us.zoom.updater`).
+fn vendor(id: &str) -> Option<String> {
+    let mut parts = id.splitn(3, '.');
+    let (a, b) = (parts.next()?, parts.next()?);
+    Some(format!("{a}.{b}"))
+}
+
+/// Three or more non-empty dot-separated components of letters, digits,
+/// `-` and `_`, the first 2 to 6 lower-case letters (`com.example.app`).
+fn is_reverse_dns(name: &str) -> bool {
+    let comps: Vec<&str> = name.split('.').collect();
+    comps.len() >= 3
+        && (2..=6).contains(&comps[0].len())
+        && comps[0].bytes().all(|b| b.is_ascii_lowercase())
+        && comps.iter().all(|c| {
+            !c.is_empty()
+                && c.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+/// Words that mark sign-in data: never offered as a leftover, whoever's it
+/// is (`UBF8T346G9.com.microsoft.oneauth`, `docker-secrets-engine`).
+const SIGN_IN_WORDS: [&str; 7] = [
+    "auth",
+    "secret",
+    "keychain",
+    "credential",
+    "token",
+    "password",
+    "login",
+];
+
+/// Bundle id prefixes of macOS and Apple's own apps and services, whatever
+/// the installed list says (`is.workflow` is Shortcuts, `developer.apple`
+/// the Developer app).
+const APPLE_PREFIXES: [&str; 3] = ["com.apple.", "is.workflow.", "developer.apple."];
+
+/// The bundle id a direct child `raw` of an app data folder is named by,
+/// lowercased, when it can be a deleted app's leftover at all: a reverse-DNS
+/// name (after dropping a `.plist`, `.savedState` or `.binarycookies`
+/// suffix, then a team id or `group.` prefix) that isn't macOS's or Apple's
+/// and has no sign-in word. Anything else is `None`: a dotfile, `ByHost`,
+/// `.GlobalPreferences.plist`, `loginwindow.plist`, a daemon's folder
+/// (`identityservicesd`), a plain name (`Caches`, `iCloud`, `Telegram
+/// Desktop`), `systemgroup.*`, `group.com.apple.*`, `group.is.workflow.*`.
+/// When unsure, Grain doesn't offer it.
+pub(crate) fn leftover_id(raw: &str) -> Option<String> {
+    if raw.starts_with('.') {
+        return None;
+    }
+    let mut name = raw;
+    for suffix in [".plist", ".savedState", ".binarycookies"] {
+        if let Some(stem) = name.strip_suffix(suffix).filter(|s| !s.is_empty()) {
+            name = stem;
+            break;
+        }
+    }
+    if name.starts_with("systemgroup.") {
+        return None;
+    }
+    if let Some((first, rest)) = name.split_once('.') {
+        let team_id = first.len() == 10
+            && first
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+        if team_id {
+            name = rest;
+        }
+    }
+    let name = name.strip_prefix("group.").unwrap_or(name);
+    if !is_reverse_dns(name) {
+        return None;
+    }
+    let lower = name.to_lowercase();
+    if APPLE_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || SIGN_IN_WORDS.iter().any(|w| lower.contains(w))
+    {
+        return None;
+    }
+    Some(lower)
+}
+
 /// The folder (or file) an app keeps in an app data folder, such as
-/// `~/Library/Application Support/<App>`, for an app not in `installed`
-/// (lowercased names). Only the app's own top item matches, not what is
-/// inside it, and never macOS's own data (`MobileSync`, `com.apple.*`). With
-/// no installed apps known, nothing matches: an empty list means "unknown",
-/// not "everything was deleted".
+/// `~/Library/Containers/<bundle id>`, for an app not in `installed`. Only
+/// the app's own top item can match, not what is inside it, and only when
+/// it is named by a bundle id ([`leftover_id`]) that is neither an installed
+/// app's id or name nor of an installed app's vendor (`us.zoom.updater`
+/// while zoom.us, `us.zoom.xos`, is installed). With no installed apps
+/// known, nothing matches: an empty list means "unknown", not "everything
+/// was deleted".
 pub(crate) fn app_not_installed(
     home: &str,
-    installed: &HashSet<String>,
+    installed: &InstalledSet,
     app_folders: &[String],
     n: &NodeRef,
 ) -> Hit {
@@ -220,6 +331,10 @@ pub(crate) fn app_not_installed(
         return Hit::Miss;
     }
     let path = String::from_utf8_lossy(n.path);
+    let raw = path.rsplit('/').next().unwrap_or_default();
+    let Some(id) = leftover_id(raw) else {
+        return Hit::Miss;
+    };
     let Some(owner) = app_data_owner_with_home(&path, Some(home)) else {
         return Hit::Miss;
     };
@@ -227,13 +342,14 @@ pub(crate) fn app_not_installed(
     if app_data_owner_with_home(parent, Some(home)).is_some() {
         return Hit::Miss;
     }
-    // macOS's own data (`MobileSync`, `com.apple.*`) belongs to no app the
-    // installed list would name.
-    let raw = path.rsplit('/').next().unwrap_or_default();
+    // macOS's own data belongs to no app the installed list would name.
     if crate::lens::apps::is_macos_data(raw) {
         return Hit::Miss;
     }
-    hit(!installed.contains(&owner.to_lowercase()))
+    let installed_here = installed.names.contains(&id)
+        || installed.names.contains(&owner.to_lowercase())
+        || vendor(&id).is_some_and(|v| installed.vendors.contains(&v));
+    hit(!installed_here)
 }
 
 /// Strictly below `~/Downloads`.

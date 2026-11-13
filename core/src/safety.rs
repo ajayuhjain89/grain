@@ -104,6 +104,37 @@ pub const HOME_CREDENTIALS: [&str; 2] = [
     ".cache/huggingface/stored_tokens",
 ];
 
+/// Places relative to a home that hold what nobody can get back or what
+/// macOS itself runs on: protected with everything below them, so no rule
+/// offers them and no folder holding them is moved whole. Device backups,
+/// AI assistants' session histories (their age can't be read reliably), and
+/// macOS's own user settings: the per-machine `ByHost` folder and the login
+/// window's settings. `.GlobalPreferences*.plist` beside them is matched by
+/// name ([`is_macos_settings_name`]).
+pub const HOME_PROTECTED: [&str; 6] = [
+    "Library/Application Support/MobileSync/Backup",
+    ".claude/projects",
+    ".codex/sessions",
+    ".gemini/tmp",
+    "Library/Preferences/ByHost",
+    "Library/Preferences/loginwindow.plist",
+];
+
+/// The folder, relative to a home, of the user's settings files.
+const HOME_PREFERENCES: &[u8] = b"Library/Preferences";
+
+/// Whether `name`, directly in `~/Library/Preferences`, is macOS's
+/// system-wide settings file (`.GlobalPreferences.plist`,
+/// `.GlobalPreferences_m.plist`).
+pub fn is_macos_settings_name(name: &[u8]) -> bool {
+    name.starts_with(b".GlobalPreferences")
+}
+
+/// Folders, relative to a home, that hold every app's caches or logs: never
+/// moved whole (each app's own folder in them is judged on its own), like
+/// `~/Library`.
+const HOME_ROOTS_OF_APP_DATA: [&[u8]; 3] = [b"Library/Caches", b"Library/Logs", b".cache"];
+
 /// The cache folder, relative to a home, where any file with a sign-in
 /// name ([`is_credential_name`]) is protected, at any depth.
 pub const HOME_CACHE: &str = ".cache";
@@ -244,8 +275,11 @@ impl Protection {
 /// Whether `display_path` must never be touched. Protected are `/`, `/System`,
 /// `/bin`, `/sbin`, `/usr` (but not `/usr/local`), `/private/etc`,
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
-/// exact paths `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`;
-/// Grain's own data directory; the sign-in files in [`HOME_CREDENTIALS`]
+/// exact paths `$HOME`, `$HOME/Library`, `$HOME/Library/Mobile Documents`
+/// and the folders of every app's caches and logs (`~/Library/Caches`,
+/// `~/Library/Logs`, `~/.cache`); Grain's own data directory; the places in
+/// [`HOME_PROTECTED`] and macOS's `.GlobalPreferences*.plist`; the sign-in
+/// files in [`HOME_CREDENTIALS`]
 /// and any file with a sign-in name under `~/.cache` ([`is_credential_name`]);
 /// every `*.photoslibrary`, inside and out; and
 /// the running app (the outermost `*.app` bundle around the current
@@ -289,7 +323,14 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
             strip_dir(rest, DATA_DIR).is_some()
                 || HOME_CREDENTIALS
                     .iter()
+                    .chain(HOME_PROTECTED.iter())
                     .any(|c| strip_dir(rest, c.as_bytes()).is_some())
+                || strip_dir(rest, HOME_PREFERENCES).is_some_and(|inside| {
+                    inside
+                        .split(|&b| b == b'/')
+                        .next()
+                        .is_some_and(is_macos_settings_name)
+                })
                 || strip_dir(rest, HOME_CACHE.as_bytes()).is_some_and(|inside| {
                     inside
                         .split(|&b| b == b'/')
@@ -299,8 +340,9 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
 }
 
 /// The places protected as exact paths, not with everything below: `/`,
-/// `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`. `path`
-/// has no trailing slash.
+/// `$HOME`, `$HOME/Library`, `$HOME/Library/Mobile Documents` and the
+/// folders of every app's caches and logs (`~/Library/Caches`,
+/// `~/Library/Logs`, `~/.cache`). `path` has no trailing slash.
 fn is_exact_place(path: &[u8], env: &Env) -> bool {
     if path == b"/" {
         return true;
@@ -308,7 +350,10 @@ fn is_exact_place(path: &[u8], env: &Env) -> bool {
     env.home
         .and_then(|h| strip_dir(path, h.as_bytes()))
         .is_some_and(|rest| {
-            rest.is_empty() || rest == b"Library" || rest == b"Library/Mobile Documents"
+            rest.is_empty()
+                || rest == b"Library"
+                || rest == b"Library/Mobile Documents"
+                || HOME_ROOTS_OF_APP_DATA.contains(&rest)
         })
 }
 
@@ -505,7 +550,9 @@ fn protected_roots(env: &Env) -> Vec<Vec<u8>> {
     let mut roots: Vec<Vec<u8>> = PROTECTED_PREFIXES.iter().map(|p| p.to_vec()).collect();
     roots.push(b"/usr".to_vec());
     if let Some(home) = env.home {
-        for rel in [&b""[..], b"Library", b"Library/Mobile Documents", DATA_DIR] {
+        let fixed = [&b""[..], b"Library", b"Library/Mobile Documents", DATA_DIR];
+        let more = HOME_PROTECTED.iter().map(|p| p.as_bytes());
+        for rel in fixed.into_iter().chain(more).chain(HOME_ROOTS_OF_APP_DATA) {
             let mut root = home.as_bytes().to_vec();
             if !rel.is_empty() {
                 root.push(b'/');
@@ -1406,6 +1453,75 @@ mod tests {
     }
 
     #[test]
+    fn backups_assistant_histories_and_macos_settings_are_protected() {
+        for p in [
+            "/Users/me/Library/Application Support/MobileSync/Backup",
+            "/Users/me/Library/Application Support/MobileSync/Backup/00008030-ABC/Manifest.db",
+            "/Users/me/.claude/projects",
+            "/Users/me/.claude/projects/-Users-me-old/session.jsonl",
+            "/Users/me/.codex/sessions/2025/rollout.jsonl",
+            "/Users/me/.gemini/tmp/abc/chat.json",
+            "/Users/me/Library/Preferences/ByHost",
+            "/Users/me/Library/Preferences/ByHost/com.apple.x.ABCD.plist",
+            "/Users/me/Library/Preferences/loginwindow.plist",
+            "/Users/me/Library/Preferences/.GlobalPreferences.plist",
+            "/Users/me/Library/Preferences/.GlobalPreferences_m.plist",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Application Support/MobileSync",
+            "/Users/me/.claude",
+            "/Users/me/.claude/settings.json",
+            "/Users/me/.codex",
+            "/Users/me/Library/Preferences",
+            "/Users/me/Library/Preferences/com.example.app.plist",
+            "/Users/you/.claude/projects/x",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        // Their folders are ancestors of protected places: never moved whole.
+        let roots = protected_roots(&env());
+        for p in [
+            "/Users/me/.claude",
+            "/Users/me/Library/Application Support/MobileSync",
+        ] {
+            assert!(is_ancestor_of_any(p.as_bytes(), &roots), "{p}");
+        }
+    }
+
+    #[test]
+    fn folders_of_every_apps_caches_and_logs_protect_only_themselves() {
+        for p in [
+            "/Users/me/Library/Caches",
+            "/Users/me/Library/Logs",
+            "/Users/me/.cache",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+            assert!(protects_only_itself_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Caches/com.example.app",
+            "/Users/me/Library/Logs/App",
+            "/Users/me/.cache/pip",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+    }
+
+    #[test]
+    fn plan_never_moves_the_caches_folder_whole() {
+        let mut t = Tree::new();
+        t.file("Users/me/Library/Caches/com.example.a/x", 10);
+        let caches = t.id("Users/me/Library/Caches");
+        let app = t.id("Users/me/Library/Caches/com.example.a");
+        let index = t.builder.finish();
+        let plan = plan_cleanup_in(&index, &[caches, app], &env());
+        assert_eq!(refused_ids(&plan), vec![caches]);
+        assert_eq!(plan.targets, vec![app]);
+    }
+
+    #[test]
     fn protection_answers_as_is_protected_does() {
         let p = Protection::current();
         let home = home();
@@ -1444,7 +1560,6 @@ mod tests {
             assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
         }
         for p in [
-            "/Users/me/.cache",
             "/Users/me/.cache/gh",
             "/Users/me/.cache/app/tokens.txt",
             "/Users/me/.cache/app/author.txt",
@@ -1475,7 +1590,7 @@ mod tests {
         for p in [
             "/Users/me2",
             "/Users/me/Documents",
-            "/Users/me/Library/Caches",
+            "/Users/me/Library/Caches/x",
             "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/x",
             "/Users/me/Library/Application Support",
             "/Users/you",
@@ -1511,7 +1626,7 @@ mod tests {
             "/System",
             "/usr",
             "/Users/me/Documents",
-            "/Users/me/Library/Caches",
+            "/Users/me/Library/Caches/x",
             "/Users/me/Library/Application Support/Grain",
             "/Users/mel",
             "/Users/ana",
@@ -2270,7 +2385,7 @@ mod tests {
             "/Users/me/Documents",
             "/Users/me2",
             "/Users/me/Library/Application Support/Grain",
-            "/Users/me/Library/Caches",
+            "/Users/me/Library/Caches/x",
             "/usr",
             "/usr/local",
             "/usr/local/bin",

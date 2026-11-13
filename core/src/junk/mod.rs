@@ -47,7 +47,7 @@ use crate::overrides::{ItemKey, Overrides};
 use crate::rules::{Matcher, Rule, RuleAction, RuleSet, Toolchain};
 use crate::safety::{is_credential_name, Protection, Safety, HOME_CACHE, HOME_CREDENTIALS};
 use crate::usage::UsageLookup;
-use matchers::{Hit, Memo, NodeRef};
+use matchers::{Hit, InstalledSet, Memo, NodeRef};
 use prefilter::{Prefilter, TRIE_ROOT};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -125,7 +125,7 @@ pub fn evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Fin
         .filter_map(|p| cx.index.find(&p))
         .collect();
     excluded.extend(cache_credentials(cx.index, home));
-    let installed: HashSet<String> = cx.installed_apps.iter().map(|a| a.to_lowercase()).collect();
+    let installed = matchers::InstalledSet::new(cx.installed_apps);
     let matches = Pass::new(&pf, cx, home, &installed, &excluded, &app_folders).run();
     resolve(&pf, cx, overrides, &excluded, matches)
 }
@@ -168,7 +168,7 @@ struct Pass<'p, 'r, 'c> {
     pf: &'p Prefilter<'r>,
     cx: &'p Context<'c>,
     home: &'p str,
-    installed: &'p HashSet<String>,
+    installed: &'p InstalledSet,
     excluded: &'p HashSet<NodeId>,
     memo: Memo,
     /// The current node's display path.
@@ -207,7 +207,7 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
         pf: &'p Prefilter<'r>,
         cx: &'p Context<'c>,
         home: &'p str,
-        installed: &'p HashSet<String>,
+        installed: &'p InstalledSet,
         excluded: &'p HashSet<NodeId>,
         app_folders: &'p [String],
     ) -> Self {
@@ -393,7 +393,7 @@ fn check(
     c: &prefilter::Compiled,
     cx: &Context,
     home: &str,
-    (installed, app_folders): (&HashSet<String>, &[String]),
+    (installed, app_folders): (&InstalledSet, &[String]),
     memo: &mut Memo,
     n: &NodeRef,
 ) -> Option<Vec<Evidence>> {
