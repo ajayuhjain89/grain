@@ -39,7 +39,7 @@ From the product spec (§2.1, §7) and the 2026-11-08 amendments; not re-decided
 
 - **Sources:** built-in packs embedded from `rules/*.toml` at build time; user packs from `~/Library/Application Support/Grain/rules/*.toml`.
 - **Rule fields:** `id`, `title`, `pack`, `safety` (`safe` / `review`), `explanation`, `consequence`, `comes_back` (`automatically` | `{ by_command = "<cmd>" }` | `no`), `evidence` (the signals it reads), `action` (`trash` | `{ command = "<cmd>", tool = "<binary>" }`), `stays` (one sentence on what the rule never touches, e.g. "Homebrew and the packages you installed with it"; required on built-in rules, optional on user rules), and matchers.
-- **Matchers:** `path_glob`, `dir_name`, `file_ext`, `inside_project`, `older_than_days`, `unused_days`, `project_untouched_days`, `app_not_installed`, `in_downloads`, `toolchain_not_default` (`"nvm"` | `"rustup"` | `"pyenv"`: a version folder that isn't the tool's default, read from `~/.nvm/alias/default`, `~/.rustup/settings.toml` or `~/.pyenv/version`; when the default can't be read, nothing matches). A rule matches when all its matchers match.
+- **Matchers:** `path_glob`, `dir_name`, `file_ext`, `inside_project`, `older_than_days`, `unused_days`, `project_untouched_days`, `app_not_installed`, `in_downloads`, `not_macos`, `toolchain_not_default` (`"nvm"` | `"rustup"` | `"pyenv"`: a version folder that isn't the tool's default, read from `~/.nvm/alias/default`, `~/.rustup/settings.toml` or `~/.pyenv/version`; when the default can't be read, nothing matches). A rule matches when all its matchers match.
 - **Load-time checks**, each failure naming the file, line and reason:
   - `consequence`, `comes_back` and `evidence` are required.
   - A rule with `safety = "safe"` may not use `older_than_days` or `unused_days`. It may use `project_untouched_days` only to choose *which projects* to look in (see §3.2); the safety still has to come from `comes_back = "automatically"`. This makes "age never makes safe" a load error, not a convention.
@@ -52,7 +52,7 @@ From the product spec (§2.1, §7) and the 2026-11-08 amendments; not re-decided
 
 | Pack | Safety | Comes back | Action |
 |---|---|---|---|
-| Caches and logs (app caches, `~/Library/Logs`, diagnostics) | safe | automatically | trash |
+| Caches and logs (app caches, `~/Library/Logs`, diagnostics). App caches leave out macOS's and Apple's own caches entirely (`not_macos`: `com.apple.*`, framework caches such as `CloudKit`, daemons' folders), user decision D5 | safe | automatically | trash |
 | Xcode DerivedData | safe | automatically | trash |
 | Xcode Archives | review | no | trash |
 | Xcode DeviceSupport (iOS versions no connected device runs) | review | automatically (re-copied when a device on that version connects) | trash |

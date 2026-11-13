@@ -352,6 +352,56 @@ pub(crate) fn app_not_installed(
     hit(!installed_here)
 }
 
+/// Caches of macOS's frameworks and services, by lowercased name or
+/// prefix, that carry no `com.apple.` and no daemon's shape.
+const MACOS_CACHE_NAMES: [&str; 9] = [
+    "geoservices",
+    "familycircle",
+    "siritts",
+    "arfilecache",
+    "lsmimagecache",
+    "tvapp_bag",
+    "amsdatamigratortool",
+    "aaprofilepicture",
+    "animoji",
+];
+
+/// Whether `raw`, a folder or file in an app data folder such as
+/// `~/Library/Caches`, is macOS's or an Apple app's own: `com.apple.*` (any
+/// team id or `group.` prefix), what the App lens knows as macOS's or an
+/// Apple app's, a framework's cache (`CloudKit`, `PassKit`: a name ending in
+/// `Kit`), a daemon's or agent's folder (all lower-case letters ending in
+/// `d` or `agent`: `familycircled`, `icloudmailagent`), or one of
+/// [`MACOS_CACHE_NAMES`]. When unsure, it is macOS's.
+pub fn is_macos_cache(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    let bare = match lower.split_once('.') {
+        Some((first, rest))
+            if first == "group"
+                || (first.len() == 10
+                    && raw[..10]
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())) =>
+        {
+            rest
+        }
+        _ => lower.as_str(),
+    };
+    let bare = bare.strip_prefix("group.").unwrap_or(bare);
+    bare.starts_with("com.apple.")
+        || crate::lens::apps::is_macos_data(raw)
+        || (raw.ends_with("Kit") && raw.len() > 3)
+        || (!bare.is_empty()
+            && bare.bytes().all(|b| b.is_ascii_lowercase())
+            && (bare.ends_with('d') || bare.ends_with("agent")))
+        || MACOS_CACHE_NAMES.iter().any(|n| bare.starts_with(n))
+}
+
+/// `n` is not macOS's own ([`is_macos_cache`]).
+pub(crate) fn not_macos(n: &NodeRef) -> Hit {
+    hit(!is_macos_cache(&String::from_utf8_lossy(n.name)))
+}
+
 /// Strictly below `~/Downloads`.
 pub(crate) fn in_downloads(home: &str, n: &NodeRef) -> Hit {
     let downloads = format!("{}/Downloads/", home.trim_end_matches('/'));
@@ -375,4 +425,68 @@ pub(crate) fn toolchain_not_default(
     let dir = super::toolchains::versions_dir(home, tool);
     let parent = n.path.len().saturating_sub(n.name.len() + 1);
     hit(&n.path[..parent] == dir.as_os_str().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_caches_by_name() {
+        for name in [
+            "com.apple.akd",
+            "group.com.apple.notes",
+            "ABCDE12345.com.apple.x",
+            "CloudKit",
+            "GeoServices",
+            "cloudd",
+            "familycircled",
+            "icloudmailagent",
+            "AAProfilePicture_FEA7.png",
+            "CrashReporter",
+        ] {
+            assert!(is_macos_cache(name), "{name}");
+        }
+        for name in [
+            "com.example.app",
+            "Homebrew",
+            "pnpm",
+            "us.zoom.xos",
+            "node-gyp",
+            "go-build",
+            "Kit",
+            "Mozilla",
+        ] {
+            assert!(!is_macos_cache(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn leftover_ids() {
+        for (raw, id) in [
+            ("com.old.app", "com.old.app"),
+            ("com.Old.App.plist", "com.old.app"),
+            ("ABCDE12345.group.com.old.shared", "com.old.shared"),
+            ("group.net.whatsapp.family", "net.whatsapp.family"),
+            ("us.zoom.updater.binarycookies", "us.zoom.updater"),
+        ] {
+            assert_eq!(leftover_id(raw).as_deref(), Some(id), "{raw}");
+        }
+        for raw in [
+            ".GlobalPreferences.plist",
+            "loginwindow.plist",
+            "ByHost",
+            "systemgroup.com.apple.icloud.searchpartyd.sharedsettings.plist",
+            "group.com.apple.notes",
+            "group.is.workflow.shortcuts",
+            "BJ4HAAB9B3.ZoomClient3rd",
+            "UBF8T346G9.com.microsoft.oneauth",
+            "com.example.passwords",
+            "identityservicesd",
+            "Telegram Desktop",
+            "io.branch",
+        ] {
+            assert_eq!(leftover_id(raw), None, "{raw}");
+        }
+    }
 }

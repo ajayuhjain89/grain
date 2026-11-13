@@ -91,6 +91,11 @@ pub enum Matcher {
     AppNotInstalled,
     /// In the Downloads folder.
     InDownloads,
+    /// Not macOS's or an Apple app's own data, by name: no `com.apple.*`,
+    /// no system daemon's folder (`cloudd`, `familycircled`), no framework
+    /// cache (`CloudKit`, `PassKit`, `GeoServices`). Their owners always run,
+    /// so moving them gains nothing and risks their state.
+    NotMacos,
     /// A version folder of `Toolchain` that isn't the tool's default. When
     /// the default can't be read, nothing matches.
     ToolchainNotDefault(Toolchain),

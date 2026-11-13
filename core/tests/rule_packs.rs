@@ -104,6 +104,27 @@ const NOT_LEFTOVERS: &[&str] = &[
     "Containers/.DS_Store",
 ];
 
+/// Real names from this Mac's `~/Library/Caches` that belong to macOS or
+/// Apple's apps (final review I8, user decision D5): never offered.
+const MACOS_CACHES: &[&str] = &[
+    "com.apple.akd",
+    "com.apple.HomeKit",
+    "com.apple.cdpd",
+    "com.apple.appleaccountd",
+    "com.apple.Safari",
+    "com.apple.callintelligenced",
+    "CloudKit",
+    "PassKit",
+    "GameKit",
+    "GeoServices",
+    "familycircled",
+    "FamilyCircle",
+    "icloudmailagent",
+    "askpermissiond",
+    "SiriTTS",
+    "Animoji",
+];
+
 /// The home every case below lives in.
 fn home_tree() -> Index {
     let mut t = VirtualTree::new(NOW);
@@ -210,6 +231,9 @@ fn home_tree() -> Index {
     // under another name, and sign-ins.
     for p in NOT_LEFTOVERS {
         t.file(&format!("~/Library/{p}"), KB, 1);
+    }
+    for c in MACOS_CACHES {
+        t.file(&format!("~/Library/Caches/{c}/Cache.db"), KB, 1);
     }
     t.file("~/Library/Preferences/ByHost/com.apple.x.ABCD.plist", KB, 1)
         .file("~/Library/Application Support/Slack/x", KB, 1)
@@ -863,6 +887,21 @@ fn leftovers_never_offer_macos_settings_or_installed_apps_data() {
     {
         assert_eq!(w.covered(&p), None, "{p}");
     }
+}
+
+/// macOS's and Apple's own caches are never App caches, nor in any rule
+/// (user decision D5), while a third-party app's cache is.
+#[test]
+fn apple_daemon_caches_are_left_out() {
+    let w = World::new();
+    for c in MACOS_CACHES {
+        let p = format!("~/Library/Caches/{c}");
+        assert_eq!(w.covered(&p), None, "{p}");
+    }
+    assert_eq!(
+        w.rule_of("~/Library/Caches/com.example.app"),
+        Some("caches.app_caches")
+    );
 }
 
 /// Device backups and AI assistants' histories have no rule (user decision

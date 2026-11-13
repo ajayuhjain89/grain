@@ -417,6 +417,7 @@ fn check(
                 matchers::app_not_installed(home, installed, app_folders, n)
             }
             Matcher::InDownloads => matchers::in_downloads(home, n),
+            Matcher::NotMacos => matchers::not_macos(n),
             Matcher::ToolchainNotDefault(t) => {
                 matchers::toolchain_not_default(home, cx.toolchain_defaults, *t, n)
             }

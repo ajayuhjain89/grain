@@ -384,6 +384,7 @@ const MATCHER_KEYS: &[&str] = &[
     "project_untouched_days",
     "app_not_installed",
     "in_downloads",
+    "not_macos",
     "toolchain_not_default",
     "project_part",
 ];
@@ -444,10 +445,11 @@ fn matcher(key: &str, v: Value) -> Result<Matcher, String> {
             Some("pyenv") => Ok(Matcher::ToolchainNotDefault(Toolchain::Pyenv)),
             _ => Err("`toolchain_not_default` must be \"nvm\", \"rustup\" or \"pyenv\"".into()),
         },
-        "inside_project" | "app_not_installed" | "in_downloads" => match v {
+        "inside_project" | "app_not_installed" | "in_downloads" | "not_macos" => match v {
             Value::Boolean(true) => Ok(match key {
                 "inside_project" => Matcher::InsideProject,
                 "app_not_installed" => Matcher::AppNotInstalled,
+                "not_macos" => Matcher::NotMacos,
                 _ => Matcher::InDownloads,
             }),
             _ => Err(format!("`{key}` must be true (leave it out otherwise)")),
@@ -564,7 +566,7 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
              evidence = [\"rule\", \"spotlight\", \"git\", \"tool\", \"mtime\"]\n\
              match = { path_glob = \"~/x/*\", dir_name = [\"node_modules\", \".venv\"], file_ext = \"dmg\", \
              inside_project = true, older_than_days = 30, project_untouched_days = 183, \
-             app_not_installed = true, in_downloads = true }",
+             app_not_installed = true, in_downloads = true, not_macos = true }",
         );
         let set = builtin_only(&src);
         assert!(set.errors.is_empty(), "{:?}", set.errors);
@@ -584,6 +586,7 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
                 Matcher::ProjectUntouchedDays(183),
                 Matcher::AppNotInstalled,
                 Matcher::InDownloads,
+                Matcher::NotMacos,
             ]
         );
     }

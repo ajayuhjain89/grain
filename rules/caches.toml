@@ -38,4 +38,6 @@ comes_back = "automatically"
 evidence = ["rule"]
 stays = "The apps themselves, your settings, your documents and your sign-ins"
 action = "trash"
-match = { path_glob = "~/Library/Caches/*" }
+# macOS's and Apple's own caches (com.apple.*, CloudKit, daemons) are left
+# out: their owners always run (user decision D5).
+match = { path_glob = "~/Library/Caches/*", not_macos = true }

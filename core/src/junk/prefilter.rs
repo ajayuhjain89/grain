@@ -90,6 +90,7 @@ fn cost(m: &Matcher) -> u8 {
         Matcher::DirName(_)
         | Matcher::FileExt(_)
         | Matcher::InsideProject
+        | Matcher::NotMacos
         | Matcher::ProjectPart(_) => 0,
         Matcher::PathGlob(_) | Matcher::InDownloads | Matcher::ToolchainNotDefault(_) => 1,
         Matcher::AppNotInstalled => 2,
