@@ -99,8 +99,13 @@ struct SidebarRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 7))
         .onHover { hovered = $0 }
         .onTapGesture { model.selection = item }
-        .accessibilityElement(children: .combine)
+        // A tap gesture alone gives VoiceOver (and AXPress) a button that
+        // does nothing and has no name: name it and make pressing select.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(model.value(for: item) ?? "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { model.selection = item }
     }
 }
 
