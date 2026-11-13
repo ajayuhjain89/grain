@@ -195,4 +195,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     func clearOverride(key: ItemKeyRec) throws { record(); throw unscripted() }
     func totals(nodes: [NodeRef]) throws -> TotalsRec { record(); throw unscripted() }
     func overridesNotice() throws -> String? { record(); return nil }
+
+    // Command runs and System Data: not scripted yet.
+    func planCommand(ruleId: String, items: [String]) throws -> CommandPlan { record(); throw unscripted() }
+    func measureCommand(ruleId: String) throws -> UInt64 { record(); throw unscripted() }
+    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { record(); throw unscripted() }
+    func systemData() throws -> SystemDataPage { record(); throw unscripted() }
+    func macosItems() throws -> [SystemDataItem] { record(); throw unscripted() }
 }

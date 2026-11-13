@@ -374,4 +374,11 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func clearOverride(key: ItemKeyRec) throws { try real.clearOverride(key: key) }
     func totals(nodes: [NodeRef]) throws -> TotalsRec { try real.totals(nodes: nodes) }
     func overridesNotice() throws -> String? { try real.overridesNotice() }
+    func planCommand(ruleId: String, items: [String]) throws -> CommandPlan {
+        try real.planCommand(ruleId: ruleId, items: items)
+    }
+    func measureCommand(ruleId: String) throws -> UInt64 { try real.measureCommand(ruleId: ruleId) }
+    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { try real.recordCommand(rec: rec) }
+    func systemData() throws -> SystemDataPage { try real.systemData() }
+    func macosItems() throws -> [SystemDataItem] { try real.macosItems() }
 }

@@ -41,8 +41,9 @@ private func script(_ fake: FakeEngine, mover: FakeMover, names: [String], bytes
     for item in items { mover.add(item.path, inode: 100 + UInt64(item.node.id)) }
     fake.planTrashHandler = { nodes in
         let asked = items.filter { nodes.contains($0.node) }
+        let reclaimable = asked.reduce(0) { $0 + $1.reclaimable }
         return TrashPlan(items: asked, bytes: asked.reduce(0) { $0 + $1.bytes },
-                         reclaimable: asked.reduce(0) { $0 + $1.reclaimable }, refused: [])
+                         reclaimable: reclaimable, onDisk: reclaimable, shared: 0, refused: [])
     }
     fake.verifyTargetHandler = { node in
         let item = items.first { $0.node == node }!

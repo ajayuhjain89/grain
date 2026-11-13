@@ -60,8 +60,8 @@ impl SystemTools {
     }
 
     /// The executable file named `tool` in the first `PATH` folder that has
-    /// one.
-    fn find(&self, tool: &str) -> Option<PathBuf> {
+    /// one: what [`ToolRunner::run`] runs, and the path a command plan shows.
+    pub fn find(&self, tool: &str) -> Option<PathBuf> {
         if tool.is_empty() || tool.contains('/') {
             return None;
         }

@@ -18,6 +18,34 @@ use super::toolchains::versions_dir;
 use crate::rules::{glob_specificity, Matcher, Rule};
 use globset::{GlobBuilder, GlobMatcher};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A fast hash for the short names the pass looks up once per node (the
+/// default SipHash was a sixth of a pass). Keys are file names from the
+/// user's own disk, so there is no one to mount a collision attack.
+#[derive(Default)]
+pub(crate) struct NameHasher(u64);
+
+impl Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+        let (words, rest) = bytes.as_chunks::<8>();
+        for c in words {
+            let word = u64::from_le_bytes(*c);
+            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
+        }
+        for &b in rest {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A map keyed by names, with [`NameHasher`].
+type NameMap<V> = HashMap<Vec<u8>, V, BuildHasherDefault<NameHasher>>;
 
 /// A rule ready to evaluate, with one of its `path_glob`s.
 pub(crate) struct Compiled<'r> {
@@ -37,7 +65,7 @@ pub(crate) struct Compiled<'r> {
 
 #[derive(Default)]
 struct TrieNode {
-    kids: HashMap<Vec<u8>, u32>,
+    kids: NameMap<u32>,
     rules: Vec<u32>,
 }
 
@@ -45,8 +73,8 @@ struct TrieNode {
 pub(crate) struct Prefilter<'r> {
     pub rules: Vec<Compiled<'r>>,
     trie: Vec<TrieNode>,
-    by_name: HashMap<Vec<u8>, Vec<u32>>,
-    by_ext: HashMap<Vec<u8>, Vec<u32>>,
+    by_name: NameMap<Vec<u32>>,
+    by_ext: NameMap<Vec<u32>>,
     pub always: Vec<u32>,
     /// The highest specificity of any rule: below a match this specific, no
     /// rule can take anything.
@@ -86,8 +114,8 @@ impl<'r> Prefilter<'r> {
         let mut pf = Prefilter {
             rules: Vec::with_capacity(rules.len()),
             trie: vec![TrieNode::default()],
-            by_name: HashMap::new(),
-            by_ext: HashMap::new(),
+            by_name: NameMap::default(),
+            by_ext: NameMap::default(),
             always: Vec::new(),
             max_spec: 0,
         };

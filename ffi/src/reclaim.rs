@@ -1,5 +1,13 @@
 //! Suggestions, Junk files, Settings › Cleanup's rules and the user's
-//! overrides (spec §3.5–§3.7, §4).
+//! overrides (spec §3.5–§3.7, §4); command plans and runs (§3.8); System
+//! Data and macOS (§5.4).
+//!
+//! **Commands.** `plan_command` passes on only the item ids Grain listed for
+//! the rule (never one starting with `-`), after the rule's own arguments;
+//! an all-or-nothing rule takes the rule's arguments alone. The app runs the
+//! command itself, between two `measure_command`s, and `record_command`
+//! writes the history line and drops the command listing, so the tools are
+//! asked again.
 //!
 //! **Caching.** Three layers, each computed once and reused:
 //!
@@ -35,10 +43,13 @@ use crate::checked;
 use crate::engine::{lock, read, spawn_named, Content, Loaded, Shared};
 use crate::map::Cx;
 use crate::{
-    guard_ffi, ActionRec, ComesBackRec, ConfidenceLevel, DetailItem, Engine, EvidenceRec, FfiError,
-    ItemKeyRec, JunkGroup, JunkRule, JunkTier, KeptItem, NodeRef, RuleInfo, RulesPage, SafetyLevel,
-    SuggestionDetail, SuggestionRow, SuggestionsPage, TotalsRec,
+    guard_ffi, ActionRec, ComesBackRec, CommandPlan, CommandRunRec, ConfidenceLevel, ContainerRec,
+    DetailItem, Engine, EvidenceRec, FfiError, HistoryEntry, ItemKeyRec, JunkGroup, JunkRule,
+    JunkTier, KeptItem, NodeRef, RuleInfo, RulesPage, SafetyLevel, SuggestionDetail, SuggestionRow,
+    SuggestionsPage, SystemAction, SystemDataItem, SystemDataPage, SystemGroup, TotalsRec,
+    VolumeRec,
 };
+use grain_core::accounting::system_data::{self as sysdata, SystemItem};
 use grain_core::explain::{ComesBack, Confidence, Evidence};
 use grain_core::index::{Index, NodeId};
 use grain_core::junk::{self, tools::SystemTools, CommandFinding, Finding};
@@ -86,6 +97,8 @@ pub(crate) struct ReclaimShared {
     /// Usage answers, carried across content versions of a generation (only
     /// what changed is read again); a new generation reads all again.
     usage: Mutex<Option<(u64, Usage)>>,
+    /// The last generation [`prefetch`] finished for.
+    pub(crate) prefetched: Mutex<u64>,
     /// Junk passes and suggestion builds so far (the tests count them).
     pub(crate) passes: AtomicU64,
     pub(crate) builds: AtomicU64,
@@ -117,6 +130,7 @@ impl ReclaimShared {
             commands: Mutex::new(None),
             command_stamp: AtomicU64::new(0),
             usage: Mutex::new(None),
+            prefetched: Mutex::new(0),
             passes: AtomicU64::new(0),
             builds: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
@@ -201,19 +215,70 @@ pub(crate) fn commands(shared: &Shared, generation: u64) -> Arc<Commands> {
     listed
 }
 
-/// Start listing the command rules' tools for a newly installed
-/// generation, so Suggestions doesn't wait for them.
+/// For a newly installed generation, on a thread of its own: list the
+/// command rules' tools and read usage (Spotlight, git) for its apps and
+/// projects, so Suggestions waits for neither (both ask other processes or
+/// the disk, not the index). The junk pass itself waits for the first call.
 pub(crate) fn prefetch(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
     let shared = Arc::clone(shared);
-    let generation = loaded.generation;
-    let _ = spawn_named("grain-tools", move || {
+    let loaded = Arc::clone(loaded);
+    let _ = spawn_named("grain-reclaim", move || {
         let _ = guard_ffi(AssertUnwindSafe(|| {
+            let generation = loaded.generation;
             if shared.loaded().map(|l| l.generation) == Some(generation) {
                 commands(&shared, generation);
+                let (bundles, projects) = {
+                    let content = read(&loaded.content);
+                    usage_paths(&shared, &loaded, &content)
+                };
+                usage_for(&shared, generation, &bundles, &projects);
             }
+            *lock(&shared.reclaim.prefetched) = generation;
             Ok(())
         }));
     });
+}
+
+/// The installed apps of `content` (the App lens, against the reclaim
+/// home) and their bundle paths, and the project roots usage reads.
+fn usage_paths(shared: &Shared, loaded: &Loaded, content: &Content) -> (Vec<String>, Vec<String>) {
+    let home = shared.reclaim_home();
+    let apps = installed_apps(shared, loaded, content, &home);
+    (
+        bundle_paths(&content.index, &apps),
+        usage::project_roots(&content.index),
+    )
+}
+
+/// The installed apps, from the App lens with `home`.
+fn installed_apps(
+    shared: &Shared,
+    loaded: &Loaded,
+    content: &Content,
+    home: &str,
+) -> Vec<InstalledApp> {
+    let fresh = ProjectionCache::default();
+    // The generation's projections were made with the engine's own home.
+    let same_home = shared.home.as_deref().map(|h| h.trim_end_matches('/')) == Some(home);
+    let lens = LensCtx {
+        index: &content.index,
+        derived: &content.derived,
+        disk: &content.disk,
+        home: Some(home),
+        now: content.now,
+        cache: if same_home {
+            &loaded.projections
+        } else {
+            &fresh
+        },
+    };
+    grain_core::lens::apps::installed(&lens)
+}
+
+fn bundle_paths(index: &Index, apps: &[InstalledApp]) -> Vec<String> {
+    apps.iter()
+        .flat_map(|a| a.bundles.iter().map(|&b| checked::display(index, b)))
+        .collect()
 }
 
 /// Run `f` with the current generation read-locked and its suggestions.
@@ -260,27 +325,9 @@ fn base_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Base> {
         }
     }
     let home = shared.reclaim_home();
-    let fresh = ProjectionCache::default();
-    // The generation's projections were made with the engine's own home.
-    let same_home = shared.home.as_deref().map(|h| h.trim_end_matches('/')) == Some(home.as_str());
-    let lens = LensCtx {
-        index: &content.index,
-        derived: &content.derived,
-        disk: &content.disk,
-        home: Some(&home),
-        now: content.now,
-        cache: if same_home {
-            &loaded.projections
-        } else {
-            &fresh
-        },
-    };
     let index = &content.index;
-    let apps = grain_core::lens::apps::installed(&lens);
-    let bundles: Vec<String> = apps
-        .iter()
-        .flat_map(|a| a.bundles.iter().map(|&b| checked::display(index, b)))
-        .collect();
+    let apps = installed_apps(shared, loaded, content, &home);
+    let bundles = bundle_paths(index, &apps);
     let projects = usage::project_roots(index);
     let usage = usage_for(shared, loaded.generation, &bundles, &projects);
     let installed = junk::installed_names(index, Some(&home), &apps);
@@ -643,6 +690,7 @@ fn suggestion_detail(shared: &Shared, id: &str) -> Result<SuggestionDetail, FfiE
             action: action_rec(&s.action),
             rule_id: s.rule_id.clone(),
             rule_title,
+            all_or_nothing: s.all_or_nothing,
         })
     })
 }
@@ -827,6 +875,251 @@ fn totals_of(shared: &Shared, nodes: Vec<NodeRef>) -> Result<TotalsRec, FfiError
     })
 }
 
+/// The command rule `rule_id`: its tool and arguments. `NotFound` for an
+/// unknown rule, `Invalid` for a trash rule.
+fn command_rule<'r>(
+    shared: &'r Shared,
+    rule_id: &str,
+) -> Result<(&'r rules::Rule, &'r str, &'r [String]), FfiError> {
+    let rule = shared
+        .reclaim
+        .rules
+        .rules
+        .iter()
+        .find(|r| r.id == rule_id)
+        .ok_or_else(FfiError::gone)?;
+    match &rule.action {
+        RuleAction::Command { tool, args } => Ok((rule, tool.as_str(), args.as_slice())),
+        RuleAction::Trash => Err(FfiError::invalid(format!("{rule_id} isn't a command rule"))),
+    }
+}
+
+/// The plan for running command rule `rule_id` on the ticked `items`
+/// (command item ids). Only ids Grain listed for the rule are passed on, in
+/// the listing's order; none left is `Invalid` ("nothing ticked"). An
+/// all-or-nothing rule takes every item whatever is ticked.
+fn plan_command(
+    shared: &Shared,
+    rule_id: &str,
+    items: Vec<String>,
+) -> Result<CommandPlan, FfiError> {
+    let (rule, tool, args) = command_rule(shared, rule_id)?;
+    let tool_path = shared
+        .reclaim
+        .tools
+        .find(tool)
+        .ok_or_else(|| FfiError::NotFound {
+            path: tool.to_string(),
+        })?;
+    let ticked: HashSet<String> = items.into_iter().collect();
+    with_reclaim(shared, |cx, r| {
+        let ats: Vec<usize> = (0..r.suggestions.len())
+            .filter(|&at| r.suggestions[at].rule_id == rule.id)
+            .collect();
+        if ats.is_empty() {
+            return Err(FfiError::gone());
+        }
+        let all = ats.iter().any(|&at| r.suggestions[at].all_or_nothing);
+        let listed: Vec<DetailItem> = ats.iter().flat_map(|&at| r.items(cx, at)).collect();
+        let chosen: Vec<DetailItem> = listed
+            .into_iter()
+            .filter(|it| {
+                it.command_item.as_ref().is_some_and(|id| {
+                    // Never an id that could read as an option.
+                    all || (ticked.contains(id) && !id.starts_with('-'))
+                })
+            })
+            .collect();
+        if chosen.is_empty() {
+            return Err(FfiError::invalid("nothing ticked"));
+        }
+        let mut full: Vec<String> = args.to_vec();
+        if !all {
+            full.extend(chosen.iter().filter_map(|it| it.command_item.clone()));
+        }
+        let estimated = chosen
+            .iter()
+            .fold(0u64, |sum, it| sum.saturating_add(it.reclaimable));
+        Ok(CommandPlan {
+            rule_id: rule.id.clone(),
+            tool_path: tool_path.to_string_lossy().into_owned(),
+            args: full,
+            items: chosen,
+            estimated,
+            undoable: false,
+            all_or_nothing: all,
+        })
+    })
+}
+
+/// What command rule `rule_id`'s items take now, asked of its tool again
+/// (every item, kept ones too: a run never touches those, so they cancel
+/// out of before − after). The tool's failure is an error.
+fn measure_command(shared: &Shared, rule_id: &str) -> Result<u64, FfiError> {
+    let (rule, tool, _) = command_rule(shared, rule_id)?;
+    let one = RuleSet {
+        rules: vec![rule.clone()],
+        errors: Vec::new(),
+    };
+    let neutral = Overrides::empty(Arc::new(SystemClock));
+    let found = junk::evaluate_commands(&one, &shared.reclaim.tools, &neutral);
+    let Some(f) = found.into_iter().next() else {
+        return Ok(0);
+    };
+    if let Some(reason) = f.skipped {
+        return Err(FfiError::Io {
+            path: tool.to_string(),
+            message: reason,
+        });
+    }
+    Ok(f.items
+        .iter()
+        .fold(0u64, |sum, it| sum.saturating_add(it.bytes)))
+}
+
+/// Write a command run to Cleanup history, the tool's name in front of its
+/// arguments, and drop the command listing so the next call asks the
+/// tools again.
+fn record_command(shared: &Shared, rec: CommandRunRec) -> Result<HistoryEntry, FfiError> {
+    let (rule, tool, _) = command_rule(shared, &rec.rule_id)?;
+    let mut command = vec![tool.to_string()];
+    command.extend(rec.args);
+    let entry = shared
+        .history()?
+        .record_command(&grain_core::actions::CommandRecord {
+            rule_id: rule.id.clone(),
+            command,
+            exit: rec.exit,
+            bytes_before: rec.bytes_before,
+            bytes_after: rec.bytes_after,
+            time: crate::engine::now_secs(),
+        })?;
+    *lock(&shared.reclaim.commands) = None;
+    if let Some(loaded) = shared.loaded() {
+        *lock(&loaded.reclaim) = None;
+    }
+    Ok(crate::trash::entry(entry))
+}
+
+fn system_group(g: sysdata::SystemGroup) -> (SystemGroup, SystemAction) {
+    match g {
+        sysdata::SystemGroup::ShrinksOnItsOwn => {
+            (SystemGroup::ShrinksOnItsOwn, SystemAction::Details)
+        }
+        sysdata::SystemGroup::SafeToClear => (SystemGroup::SafeToClear, SystemAction::Trash),
+        sysdata::SystemGroup::WorthReviewing => {
+            (SystemGroup::WorthReviewing, SystemAction::ShowInMap)
+        }
+        sysdata::SystemGroup::NeedsAdmin => (SystemGroup::NeedsAdmin, SystemAction::Unlock),
+    }
+}
+
+fn system_item(cx: &Cx, it: SystemItem, details_only: bool) -> SystemDataItem {
+    let (group, action) = system_group(it.group);
+    SystemDataItem {
+        group,
+        name: it.name,
+        explanation: it.explanation,
+        path: crate::shown(Path::new(&it.path)),
+        bytes: it.bytes,
+        action: if details_only {
+            SystemAction::Details
+        } else {
+            action
+        },
+        node: it.node.map(|n| cx.node_ref(n)),
+        targets: it.targets.into_iter().map(|n| cx.node_ref(n)).collect(),
+    }
+}
+
+fn system_data(shared: &Shared) -> Result<SystemDataPage, FfiError> {
+    crate::map::with_cx(shared, |cx| {
+        let acc = &cx.content.accounting;
+        let d = sysdata::system_data(&cx.content.index, acc);
+        let c = &acc.container;
+        Ok(SystemDataPage {
+            total: d.total,
+            unattributed: d.unattributed,
+            items: d
+                .items
+                .into_iter()
+                .map(|it| system_item(cx, it, false))
+                .collect(),
+            container: ContainerRec {
+                capacity: c.capacity,
+                free: c.free,
+                purgeable: cx.content.disk.purgeable,
+                volumes: c
+                    .volumes
+                    .iter()
+                    .map(|v| VolumeRec {
+                        name: v.name.clone(),
+                        roles: v.roles.clone(),
+                        in_use: v.in_use,
+                    })
+                    .collect(),
+                snapshots: acc.snapshots.clone(),
+            },
+        })
+    })
+}
+
+fn macos_items(shared: &Shared) -> Result<Vec<SystemDataItem>, FfiError> {
+    crate::map::with_cx(shared, |cx| {
+        let items = sysdata::macos_items(&cx.content.index, &cx.content.accounting.container);
+        Ok(items
+            .into_iter()
+            .map(|it| system_item(cx, it, true))
+            .collect())
+    })
+}
+
+#[uniffi::export]
+impl Engine {
+    /// The exact command for running command rule `rule_id` on the ticked
+    /// `items` (`DetailItem::command_item` ids): the tool's path, the
+    /// arguments with the ticked ids last, the items and their estimated
+    /// bytes; never undoable. An all-or-nothing rule ignores `items`.
+    /// `Invalid` when nothing (listed) is ticked or the rule isn't a
+    /// command rule; `NotFound` for an unknown rule, one with nothing to
+    /// remove now, or a tool that is gone.
+    pub fn plan_command(
+        &self,
+        rule_id: String,
+        items: Vec<String>,
+    ) -> Result<CommandPlan, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            plan_command(&self.shared, &rule_id, items)
+        }))
+    }
+
+    /// What command rule `rule_id`'s items take now, asked of its tool (up
+    /// to 10 s): call before and after a run, for what it freed.
+    pub fn measure_command(&self, rule_id: String) -> Result<u64, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| measure_command(&self.shared, &rule_id)))
+    }
+
+    /// Record a command run in Cleanup history (freed = before − after for
+    /// exit 0, else 0; Put back refuses it). The tools are asked again on
+    /// the next call.
+    pub fn record_command(&self, rec: CommandRunRec) -> Result<HistoryEntry, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| record_command(&self.shared, rec)))
+    }
+
+    /// System Data: System Settings' figure, every item in one of four
+    /// groups with an explanation, a path and one action, and the APFS
+    /// container.
+    pub fn system_data(&self) -> Result<SystemDataPage, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| system_data(&self.shared)))
+    }
+
+    /// macOS: its volumes and Apple Intelligence, read-only (every item
+    /// `Details`).
+    pub fn macos_items(&self) -> Result<Vec<SystemDataItem>, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| macos_items(&self.shared)))
+    }
+}
+
 #[uniffi::export]
 impl Engine {
     /// Suggestions, ranked, with "You could free" (`totals`), the safe
@@ -940,6 +1233,15 @@ impl Engine {
             let loaded = self.shared.current()?;
             crate::engine::write(&loaded.content).disk.purgeable = Some(bytes);
             Ok(())
+        }))
+    }
+
+    /// Whether [`prefetch`] (tools listed, usage read) finished for the
+    /// current generation.
+    pub fn debug_prefetched(&self) -> Result<bool, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let generation = self.shared.loaded().map_or(0, |l| l.generation);
+            Ok(generation != 0 && *lock(&self.shared.reclaim.prefetched) == generation)
         }))
     }
 

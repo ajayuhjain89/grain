@@ -37,7 +37,6 @@ struct World {
     f: Fixture,
     data: tempfile::TempDir,
     /// The `PATH` the engine's command rules look on.
-    #[allow(dead_code)]
     tools: tempfile::TempDir,
     engine: Arc<Engine>,
 }
@@ -54,12 +53,25 @@ impl World {
         setup: impl FnOnce(&Path, &Path),
         before_load: impl FnOnce(&Engine, &Path),
     ) -> World {
+        World::with_tools(build, |_| {}, setup, before_load, save_snapshot)
+    }
+
+    /// [`World::with`], with `tools_in` filling the engine's `PATH` folder
+    /// and `snapshot` saving the snapshot fixture mode loads.
+    fn with_tools(
+        build: impl FnOnce(&mut Fixture),
+        tools_in: impl FnOnce(&Path),
+        setup: impl FnOnce(&Path, &Path),
+        before_load: impl FnOnce(&Engine, &Path),
+        snapshot: impl FnOnce(&Fixture, &Path),
+    ) -> World {
         let mut f = fixture();
         build(&mut f);
         let data = tempfile::tempdir().unwrap();
         let tools = tempfile::tempdir().unwrap();
+        tools_in(tools.path());
         setup(f.root(), data.path());
-        save_snapshot(&f, data.path());
+        snapshot(&f, data.path());
         let engine = Engine::new(EngineConfig {
             data_dir: Some(data.path().to_string_lossy().into_owned()),
             fixture_root: Some(f.root().to_string_lossy().into_owned()),
@@ -608,4 +620,293 @@ fn keys_from_another_place_are_kept_as_given() {
     assert!(w.engine.rules().unwrap().kept.iter().any(|k| k.key == key));
     w.engine.clear_override(key).unwrap();
     assert!(w.engine.rules().unwrap().kept.is_empty());
+}
+
+// ---- Task 12 ---------------------------------------------------------------
+
+/// A fake `docker` in `dir`: four images, one used by a container
+/// (postgres), and a build cache whose size is in `<dir>/cache-size`. The
+/// engine runs it with `PATH` set to `dir` alone, so it names `/bin/cat`.
+fn fake_docker(dir: &Path) {
+    let script = format!(
+        r#"#!/bin/sh
+case "$1 $2" in
+  "image ls")
+    /bin/cat <<'IMAGES'
+{{"ID":"aaa111","Repository":"node","Tag":"20","Size":"1.1GB"}}
+{{"ID":"bbb222","Repository":"postgres","Tag":"16","Size":"420MB"}}
+{{"ID":"ccc333","Repository":"redis","Tag":"7","Size":"140MB"}}
+{{"ID":"eee555","Repository":"old","Tag":"1","Size":"2GB"}}
+IMAGES
+    ;;
+  "ps -a") echo "postgres:16" ;;
+  "system df")
+    echo "{{\"Type\":\"Build Cache\",\"Reclaimable\":\"$(/bin/cat '{dir}/cache-size')\",\"Size\":\"1GB\"}}"
+    ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"#,
+        dir = dir.display()
+    );
+    let path = dir.join("docker");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("cache-size"), "850MB").unwrap();
+}
+
+fn docker_world() -> World {
+    World::with_tools(
+        |f| idle_project(f, "proj", MB),
+        fake_docker,
+        |_, _| {},
+        |_, _| {},
+        save_snapshot,
+    )
+}
+
+#[test]
+fn plan_command_lists_only_ticked_images() {
+    let w = docker_world();
+    let row = row_of(&w.engine, "docker.unused_images").expect("unused images");
+    let detail = w.engine.suggestion_detail(row.id).unwrap();
+    assert!(!detail.all_or_nothing);
+    let ids: Vec<String> = detail
+        .items
+        .iter()
+        .map(|i| i.command_item.clone().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3, "postgres is in use: {ids:?}");
+    assert!(!ids.contains(&"bbb222".to_string()));
+    // Ticked out of order, plus an id Grain never listed.
+    let plan = w
+        .engine
+        .plan_command(
+            "docker.unused_images".into(),
+            vec!["eee555".into(), "aaa111".into(), "zzz999".into()],
+        )
+        .unwrap();
+    assert_eq!(plan.rule_id, "docker.unused_images");
+    assert_eq!(
+        plan.tool_path,
+        w.tools.path().join("docker").to_string_lossy()
+    );
+    // The listing's order, the unlisted id left out.
+    let mut expected = vec!["image", "rm", "--force"];
+    expected.extend(
+        ids.iter()
+            .map(String::as_str)
+            .filter(|id| *id == "aaa111" || *id == "eee555"),
+    );
+    assert_eq!(plan.args, expected);
+    let names: Vec<&str> = plan.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(
+        names.contains(&"node:20") && names.contains(&"old:1"),
+        "{names:?}"
+    );
+    assert_eq!(plan.estimated, 1_100_000_000 + 2_000_000_000);
+    assert!(!plan.undoable);
+    assert!(!plan.all_or_nothing);
+}
+
+#[test]
+fn plan_command_refuses_nothing_ticked() {
+    let w = docker_world();
+    for ticked in [
+        vec![],
+        vec!["zzz999".to_string()],
+        vec!["--all".to_string()],
+    ] {
+        assert!(
+            matches!(
+                w.engine
+                    .plan_command("docker.unused_images".into(), ticked.clone()),
+                Err(FfiError::Invalid { .. })
+            ),
+            "{ticked:?}"
+        );
+    }
+    // An all-or-nothing rule takes its items whatever is ticked.
+    let plan = w
+        .engine
+        .plan_command("docker.build_cache".into(), vec![])
+        .unwrap();
+    assert!(plan.all_or_nothing);
+    assert_eq!(plan.args, ["builder", "prune", "-f"]);
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(plan.estimated, 850_000_000);
+    let row = row_of(&w.engine, "docker.build_cache").unwrap();
+    assert!(w.engine.suggestion_detail(row.id).unwrap().all_or_nothing);
+    // Not a command rule; no such rule.
+    assert!(matches!(
+        w.engine
+            .plan_command("projects.build_output".into(), vec![]),
+        Err(FfiError::Invalid { .. })
+    ));
+    assert!(matches!(
+        w.engine.plan_command("nope".into(), vec![]),
+        Err(FfiError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn a_recorded_command_shows_in_history_without_put_back() {
+    let w = docker_world();
+    let plan = w
+        .engine
+        .plan_command("docker.build_cache".into(), vec![])
+        .unwrap();
+    let before = w
+        .engine
+        .measure_command("docker.build_cache".into())
+        .unwrap();
+    assert_eq!(before, 850_000_000);
+    // The run (Swift's job): the cache is gone.
+    std::fs::write(w.tools.path().join("cache-size"), "0B").unwrap();
+    let after = w
+        .engine
+        .measure_command("docker.build_cache".into())
+        .unwrap();
+    assert_eq!(after, 0);
+    let e = w
+        .engine
+        .record_command(grain_ffi::CommandRunRec {
+            rule_id: plan.rule_id.clone(),
+            args: plan.args.clone(),
+            exit: 0,
+            bytes_before: before,
+            bytes_after: after,
+        })
+        .unwrap();
+    assert_eq!(e.kind, grain_ffi::HistoryKind::Command);
+    assert_eq!(e.command, ["docker", "builder", "prune", "-f"]);
+    assert_eq!(e.reclaimable, 850_000_000);
+    assert_eq!(e.exit, Some(0));
+    let history = w.engine.history().unwrap();
+    assert_eq!(history, std::slice::from_ref(&e));
+    assert_eq!(w.engine.freed_since().unwrap(), 850_000_000);
+    assert!(matches!(
+        w.engine.record_put_back(vec![e.id.clone()]),
+        Err(FfiError::Protected { .. })
+    ));
+    assert!(w.engine.history().unwrap()[0].put_back_at.is_none());
+    // The tools were asked again: the build cache is no longer suggested.
+    assert!(row_of(&w.engine, "docker.build_cache").is_none());
+    // A failed run frees nothing.
+    let failed = w
+        .engine
+        .record_command(grain_ffi::CommandRunRec {
+            rule_id: "docker.unused_images".into(),
+            args: vec![
+                "image".into(),
+                "rm".into(),
+                "--force".into(),
+                "aaa111".into(),
+            ],
+            exit: 1,
+            bytes_before: 5,
+            bytes_after: 5,
+        })
+        .unwrap();
+    assert_eq!(failed.reclaimable, 0);
+    assert_eq!(failed.exit, Some(1));
+    // A tool that is gone can't be measured.
+    std::fs::remove_file(w.tools.path().join("docker")).unwrap();
+    assert!(w
+        .engine
+        .measure_command("docker.build_cache".into())
+        .is_err());
+}
+
+/// System Data's fixture: a home at `/Users/me` (`VirtualTree`), saved as
+/// the snapshot fixture mode loads.
+fn system_tree(data: &Path) {
+    let mut t = grain_core::testkit::VirtualTree::new(grain_now());
+    t.file("/private/var/vm/sleepimage", 4 * MB, 1)
+        .file("/.Spotlight-V100/Store-V2/store.db", 2 * MB, 1)
+        .file("~/Library/Caches/com.example.app/cache.db", 3 * MB, 1)
+        .file("~/Library/Caches/com.example.other/data", MB, 1)
+        .file(
+            "~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+            5 * MB,
+            1,
+        )
+        .file("/Library/Caches/com.apple.thing/x", MB, 1)
+        .file("/Users/other/Movies/big.mov", 6 * MB, 1)
+        .file("~/Library/Application Support/Foo/db.sqlite", 2 * MB, 1)
+        .file("~/Documents/report.pdf", MB, 1);
+    let index = t.finish();
+    grain_core::index::snapshot::save(&index, 7, &data.join("snapshots/fixture.bin")).unwrap();
+}
+
+#[test]
+fn system_data_puts_every_item_in_one_group_with_an_explanation_and_action() {
+    use grain_ffi::{SystemAction, SystemGroup};
+    let w = World::with_tools(
+        |_| {},
+        |_| {},
+        |_, _| {},
+        |_, _| {},
+        |_, data| system_tree(data),
+    );
+    let page = w.engine.system_data().unwrap();
+    let disk = w.engine.disk().unwrap();
+    assert!(!page.items.is_empty());
+    assert_eq!(page.total, disk.system_data, "{page:#?}");
+    let sum: u64 = page.items.iter().map(|i| i.bytes).sum();
+    assert_eq!(sum + page.unattributed, page.total);
+    for it in &page.items {
+        assert!(!it.explanation.is_empty(), "{it:?}");
+        assert!(!it.path.is_empty(), "{it:?}");
+        let expected = match it.group {
+            SystemGroup::ShrinksOnItsOwn => SystemAction::Details,
+            SystemGroup::SafeToClear => SystemAction::Trash,
+            SystemGroup::WorthReviewing => SystemAction::ShowInMap,
+            SystemGroup::NeedsAdmin => SystemAction::Unlock,
+        };
+        assert_eq!(it.action, expected, "{it:?}");
+        assert_eq!(
+            it.targets.is_empty(),
+            it.action != SystemAction::Trash,
+            "{it:?}"
+        );
+    }
+    let find = |path: &str| {
+        page.items
+            .iter()
+            .find(|i| i.path == path)
+            .unwrap_or_else(|| panic!("no {path} in {:#?}", page.items))
+    };
+    assert_eq!(find("/private/var/vm").group, SystemGroup::ShrinksOnItsOwn);
+    assert_eq!(
+        find("/.Spotlight-V100/Store-V2").group,
+        SystemGroup::ShrinksOnItsOwn
+    );
+    let caches = find("/Users/me/Library/Caches");
+    assert_eq!(caches.group, SystemGroup::SafeToClear);
+    assert_eq!(caches.bytes, 4 * MB);
+    // Move to Trash takes what the row describes, and plan_trash plans it
+    // with the three numbers.
+    let plan = w.engine.plan_trash(caches.targets.clone()).unwrap();
+    assert!(plan.refused.is_empty(), "{plan:?}");
+    assert_eq!(plan.reclaimable, 4 * MB);
+    assert_eq!(plan.on_disk, 4 * MB);
+    assert_eq!(plan.shared, 0);
+    let docker = find("/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data");
+    assert_eq!(docker.group, SystemGroup::WorthReviewing);
+    assert!(docker.node.is_some());
+    assert_eq!(
+        find("/Library/Caches/com.apple.thing").group,
+        SystemGroup::NeedsAdmin
+    );
+    assert_eq!(find("/Users/other/Movies").group, SystemGroup::NeedsAdmin);
+    assert_eq!(
+        find("/Users/me/Library/Application Support/Foo").group,
+        SystemGroup::WorthReviewing
+    );
+    // Documents aren't System Data.
+    assert!(page.items.iter().all(|i| !i.path.contains("Documents")));
+    // macOS: read-only.
+    let macos = w.engine.macos_items().unwrap();
+    assert!(macos.iter().all(|i| i.action == SystemAction::Details));
 }

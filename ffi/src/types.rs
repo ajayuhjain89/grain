@@ -422,6 +422,10 @@ pub struct TrashPlan {
     pub items: Vec<TrashItem>,
     pub bytes: u64,
     pub reclaimable: u64,
+    /// Allocated bytes of the distinct files (a hard-linked file once).
+    pub on_disk: u64,
+    /// `on_disk − reclaimable`: blocks shared with clones or other links.
+    pub shared: u64,
     pub refused: Vec<Refusal>,
 }
 
@@ -614,6 +618,10 @@ pub struct SuggestionDetail {
     pub action: ActionRec,
     pub rule_id: String,
     pub rule_title: String,
+    /// The command can't remove single items (`docker builder prune`,
+    /// `xcrun simctl delete unavailable`): its items show without tick
+    /// boxes and `plan_command` takes them all.
+    pub all_or_nothing: bool,
 }
 
 /// The three groups of Junk files (spec §5.3).
@@ -685,4 +693,120 @@ pub enum HistoryKind {
     Trash,
     /// A command run: it can't be undone.
     Command,
+}
+
+// ---- Command runs and System Data (M3a Task 12) ---------------------------
+
+/// What running a command rule would do (spec §3.8), shown in full before
+/// it runs: the tool's absolute path and the exact arguments (passed as an
+/// array, never through a shell).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CommandPlan {
+    pub rule_id: String,
+    /// The tool found on the engine's `PATH`, e.g. `/usr/local/bin/docker`.
+    pub tool_path: String,
+    /// The arguments, the ticked items' ids last (for an all-or-nothing
+    /// rule, the rule's own arguments alone).
+    pub args: Vec<String>,
+    /// The items the command affects.
+    pub items: Vec<DetailItem>,
+    /// What the tool says they take; the run measures what it freed.
+    pub estimated: u64,
+    /// Always false: a command run can't be undone.
+    pub undoable: bool,
+    /// The command removes every item or none (see
+    /// [`SuggestionDetail::all_or_nothing`]).
+    pub all_or_nothing: bool,
+}
+
+/// A command run, for Cleanup history: `args` as in the [`CommandPlan`]
+/// (the history line puts the tool's name in front), the exit status (−1
+/// for a timeout) and what [`crate::Engine::measure_command`] gave before
+/// and after.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CommandRunRec {
+    pub rule_id: String,
+    pub args: Vec<String>,
+    pub exit: i32,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+/// The four groups of System Data (design plan §23).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemGroup {
+    /// Managed by macOS, which frees it by itself; never in a "you could
+    /// free" total.
+    ShrinksOnItsOwn,
+    SafeToClear,
+    WorthReviewing,
+    /// Another account or a system folder.
+    NeedsAdmin,
+}
+
+/// The one action of a System Data row.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemAction {
+    /// What it is and how macOS frees it.
+    Details,
+    /// Move [`SystemDataItem::targets`] to the Trash (`plan_trash`).
+    Trash,
+    /// Fly to [`SystemDataItem::node`] in the map.
+    ShowInMap,
+    /// Shown disabled: "Comes with the admin helper".
+    Unlock,
+}
+
+/// One row of System Data or macOS.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SystemDataItem {
+    pub group: SystemGroup,
+    pub name: String,
+    /// One line: what it is, what removing it does.
+    pub explanation: String,
+    /// As Finder shows it (a volume: its mount point).
+    pub path: String,
+    pub bytes: u64,
+    pub action: SystemAction,
+    /// The folder holding all of it; `None` for a volume.
+    pub node: Option<NodeRef>,
+    /// For [`SystemAction::Trash`]: the largest folders and files holding
+    /// only this item, which Move to Trash moves (never a folder that also
+    /// holds something else). Empty for the other actions.
+    pub targets: Vec<NodeRef>,
+}
+
+/// One APFS volume.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct VolumeRec {
+    pub name: String,
+    /// APFS roles (`System`, `Data`, `Preboot`, `VM`, …); may be empty.
+    pub roles: Vec<String>,
+    pub in_use: u64,
+}
+
+/// The APFS container, for System Data's inspector.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ContainerRec {
+    pub capacity: u64,
+    pub free: u64,
+    pub purgeable: Option<u64>,
+    pub volumes: Vec<VolumeRec>,
+    /// Local snapshot names.
+    pub snapshots: Vec<String>,
+}
+
+/// System Data, item by item.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SystemDataPage {
+    /// System Settings' "System Data": Σ items' bytes + `unattributed` (at
+    /// load it equals `DiskInfo::system_data`; trashing lowers it).
+    pub total: u64,
+    /// What the scan couldn't see on the Data volume (APFS metadata, local
+    /// snapshots): in `total`, no row of its own.
+    pub unattributed: u64,
+    /// By group (Shrinks on its own, Safe to clear, Worth reviewing, Needs
+    /// an administrator), largest first.
+    pub items: Vec<SystemDataItem>,
+    pub container: ContainerRec,
 }

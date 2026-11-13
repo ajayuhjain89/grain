@@ -9,7 +9,7 @@ consequence = "To run one of these images again Docker downloads or builds it ag
 comes_back = { by_command = "docker pull" }
 evidence = ["tool"]
 stays = "Docker, your containers, the images they use and your volumes"
-action = { command = "docker", args = ["image", "rm"] }
+action = { command = "docker", args = ["image", "rm", "--force"] }
 
 [[rule]]
 id = "docker.build_cache"

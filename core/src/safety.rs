@@ -209,6 +209,38 @@ fn running_app() -> Option<&'static [u8]> {
     .as_deref()
 }
 
+/// [`is_protected`] with the environment (`$HOME`, the user under `sudo`,
+/// the running app) read once, for checking many paths in a row: rule
+/// evaluation asks for every candidate node, and reading the environment
+/// each time cost a third of a pass.
+#[derive(Debug, Clone)]
+pub struct Protection {
+    home: Option<String>,
+    app: Option<&'static [u8]>,
+}
+
+impl Protection {
+    /// The environment of this process, now.
+    pub fn current() -> Protection {
+        let home = home_from_env();
+        Protection {
+            home: normalize_home(home.as_deref()).map(str::to_string),
+            app: running_app(),
+        }
+    }
+
+    /// [`is_protected`] for a display path given as bytes.
+    pub fn is_protected(&self, display_path: &[u8]) -> bool {
+        is_protected_in(
+            display_path,
+            &Env {
+                home: self.home.as_deref(),
+                app: self.app,
+            },
+        )
+    }
+}
+
 /// Whether `display_path` must never be touched. Protected are `/`, `/System`,
 /// `/bin`, `/sbin`, `/usr` (but not `/usr/local`), `/private/etc`,
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
@@ -1371,6 +1403,29 @@ mod tests {
             &no_env()
         ));
         assert!(HOME_CREDENTIALS.contains(&".cache/huggingface/token"));
+    }
+
+    #[test]
+    fn protection_answers_as_is_protected_does() {
+        let p = Protection::current();
+        let home = home();
+        for path in [
+            "/".to_string(),
+            "/System/Library".to_string(),
+            "/usr/local/bin".to_string(),
+            home.clone(),
+            format!("{home}/Library"),
+            format!("{home}/Library/Caches"),
+            format!("{home}/.cache/gh/token"),
+            format!("{home}/Pictures/Photos Library.photoslibrary/x"),
+            "/Applications/Foo.app".to_string(),
+        ] {
+            assert_eq!(
+                p.is_protected(path.as_bytes()),
+                is_protected(&path),
+                "{path}"
+            );
+        }
     }
 
     #[test]

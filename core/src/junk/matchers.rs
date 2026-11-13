@@ -199,8 +199,24 @@ pub(crate) fn unused_days(usage: &dyn UsageLookup, now: i64, n: &NodeRef, days: 
 /// inside it, and never macOS's own data (`MobileSync`, `com.apple.*`). With
 /// no installed apps known, nothing matches: an empty list means "unknown",
 /// not "everything was deleted".
-pub(crate) fn app_not_installed(home: &str, installed: &HashSet<String>, n: &NodeRef) -> Hit {
+pub(crate) fn app_not_installed(
+    home: &str,
+    installed: &HashSet<String>,
+    app_folders: &[String],
+    n: &NodeRef,
+) -> Hit {
     if installed.is_empty() {
+        return Hit::Miss;
+    }
+    // Only an app's own folder can match: a direct child of an app data
+    // folder (anything deeper has an owner above it). Checked first, as
+    // the rule is a candidate for every node below those folders.
+    let parent = n
+        .path
+        .iter()
+        .rposition(|&b| b == b'/')
+        .map_or(&[][..], |at| &n.path[..at]);
+    if !app_folders.iter().any(|f| f.as_bytes() == parent) {
         return Hit::Miss;
     }
     let path = String::from_utf8_lossy(n.path);

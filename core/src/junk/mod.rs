@@ -45,7 +45,7 @@ use crate::explain::Evidence;
 use crate::index::{flags, Index, Node, NodeId};
 use crate::overrides::{ItemKey, Overrides};
 use crate::rules::{Matcher, Rule, RuleAction, RuleSet, Toolchain};
-use crate::safety::{is_credential_name, is_protected, Safety, HOME_CACHE, HOME_CREDENTIALS};
+use crate::safety::{is_credential_name, Protection, Safety, HOME_CACHE, HOME_CREDENTIALS};
 use crate::usage::UsageLookup;
 use matchers::{Hit, Memo, NodeRef};
 use prefilter::{Prefilter, TRIE_ROOT};
@@ -110,7 +110,8 @@ pub fn evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Fin
         return Vec::new();
     }
     let home = cx.home.trim_end_matches('/');
-    let pf = Prefilter::new(&running, home, &app_data_folders(Some(home)));
+    let app_folders = app_data_folders(Some(home));
+    let pf = Prefilter::new(&running, home, &app_folders);
     // Sign-in files among caches are cut out like user exclusions, so a
     // folder matched around them is narrowed instead of carrying them away.
     let credentials = HOME_CREDENTIALS
@@ -125,7 +126,7 @@ pub fn evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Fin
         .collect();
     excluded.extend(cache_credentials(cx.index, home));
     let installed: HashSet<String> = cx.installed_apps.iter().map(|a| a.to_lowercase()).collect();
-    let matches = Pass::new(&pf, cx, home, &installed, &excluded).run();
+    let matches = Pass::new(&pf, cx, home, &installed, &excluded, &app_folders).run();
     resolve(&pf, cx, overrides, &excluded, matches)
 }
 
@@ -151,7 +152,7 @@ fn cache_credentials(index: &Index, home: &str) -> Vec<NodeId> {
 }
 
 /// Whether a rule may match `node` at display path `path` at all.
-fn eligible(node: &Node, path: &[u8]) -> bool {
+fn eligible(node: &Node, path: &[u8], protection: &Protection) -> bool {
     let safety = Safety::from_u8(node.safety);
     if matches!(safety, Some(Safety::Protected | Safety::Managed)) || node.has(flags::PROTECTED) {
         return false;
@@ -159,7 +160,7 @@ fn eligible(node: &Node, path: &[u8]) -> bool {
     if node.has(flags::IN_PACKAGE) && safety != Some(Safety::Safe) {
         return false;
     }
-    !is_protected(&String::from_utf8_lossy(path))
+    !protection.is_protected(path)
 }
 
 /// The pass over the tree.
@@ -180,6 +181,9 @@ struct Pass<'p, 'r, 'c> {
     candidates: Vec<u32>,
     lower: Vec<u8>,
     matches: Vec<Match>,
+    protection: Protection,
+    /// The app data folders `app_not_installed` is filed under.
+    app_folders: &'p [String],
 }
 
 enum Step {
@@ -205,6 +209,7 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
         home: &'p str,
         installed: &'p HashSet<String>,
         excluded: &'p HashSet<NodeId>,
+        app_folders: &'p [String],
     ) -> Self {
         Pass {
             pf,
@@ -220,6 +225,8 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
             candidates: Vec::new(),
             lower: Vec::new(),
             matches: Vec::new(),
+            protection: Protection::current(),
+            app_folders,
         }
     }
 
@@ -345,7 +352,7 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
             }
         }
         pf.always.iter().for_each(|&r| add(r));
-        if self.candidates.is_empty() || !eligible(node, &self.path) {
+        if self.candidates.is_empty() || !eligible(node, &self.path, &self.protection) {
             return floor;
         }
         // Load order, so the first loaded wins a tie.
@@ -362,7 +369,8 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
             if best.as_ref().is_some_and(|(s, _, _)| *s >= c.spec) {
                 continue;
             }
-            if let Some(ev) = check(c, self.cx, self.home, self.installed, &mut self.memo, &n) {
+            let apps = (self.installed, self.app_folders);
+            if let Some(ev) = check(c, self.cx, self.home, apps, &mut self.memo, &n) {
                 best = Some((c.spec, r, ev));
             }
         }
@@ -385,16 +393,13 @@ fn check(
     c: &prefilter::Compiled,
     cx: &Context,
     home: &str,
-    installed: &HashSet<String>,
+    (installed, app_folders): (&HashSet<String>, &[String]),
     memo: &mut Memo,
     n: &NodeRef,
 ) -> Option<Vec<Evidence>> {
-    let mut evidence = vec![Evidence {
-        claim: c.rule.title.clone(),
-        source: format!("{} rule", c.rule.pack),
-        reliable: true,
-        observed_at: None,
-    }];
+    // The rule's own claim is made only once every matcher hit: most
+    // candidates miss, and building it first cost an allocation each.
+    let mut because = Vec::new();
     for m in &c.matchers {
         let hit = match m {
             Matcher::PathGlob(_) => match &c.glob {
@@ -408,7 +413,9 @@ fn check(
             Matcher::OlderThanDays(d) => matchers::older_than_days(cx, n, *d),
             Matcher::UnusedDays(d) => matchers::unused_days(cx.usage, cx.now, n, *d),
             Matcher::ProjectUntouchedDays(d) => matchers::project_untouched_days(cx, memo, n, *d),
-            Matcher::AppNotInstalled => matchers::app_not_installed(home, installed, n),
+            Matcher::AppNotInstalled => {
+                matchers::app_not_installed(home, installed, app_folders, n)
+            }
             Matcher::InDownloads => matchers::in_downloads(home, n),
             Matcher::ToolchainNotDefault(t) => {
                 matchers::toolchain_not_default(home, cx.toolchain_defaults, *t, n)
@@ -417,9 +424,17 @@ fn check(
         match hit {
             Hit::Miss => return None,
             Hit::Match => {}
-            Hit::Because(e) => evidence.push(e),
+            Hit::Because(e) => because.push(e),
         }
     }
+    let mut evidence = Vec::with_capacity(1 + because.len());
+    evidence.push(Evidence {
+        claim: c.rule.title.clone(),
+        source: format!("{} rule", c.rule.pack),
+        reliable: true,
+        observed_at: None,
+    });
+    evidence.extend(because);
     Some(evidence)
 }
 
@@ -433,6 +448,7 @@ fn resolve(
     matches: Vec<Match>,
 ) -> Vec<Finding> {
     let index = cx.index;
+    let protection = Protection::current();
     let at: HashMap<NodeId, usize> = matches
         .iter()
         .enumerate()
@@ -486,7 +502,9 @@ fn resolve(
             Some(cut) => {
                 for child in narrowed(index, m.node, cut) {
                     let node = index.node(child);
-                    if eligible(node, index.display_path(child).as_bytes()) && !hidden(child) {
+                    if eligible(node, index.display_path(child).as_bytes(), &protection)
+                        && !hidden(child)
+                    {
                         out.push(FindingItem {
                             node: child,
                             evidence: m.evidence.clone(),

@@ -242,3 +242,86 @@ fn first_level_load_real() {
     let samples = first_loads(&engine, "real", true);
     judge("real snapshot", samples);
 }
+
+/// Whether the real-snapshot checks run (`GRAIN_REAL_DISK=1`, or the older
+/// `GRAIN_PERF_REAL=1`).
+fn real_disk() -> bool {
+    ["GRAIN_REAL_DISK", "GRAIN_PERF_REAL"]
+        .iter()
+        .any(|v| std::env::var(v).as_deref() == Ok("1"))
+}
+
+/// Wait (bounded) until `done` holds.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The suggestions budget (spec §7): the first `suggestions()` after a
+/// load, once the scan's derived data is ready (the name index built, the
+/// tools listed and Spotlight asked, on threads of their own; the junk pass
+/// is part of the timed call), within 300 ms on this
+/// Mac's snapshot. Read-only: the copy's own data dir has no overrides, and
+/// the tools only list.
+#[test]
+#[ignore = "release timing on this Mac's snapshot: GRAIN_REAL_DISK=1 make perf"]
+fn suggestions_budget() {
+    const SUGGESTIONS_BUDGET_MS: f64 = 300.0;
+    if !real_disk() {
+        eprintln!("skipped: needs this Mac's real snapshot (GRAIN_REAL_DISK=1)");
+        return;
+    }
+    as_the_app_asks();
+    let data = tempfile::tempdir().unwrap();
+    assert!(copy_snapshots(data.path()) > 0, "no snapshot to copy");
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: None,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut samples = Vec::new();
+    for load in 0..3 {
+        let info = engine.load_snapshot().unwrap().expect("a snapshot");
+        wait_for("the name index", || {
+            engine.search("a".into(), 1, None).unwrap().ready
+        });
+        wait_for("the tools' listing and usage", || {
+            engine.debug_prefetched().unwrap()
+        });
+        let (page, ms) = timed(|| engine.suggestions().unwrap());
+        eprintln!(
+            "suggestions_ms {ms:.0} (load {load}, {} nodes, {} rows, you could free {})",
+            info.nodes,
+            page.rows.len(),
+            grain_core::units::fmt_bytes(page.totals.reclaimable)
+        );
+        if load == 0 {
+            for r in page.rows.iter().take(12) {
+                eprintln!(
+                    "  {:>9} {:?} {:?} {}",
+                    grain_core::units::fmt_bytes(r.reclaimable),
+                    r.safety,
+                    r.confidence,
+                    r.title
+                );
+            }
+        }
+        samples.push(ms);
+        // Cached: the second call is a lookup.
+        let (_, again) = timed(|| engine.suggestions().unwrap());
+        eprintln!("suggestions_ms cached {again:.1}");
+    }
+    let worst = samples.iter().cloned().fold(0.0, f64::max);
+    eprintln!(
+        "suggestions_ms worst {worst:.0} over {} loads",
+        samples.len()
+    );
+    assert!(
+        worst <= SUGGESTIONS_BUDGET_MS,
+        "suggestions() took {worst:.0} ms > {SUGGESTIONS_BUDGET_MS} ms"
+    );
+}

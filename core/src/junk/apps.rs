@@ -39,6 +39,7 @@ pub fn evaluate_unused_apps(
     overrides: &Overrides,
 ) -> Vec<Finding> {
     let index = cx.index;
+    let protection = crate::safety::Protection::current();
     let mut out = Vec::new();
     for rule in &rules.rules {
         let Some(days) = app_rule_days(rule) else {
@@ -94,7 +95,7 @@ pub fn evaluate_unused_apps(
             let usable = |id: crate::index::NodeId| {
                 index.is_live(id) && {
                     let path = index.display_path(id);
-                    eligible(index.node(id), path.as_bytes())
+                    eligible(index.node(id), path.as_bytes(), &protection)
                         && !overrides.is_hidden(&ItemKey {
                             path,
                             inode: index.node(id).inode,

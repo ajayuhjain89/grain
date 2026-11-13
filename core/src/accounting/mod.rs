@@ -4,6 +4,7 @@
 
 pub mod purgeable;
 pub mod snapshots;
+pub mod system_data;
 
 use std::io::{self, Read};
 use std::path::PathBuf;
