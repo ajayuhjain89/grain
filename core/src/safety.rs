@@ -428,6 +428,12 @@ pub struct Plan {
     /// Bytes that would actually come back: the targets' private sizes, so a
     /// clone that shares all its blocks counts 0.
     pub reclaimable: u64,
+    /// Allocated bytes of the distinct files in the targets
+    /// ([`crate::totals::of`]): a hard-linked file counts once.
+    pub on_disk: u64,
+    /// `on_disk - reclaimable`: blocks shared with clones or kept by other
+    /// hard links.
+    pub shared: u64,
     /// Targets that were turned down, with the reason: `Protected` for a
     /// protected or Managed item, `NotFound` for an id that is not in the
     /// index.
@@ -725,6 +731,8 @@ fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
             }
         }
     }
+    plan.on_disk = crate::totals::of(index, &plan.targets).on_disk;
+    plan.shared = plan.on_disk.saturating_sub(plan.reclaimable);
     plan
 }
 
@@ -2652,6 +2660,37 @@ mod tests {
 
         assert!(plan.targets.is_empty());
         assert!(matches!(&plan.refused[..], [(id, GrainError::Protected(_))] if *id == apps));
+    }
+
+    #[test]
+    fn plan_reports_on_disk_and_shared() {
+        let mut f = Fixture::new();
+        f.file("f/a.bin", 1_000_000)
+            .hardlink("f/a.bin", "f/a-link.bin")
+            .file("f/plain.bin", 500_000)
+            .clone_file("f/plain.bin", "g/clone.bin");
+        let index = scanned(&f);
+        let (folder, clone) = (at(&index, "f"), at(&index, "g/clone.bin"));
+        let plan = plan_cleanup(&index, &[folder, clone]);
+        let t = crate::totals::of(&index, &[folder, clone]);
+        assert_eq!(plan.on_disk, t.on_disk);
+        assert_eq!(plan.reclaimable, t.reclaimable);
+        assert_eq!(plan.shared, plan.on_disk - plan.reclaimable);
+        // The linked file is shared with its other link; the clone and
+        // plain.bin share their blocks.
+        let shared = |rel: &str| {
+            let n = index.node(at(&index, rel));
+            n.allocated - n.private
+        };
+        let linked = index.node(at(&index, "f/a.bin")).allocated;
+        assert_eq!(
+            plan.shared,
+            linked + shared("f/plain.bin") + shared("g/clone.bin")
+        );
+        assert!(plan.refused.is_empty());
+        // An empty plan has nothing.
+        let empty = plan_cleanup(&index, &[]);
+        assert_eq!((empty.on_disk, empty.shared), (0, 0));
     }
 
     #[test]

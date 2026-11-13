@@ -19,6 +19,7 @@ pub mod search;
 pub mod store;
 #[cfg(any(test, feature = "testkit", feature = "bench-tree"))]
 pub mod testkit;
+pub mod totals;
 pub mod units;
 pub mod usage;
 
