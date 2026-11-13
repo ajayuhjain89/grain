@@ -48,5 +48,8 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
 - **`project_untouched_days`** (days above 0): the enclosing project's git was untouched for that many days. It picks which projects to look in, not which files are safe, so it is allowed on a `safe` rule whose content comes back automatically.
 - **`app_not_installed`** (`true`): the content belongs to an app that is no longer installed.
 - **`in_downloads`** (`true`): the node is in the Downloads folder.
+- **`toolchain_not_default`** (`"nvm"`, `"rustup"` or `"pyenv"`): a version folder of that tool (`~/.nvm/versions/node/*`, `~/.rustup/toolchains/*`, `~/.pyenv/versions/*`) that isn't the tool's default, read from `~/.nvm/alias/default`, `~/.rustup/settings.toml` or `~/.pyenv/version`. When the default can't be read, nothing matches.
+
+When two rules match the same node, or one matches a folder and another something inside it, the more specific rule takes its node: the one with more literal components (no `*`, `?`, `[` or `{`) in its `path_glob` (a rule without one counts 0). Ties go to the rule loaded first, and between rules of equal specificity the outermost match wins. The broader rule keeps the rest of its folder.
 
 The flag matchers take only `true`; leave them out otherwise.

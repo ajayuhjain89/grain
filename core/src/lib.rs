@@ -7,6 +7,7 @@ pub mod classify;
 pub mod error;
 pub mod explain;
 pub mod index;
+pub mod junk;
 pub mod layout;
 pub mod lens;
 pub mod overrides;

@@ -127,6 +127,37 @@ impl Fixture {
         self
     }
 
+    /// Create a project folder `rel` with `marker` in it (`.git` becomes a
+    /// folder, any other marker a small file such as `package.json`), and
+    /// return the project's path.
+    pub fn project(&self, rel: &str, marker: &str) -> PathBuf {
+        let root = self.path(rel);
+        let m = root.join(marker);
+        if marker == ".git" {
+            fs::create_dir_all(&m).unwrap_or_else(|e| panic!("create dir {}: {e}", m.display()));
+        } else {
+            make_parent(&m);
+            write_pattern(&m, 16);
+        }
+        root
+    }
+
+    /// Write a file of `bytes` bytes whose modification time is `days_old`
+    /// days ago, and return its path.
+    pub fn file_aged(&self, rel: &str, bytes: u64, days_old: u32) -> PathBuf {
+        let p = self.path(rel);
+        make_parent(&p);
+        write_pattern(&p, bytes);
+        let when = std::time::SystemTime::now()
+            - std::time::Duration::from_secs(u64::from(days_old) * 86_400);
+        File::options()
+            .write(true)
+            .open(&p)
+            .and_then(|f| f.set_modified(when))
+            .unwrap_or_else(|e| panic!("set mtime {}: {e}", p.display()));
+        p
+    }
+
     /// Create `count` files named `f000000`, `f000001`, ... in `rel_dir`, each
     /// holding `bytes_each` bytes of `0xA5`.
     pub fn many_files(&mut self, rel_dir: &str, count: usize, bytes_each: u64) -> &mut Self {

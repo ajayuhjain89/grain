@@ -12,7 +12,9 @@ mod load;
 mod model;
 
 pub use load::load;
-pub use model::{EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet};
+pub use model::{
+    EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet, Toolchain,
+};
 
 /// The built-in packs as `(file name, TOML)`.
 pub fn builtin() -> &'static [(&'static str, &'static str)] {

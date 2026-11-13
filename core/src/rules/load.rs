@@ -5,7 +5,9 @@
 //! [`LoadError`] with the file, the line (the rule's `[[rule]]` line for a rule
 //! problem) and the reason.
 
-use super::model::{EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet};
+use super::model::{
+    EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet, Toolchain,
+};
 use crate::explain::ComesBack;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -354,6 +356,7 @@ const MATCHER_KEYS: &[&str] = &[
     "project_untouched_days",
     "app_not_installed",
     "in_downloads",
+    "toolchain_not_default",
 ];
 
 fn matchers(v: Value) -> Result<Vec<Matcher>, Vec<String>> {
@@ -399,6 +402,12 @@ fn matcher(key: &str, v: Value) -> Result<Matcher, String> {
         "older_than_days" => days(key, v).map(Matcher::OlderThanDays),
         "unused_days" => days(key, v).map(Matcher::UnusedDays),
         "project_untouched_days" => days(key, v).map(Matcher::ProjectUntouchedDays),
+        "toolchain_not_default" => match v.as_str() {
+            Some("nvm") => Ok(Matcher::ToolchainNotDefault(Toolchain::Nvm)),
+            Some("rustup") => Ok(Matcher::ToolchainNotDefault(Toolchain::Rustup)),
+            Some("pyenv") => Ok(Matcher::ToolchainNotDefault(Toolchain::Pyenv)),
+            _ => Err("`toolchain_not_default` must be \"nvm\", \"rustup\" or \"pyenv\"".into()),
+        },
         "inside_project" | "app_not_installed" | "in_downloads" => match v {
             Value::Boolean(true) => Ok(match key {
                 "inside_project" => Matcher::InsideProject,
@@ -724,6 +733,52 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
         let set = builtin_only(&src);
         assert_eq!(set.rules.len(), 2);
         assert!(!set.errors.is_empty());
+    }
+
+    #[test]
+    fn toolchain_not_default_parses_and_rejects_unknown_tools() {
+        for (name, tool) in [
+            ("nvm", Toolchain::Nvm),
+            ("rustup", Toolchain::Rustup),
+            ("pyenv", Toolchain::Pyenv),
+        ] {
+            let src = pack(&format!(
+                "safety = \"review\"\nconsequence = \"c\"\ncomes_back = {{ by_command = \"x\" }}\n\
+                 evidence = [\"rule\"]\nmatch = {{ toolchain_not_default = \"{name}\" }}"
+            ));
+            let set = builtin_only(&src);
+            assert!(set.errors.is_empty(), "{name}: {:?}", set.errors);
+            assert_eq!(
+                set.rules[0].matchers,
+                vec![Matcher::ToolchainNotDefault(tool)]
+            );
+            assert_eq!(tool.name(), name);
+        }
+        let src = pack(&format!(
+            "{SAFE_BODY}match = {{ toolchain_not_default = \"conda\" }}"
+        ));
+        let set = builtin_only(&src);
+        assert!(set.rules.is_empty());
+        assert!(set.errors[0].reason.contains("toolchain_not_default"));
+    }
+
+    #[test]
+    fn specificity_counts_literal_path_components() {
+        let spec = |glob: Option<&str>| {
+            let m = match glob {
+                Some(g) => format!("path_glob = \"{g}\""),
+                None => "dir_name = \"x\"".into(),
+            };
+            let set = builtin_only(&pack(&format!("{SAFE_BODY}match = {{ {m} }}")));
+            assert!(set.errors.is_empty(), "{:?}", set.errors);
+            set.rules[0].specificity()
+        };
+        assert_eq!(spec(None), 0);
+        assert_eq!(spec(Some("~/Library/Caches/*")), 3);
+        assert_eq!(spec(Some("~/Library/Caches/ms-playwright")), 4);
+        assert_eq!(spec(Some("~/.cache/*")), 2);
+        assert_eq!(spec(Some("~/.cache/*/models")), 3);
+        assert_eq!(spec(Some("/Library/**/*.log")), 1);
     }
 
     #[test]

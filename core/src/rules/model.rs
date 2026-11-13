@@ -85,6 +85,57 @@ pub enum Matcher {
     AppNotInstalled,
     /// In the Downloads folder.
     InDownloads,
+    /// A version folder of `Toolchain` that isn't the tool's default. When
+    /// the default can't be read, nothing matches.
+    ToolchainNotDefault(Toolchain),
+}
+
+/// A version manager whose old versions a rule can find
+/// ([`Matcher::ToolchainNotDefault`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Toolchain {
+    /// Node versions in `~/.nvm/versions/node`; default from
+    /// `~/.nvm/alias/default`.
+    Nvm,
+    /// Toolchains in `~/.rustup/toolchains`; default from
+    /// `~/.rustup/settings.toml`.
+    Rustup,
+    /// Python versions in `~/.pyenv/versions`; default from `~/.pyenv/version`.
+    Pyenv,
+}
+
+impl Toolchain {
+    /// The name a pack uses (`toolchain_not_default = "nvm"`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Toolchain::Nvm => "nvm",
+            Toolchain::Rustup => "rustup",
+            Toolchain::Pyenv => "pyenv",
+        }
+    }
+}
+
+impl Rule {
+    /// How specific the rule is, for "specific beats broad" (spec §3.3): the
+    /// number of literal components (no `*`, `?`, `[` or `{`) in its
+    /// `path_glob`, 0 without one. `~` counts as one.
+    ///
+    /// Every literal component counts, not only those before the first
+    /// wildcard: `~/.cache/*/models` (3) must beat `~/.cache/*` (2), which
+    /// counting only up to the first wildcard would make a tie (2 and 2).
+    pub fn specificity(&self) -> usize {
+        self.matchers
+            .iter()
+            .find_map(|m| match m {
+                Matcher::PathGlob(g) => Some(
+                    g.split('/')
+                        .filter(|c| !c.is_empty() && !c.contains(['*', '?', '[', '{']))
+                        .count(),
+                ),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
 }
 
 /// Every rule that loaded, and every problem found.
