@@ -184,7 +184,7 @@ match = { path_glob = "~/Library/Developer/Xcode/DerivedData/*" }
   - `junk::evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Finding>`
   - testkit: `Fixture::project(&self, rel: &str, marker: &str) -> PathBuf`, `Fixture::file_aged(&self, rel: &str, bytes: u64, days_old: u32) -> PathBuf`
   - `Matcher::ToolchainNotDefault(Toolchain)`, `Toolchain { Nvm, Rustup, Pyenv }` (TOML `toolchain_not_default = "nvm"`); `Context` gains `toolchain_defaults: &'a HashMap<Toolchain, String>` filled by `toolchains::read_defaults(home)` from `~/.nvm/alias/default` (an alias such as `node` or `lts/*` resolves to the newest installed matching version), `~/.rustup/settings.toml` (`default_toolchain`) and `~/.pyenv/version`. A tool with no readable default is absent from the map, and then the matcher matches nothing.
-  - **Specificity** (spec §3.3): `Rule::specificity() -> usize` = literal path components before the first wildcard in its `path_glob`, 0 without one.
+  - **Specificity** (spec §3.3): `Rule::specificity() -> usize` = literal path components (no wildcard, wherever they are) in its `path_glob`, 0 without one.
 
 - [ ] **Step 1: Write the failing tests** (fixture tree, inline rules):
   - `path_glob_dir_name_and_file_ext_match`
