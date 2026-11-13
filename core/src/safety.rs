@@ -277,7 +277,8 @@ impl Protection {
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
 /// exact paths `$HOME`, `$HOME/Library`, `$HOME/Library/Mobile Documents`
 /// and the folders of every app's caches and logs (`~/Library/Caches`,
-/// `~/Library/Logs`, `~/.cache`); Grain's own data directory; the places in
+/// `~/Library/Logs`, `~/.cache`); Grain's own data directory and its data
+/// in any `~/Library` area (`Caches/Grain`, `dev.grain.*`); the places in
 /// [`HOME_PROTECTED`] and macOS's `.GlobalPreferences*.plist`; the sign-in
 /// files in [`HOME_CREDENTIALS`]
 /// and any file with a sign-in name under `~/.cache` ([`is_credential_name`]);
@@ -325,6 +326,7 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
                     .iter()
                     .chain(HOME_PROTECTED.iter())
                     .any(|c| strip_dir(rest, c.as_bytes()).is_some())
+                || is_grains_own(rest)
                 || strip_dir(rest, HOME_PREFERENCES).is_some_and(|inside| {
                     inside
                         .split(|&b| b == b'/')
@@ -337,6 +339,18 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
                         .any(|c| !c.is_empty() && is_credential_name(c))
                 })
         })
+}
+
+/// Whether `rest` (a path below the home) is Grain's own app data: what
+/// Grain keeps in any `~/Library` area under its name or bundle id
+/// (`~/Library/Caches/Grain`, `~/Library/Preferences/dev.grain.Grain.plist`).
+fn is_grains_own(rest: &[u8]) -> bool {
+    let mut comps = rest.split(|&b| b == b'/');
+    comps.next() == Some(b"Library")
+        && comps.next().is_some()
+        && comps
+            .next()
+            .is_some_and(|c| c == b"Grain" || c.starts_with(b"dev.grain."))
 }
 
 /// The places protected as exact paths, not with everything below: `/`,
@@ -1487,6 +1501,26 @@ mod tests {
             "/Users/me/Library/Application Support/MobileSync",
         ] {
             assert!(is_ancestor_of_any(p.as_bytes(), &roots), "{p}");
+        }
+    }
+
+    #[test]
+    fn grains_own_app_data_is_protected() {
+        for p in [
+            "/Users/me/Library/Caches/Grain",
+            "/Users/me/Library/Caches/dev.grain.Grain/x",
+            "/Users/me/Library/Preferences/dev.grain.Grain.plist",
+            "/Users/me/Library/Preferences/dev.grain.Grain.audit.plist",
+            "/Users/me/Library/HTTPStorages/dev.grain.Grain",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Caches/Grainy",
+            "/Users/me/Library/Caches/com.example.grain",
+            "/Users/me/Documents/Grain",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
         }
     }
 

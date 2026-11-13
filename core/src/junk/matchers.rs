@@ -252,10 +252,20 @@ const SIGN_IN_WORDS: [&str; 7] = [
     "login",
 ];
 
-/// Bundle id prefixes of macOS and Apple's own apps and services, whatever
-/// the installed list says (`is.workflow` is Shortcuts, `developer.apple`
-/// the Developer app).
-const APPLE_PREFIXES: [&str; 3] = ["com.apple.", "is.workflow.", "developer.apple."];
+/// Bundle id prefixes never offered as leftovers, whatever the installed
+/// list says: macOS and Apple's own apps and services (`is.workflow` is
+/// Shortcuts, `developer.apple` the Developer app, `org.cups` printing),
+/// Grain itself, and ids many apps share (`com.electron.*`, Sparkle's
+/// updater), whose owner can't be told.
+const NEVER_LEFTOVER_PREFIXES: [&str; 7] = [
+    "com.apple.",
+    "is.workflow.",
+    "developer.apple.",
+    "org.cups.",
+    "dev.grain.",
+    "com.electron.",
+    "org.sparkle-project.",
+];
 
 /// The bundle id a direct child `raw` of an app data folder is named by,
 /// lowercased, when it can be a deleted app's leftover at all: a reverse-DNS
@@ -294,7 +304,7 @@ pub(crate) fn leftover_id(raw: &str) -> Option<String> {
         return None;
     }
     let lower = name.to_lowercase();
-    if APPLE_PREFIXES.iter().any(|p| lower.starts_with(p))
+    if NEVER_LEFTOVER_PREFIXES.iter().any(|p| lower.starts_with(p))
         || SIGN_IN_WORDS.iter().any(|w| lower.contains(w))
     {
         return None;
@@ -357,7 +367,7 @@ pub(crate) fn app_not_installed(
 const MACOS_CACHE_NAMES: [&str; 9] = [
     "geoservices",
     "familycircle",
-    "siritts",
+    "siri",
     "arfilecache",
     "lsmimagecache",
     "tvapp_bag",
@@ -443,6 +453,7 @@ mod tests {
             "familycircled",
             "icloudmailagent",
             "AAProfilePicture_FEA7.png",
+            "SiriEntityCache",
             "CrashReporter",
         ] {
             assert!(is_macos_cache(name), "{name}");
@@ -482,6 +493,10 @@ mod tests {
             "BJ4HAAB9B3.ZoomClient3rd",
             "UBF8T346G9.com.microsoft.oneauth",
             "com.example.passwords",
+            "org.cups.PrintingPrefs.plist",
+            "dev.grain.Grain.plist",
+            "com.electron.dockerdesktop.plist",
+            "org.sparkle-project.Sparkle.Autoupdate.plist",
             "identityservicesd",
             "Telegram Desktop",
             "io.branch",
