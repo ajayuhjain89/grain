@@ -201,6 +201,8 @@ fn home_tree() -> Index {
         // AI models.
         .file("~/.cache/huggingface/hub/models--bert/blobs/x", KB, 1)
         .file("~/.cache/huggingface/token", 10, 1)
+        .file("~/.cache/huggingface/stored_tokens", 10, 1)
+        .file("~/.cache/huggingface/xet/chunk", KB, 1)
         .file("~/.lmstudio/models/lmstudio-community/x.gguf", KB, 1)
         .file("~/.lmstudio/bin/lms", KB, 1)
         .file("~/.cache/lattice/models/x.onnx", KB, 1)
@@ -833,6 +835,54 @@ fn cache_models_take_their_folder_from_xdg() {
     );
     // The folder itself isn't an item: it was narrowed to what's left.
     assert_eq!(w.rule_of("~/.cache/lattice"), None);
+}
+
+#[test]
+fn credential_files_in_the_cache_folder_are_never_offered() {
+    let w = World::new();
+    for secret in [
+        "~/.cache/huggingface/token",
+        "~/.cache/huggingface/stored_tokens",
+    ] {
+        assert_eq!(w.covered(secret), None, "{secret}");
+    }
+    // What is left of the folder is still other caches.
+    assert_eq!(
+        w.rule_of("~/.cache/huggingface/xet"),
+        Some("devtools.xdg_cache")
+    );
+}
+
+#[test]
+fn credential_files_stay_when_the_whole_folder_matches() {
+    // No `hub`: `devtools.xdg_cache` matches `~/.cache/huggingface` itself,
+    // and must leave the token out.
+    let mut t = VirtualTree::new(NOW);
+    t.file("~/.cache/huggingface/token", 10, 1)
+        .file("~/.cache/huggingface/stored_tokens", 10, 1)
+        .file("~/.cache/huggingface/xet/chunk", KB, 1);
+    let index = t.finish();
+    let set = rules::load(builtin(), None);
+    let usage = FakeUsage::default();
+    let installed = HashSet::new();
+    let defaults = HashMap::new();
+    let ov_dir = tempfile::tempdir().unwrap();
+    let (ov, _) = Overrides::load(ov_dir.path(), Arc::new(FixedClock));
+    let cx = Context {
+        index: &index,
+        home: VIRTUAL_HOME,
+        now: NOW,
+        usage: &usage,
+        installed_apps: &installed,
+        excluded: &[],
+        toolchain_defaults: &defaults,
+    };
+    let findings = evaluate(&set, &cx, &ov);
+    let items: Vec<String> = findings
+        .iter()
+        .flat_map(|f| f.items.iter().map(|it| index.display_path(it.node)))
+        .collect();
+    assert_eq!(items, [full("~/.cache/huggingface/xet")], "{findings:?}");
 }
 
 /// Folders below `~/Library/Caches` and `~/.cache` that a specific rule

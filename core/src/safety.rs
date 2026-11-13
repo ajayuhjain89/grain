@@ -95,6 +95,15 @@ const PROTECTED_PREFIXES: [&[u8]; 6] = [
 /// Grain's data directory, relative to a home.
 const DATA_DIR: &[u8] = b"Library/Application Support/Grain";
 
+/// Sign-in files kept among caches, relative to a home: protected with
+/// everything below them, so no cache rule (`~/.cache/*` included) ever
+/// offers them, whole or inside a folder it matches. Rule evaluation cuts
+/// matched folders around them (`junk::evaluate`).
+pub const HOME_CREDENTIALS: [&str; 2] = [
+    ".cache/huggingface/token",
+    ".cache/huggingface/stored_tokens",
+];
+
 /// Folder names that hold regenerable media inside a `*.fcpbundle`.
 const FCP_MEDIA: [&[u8]; 4] = [
     b"Render Files",
@@ -185,7 +194,8 @@ fn running_app() -> Option<&'static [u8]> {
 /// `/bin`, `/sbin`, `/usr` (but not `/usr/local`), `/private/etc`,
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
 /// exact paths `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`;
-/// Grain's own data directory; every `*.photoslibrary`, inside and out; and
+/// Grain's own data directory; the sign-in files in [`HOME_CREDENTIALS`];
+/// every `*.photoslibrary`, inside and out; and
 /// the running app (the outermost `*.app` bundle around the current
 /// executable, or the executable itself outside a bundle).
 ///
@@ -223,7 +233,12 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
     }
     env.home
         .and_then(|h| strip_dir(path, h.as_bytes()))
-        .is_some_and(|rest| strip_dir(rest, DATA_DIR).is_some())
+        .is_some_and(|rest| {
+            strip_dir(rest, DATA_DIR).is_some()
+                || HOME_CREDENTIALS
+                    .iter()
+                    .any(|c| strip_dir(rest, c.as_bytes()).is_some())
+        })
 }
 
 /// The places protected as exact paths, not with everything below: `/`,
@@ -1299,6 +1314,30 @@ mod tests {
         ] {
             assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
         }
+    }
+
+    #[test]
+    fn credential_files_under_the_cache_folder_are_protected() {
+        for p in [
+            "/Users/me/.cache/huggingface/token",
+            "/Users/me/.cache/huggingface/stored_tokens",
+            "/Users/me/.cache/huggingface/stored_tokens/x",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/.cache/huggingface",
+            "/Users/me/.cache/huggingface/hub",
+            "/Users/me/.cache/huggingface/tokens",
+            "/Users/you/.cache/huggingface/token",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        assert!(!is_protected_in(
+            b"/Users/me/.cache/huggingface/token",
+            &no_env()
+        ));
+        assert!(HOME_CREDENTIALS.contains(&".cache/huggingface/token"));
     }
 
     #[test]

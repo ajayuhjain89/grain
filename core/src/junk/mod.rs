@@ -18,7 +18,8 @@
 //!
 //! Never matched: protected or managed nodes, anything inside a package
 //! (except what safety already marked safe, the Final Cut media), user
-//! exclusions and everything below them. Rules turned off in the overrides
+//! exclusions and the sign-in files in [`HOME_CREDENTIALS`], and everything
+//! below them. Rules turned off in the overrides
 //! are not run, and items the user kept or put off ("Not now") are left out
 //! of the findings, though they still claim their bytes, so a broader rule
 //! doesn't offer them again as part of a folder.
@@ -43,7 +44,7 @@ use crate::explain::Evidence;
 use crate::index::{flags, Index, Node, NodeId};
 use crate::overrides::{ItemKey, Overrides};
 use crate::rules::{Matcher, Rule, RuleAction, RuleSet, Toolchain};
-use crate::safety::{is_protected, Safety};
+use crate::safety::{is_protected, Safety, HOME_CREDENTIALS};
 use crate::usage::UsageLookup;
 use matchers::{Hit, Memo, NodeRef};
 use prefilter::{Prefilter, TRIE_ROOT};
@@ -108,10 +109,17 @@ pub fn evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Fin
     }
     let home = cx.home.trim_end_matches('/');
     let pf = Prefilter::new(&running, home, &app_data_folders(Some(home)));
+    // Sign-in files among caches are cut out like user exclusions, so a
+    // folder matched around them is narrowed instead of carrying them away.
+    let credentials = HOME_CREDENTIALS
+        .iter()
+        .map(|c| PathBuf::from(format!("{home}/{c}")));
     let excluded: HashSet<NodeId> = cx
         .excluded
         .iter()
-        .filter_map(|p| cx.index.find(p))
+        .cloned()
+        .chain(credentials)
+        .filter_map(|p| cx.index.find(&p))
         .collect();
     let installed: HashSet<String> = cx.installed_apps.iter().map(|a| a.to_lowercase()).collect();
     let matches = Pass::new(&pf, cx, home, &installed, &excluded).run();
