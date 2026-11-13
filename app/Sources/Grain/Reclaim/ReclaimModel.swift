@@ -40,7 +40,41 @@ struct SafeClean: Equatable {
     var frees: TotalsRec
     /// Names of the open apps whose items were left out, sorted.
     var openApps: [String]
+    /// How many items were left out because their app is open.
+    var openAppItems = 0
+    /// How many items were left out because they need an administrator.
+    var needsAdminItems = 0
+    /// The safe rules' "Stays" lines, once each, in the rows' order.
+    var stays: [String] = []
     var count: Int { nodes.count }
+
+    /// "Clean 6 safe items · 41 GB"
+    func title(binary: Bool = false) -> String {
+        let what = count == 1 ? "1 safe item" : "\(count) safe items"
+        return "Clean \(what) · \(ByteFormat.string(frees.reclaimable, binary: binary))"
+    }
+
+    /// What was left out and why, for the confirmation: "Left out: 1 item
+    /// of Slack, which is open · 1 item that needs an administrator".
+    var leftOutLine: String? {
+        var parts: [String] = []
+        if openAppItems > 0 {
+            let items = openAppItems == 1 ? "1 item" : "\(openAppItems) items"
+            let apps = Self.list(openApps)
+            parts.append("\(items) of \(apps), which \(openApps.count == 1 ? "is" : "are") open")
+        }
+        if needsAdminItems > 0 {
+            parts.append(needsAdminItems == 1 ? "1 item that needs an administrator"
+                : "\(needsAdminItems) items that need an administrator")
+        }
+        return parts.isEmpty ? nil : "Left out: " + parts.joined(separator: " · ")
+    }
+
+    /// "Slack", "Slack and Spotify", "Chrome, Slack and Spotify".
+    static func list(_ names: [String]) -> String {
+        guard names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+    }
 }
 
 /// Suggestions, Junk files, System Data and macOS, over the engine
@@ -59,6 +93,8 @@ final class ReclaimModel {
     private(set) var macos: [SystemDataItem] = []
     /// The open suggestion, if any.
     private(set) var detail: DetailState?
+    /// What "Clean N safe items" moves now, read again after every reload.
+    private(set) var safe: SafeClean?
     /// Why Suggestions couldn't be read, shown inline.
     private(set) var error: String?
 
@@ -152,6 +188,11 @@ final class ReclaimModel {
         if let items = try? await engine.macosItems() {
             guard current() else { return }
             macos = items
+        }
+        if page != nil {
+            let fresh = await safeClean()
+            guard current() else { return }
+            safe = fresh
         }
         if let id = detail?.detail.row.id { await refreshDetail(id) }
     }
@@ -303,20 +344,34 @@ final class ReclaimModel {
         var nodes: [NodeRef] = []
         var seen = Set<NodeRef>()
         var open = Set<String>()
+        var openItems = 0
+        var adminItems = 0
+        var stays: [String] = []
         for row in page.rows where row.safety == .safe && row.reclaimable > 0 {
             guard let d = try? await engine.suggestionDetail(id: row.id), case .trash = d.action else { continue }
-            for item in d.items where !item.needsAdmin {
+            var took = false
+            for item in d.items {
                 guard let node = item.node else { continue }
-                if let owner = item.ownerBundleId, running.contains(owner) {
-                    open.insert(item.ownerName ?? owner)
+                if item.needsAdmin {
+                    adminItems += 1
                     continue
                 }
-                if seen.insert(node).inserted { nodes.append(node) }
+                if let owner = item.ownerBundleId, running.contains(owner) {
+                    open.insert(item.ownerName ?? owner)
+                    openItems += 1
+                    continue
+                }
+                if seen.insert(node).inserted {
+                    nodes.append(node)
+                    took = true
+                }
             }
+            if took, let line = d.stays, !stays.contains(line) { stays.append(line) }
         }
         nonisolated(unsafe) let asked = nodes
         let frees = asked.isEmpty ? Self.zero : ((try? await engine.totals(nodes: asked)) ?? Self.zero)
-        return SafeClean(nodes: nodes, frees: frees, openApps: open.sorted())
+        return SafeClean(nodes: nodes, frees: frees, openApps: open.sorted(), openAppItems: openItems,
+                         needsAdminItems: adminItems, stays: stays)
     }
 
     // MARK: - running apps
@@ -329,8 +384,16 @@ final class ReclaimModel {
         return Set(owners.filter { running.contains($0.0) }.map(\.1)).sorted()
     }
 
-    /// An app launched or quit: the open detail's guard again.
+    /// An app launched or quit: the open detail's guard again, and what
+    /// "Clean N safe items" can take.
     private func appsChanged() {
+        if safe != nil {
+            Task { [weak self] in
+                guard let self else { return }
+                let fresh = await self.safeClean()
+                self.safe = fresh
+            }
+        }
         guard var d = detail else { return }
         let open = openApps(d.tickedItems)
         guard open != d.openApps else { return }
@@ -368,6 +431,20 @@ final class ReclaimModel {
         FileHandle.standardError.write(Data("Grain: \(what): \(error)\n".utf8))
     }
 }
+
+#if DEBUG
+extension ReclaimModel {
+    /// The UI audit's suggestions, without an engine that has them (the
+    /// audit fixture's files match few rules).
+    func auditSeed(page: SuggestionsPage?, safe: SafeClean?, detail: DetailState?) {
+        reloads += 1
+        self.page = page
+        self.safe = safe
+        self.detail = detail
+        error = nil
+    }
+}
+#endif
 
 extension DetailState {
     /// Whether `item` starts ticked: every item that doesn't need an

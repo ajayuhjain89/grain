@@ -56,7 +56,9 @@ struct MainWindow: View {
                     HistoryScreen(app: model, windowWidth: width)
                 case .map:
                     MapArea(model: model, windowWidth: width)
-                case .suggestions, .junk, .macOS, .systemData:
+                case .suggestions:
+                    SuggestionsScreen(reclaim: sidebar.reclaim, windowWidth: width)
+                case .junk, .macOS, .systemData:
                     ReclaimScreen(screen: sidebar.screen, reclaim: sidebar.reclaim)
                 }
             }

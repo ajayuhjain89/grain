@@ -117,25 +117,42 @@ final class CommandRouter {
     /// The search palette or the confirmation is up: Move to Trash is
     /// disabled in the menu, so ⌘⌫ reaches the ⌘K field as text editing.
     var trashBlocked = false
+    /// The actions the attached screen answers (`nil`: all of them, the
+    /// map screen).
+    private(set) var actions: Set<AppAction>?
     @ObservationIgnored private var monitor: Any?
+    /// Who attached last: a screen that goes away detaches only itself, so
+    /// the next screen's handler stays when the two overlap.
+    @ObservationIgnored private var owner: UUID?
 
-    func attach(_ handler: @escaping (AppAction) -> Void, trashContext: (() -> TrashKey.Context)? = nil) {
+    @discardableResult
+    func attach(_ handler: @escaping (AppAction) -> Void, trashContext: (() -> TrashKey.Context)? = nil,
+                actions: Set<AppAction>? = nil) -> UUID {
         self.handler = handler
         self.trashContext = trashContext
+        self.actions = actions
         active = true
         installMonitor()
+        let id = UUID()
+        owner = id
+        return id
     }
 
-    func detach() {
+    /// Detach `id`'s handler (`nil`: whoever attached).
+    func detach(_ id: UUID? = nil) {
+        if let id, id != owner { return }
+        owner = nil
         handler = nil
         trashContext = nil
+        actions = nil
         active = false
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
     }
 
     func isAvailable(_ action: AppAction) -> Bool {
-        action == .trash ? active && !trashBlocked : active
+        guard actions?.contains(action) ?? true else { return false }
+        return action == .trash ? active && !trashBlocked : active
     }
 
     /// Whether a trash from the keyboard or the menu may run now.

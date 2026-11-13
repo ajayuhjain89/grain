@@ -36,6 +36,8 @@ struct MapArea: View {
     /// The map's keyboard focus: while it has it, the arrows and Return
     /// reach it (`MapKeyFocus`).
     @State var mapKeys = MapKeyFocus()
+    /// This screen's hold on the menu bar's commands.
+    @State var commandsOwner: UUID?
     var mapFocused: Bool { mapKeys.isFocused }
     @Environment(\.openSettings) var openSettings
 
@@ -101,18 +103,18 @@ struct MapArea: View {
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: search?.isOpen)
         .overlay {
             if let trash = model.trash, let ask = trash.confirmation {
-                ConfirmSheet(confirmation: ask) { trash.answer($0) }
+                ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
                     .transition(.opacity)
             }
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.trash?.confirmation)
         // Above the confirmation and the search palette.
         .toasts(model.toasts)
-        .onAppear { model.commands.attach(perform, trashContext: trashKeyContext) }
+        .onAppear { commandsOwner = model.commands.attach(perform, trashContext: trashKeyContext) }
         .onChange(of: search?.isOpen == true || model.trash?.confirmation != nil, initial: true) { _, blocked in
             model.commands.trashBlocked = blocked
         }
-        .onDisappear { model.commands.detach() }
+        .onDisappear { model.commands.detach(commandsOwner) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
         .background(QuickLookHost(controller: quickLook, onKey: handleKey))

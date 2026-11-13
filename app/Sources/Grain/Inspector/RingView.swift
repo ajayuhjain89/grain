@@ -38,6 +38,9 @@ enum Ring {
         var category: GrainCategory?
         var tone = 0
         var bytes: UInt64
+        /// Drawn in this safety level's chart colour instead of a category's
+        /// (the reclaim screens' safe vs review donut).
+        var safety: GrainSafety?
     }
 
     /// One arc, in fractions of the circle measured clockwise from the top.
@@ -45,6 +48,7 @@ enum Ring {
         var key: Int
         var category: GrainCategory?
         var tone: Int
+        var safety: GrainSafety? = nil
         var start: Double
         /// Its share of the total, less the gap.
         var length: Double
@@ -68,8 +72,8 @@ enum Ring {
         for s in largestFirst(shares) {
             let share = Double(s.bytes) / Double(total)
             let length = max(0, share - gap)
-            out.append(Arc(key: s.key, category: s.category, tone: s.tone, start: start, length: length,
-                           filled: length * min(max(fraction(s), 0), 1)))
+            out.append(Arc(key: s.key, category: s.category, tone: s.tone, safety: s.safety, start: start,
+                           length: length, filled: length * min(max(fraction(s), 0), 1)))
             start += share
         }
         return out
@@ -80,9 +84,11 @@ enum Ring {
         shares.filter { $0.bytes > 0 }.sorted { a, b in a.bytes != b.bytes ? a.bytes > b.bytes : a.key < b.key }
     }
 
-    /// A category tone, grey without a category.
-    static func fill(_ category: GrainCategory?, tone: Int, theme: ThemeID) -> RGBA {
-        category.map { Palette.fill($0, tone: tone, theme: theme) } ?? Palette.fill(.gray, tone: tone, theme: theme)
+    /// A category tone, grey without a category; a safety level's chart
+    /// colour when it has one.
+    static func fill(_ category: GrainCategory?, tone: Int, theme: ThemeID, safety: GrainSafety? = nil) -> RGBA {
+        if let safety { return Palette.chartSafety(safety, theme: theme) }
+        return category.map { Palette.fill($0, tone: tone, theme: theme) } ?? Palette.fill(.gray, tone: tone, theme: theme)
     }
 
     /// A row of the donut's legend: a swatch and a name over the size.
@@ -91,6 +97,7 @@ enum Ring {
         var bytes: UInt64
         var category: GrainCategory?
         var tone = 0
+        var safety: GrainSafety?
         /// "N more": the smaller arcs folded together, a `line2` swatch.
         var isRest = false
 
@@ -128,7 +135,7 @@ struct RingView<Centre: View>: View {
             ForEach(arcs) { arc in
                 Circle()
                     .trim(from: arc.start, to: arc.start + arc.filled)
-                    .stroke(Color(nsColor: Ring.fill(arc.category, tone: arc.tone, theme: theme).nsColor),
+                    .stroke(Color(nsColor: Ring.fill(arc.category, tone: arc.tone, theme: theme, safety: arc.safety).nsColor),
                             style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .butt))
                     .rotationEffect(.degrees(-90))
                     .frame(width: diameter, height: diameter)
@@ -238,7 +245,7 @@ struct DonutChart: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             InspectorSwatch(colour: item.isRest ? Tokens.rgba(.line2, theme: theme)
-                                : Ring.fill(item.category, tone: item.tone, theme: theme))
+                                : Ring.fill(item.category, tone: item.tone, theme: theme, safety: item.safety))
                                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
                             Text(item.name).auditText(allowsTruncation: true)
                                 .font(.system(size: 12))

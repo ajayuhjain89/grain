@@ -93,7 +93,7 @@ private func waitFor(_ condition: () -> Bool) async {
     let moved = await small.service.trash(nodes(1), source: "Disk map")
     #expect(moved.moved.count == 1)
     #expect(small.service.confirmation == nil)
-    #expect(small.toasts.current?.text == "Moved a.mov to Trash · 9.9 GB")
+    #expect(small.toasts.current?.text == TrashService.movedText(9_900_000_000))
     #expect(small.toasts.current?.undo != nil)
     #expect(small.toasts.current?.kind == .trash)
 
@@ -117,7 +117,7 @@ private func waitFor(_ condition: () -> Bool) async {
     await waitFor { big.service.confirmation != nil }
     big.service.answer(true)
     #expect(await again.value.moved.count == 4)
-    #expect(big.toasts.current?.text == "Moved 4 items to Trash · 10 GB")
+    #expect(big.toasts.current?.text == TrashService.movedText(10_000_000_000))
 }
 
 /// Final review 2, I4: a block or row showing less than what its trash
@@ -177,7 +177,7 @@ private func waitFor(_ condition: () -> Bool) async {
     #expect(f.mover.exists(path("b.mov")))
     #expect(!f.mover.exists(path("a.mov")) && !f.mover.exists(path("c.mov")))
     // The trash's toast, then the info toast about the skipped one.
-    #expect(f.toasts.current?.text == "Moved 2 items to Trash · 2.0 GB")
+    #expect(f.toasts.current?.text == TrashService.movedText(2_000_000_000))
     f.toasts.dismiss()
     #expect(f.toasts.current?.text == "1 item changed since the scan and was skipped")
     #expect(f.toasts.current?.undo == nil)
@@ -208,7 +208,7 @@ private func waitFor(_ condition: () -> Bool) async {
     #expect(out.moved.map(\.originalPath) == [path("a.mov")])
     #expect(out.skipped == [TrashSkip(name: "b.mov", reason: TrashService.notMovedBackReason,
                                       inTrashAt: "\(FakeMover.trashDir)/b.mov")])
-    #expect(f.toasts.current?.text == "Moved a.mov to Trash · 1.0 GB")
+    #expect(f.toasts.current?.text == TrashService.movedText(1_000_000_000))
     f.toasts.dismiss()
     // Its own toast, saying plainly where it is: never "changed and skipped".
     #expect(f.toasts.current?.title == "b.mov is still in the Trash")

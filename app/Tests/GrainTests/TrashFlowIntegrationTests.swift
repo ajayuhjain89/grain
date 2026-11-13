@@ -114,7 +114,7 @@ extension WindowRenderTests {
             return page.rows.contains { $0.name == file.name }
         }
         #expect(try await !listed())
-        #expect(model.toasts.current?.text.hasPrefix("Moved \(file.name) to Trash · ") == true)
+        #expect(model.toasts.current?.text.hasSuffix(" to the Trash · Empty the Trash to get the space back") == true)
         #expect(model.contentVersion >= 2)
         // The map's Free block grew by what was trashed, and the sidebar's
         // and inspector's disk says the same (one source: the engine).

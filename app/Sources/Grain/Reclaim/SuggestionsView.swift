@@ -1,0 +1,148 @@
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// Free up space › Suggestions (spec §5.2): the list with its header and
+/// inspector; a row opens its detail in place. The confirmation of a
+/// trash and the toasts show over it.
+struct SuggestionsScreen: View {
+    let reclaim: ReclaimModel
+    var windowWidth: CGFloat = 1280
+    /// Fly to an item in the map (the window switches to the map first).
+    var fly: (NodeRef) -> Void = { _ in }
+    @State private var model: SuggestionsModel
+    @State private var commandsOwner: UUID?
+
+    init(reclaim: ReclaimModel, windowWidth: CGFloat = 1280, model: SuggestionsModel? = nil,
+         fly: @escaping (NodeRef) -> Void = { _ in }) {
+        self.reclaim = reclaim
+        self.windowWidth = windowWidth
+        self.fly = fly
+        _model = State(initialValue: model ?? SuggestionsModel(reclaim: reclaim))
+    }
+
+    private var app: AppModel { reclaim.app }
+
+    var body: some View {
+        let placement = InspectorPlacement(windowWidth: windowWidth)
+        HStack(spacing: 0) {
+            main
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .overlay(alignment: .trailing) {
+                    if case .overlay = placement { panel(placement) }
+                }
+            if case .docked = placement { panel(placement) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.sheet)
+        .overlay {
+            if let trash = app.trash, let ask = trash.confirmation {
+                ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: app.trash?.confirmation)
+        .toasts(app.toasts)
+        .background(WindowKeyMonitor { model.handleKey($0) })
+        .onAppear {
+            commandsOwner = app.commands.attach({ model.perform($0) }, actions: SuggestionsModel.actions)
+        }
+        .onDisappear { app.commands.detach(commandsOwner) }
+    }
+
+    @ViewBuilder private var main: some View {
+        SuggestionsList(model: model)
+    }
+
+    private func panel(_ placement: InspectorPlacement) -> some View {
+        InspectorPanel(placement: placement) {
+            SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary)
+        }
+    }
+}
+
+/// The list (mockups `three-numbers.html` A and `confidence-on-rows.html`
+/// C): the header with the three numbers, the rows, the rows only an
+/// administrator could clean as a quiet note, or the empty state.
+struct SuggestionsList: View {
+    let model: SuggestionsModel
+
+    static let emptyText = "All caught up. Grain will suggest more as things change."
+
+    private var reclaim: ReclaimModel { model.reclaim }
+    private var binary: Bool { reclaim.app.settings.binary }
+
+    var body: some View {
+        @Bindable var model = model
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(.bottom, 14)
+                    .id(Self.top)
+                if let error = reclaim.error {
+                    Text(error).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                        .padding(.vertical, 12)
+                }
+                let rows = reclaim.rows
+                if reclaim.page != nil, rows.isEmpty {
+                    Text(Self.emptyText).auditText()
+                        .font(.system(size: 13))
+                        .foregroundStyle(Tokens.ink2)
+                        .padding(.top, 18)
+                }
+                ForEach(rows, id: \.id) { row in
+                    SuggestionRowView(row: row, binary: binary,
+                                      open: { Task { await model.open(row) } },
+                                      act: { Task { await model.open(row, act: row.safety == .safe) } })
+                        .id(row.id)
+                }
+                if let note = Self.adminNote(reclaim.adminOnlyRows) {
+                    Text(note).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 14)
+                }
+            }
+            .scrollTargetLayout()
+            .frame(maxWidth: 860, alignment: .leading)
+            .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollPosition(id: $model.listAnchor, anchor: .top)
+    }
+
+    /// The header's anchor (the list's top).
+    static let top = "\u{0}top"
+
+    @ViewBuilder private var header: some View {
+        if let page = reclaim.page {
+            let numbers = ReclaimNumbers(totals: page.totals, purgeable: page.purgeable, inTrash: page.inTrash,
+                                         binary: binary)
+            ReclaimHeader(numbers: numbers) {
+                let safe = reclaim.safe
+                Button { Task { await model.cleanSafe() } } label: {
+                    Text(safe?.title(binary: binary) ?? "Clean safe items").auditText()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled((safe?.count ?? 0) == 0 || model.trashing)
+                .fixedSize()
+            }
+        } else if reclaim.error == nil {
+            Text("Finding suggestions…").auditText()
+                .font(.system(size: 13))
+                .foregroundStyle(Tokens.ink2)
+        }
+    }
+
+    /// "Slim GarageBand needs an administrator · Comes with the admin
+    /// helper (milestone 4)": rows that free nothing without one.
+    static func adminNote(_ rows: [SuggestionRow]) -> String? {
+        guard !rows.isEmpty else { return nil }
+        let names = SafeClean.list(rows.map(\.title))
+        return "\(names) \(rows.count == 1 ? "needs" : "need") an administrator · Comes with the admin helper "
+            + "(milestone 4)"
+    }
+}

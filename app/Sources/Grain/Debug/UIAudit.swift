@@ -51,6 +51,9 @@ final class UIAudit {
     private var pending: [String: [AuditIssue]] = [:]
     /// The probed texts seen per screen, by probe id.
     private var texts: [String: Set<String>] = [:]
+    /// The probed texts' strings seen per screen, where they could be read
+    /// (render tests check what a view says).
+    private var strings: [String: Set<String>] = [:]
     /// Each probed text's last verdict per screen, by probe id (and
     /// instance).
     private var textClipped: [String: [String: (id: String, verdict: TextVerdict)]] = [:]
@@ -105,9 +108,11 @@ final class UIAudit {
     /// its last layout when the screen is drained: a frame on its way to
     /// its final size (a label that just changed) doesn't count.
     /// `instance` tells the texts of one `ForEach` apart.
-    func recordText(id: String, verdict: TextVerdict, screen: String, instance: ObjectIdentifier? = nil) {
+    func recordText(id: String, verdict: TextVerdict, screen: String, instance: ObjectIdentifier? = nil,
+                    string: String? = nil) {
         guard isEnabled else { return }
         texts[screen, default: []].insert(id)
+        if let string { strings[screen, default: []].insert(string) }
         let key = instance.map { "\(id)#\($0.hashValue)" } ?? id
         textClipped[screen, default: [:]][key] = (id, verdict)
     }
@@ -143,6 +148,11 @@ final class UIAudit {
         texts[screen] ?? []
     }
 
+    /// The strings of the probed texts laid out on `screen` so far.
+    func shownStrings(screen: String) -> Set<String> {
+        strings[screen] ?? []
+    }
+
     /// `screen`'s issues since its last drain; counts one audited view.
     /// The probed texts stay (a theme switch moves no frame, so they
     /// don't report again) until `clear`.
@@ -163,6 +173,7 @@ final class UIAudit {
     func clear(screen: String) {
         pending[screen] = nil
         texts[screen] = nil
+        strings[screen] = nil
         textClipped[screen] = nil
     }
 
@@ -171,6 +182,7 @@ final class UIAudit {
         report = AuditReport()
         pending = [:]
         texts = [:]
+        strings = [:]
         textClipped = [:]
     }
 

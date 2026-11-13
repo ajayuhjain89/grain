@@ -1,0 +1,367 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@preconcurrency import GrainFFI
+@testable import Grain
+
+private let gb = FakeReclaim.gb
+
+/// Running apps the test opens and quits.
+private final class TestRunningApps: RunningApps, @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String>
+    private var continuation: AsyncStream<Void>.Continuation?
+    private let stream: AsyncStream<Void>
+
+    init(_ ids: Set<String> = []) {
+        self.ids = ids
+        var c: AsyncStream<Void>.Continuation?
+        stream = AsyncStream { c = $0 }
+        continuation = c
+    }
+
+    func running() -> Set<String> { lock.withLock { ids } }
+    func changes() -> AsyncStream<Void> { stream }
+
+    func quit(_ id: String) {
+        _ = lock.withLock { ids.remove(id) }
+        continuation?.yield()
+    }
+}
+
+/// The app over `FakeEngine` (the m3a mockups' suggestions), its reclaim
+/// model and the Suggestions screen's model; plans and verifies trashes of
+/// the fixture's nodes and moves them with a `FakeMover`.
+@MainActor
+struct ReclaimRig {
+    let fake: FakeEngine
+    let app: AppModel
+    let mover: FakeMover
+    let reclaim: ReclaimModel
+    let model: SuggestionsModel
+
+    init(running: Set<String> = []) {
+        fake = FakeEngine()
+        mover = FakeMover()
+        app = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
+                       probe: FullDiskAccess(), settings: .scratch(), mover: mover)
+        reclaim = ReclaimModel(app: app, runningApps: TestRunningApps(running))
+        model = SuggestionsModel(reclaim: reclaim)
+        Self.script(fake, mover: mover)
+    }
+
+    /// The fake's plan and verify answers, made outside the main actor (the
+    /// engine's queue calls them).
+    nonisolated static func script(_ fake: FakeEngine, mover: FakeMover) {
+        let items = fake.reclaim.rules.flatMap(\.items).filter { $0.node != nil }
+        for item in items { mover.add(item.path, inode: 100 + UInt64(item.node!.id)) }
+        mover.add("/Users/me/Library/Caches", inode: 2)
+        mover.add("/Users/me/Library/Developer/Xcode/DerivedData", inode: 3)
+        fake.planTrashHandler = { nodes in
+            let asked = items.filter { nodes.contains($0.node!) }
+            let reclaimable = asked.reduce(UInt64(0)) { $0 + $1.reclaimable }
+            let onDisk = asked.reduce(UInt64(0)) { $0 + $1.onDisk }
+            return TrashPlan(items: asked.map {
+                TrashItem(node: $0.node!, path: $0.path, displayPath: $0.path, name: $0.name, bytes: $0.onDisk,
+                          reclaimable: $0.reclaimable)
+            }, bytes: onDisk, reclaimable: reclaimable, onDisk: onDisk, shared: onDisk - reclaimable, refused: [])
+        }
+        fake.verifyTargetHandler = { node in
+            let item = items.first { $0.node == node }!
+            return VerifiedTarget(path: item.path, dev: 1, inode: 100 + UInt64(node.id))
+        }
+    }
+}
+
+/// Waits for `condition` with a deadline; false when it never held.
+@MainActor
+func reclaimWait(timeout: Duration = .seconds(20), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
+/// Draws `view` in an offscreen window with the audit's text probes on, and
+/// returns the strings it laid out (and the bitmap).
+@MainActor
+func shownStrings<V: View>(_ view: V, size: CGSize, name: String) async -> (Set<String>, NSBitmapImageRep) {
+    let audit = UIAudit.shared
+    let wasEnabled = audit.isEnabled
+    let wasScreen = audit.screen
+    audit.isEnabled = true
+    audit.screen = name
+    audit.clear(screen: name)
+    let host = OffscreenHost(view, size: size)
+    await host.settle()
+    await host.settle()
+    let rep = host.snapshot()
+    host.save(name)
+    let strings = audit.shownStrings(screen: name)
+    audit.clear(screen: name)
+    audit.isEnabled = wasEnabled
+    audit.screen = wasScreen
+    host.close()
+    return (strings, rep)
+}
+
+extension WindowRenderTests {
+    /// Suggestions and its detail (Tasks 15–16), drawn in windows, so they
+    /// run with the window suite, alone.
+    @Suite @MainActor struct ReclaimRenderTests {
+        private static let row = SuggestionRow(
+            id: "docker.unused_images:docker", title: "Docker images not used by any container",
+            reason: "Downloaded again with docker pull",
+            topEvidence: EvidenceRec(claim: "No container uses them", source: "docker", reliable: true),
+            safety: .review, confidence: .medium, reclaimable: 14 * gb, onDisk: 15 * gb, itemCount: 3)
+
+        // MARK: - the header's three numbers
+
+        @Test func headerHidesOnDiskWhenEqual() {
+            let n = ReclaimNumbers(totals: TotalsRec(onDisk: 41 * gb, reclaimable: 41 * gb, shared: 0))
+            #expect(n.headline == "41 GB")
+            #expect(n.onDiskLine == nil)
+            #expect(n.purgeablePill == nil)
+            #expect(n.trashPill == nil)
+        }
+
+        @Test func headerShowsSharedLineWhenDifferent() {
+            let n = ReclaimNumbers(totals: TotalsRec(onDisk: 61 * gb, reclaimable: 58 * gb, shared: 3 * gb))
+            #expect(n.headline == "58 GB")
+            #expect(n.onDiskLine == "of 61 GB on disk · 3.0 GB is shared with other files")
+        }
+
+        @Test func purgeablePillIsApartAndNotInTheHeadline() async {
+            let totals = TotalsRec(onDisk: 61 * gb, reclaimable: 58 * gb, shared: 3 * gb)
+            let none = ReclaimNumbers(totals: totals, purgeable: 0)
+            let some = ReclaimNumbers(totals: totals, purgeable: 4 * gb)
+            #expect(none.headline == some.headline)
+            #expect(none.onDiskLine == some.onDiskLine)
+            #expect(none.purgeablePill == nil)
+            #expect(some.purgeablePill == "Also 4.0 GB purgeable · macOS frees it by itself")
+            // Drawn: the pill is its own text, never part of the number.
+            let (strings, _) = await shownStrings(ReclaimHeader(numbers: some) { Button("Clean") {} }
+                .padding(20).frame(width: 900, alignment: .leading).background(Tokens.sheet),
+                size: CGSize(width: 900, height: 160), name: "reclaim-header-purgeable")
+            #expect(strings.contains("58 GB"))
+            #expect(strings.contains("Also 4.0 GB purgeable · macOS frees it by itself"))
+            #expect(!strings.contains { $0.contains("58") && $0.contains("purgeable") })
+        }
+
+        @Test func trashPillIsApartAndNotInTheHeadline() async {
+            let totals = TotalsRec(onDisk: 61 * gb, reclaimable: 58 * gb, shared: 3 * gb)
+            let empty = ReclaimNumbers(totals: totals, inTrash: 0)
+            let full = ReclaimNumbers(totals: totals, purgeable: 4 * gb, inTrash: 6_200_000_000)
+            #expect(empty.headline == full.headline)
+            #expect(empty.trashPill == nil)
+            #expect(full.trashPill == "6.2 GB in the Trash · empty it to free the space")
+            let (strings, _) = await shownStrings(ReclaimHeader(numbers: full) { Button("Clean") {} }
+                .padding(20).frame(width: 1000, alignment: .leading).background(Tokens.sheet),
+                size: CGSize(width: 1000, height: 200), name: "reclaim-header-trash")
+            #expect(strings.contains("6.2 GB in the Trash · empty it to free the space"))
+            #expect(strings.contains("Show Trash"))
+            #expect(strings.contains("58 GB"))
+        }
+
+        // MARK: - rows
+
+        @Test func rowShowsEvidenceLineAndDots() async {
+            let text = SuggestionRowText(row: Self.row)
+            #expect(text.evidence == "No container uses them · docker")
+            #expect(text.sizeHelp == "15 GB on disk · 14 GB freed")
+            #expect(text.actionTitle == "Review")
+            #expect(ConfidenceDots(confidence: .medium).dots == [true, true, false])
+            #expect(ConfidenceDots(confidence: .medium).dots.filter { $0 }.count == 2)
+            #expect(ConfidenceDots(confidence: .high).dots == [true, true, true])
+            #expect(ConfidenceDots(confidence: .low).dots == [true, false, false])
+            #expect(ConfidenceLevel.medium.help == "Medium confidence: 1 signal")
+            #expect(ConfidenceLevel.high.help == "High confidence: 3 signals agree")
+            let view = SuggestionRowView(row: Self.row, open: {}, act: {})
+                .padding(.horizontal, 20).frame(width: 860).background(Tokens.sheet)
+            let (strings, rep) = await shownStrings(view, size: CGSize(width: 860, height: 90), name: "suggestion-row")
+            #expect(strings.contains("No container uses them"))
+            #expect(strings.contains(" · docker"))
+            #expect(strings.contains("Docker images not used by any container"))
+            #expect(strings.contains("14 GB"))
+            #expect(strings.contains("review"))
+            // The three dots sit just left of the tag: something is drawn there.
+            #expect(rep.drawnSamples(pointWidth: 860, step: 2) > 200)
+        }
+
+        // MARK: - the confirmation
+
+        @Test @MainActor func confirmSheetShowsFreesAndOnDisk() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            #expect(r.reclaim.safe?.title() == "Clean 6 safe items · 41 GB")
+            let run = Task { await r.model.cleanSafe() }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
+                Issue.record("no confirmation")
+                return
+            }
+            #expect(ask.title == "Move 6 items to the Trash?")
+            #expect(ask.freesText == "41 GB")
+            #expect(ask.onDiskText == "43 GB")
+            #expect(ask.sharedLine == "2.0 GB is shared with files that stay, so it isn't freed.")
+            // Same on disk: no second row, no shared line.
+            let even = TrashConfirmation(bytes: gb, names: ["a"], frees: gb, onDisk: gb)
+            #expect(even.onDiskText == nil && even.sharedLine == nil)
+            let (strings, _) = await shownStrings(ConfirmSheet(confirmation: ask) { _ in }
+                .frame(width: 900, height: 640).background(Tokens.sheet),
+                size: CGSize(width: 900, height: 640), name: "reclaim-confirm")
+            #expect(strings.contains("Frees") && strings.contains("41 GB"))
+            #expect(strings.contains("Size on disk") && strings.contains("43 GB"))
+            r.app.trash?.answer(false)
+            await run.value
+            #expect(r.mover.calls.isEmpty)
+        }
+
+        @Test @MainActor func confirmSheetShowsStays() async {
+            // Slack is open: its cache is left out, and so is the item that
+            // needs an administrator.
+            let r = ReclaimRig(running: [FakeReclaim.slackBundle])
+            await r.reclaim.reload()
+            #expect(r.reclaim.safe?.count == 5)
+            let run = Task { await r.model.cleanSafe() }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
+                Issue.record("no confirmation")
+                return
+            }
+            #expect(ask.staysLines == ["Stays: Your projects and Xcode", "Stays: Your apps and their settings"])
+            #expect(ask.leftOut == "Left out: 1 item of Slack, which is open · 1 item that needs an administrator")
+            let (strings, _) = await shownStrings(ConfirmSheet(confirmation: ask) { _ in }
+                .frame(width: 900, height: 700).background(Tokens.sheet),
+                size: CGSize(width: 900, height: 700), name: "reclaim-confirm-stays")
+            #expect(strings.contains("Stays: Your projects and Xcode"))
+            #expect(strings.contains(ask.leftOut ?? "-"))
+            r.app.trash?.answer(false)
+            await run.value
+        }
+
+        @Test @MainActor func cleanSafeItemsMovesThemWithSuggestionsAsTheSource() async {
+            let r = ReclaimRig()
+            let recorded = Locked<[TrashedItem]>([])
+            r.fake.recordTrashedHandler = { @Sendable items in
+                recorded.mutate { $0 += items }
+                return []
+            }
+            await r.reclaim.reload()
+            let run = Task { await r.model.cleanSafe() }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }) else {
+                Issue.record("no confirmation")
+                return
+            }
+            r.app.trash?.answer(true)
+            await run.value
+            #expect(r.mover.calls.filter { $0 == "trash" }.count == 6)
+            #expect(recorded.value.count == 6)
+            #expect(recorded.value.allSatisfy { $0.source == "Suggestions" })
+            #expect(r.app.toasts.current?.text == TrashService.movedText(43 * gb))
+        }
+
+        // MARK: - stoppable, honest trashes
+
+        @Test @MainActor func stopAfterTwoOfFiveMovesTwoAndReportsThreeNotStarted() async {
+            let fake = FakeEngine()
+            let mover = FakeMover()
+            let names = ["a", "b", "c", "d", "e"]
+            let items = names.enumerated().map { i, n in
+                TrashItem(node: NodeRef(generation: 1, id: UInt32(i + 1)), path: "/Users/me/\(n)",
+                          displayPath: "/Users/me/\(n)", name: n, bytes: gb, reclaimable: gb)
+            }
+            mover.add("/Users/me", inode: 2)
+            for item in items { mover.add(item.path, inode: 100 + UInt64(item.node.id)) }
+            fake.planTrashHandler = { @Sendable nodes in
+                let asked = items.filter { nodes.contains($0.node) }
+                return TrashPlan(items: asked, bytes: UInt64(asked.count) * gb, reclaimable: UInt64(asked.count) * gb,
+                                 onDisk: UInt64(asked.count) * gb, shared: 0, refused: [])
+            }
+            fake.verifyTargetHandler = { @Sendable node in
+                VerifiedTarget(path: items[Int(node.id) - 1].path, dev: 1, inode: 100 + UInt64(node.id))
+            }
+            let toasts = ToastCenter()
+            let service = TrashService(engine: EngineClient(engine: fake), mover: mover, toasts: toasts,
+                                       settings: .scratch())
+            var started = 0
+            var lines: [String] = []
+            let out = await service.trash(items.map(\.node), source: "Suggestions",
+                                          progress: { current, total in
+                                              started = current
+                                              lines.append(TrashProgress(current: current, total: total).line)
+                                          },
+                                          stop: { started >= 2 })
+            #expect(out.moved.map(\.originalPath) == ["/Users/me/a", "/Users/me/b"])
+            #expect(out.notStarted == ["c", "d", "e"])
+            #expect(out.entries.count == 2, "history has only what moved")
+            #expect(mover.calls.filter { $0 == "trash" }.count == 2)
+            #expect(lines == ["Moving 1 of 5…", "Moving 2 of 5…"])
+            #expect(mover.exists("/Users/me/c") && mover.exists("/Users/me/e"))
+            #expect(service.progress == nil)
+            #expect(toasts.current?.text == TrashService.movedText(2 * gb))
+            toasts.dismiss()
+            #expect(toasts.current?.text == "Stopped · 3 items weren't started")
+        }
+
+        @Test @MainActor func stopInTheSheetFinishesTheItemInProgress() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.derivedData)
+            let run = Task { await r.model.trashTicked() }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let trash = r.app.trash else {
+                Issue.record("no confirmation")
+                return
+            }
+            // Stop as the first item starts: it finishes, the others don't.
+            trash.answer(true)
+            #expect(trash.progress != nil)
+            trash.answer(false)
+            #expect(trash.progress?.stopping == true)
+            await run.value
+            #expect(r.mover.calls.filter { $0 == "trash" }.count <= 1)
+            #expect(trash.confirmation == nil && trash.progress == nil)
+        }
+
+        @Test func trashToastNeverSaysFreed() {
+            for bytes: UInt64 in [1, 900_000, 6_200_000_000, 58 * gb] {
+                let text = TrashService.movedText(bytes)
+                #expect(!text.lowercased().contains("freed"))
+                #expect(!text.lowercased().contains("frees"))
+                #expect(text.hasSuffix(" to the Trash · Empty the Trash to get the space back"))
+            }
+            #expect(TrashService.movedText(6_200_000_000)
+                == "Moved 6.2 GB to the Trash · Empty the Trash to get the space back")
+        }
+
+        // MARK: - the list
+
+        @Test @MainActor func suggestionsScreenRendersTheListAndItsInspector() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let view = SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model)
+            let (strings, rep) = await shownStrings(view, size: CGSize(width: 1052, height: 800),
+                                                    name: "suggestions-list")
+            #expect(strings.contains("You could free"))
+            #expect(strings.contains("58 GB"))
+            #expect(strings.contains("of 61 GB on disk · 3.0 GB is shared with other files"))
+            #expect(strings.contains("Clean 6 safe items · 41 GB"))
+            #expect(strings.contains("Xcode DerivedData"))
+            #expect(strings.contains("Biggest wins"))
+            #expect(strings.contains("frees"))
+            #expect(strings.contains(SuggestionsList.adminNote(r.reclaim.adminOnlyRows) ?? "-"))
+            #expect(rep.drawnSamples(pointWidth: 1052) > 500)
+        }
+
+        @Test @MainActor func emptyListSaysAllCaughtUp() async {
+            let r = ReclaimRig()
+            r.reclaim.auditSeed(page: SuggestionsPage(rows: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                                                      safeTotals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                                                      safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0),
+                                safe: nil, detail: nil)
+            let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
+                                                  size: CGSize(width: 1052, height: 600), name: "suggestions-empty")
+            #expect(strings.contains("All caught up. Grain will suggest more as things change."))
+        }
+    }
+}

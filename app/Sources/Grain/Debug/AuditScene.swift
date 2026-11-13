@@ -53,6 +53,8 @@ enum AuditSurface: Hashable, Sendable {
     case history(entries: Bool)
     case settings(AuditSettingsTab)
     case onboarding, partialAccess
+    /// Free up space › Suggestions.
+    case suggestions(AuditSuggestions)
 }
 
 /// One state of the UI audit: a surface at a window width.
@@ -89,6 +91,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         surfaces += AuditInspectorKind.allCases.map(AuditSurface.inspector)
         surfaces += [.search("screen"), .search(noMatches), .confirm, .undoToast, .infoToast,
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
+        surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -118,6 +121,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .settings(tab): return "settings-\(tab.rawValue)"
         case .onboarding: return "onboarding\(w)"
         case .partialAccess: return "partial-access\(w)"
+        case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
         }
     }
 
@@ -253,6 +257,17 @@ final class AuditScene {
             return AnyView(AuditWindow(sidebar: SidebarModel(app: onboarding)) {
                 OnboardingView(model: self.onboarding)
             })
+        case let .suggestions(kind):
+            let reclaim = ReclaimModel(app: app)
+            AuditReclaim.seed(reclaim, kind)
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                SuggestionsScreen(reclaim: reclaim, windowWidth: width)
+                    .overlay {
+                        if kind == .confirm {
+                            ConfirmSheet(confirmation: AuditReclaim.confirmation()) { _ in }
+                        }
+                    }
+            })
         }
     }
 
@@ -303,6 +318,8 @@ final class AuditScene {
             for _ in 0..<100 where map.animator.isAnimating { await settle() }
         case .history(entries: false):
             sidebar.selection = .history
+        case .suggestions:
+            sidebar.selection = .suggestions
         default:
             break
         }
@@ -377,7 +394,7 @@ final class AuditScene {
             search.query = query
             await search.pending?.value
         case .undoToast:
-            app.toasts.show(Toast("Moved Screen recordings to Trash · 52 GB", kind: .trash, undo: {}))
+            app.toasts.show(Toast(TrashService.movedText(52_000_000_000), kind: .trash, undo: {}))
             app.toasts.pause()
         case .infoToast:
             app.toasts.info("Path copied", kind: .copy)

@@ -65,6 +65,30 @@ struct TrashOutcome: Equatable {
     var cancelled = false
     /// The disk has no Trash (an external volume).
     var unavailable = false
+    /// The items Stop left alone: never started, still where they were.
+    var notStarted: [String] = []
+}
+
+/// What a trash asked from a reclaim screen adds to its confirmation (spec
+/// §5.2, §5.7): it always asks, with "Frees", "Size on disk" and the shared
+/// line, the "Stays" lines of the rules involved and what was left out.
+struct TrashAsk: Equatable {
+    /// Each rule's `stays`, once each, in order.
+    var stays: [String] = []
+    /// What was left out and why ("Left out: 1 item of Slack, which is
+    /// open").
+    var leftOut: String?
+}
+
+/// A trash under way: item `current` of `total` is moving (`current` 0:
+/// about to start). `stopping` once Stop was pressed.
+struct TrashProgress: Equatable {
+    var current: Int
+    var total: Int
+    var stopping = false
+
+    /// "Moving 3 of 8…"
+    var line: String { stopping ? "Stopping after this item…" : "Moving \(max(current, 1)) of \(total)…" }
 }
 
 /// What `TrashService.putBack` did.
@@ -97,8 +121,12 @@ enum TrashChange {
 @MainActor
 @Observable
 final class TrashService {
-    /// The confirmation showing, if any (`answer` replies).
+    /// The confirmation showing, if any (`answer` replies). It stays up
+    /// while the trash it asked for runs, with `progress`.
     private(set) var confirmation: TrashConfirmation?
+    /// The trash running, if any: the confirmation shows its progress line
+    /// and Stop.
+    private(set) var progress: TrashProgress?
 
     @ObservationIgnored let engine: any EngineAPI
     @ObservationIgnored let mover: any FileMover
@@ -107,6 +135,7 @@ final class TrashService {
     /// Told after every change (the app refreshes the disk and the map).
     @ObservationIgnored var onChange: @MainActor (TrashChange) async -> Void
     @ObservationIgnored private var pending: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var stopRequested = false
 
     static let unavailableText = "Couldn't move to the Trash on this disk. Nothing was changed."
     /// An item skipped because its disk has no Trash.
@@ -133,17 +162,37 @@ final class TrashService {
 
     // MARK: - the confirmation
 
-    /// The sheet's answer: true moves, false cancels.
+    /// The sheet's answer: true moves, false cancels. While the trash it
+    /// asked for runs, false is Stop.
     func answer(_ move: Bool) {
+        if progress != nil, pending == nil {
+            if !move { stop() }
+            return
+        }
         let waiting = pending
         pending = nil
-        confirmation = nil
+        if move {
+            // The sheet shows the run from now on (Stop works at once).
+            if waiting != nil { progress = TrashProgress(current: 0, total: confirmation?.names.count ?? 0) }
+        } else {
+            confirmation = nil
+        }
         waiting?.resume(returning: move)
+    }
+
+    /// Stop the running trash: the item moving finishes, no other starts.
+    func stop() {
+        guard progress != nil else { return }
+        stopRequested = true
+        progress?.stopping = true
     }
 
     private func confirm(_ ask: TrashConfirmation) async -> Bool {
         // A second trash while one asks cancels the first.
-        answer(false)
+        if let waiting = pending {
+            pending = nil
+            waiting.resume(returning: false)
+        }
         confirmation = ask
         return await withCheckedContinuation { pending = $0 }
     }
@@ -156,8 +205,14 @@ final class TrashService {
     /// the plan moves well more (`movesMoreThanShown`: a folder seen in a
     /// scope, such as an app's Apps bytes of a container full of photos),
     /// the confirmation asks with the real size, whatever the threshold.
+    /// `ask` (a reclaim screen) always asks, with its numbers and "Stays".
+    /// `progress` hears "item n of m" as each starts; `stop` is read before
+    /// each item, and when it (or Stop in the sheet) says so the item in
+    /// progress finishes and the rest are `notStarted`.
     @discardableResult
-    func trash(_ nodes: [NodeRef], source: String, shown: UInt64? = nil) async -> TrashOutcome {
+    func trash(_ nodes: [NodeRef], source: String, shown: UInt64? = nil, ask: TrashAsk? = nil,
+               progress onProgress: (@MainActor (_ current: Int, _ total: Int) -> Void)? = nil,
+               stop shouldStop: (@MainActor () -> Bool)? = nil) async -> TrashOutcome {
         var out = TrashOutcome()
         guard !nodes.isEmpty else { return out }
         nonisolated(unsafe) let asked = nodes
@@ -175,17 +230,39 @@ final class TrashService {
             return out
         }
         let more = shown.map { Self.movesMoreThanShown(plan: plan.bytes, shown: $0) } ?? false
-        if plan.bytes >= settings.confirmAboveBytes || more {
-            let ask = TrashConfirmation(bytes: plan.bytes, names: plan.items.map(\.name), binary: binary,
-                                        shown: more ? shown : nil)
-            guard await confirm(ask) else {
+        var sheetID: UUID?
+        stopRequested = false
+        if plan.bytes >= settings.confirmAboveBytes || more || ask != nil {
+            var sheet = TrashConfirmation(bytes: plan.bytes, names: plan.items.map(\.name), binary: binary,
+                                          shown: more ? shown : nil)
+            if let ask {
+                sheet.frees = plan.reclaimable
+                sheet.onDisk = plan.onDisk
+                sheet.stays = ask.stays
+                sheet.leftOut = ask.leftOut
+            }
+            sheetID = sheet.id
+            guard await confirm(sheet) else {
                 out.cancelled = true
                 out.skipped = []
                 return out
             }
         }
+        let total = plan.items.count
+        progress = TrashProgress(current: 0, total: total, stopping: stopRequested)
+        defer {
+            progress = nil
+            stopRequested = false
+            if let sheetID, confirmation?.id == sheetID { confirmation = nil }
+        }
         let mover = mover
         for (at, item) in plan.items.enumerated() {
+            if stopRequested || shouldStop?() == true {
+                out.notStarted = plan.items[at...].map(\.name)
+                break
+            }
+            progress?.current = at + 1
+            onProgress?(at + 1, total)
             // Checked on disk immediately before the move.
             let verified: VerifiedTarget
             do {
@@ -227,6 +304,8 @@ final class TrashService {
         if out.moved.isEmpty {
             if out.unavailable, out.skipped.allSatisfy({ $0.reason == Self.noTrashReason }) {
                 toasts.info(Self.unavailableText)
+            } else if !out.notStarted.isEmpty, out.skipped.isEmpty {
+                toasts.info(Self.stoppedText(moved: 0, notStarted: out.notStarted.count))
             } else {
                 showSkipped(out.skipped, after: false)
             }
@@ -243,8 +322,6 @@ final class TrashService {
         let freed = out.moved.reduce(UInt64(0)) { $0 &+ $1.reclaimable }
         await onChange(.trashed(freed: freed, entries: out.entries))
         let bytes = out.moved.reduce(UInt64(0)) { $0 &+ $1.bytes }
-        let size = ByteFormat.string(bytes, binary: binary)
-        let what = out.moved.count == 1 ? Self.name(of: out.moved[0]) : "\(out.moved.count) items"
         nonisolated(unsafe) let entries = out.entries
         var undo: (@MainActor () -> Void)?
         if !entries.isEmpty {
@@ -253,9 +330,25 @@ final class TrashService {
                 Task { await self.putBack(entries) }
             }
         }
-        toasts.show(Toast("Moved \(what) to Trash · \(size)", kind: .trash, undo: undo))
+        toasts.show(Toast(Self.movedText(bytes, binary: binary), kind: .trash, undo: undo))
+        if !out.notStarted.isEmpty {
+            toasts.enqueue(Toast(Self.stoppedText(moved: out.moved.count, notStarted: out.notStarted.count)))
+        }
         showSkipped(out.skipped, after: true)
         return out
+    }
+
+    /// The toast after a trash (spec §5.7, honest wording): a trash never
+    /// says "freed", since the space comes back only when the Trash is
+    /// emptied. "Moved 6.2 GB to the Trash · Empty the Trash to get the
+    /// space back".
+    nonisolated static func movedText(_ bytes: UInt64, binary: Bool = false) -> String {
+        "Moved \(ByteFormat.string(bytes, binary: binary)) to the Trash · Empty the Trash to get the space back"
+    }
+
+    /// After Stop: "Stopped · 3 items weren't started".
+    nonisolated static func stoppedText(moved: Int, notStarted: Int) -> String {
+        notStarted == 1 ? "Stopped · 1 item wasn't started" : "Stopped · \(notStarted) items weren't started"
     }
 
     /// Whether a trash of `plan` bytes moves well more than the `shown`
