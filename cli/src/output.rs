@@ -106,13 +106,16 @@ pub struct SuggestionRow {
     pub on_disk: u64,
     pub shared: u64,
     pub items: usize,
+    /// An app Spotlight has no date for: shown apart, not in `total`.
+    pub couldnt_tell: bool,
 }
 
 /// `grain suggestions`.
 #[derive(Debug, Serialize)]
 pub struct SuggestionsReport {
     pub root: String,
-    /// Over the distinct files of every suggestion.
+    /// Over the distinct files of every suggestion but the "Couldn't tell"
+    /// ones.
     pub total: Totals,
     /// Ranked, first is best.
     pub suggestions: Vec<SuggestionRow>,
@@ -183,7 +186,11 @@ pub fn render_suggestions(r: &SuggestionsReport) -> String {
         out.push_str("No suggestions.\n");
     } else {
         could_free(&mut out, &r.total);
-        for s in &r.suggestions {
+        let (sure, unsure): (Vec<_>, Vec<_>) = r.suggestions.iter().partition(|s| !s.couldnt_tell);
+        for (i, s) in sure.iter().chain(&unsure).enumerate() {
+            if i == sure.len() {
+                out.push_str("Couldn't tell (not counted above):\n");
+            }
             let _ = writeln!(
                 out,
                 "{:>10}  {:<6}  {:<11}  {}: {} ({})",

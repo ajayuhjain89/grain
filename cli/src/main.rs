@@ -719,7 +719,11 @@ fn confidence_word(c: Confidence) -> &'static str {
 fn cmd_suggestions(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
     let index = report_index(ctx, path)?;
     let found = cleanup(ctx, &index)?;
-    let refs: Vec<&Suggestion> = found.suggestions.iter().collect();
+    let refs: Vec<&Suggestion> = found
+        .suggestions
+        .iter()
+        .filter(|s| !s.couldnt_tell)
+        .collect();
     let report = SuggestionsReport {
         root: lossy(&index.root_path()),
         total: suggest::combined(&index, &refs),
@@ -743,6 +747,7 @@ fn cmd_suggestions(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
                 on_disk: s.totals.on_disk,
                 shared: s.totals.shared,
                 items: s.items.len(),
+                couldnt_tell: s.couldnt_tell,
             })
             .collect(),
         skipped: found.skipped,
@@ -753,14 +758,16 @@ fn cmd_suggestions(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
 fn cmd_junk(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
     let index = report_index(ctx, path)?;
     let found = cleanup(ctx, &index)?;
-    let all: Vec<&Suggestion> = found.suggestions.iter().collect();
+    // "Couldn't tell" apps are not junk.
+    let all: Vec<&Suggestion> = found
+        .suggestions
+        .iter()
+        .filter(|s| !s.couldnt_tell)
+        .collect();
     let mut groups = Vec::new();
     for level in [Safety::Safe, Safety::Review] {
-        let in_group: Vec<&Suggestion> = found
-            .suggestions
-            .iter()
-            .filter(|s| s.safety == level)
-            .collect();
+        let in_group: Vec<&Suggestion> =
+            all.iter().copied().filter(|s| s.safety == level).collect();
         if in_group.is_empty() {
             continue;
         }
