@@ -19,7 +19,7 @@ struct GrainApp: App {
         .commands { AppCommands(router: model.commands) }
 
         Settings {
-            SettingsView(settings: model.settings, toasts: model.toasts)
+            SettingsView(settings: model.settings, toasts: model.toasts, app: model)
         }
     }
 }

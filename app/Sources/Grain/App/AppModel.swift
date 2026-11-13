@@ -65,6 +65,10 @@ final class AppModel {
     /// Bumped by every new index and every change to it in place (a trash,
     /// a Put back): lists, galleries and the inspector fetch again.
     private(set) var contentVersion = 0
+    /// Bumped when Settings › Cleanup turns a rule on or off or un-keeps an
+    /// item: Suggestions and Junk files read the engine again (the index
+    /// didn't change, so the map doesn't).
+    private(set) var rulesVersion = 0
     /// The `contentVersion` a Put back made, if any: the list may select
     /// the put-back item again by its name and place.
     private(set) var putBackVersion: Int?
@@ -238,6 +242,11 @@ final class AppModel {
         }
         if let fresh = try? await engine.disk() { disk = fresh }
         contentVersion += 1
+    }
+
+    /// The rules or the kept items changed (Settings › Cleanup).
+    func rulesChanged() {
+        rulesVersion += 1
     }
 
     /// Ask the map to fly to `node` (it shows next).

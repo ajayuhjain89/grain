@@ -137,8 +137,8 @@ final class ReclaimModel {
     /// Zero KB): left out of `rows`, for a quiet note of their own.
     var adminOnlyRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable == 0 } ?? [] }
 
-    /// Read everything again whenever the index changes, and now when one
-    /// is loaded.
+    /// Read everything again whenever the index or the rules change
+    /// (Settings › Cleanup), and now when an index is loaded.
     func start() {
         guard !watching else { return }
         watching = true
@@ -149,6 +149,7 @@ final class ReclaimModel {
     private func watchContent() {
         withObservationTracking {
             _ = app.contentVersion
+            _ = app.rulesVersion
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }

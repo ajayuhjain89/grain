@@ -43,6 +43,12 @@ final class FakeReclaim: @unchecked Sendable {
     private var _rules: [Rule]
     /// Kept or not-now items, as the engine's overrides.
     private var _hidden: [ItemKeyRec: String] = [:]
+    /// Rules turned off in Settings › Cleanup (by rule id).
+    private var _off: Set<String> = []
+    /// Why a rule finds nothing (by rule id).
+    private var _problems: [String: String] = ["simulators.unavailable": "xcrun found no simulators"]
+    /// User rule files that were skipped.
+    private var _loadErrors: [String] = []
 
     init() { _rules = Self.fixture() }
 
@@ -77,6 +83,7 @@ final class FakeReclaim: @unchecked Sendable {
     private func visible() -> [Rule] {
         lock.withLock {
             _rules.compactMap { rule in
+                guard !_off.contains(rule.ruleId) else { return nil }
                 var r = rule
                 r.items = rule.items.filter { _hidden[$0.key] == nil }
                 return r.items.isEmpty ? nil : r
@@ -145,6 +152,43 @@ final class FakeReclaim: @unchecked Sendable {
             throw FfiError.NotFound(path: key.path)
         }
         lock.withLock { _hidden[key] = why }
+    }
+
+    // MARK: - Settings › Cleanup
+
+    /// Script why `ruleId` finds nothing (`nil`: it works).
+    func setProblem(_ ruleId: String, _ problem: String?) { lock.withLock { _problems[ruleId] = problem } }
+    func setLoadErrors(_ errors: [String]) { lock.withLock { _loadErrors = errors } }
+
+    /// Every rule by its pack (the rule id's first part), what it finds,
+    /// its problem; the skipped files; the kept items.
+    func rulesPage() -> RulesPage {
+        lock.withLock {
+            var infos: [RuleInfo] = []
+            for rule in _rules where !infos.contains(where: { $0.id == rule.ruleId }) {
+                let count = rule.items.filter { _hidden[$0.key] == nil }.count
+                let problem = _problems[rule.ruleId] ?? nil
+                infos.append(RuleInfo(id: rule.ruleId, title: rule.ruleTitle,
+                                      pack: String(rule.ruleId.prefix { $0 != "." }), on: !_off.contains(rule.ruleId),
+                                      itemCount: problem == nil ? UInt32(count) : 0, problem: problem))
+            }
+            infos.append(RuleInfo(id: "simulators.unavailable", title: "Unavailable simulators", pack: "simulators",
+                                  on: !_off.contains("simulators.unavailable"), itemCount: 0,
+                                  problem: _problems["simulators.unavailable"] ?? nil))
+            let kept = _hidden.filter { $0.value == "keep" }.keys.sorted { $0.path < $1.path }.map {
+                KeptItem(key: $0, name: URL(filePath: $0.path).lastPathComponent, keptAt: 0)
+            }
+            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept)
+        }
+    }
+
+    func setEnabled(_ ruleId: String, on: Bool) throws {
+        try lock.withLock {
+            guard _rules.contains(where: { $0.ruleId == ruleId }) || ruleId == "simulators.unavailable" else {
+                throw FfiError.NotFound(path: ruleId)
+            }
+            if on { _off.remove(ruleId) } else { _off.insert(ruleId) }
+        }
     }
 
     func clear(_ key: ItemKeyRec) { _ = lock.withLock { _hidden.removeValue(forKey: key) } }

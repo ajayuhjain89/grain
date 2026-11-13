@@ -91,7 +91,10 @@ struct SuggestionsScreen: View {
     private func panel(_ placement: InspectorPlacement) -> some View {
         InspectorPanel(placement: placement) {
             if let state = reclaim.detail {
-                WhyInspector(detail: state.detail, openSettings: { openSettings() })
+                WhyInspector(detail: state.detail, openSettings: {
+                    app.settings.tab = .cleanup
+                    openSettings()
+                })
                     .id(state.detail.row.id)
             } else {
                 SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary)

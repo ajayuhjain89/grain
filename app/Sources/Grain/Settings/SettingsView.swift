@@ -1,19 +1,38 @@
 import AppKit
 import SwiftUI
 
-/// The Settings window (design §19): General, Scanning and Appearance.
+/// The Settings window's tabs.
+enum SettingsTab: String, Hashable, Sendable {
+    case general, scanning, appearance, cleanup
+}
+
+/// The Settings window (design §19): General, Scanning, Appearance and
+/// Cleanup.
 struct SettingsView: View {
-    let settings: SettingsStore
+    @Bindable var settings: SettingsStore
     let toasts: ToastCenter
+    @State private var cleanup: CleanupSettingsModel
+
+    init(settings: SettingsStore, toasts: ToastCenter, app: AppModel) {
+        self.settings = settings
+        self.toasts = toasts
+        _cleanup = State(initialValue: CleanupSettingsModel(app: app))
+    }
 
     var body: some View {
-        TabView {
+        TabView(selection: $settings.tab) {
             GeneralSettings(settings: settings)
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
             ScanningSettings(settings: settings, toasts: toasts)
                 .tabItem { Label("Scanning", systemImage: "dot.radiowaves.left.and.right") }
+                .tag(SettingsTab.scanning)
             AppearanceSettings(settings: settings)
                 .tabItem { Label("Appearance", systemImage: "paintpalette") }
+                .tag(SettingsTab.appearance)
+            CleanupSettings(model: cleanup)
+                .tabItem { Label("Cleanup", systemImage: "sparkles") }
+                .tag(SettingsTab.cleanup)
         }
         .frame(width: 520)
         .toasts(toasts, host: .settings)
@@ -193,7 +212,7 @@ struct AppearanceSettings: View {
 // MARK: - building blocks
 
 /// A tab's content: the groups 16 pt apart, padded 20.
-private struct SettingsPage<Content: View>: View {
+struct SettingsPage<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -206,7 +225,7 @@ private struct SettingsPage<Content: View>: View {
 }
 
 /// Rows in a 10 pt radius box with a `line2` ring.
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -261,7 +280,7 @@ private struct SettingsRow<Control: View>: View {
     }
 }
 
-private struct SettingsDivider: View {
+struct SettingsDivider: View {
     var body: some View {
         Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.leading, 14)
     }

@@ -290,6 +290,38 @@ enum AuditReclaim {
         ]
     }
 
+    // MARK: - Settings › Cleanup
+
+    /// The Cleanup tab with the real disk's packs: a rule off, a tool that
+    /// isn't running, a skipped rule file, two kept items, the notice.
+    static func cleanup(_ app: AppModel) -> CleanupSettingsModel {
+        func rule(_ id: String, _ title: String, on: Bool = true, _ count: UInt32, problem: String? = nil) -> RuleInfo {
+            RuleInfo(id: id, title: title, pack: String(id.prefix { $0 != "." }), on: on, itemCount: count,
+                     problem: problem)
+        }
+        let rules = [
+            rule("xcode.derived_data", "Xcode DerivedData", 3),
+            rule("xcode.archives", "Old Xcode archives", 0),
+            rule("caches.apps", "App caches", 41),
+            rule("docker.unused_images", "Docker images not used by any container", 0,
+                 problem: "Docker isn't running. Start Docker Desktop to see its images."),
+            rule("docker.build_cache", "Docker build cache", 0,
+                 problem: "Docker isn't running. Start Docker Desktop to see its images."),
+            rule("simulators.unavailable", "Unavailable simulators", 0, problem: "xcrun found no simulators"),
+            rule("apps.unused", "Apps you haven't opened in 6 months", on: false, 4),
+        ]
+        let kept = [
+            KeptItem(key: ItemKeyRec(path: "/Applications/MATLAB_R2026b.app", inode: 31), name: "MATLAB_R2026b.app",
+                     keptAt: 0),
+            KeptItem(key: ItemKeyRec(path: "/Users/me/Library/Caches/com.microsoft.VSCode.ShipIt", inode: 23),
+                     name: "com.microsoft.VSCode.ShipIt", keptAt: 0),
+        ]
+        let model = CleanupSettingsModel(app: app)
+        model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept),
+                        notice: nil)
+        return model
+    }
+
     static func seedYourMac(_ reclaim: ReclaimModel) {
         reclaim.auditSeedSystem(systemDataPage(), macos: macosItems())
     }

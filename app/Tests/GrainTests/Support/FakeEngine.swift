@@ -204,13 +204,22 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     func suggestions() throws -> SuggestionsPage { try reclaimCall(); return reclaim.page() }
     func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
     func junkFindings() throws -> [JunkGroup] { try reclaimCall(); return reclaim.junk() }
-    func rules() throws -> RulesPage { record(); throw unscripted() }
-    func setRuleEnabled(id: String, on: Bool) throws { record(); throw unscripted() }
+    func rules() throws -> RulesPage { try reclaimCall(); return reclaim.rulesPage() }
+    func setRuleEnabled(id: String, on: Bool) throws {
+        try reclaimCall()
+        lock.withLock { _ruleSwitches.append((id, on)) }
+        try reclaim.setEnabled(id, on: on)
+    }
+    /// Every `setRuleEnabled` call, in order.
+    var ruleSwitches: [(id: String, on: Bool)] { lock.withLock { _ruleSwitches } }
+    private var _ruleSwitches: [(id: String, on: Bool)] = []
     func keep(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "keep") }
     func notNow(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "notNow") }
     func clearOverride(key: ItemKeyRec) throws { try reclaimCall(); reclaim.clear(key) }
     func totals(nodes: [NodeRef]) throws -> TotalsRec { try reclaimCall(); return reclaim.totals(nodes) }
-    func overridesNotice() throws -> String? { record(); return nil }
+    func overridesNotice() throws -> String? { record(); return overridesNoticeText }
+    /// What `overridesNotice()` says.
+    var overridesNoticeText: String?
 
     func planCommand(ruleId: String, items: [String]) throws -> CommandPlan {
         try reclaimCall()

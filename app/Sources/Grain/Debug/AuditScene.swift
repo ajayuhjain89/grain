@@ -32,7 +32,7 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
-    case general, scanning, appearance
+    case general, scanning, appearance, cleanup
 }
 
 /// What one audited state shows.
@@ -259,6 +259,7 @@ final class AuditScene {
             case .general: AnyView(GeneralSettings(settings: settings))
             case .scanning: AnyView(ScanningSettings(settings: settings, toasts: app.toasts))
             case .appearance: AnyView(AppearanceSettings(settings: settings))
+            case .cleanup: AnyView(CleanupSettings(model: AuditReclaim.cleanup(app)))
             }
             return AnyView(page.frame(width: 520, height: 380, alignment: .top).background(Tokens.sheet))
         case .onboarding:
