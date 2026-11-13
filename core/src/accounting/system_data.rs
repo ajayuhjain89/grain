@@ -14,7 +14,10 @@
 //! folder, as the map's frontier would) and, when it is safe to clear, the
 //! largest folders and files that hold nothing else ([`SystemItem::targets`]):
 //! Move to Trash moves those, never a folder that also holds something the
-//! item doesn't describe.
+//! item doesn't describe, and never a folder of every app's caches or logs
+//! (`~/Library/Caches`): that is split into its children. The app narrows
+//! them further to what Suggestions would offer (running apps, Keep, rules
+//! turned off).
 
 use super::{Accounting, Container, MACOS_GROUP, SYSTEM_DATA_DEVELOPER_GROUPS};
 use crate::classify::{group_name, Category};
@@ -201,6 +204,40 @@ fn partition(index: &Index, key_of: impl Fn(NodeId, &Node, bool) -> u32) -> Part
     Partition { bytes, tops }
 }
 
+/// Whether `id` is a folder that holds every app's data of a kind
+/// (`~/Library/Caches`, `~/Library/Logs`, `~/.cache`) or one Grain never
+/// moves whole: a Move to Trash target must be what is in it, app by app.
+fn is_app_data_root(index: &Index, id: NodeId) -> bool {
+    if !index.node(id).is_dir() {
+        return false;
+    }
+    let path = index.display_path(id);
+    ["/Library/Caches", "/Library/Logs", "/.cache"]
+        .iter()
+        .any(|end| path.ends_with(end))
+        || crate::safety::is_protected(&path)
+}
+
+/// `tops` with every app data root ([`is_app_data_root`]) replaced by its
+/// children holding bytes, all the way down.
+fn split_roots(index: &Index, tops: &[NodeId]) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = tops.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        if is_app_data_root(index, id) {
+            let mut kids: Vec<NodeId> = index
+                .children(id)
+                .filter(|&c| index.is_live(c) && index.node(c).allocated > 0)
+                .collect();
+            kids.reverse();
+            stack.extend(kids);
+        } else {
+            out.push(id);
+        }
+    }
+    out
+}
+
 /// Down from `id` while it is a folder whose one child holding bytes is a
 /// folder, as the map's frontier goes down.
 fn narrow(index: &Index, mut id: NodeId) -> NodeId {
@@ -348,7 +385,7 @@ pub fn system_data(index: &Index, acc: &Accounting) -> SystemData {
                 bytes,
                 node,
                 targets: match g {
-                    SystemGroup::SafeToClear => tops.to_vec(),
+                    SystemGroup::SafeToClear => split_roots(index, tops),
                     _ => Vec::new(),
                 },
             })
@@ -540,7 +577,18 @@ mod tests {
         let caches = item(&d.items, "App caches", SystemGroup::SafeToClear);
         assert_eq!(caches.path, "/Users/me/Library/Caches");
         assert_eq!(caches.bytes, 4 * MB);
-        assert_eq!(caches.targets, vec![caches.node.unwrap()]);
+        // Never the Caches folder itself: what is in it, app by app (final
+        // review C2).
+        assert!(!caches.targets.contains(&caches.node.unwrap()));
+        assert!(!caches.targets.is_empty());
+        for &t in &caches.targets {
+            assert_eq!(
+                index.node(t).parent,
+                caches.node.unwrap().0,
+                "{}",
+                index.display_path(t)
+            );
+        }
         let docker = item(&d.items, "Docker", SystemGroup::WorthReviewing);
         assert_eq!(
             docker.path,
