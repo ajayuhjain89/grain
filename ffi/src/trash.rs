@@ -650,8 +650,12 @@ fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
     Ok(())
 }
 
+/// The trashes in the log. Command runs are left out until the bridge
+/// shows them (they have no paths and can't be put back).
 fn history(shared: &Shared) -> Result<Vec<actions::HistoryEntry>, FfiError> {
-    Ok(shared.history()?.entries()?)
+    let mut entries = shared.history()?.entries()?;
+    entries.retain(|e| e.kind == actions::EntryKind::Trash);
+    Ok(entries)
 }
 
 #[uniffi::export]

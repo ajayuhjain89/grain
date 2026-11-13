@@ -6,6 +6,12 @@
 //!
 //! - a trash: `{"v":1,"kind":"trash","id":…,"time":…,"source":…,"original":…,"trash":…,"bytes":…,"reclaimable":…,"dev":…,"inode":…}`
 //! - a Put back: `{"v":1,"kind":"put_back","ref":<id of the trash>,"time":…}`
+//! - a command run: `{"v":1,"kind":"command","id":…,"time":…,"rule":…,"command":[…],"exit":…,"freed":…}`,
+//!   `freed` measured (`bytes_before - bytes_after`), 0 for a failed run.
+//!   A command can't be undone, so Put back refuses it.
+//!
+//! A line without `kind` (none was ever written so, but a hand-edited or
+//! early log may have them) reads as a trash.
 //!
 //! A path is a JSON string when it is valid UTF-8, else `{"hex":"…"}` with
 //! its bytes, so every path reads back exactly. Each append is one
@@ -14,7 +20,7 @@
 //! lines. Lines that can't be read (a line torn by a crash, another version
 //! or kind) are skipped.
 
-use crate::error::io_error;
+use crate::error::{io_error, GrainError};
 use crate::index::snapshot::unique_nanos;
 use crate::Result;
 use serde::de::Error as _;
@@ -48,9 +54,53 @@ pub struct NewEntry {
     pub inode: u64,
 }
 
-/// A trash as [`History::entries`] reads it back.
+/// A command run, for [`History::record_command`] (spec §3.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRecord {
+    pub rule_id: String,
+    /// The tool and its arguments, as run (no shell).
+    pub command: Vec<String>,
+    /// The exit status; anything but 0 is a failed run.
+    pub exit: i32,
+    /// What the rule's items took before and after the run, measured.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    /// Unix seconds.
+    pub time: i64,
+}
+
+impl CommandRecord {
+    /// What the run freed: measured, never estimated, and 0 for a failed run.
+    pub fn freed(&self) -> u64 {
+        if self.exit == 0 {
+            self.bytes_before.saturating_sub(self.bytes_after)
+        } else {
+            0
+        }
+    }
+}
+
+/// What a history entry records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntryKind {
+    /// Items moved to the Trash; Put back can undo it.
+    Trash,
+    /// A command run; it can't be undone.
+    Command,
+}
+
+/// What a command entry ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRun {
+    pub rule_id: String,
+    pub command: Vec<String>,
+    pub exit: i32,
+}
+
+/// A trash or a command run as [`History::entries`] reads it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
+    pub kind: EntryKind,
     /// 16 hex digits, unique to this trash.
     pub id: String,
     /// The `now` it was appended with.
@@ -64,6 +114,17 @@ pub struct HistoryEntry {
     pub inode: u64,
     /// The `now` of its first Put back, if it was put back.
     pub put_back_at: Option<i64>,
+    /// For a [`EntryKind::Command`] entry, what ran. Such an entry has the
+    /// rule id as `source`, empty paths, dev and inode 0, and what the run
+    /// freed as `bytes` and `reclaimable`.
+    pub command: Option<CommandRun>,
+}
+
+impl HistoryEntry {
+    /// Whether Put back can undo it: trashes only, never a command run.
+    pub fn can_put_back(&self) -> bool {
+        self.kind == EntryKind::Trash
+    }
 }
 
 /// The action log at one path. Cheap: it holds only the path, and every call
@@ -88,6 +149,8 @@ impl History {
         let added: Vec<HistoryEntry> = entries
             .iter()
             .map(|e| HistoryEntry {
+                kind: EntryKind::Trash,
+                command: None,
                 id: new_id(),
                 time: now,
                 source: e.source.clone(),
@@ -124,9 +187,60 @@ impl History {
         Ok(added)
     }
 
+    /// Record a command run, and return it as an entry.
+    pub fn record_command(&self, run: &CommandRecord) -> Result<HistoryEntry> {
+        let freed = run.freed();
+        let entry = HistoryEntry {
+            kind: EntryKind::Command,
+            id: new_id(),
+            time: run.time,
+            source: run.rule_id.clone(),
+            original: PathBuf::new(),
+            trash: PathBuf::new(),
+            bytes: freed,
+            reclaimable: freed,
+            dev: 0,
+            inode: 0,
+            put_back_at: None,
+            command: Some(CommandRun {
+                rule_id: run.rule_id.clone(),
+                command: run.command.clone(),
+                exit: run.exit,
+            }),
+        };
+        let mut lines = Vec::new();
+        push_line(
+            &mut lines,
+            &CommandLine {
+                v: LINE_VERSION,
+                kind: "command",
+                id: &entry.id,
+                time: entry.time,
+                rule: &run.rule_id,
+                command: &run.command,
+                exit: run.exit,
+                freed,
+            },
+        )
+        .map_err(|e| io_error(&self.path, e))?;
+        self.write_lines(lines)?;
+        Ok(entry)
+    }
+
     /// Record that the trashes with `ids` were put back at `now`, in one
     /// write. An id with no trash in the log is written but has no effect.
+    /// An id of a command run is refused ([`GrainError::Protected`], naming
+    /// the id) and nothing is written: a command can't be undone.
     pub fn mark_put_back(&self, ids: &[String], now: i64) -> Result<()> {
+        if !ids.is_empty() {
+            let entries = self.entries()?;
+            if let Some(e) = entries
+                .iter()
+                .find(|e| !e.can_put_back() && ids.contains(&e.id))
+            {
+                return Err(GrainError::Protected(PathBuf::from(&e.id)));
+            }
+        }
         let mut lines = Vec::new();
         for id in ids {
             push_line(
@@ -154,8 +268,10 @@ impl History {
         let mut trashed = Vec::new();
         let mut put_back: HashMap<String, i64> = HashMap::new();
         for line in data.split(|&b| b == b'\n') {
-            match serde_json::from_slice::<Line>(line) {
-                Ok(Line::Trash(t)) if t.v == LINE_VERSION => trashed.push(HistoryEntry {
+            match parse_line(line) {
+                Some(Line::Trash(t)) if t.v == LINE_VERSION => trashed.push(HistoryEntry {
+                    kind: EntryKind::Trash,
+                    command: None,
                     id: t.id,
                     time: t.time,
                     source: t.source,
@@ -167,14 +283,32 @@ impl History {
                     inode: t.inode,
                     put_back_at: None,
                 }),
-                Ok(Line::PutBack(p)) if p.v == LINE_VERSION => {
+                Some(Line::Command(c)) if c.v == LINE_VERSION => trashed.push(HistoryEntry {
+                    kind: EntryKind::Command,
+                    id: c.id,
+                    time: c.time,
+                    source: c.rule.clone(),
+                    original: PathBuf::new(),
+                    trash: PathBuf::new(),
+                    bytes: c.freed,
+                    reclaimable: c.freed,
+                    dev: 0,
+                    inode: 0,
+                    put_back_at: None,
+                    command: Some(CommandRun {
+                        rule_id: c.rule,
+                        command: c.command,
+                        exit: c.exit,
+                    }),
+                }),
+                Some(Line::PutBack(p)) if p.v == LINE_VERSION => {
                     put_back.entry(p.id).or_insert(p.time);
                 }
                 // Torn, empty, or another version or kind.
                 _ => {}
             }
         }
-        for e in &mut trashed {
+        for e in trashed.iter_mut().filter(|e| e.can_put_back()) {
             e.put_back_at = put_back.get(&e.id).copied();
         }
         trashed.reverse();
@@ -273,12 +407,51 @@ struct PutBackLine<'a> {
     time: i64,
 }
 
+/// A command line as written.
+#[derive(Serialize)]
+struct CommandLine<'a> {
+    v: u32,
+    kind: &'static str,
+    id: &'a str,
+    time: i64,
+    rule: &'a str,
+    command: &'a [String],
+    exit: i32,
+    freed: u64,
+}
+
 /// Any line as read.
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
 enum Line {
     Trash(TrashIn),
     PutBack(PutBackIn),
+    Command(CommandIn),
+}
+
+/// Read one line: by its `kind`, a trash when it has none. `None` for a
+/// torn or empty line, another kind, or one that doesn't parse.
+fn parse_line(line: &[u8]) -> Option<Line> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let kind = match value.get("kind") {
+        None => "trash",
+        Some(k) => k.as_str()?,
+    };
+    match kind {
+        "trash" => serde_json::from_value(value).ok().map(Line::Trash),
+        "put_back" => serde_json::from_value(value).ok().map(Line::PutBack),
+        "command" => serde_json::from_value(value).ok().map(Line::Command),
+        _ => None,
+    }
+}
+
+#[derive(Deserialize)]
+struct CommandIn {
+    v: u32,
+    id: String,
+    time: i64,
+    rule: String,
+    command: Vec<String>,
+    exit: i32,
+    freed: u64,
 }
 
 #[derive(Deserialize)]
@@ -531,7 +704,7 @@ mod tests {
         assert_eq!(lines.len(), 1_000);
         assert!(lines
             .iter()
-            .all(|l| matches!(serde_json::from_str(l), Ok(Line::Trash(_)))));
+            .all(|l| matches!(parse_line(l.as_bytes()), Some(Line::Trash(_)))));
         let mut seen = HashSet::new();
         for got in &all {
             let w = got.source.strip_prefix("writer ").unwrap();
@@ -545,6 +718,98 @@ mod tests {
             all.iter().map(|e| &e.id).collect::<HashSet<_>>().len(),
             1_000
         );
+    }
+
+    fn run(exit: i32, before: u64, after: u64) -> CommandRecord {
+        CommandRecord {
+            rule_id: "docker.unused_images".into(),
+            command: vec![
+                "docker".into(),
+                "image".into(),
+                "rm".into(),
+                "sha256:aaa".into(),
+            ],
+            exit,
+            bytes_before: before,
+            bytes_after: after,
+            time: 40,
+        }
+    }
+
+    #[test]
+    fn a_command_record_round_trips_and_freed_is_measured() {
+        let (_tmp, h) = history();
+        let trashed = h.append(&[entry("/Users/me/a.mov", 4)], 10).unwrap();
+        let ok = h.record_command(&run(0, 5_000, 1_000)).unwrap();
+        assert_eq!(ok.kind, EntryKind::Command);
+        assert_eq!(ok.bytes, 4_000);
+        assert_eq!(ok.reclaimable, 4_000);
+        // A failed run frees nothing, whatever the sizes say; so does a run
+        // after which the tool reports more.
+        let failed = h.record_command(&run(1, 5_000, 1_000)).unwrap();
+        assert_eq!(failed.reclaimable, 0);
+        let grew = h.record_command(&run(0, 1_000, 5_000)).unwrap();
+        assert_eq!(grew.reclaimable, 0);
+
+        let all = h.entries().unwrap();
+        assert_eq!(all, vec![grew, failed, ok.clone(), trashed[0].clone()]);
+        assert_eq!(all[3].kind, EntryKind::Trash);
+        let cmd = ok.command.as_ref().unwrap();
+        assert_eq!(cmd.rule_id, "docker.unused_images");
+        assert_eq!(cmd.command[0], "docker");
+        assert_eq!(cmd.exit, 0);
+        assert_eq!(ok.time, 40);
+
+        let text = std::fs::read_to_string(&h.path).unwrap();
+        let line = text.lines().nth(1).unwrap();
+        assert_eq!(
+            line,
+            format!(
+                r#"{{"v":1,"kind":"command","id":"{}","time":40,"rule":"docker.unused_images","command":["docker","image","rm","sha256:aaa"],"exit":0,"freed":4000}}"#,
+                ok.id
+            )
+        );
+    }
+
+    #[test]
+    fn put_back_refuses_a_command_entry() {
+        let (_tmp, h) = history();
+        let trashed = h.append(&[entry("/Users/me/a.mov", 4)], 10).unwrap();
+        let ran = h.record_command(&run(0, 2, 1)).unwrap();
+        assert!(!ran.can_put_back());
+        assert!(trashed[0].can_put_back());
+        let err = h
+            .mark_put_back(&[trashed[0].id.clone(), ran.id.clone()], 50)
+            .unwrap_err();
+        assert!(matches!(err, GrainError::Protected(_)), "{err:?}");
+        // Nothing was written: the trash isn't put back either.
+        assert!(h.entries().unwrap().iter().all(|e| e.put_back_at.is_none()));
+        h.mark_put_back(std::slice::from_ref(&trashed[0].id), 60)
+            .unwrap();
+        assert_eq!(h.entries().unwrap()[1].put_back_at, Some(60));
+    }
+
+    #[test]
+    fn old_history_lines_still_parse() {
+        let (_tmp, h) = history();
+        std::fs::create_dir_all(h.path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &h.path,
+            concat!(
+                r#"{"v":1,"id":"00000000000000aa","time":5,"source":"Large files","original":"/Users/me/a","trash":"/Users/me/.Trash/a","bytes":7,"reclaimable":7,"dev":1,"inode":9}"#,
+                "\n",
+                r#"{"v":1,"kind":"trash","id":"00000000000000bb","time":6,"source":"Large files","original":"/Users/me/b","trash":"/Users/me/.Trash/b","bytes":8,"reclaimable":8,"dev":1,"inode":10}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let all = h.entries().unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all
+            .iter()
+            .all(|e| e.kind == EntryKind::Trash && e.command.is_none()));
+        assert_eq!(all[1].id, "00000000000000aa");
+        assert_eq!(all[1].bytes, 7);
     }
 
     #[test]

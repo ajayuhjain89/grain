@@ -215,3 +215,89 @@ fn bench_load_child_is_hidden() {
     assert!(help.contains("bench"), "{help}");
     assert!(!help.contains("__bench-load"), "{help}");
 }
+
+/// An idle Rust project in a fixture: git untouched for 200 days, with build
+/// output (safe) and a dependency folder (review).
+fn idle_project() -> Fixture {
+    let f = fixture();
+    f.project("proj", "Cargo.toml");
+    f.file_aged("proj/.git/HEAD", 20, 200);
+    f.file_aged("proj/.git/index", 100, 200);
+    f.file_aged("proj/target/debug/app", 2_000_000, 1);
+    f.file_aged("proj/src/main.rs", 1_000, 200);
+    f
+}
+
+/// `grain` with no tools on `PATH`, so command rules skip at once.
+fn grain_without_tools(args: &[&str]) -> Output {
+    let empty = tempfile::tempdir().expect("temp dir");
+    Command::new(env!("CARGO_BIN_EXE_grain"))
+        .args(args)
+        .env("PATH", empty.path())
+        .output()
+        .expect("run grain")
+}
+
+#[test]
+fn suggestions_json_has_confidence_and_top_evidence() {
+    let f = idle_project();
+    let json = stdout_json(&grain_without_tools(&["suggestions", root(&f), "--json"]));
+    let rows = json["suggestions"].as_array().expect("suggestions array");
+    let build = rows
+        .iter()
+        .find(|r| r["rule"] == "projects.build_output")
+        .unwrap_or_else(|| panic!("no build output in {json}"));
+    for key in [
+        "id",
+        "title",
+        "reason",
+        "safety",
+        "confidence",
+        "top_evidence",
+    ] {
+        assert!(build.get(key).is_some(), "no {key} in {build}");
+    }
+    assert_eq!(build["safety"], "safe");
+    assert_eq!(build["confidence"], "high");
+    assert_eq!(build["top_evidence"]["source"], "git");
+    assert!(build["reclaimable"].as_u64().unwrap() >= 2_000_000);
+    assert!(json["total"]["reclaimable"].as_u64().unwrap() >= 2_000_000);
+    // Docker and xcrun are missing: their rules say why.
+    let skipped = json["skipped"].as_array().expect("skipped array");
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s["reason"] == "docker isn't installed"),
+        "{json}"
+    );
+    // The text form ranks the same rows.
+    let out = grain_without_tools(&["suggestions", root(&f)]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("Project build output") || text.contains("build"),
+        "{text}"
+    );
+}
+
+#[test]
+fn junk_json_groups_findings_by_safety_and_rule() {
+    let f = idle_project();
+    let json = stdout_json(&grain_without_tools(&["junk", root(&f), "--json"]));
+    let groups = json["groups"].as_array().expect("groups array");
+    let safe = groups
+        .iter()
+        .find(|g| g["safety"] == "safe")
+        .unwrap_or_else(|| panic!("no safe group in {json}"));
+    let rule = safe["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["rule"] == "projects.build_output")
+        .unwrap_or_else(|| panic!("no build output in {json}"));
+    let items = rule["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0]["path"].as_str().unwrap().ends_with("/proj/target"));
+    assert!(rule["totals"]["reclaimable"].as_u64().unwrap() >= 2_000_000);
+    assert!(safe["totals"]["on_disk"].as_u64().unwrap() >= 2_000_000);
+}

@@ -15,9 +15,29 @@
 pub mod git;
 pub mod spotlight;
 
+use crate::classify::Category;
+use crate::index::Index;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
+
+/// The display paths of the project roots in `index` that have a `.git`
+/// (classify's project roots: category Projects, no part), for
+/// [`Usage::gather`].
+pub fn project_roots(index: &Index) -> Vec<String> {
+    index
+        .ids()
+        .filter(|&id| {
+            let n = index.node(id);
+            n.is_dir()
+                && n.part == 0
+                && n.category == Category::Projects as u8
+                && index.is_live(id)
+                && index.children(id).any(|c| index.name(c) == b".git")
+        })
+        .map(|id| index.display_path(id))
+        .collect()
+}
 
 /// What callers ask about usage. Every answer is `None` when unknown.
 pub trait UsageLookup {
