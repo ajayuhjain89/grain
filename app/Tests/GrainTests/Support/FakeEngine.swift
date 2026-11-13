@@ -184,22 +184,34 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return try nodePathHandler(node)
     }
 
-    // Suggestions, Junk files, rules and overrides: not scripted yet.
-    func suggestions() throws -> SuggestionsPage { record(); throw unscripted() }
-    func suggestionDetail(id: String) throws -> SuggestionDetail { record(); throw unscripted() }
-    func junkFindings() throws -> [JunkGroup] { record(); throw unscripted() }
+    // Suggestions, Junk files, overrides, command runs and System Data:
+    // `reclaim`'s fixture (the m3a mockups' numbers).
+    /// Each call can be scripted to fail instead (`reclaimError`).
+    let reclaim = FakeReclaim()
+    /// Thrown by every reclaim method while set.
+    var reclaimError: FfiError?
+    private func reclaimCall(_ method: String = #function) throws {
+        record(method)
+        if let reclaimError { throw reclaimError }
+    }
+
+    func suggestions() throws -> SuggestionsPage { try reclaimCall(); return reclaim.page() }
+    func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
+    func junkFindings() throws -> [JunkGroup] { try reclaimCall(); return reclaim.junk() }
     func rules() throws -> RulesPage { record(); throw unscripted() }
     func setRuleEnabled(id: String, on: Bool) throws { record(); throw unscripted() }
-    func keep(key: ItemKeyRec) throws { record(); throw unscripted() }
-    func notNow(key: ItemKeyRec) throws { record(); throw unscripted() }
-    func clearOverride(key: ItemKeyRec) throws { record(); throw unscripted() }
-    func totals(nodes: [NodeRef]) throws -> TotalsRec { record(); throw unscripted() }
+    func keep(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "keep") }
+    func notNow(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "notNow") }
+    func clearOverride(key: ItemKeyRec) throws { try reclaimCall(); reclaim.clear(key) }
+    func totals(nodes: [NodeRef]) throws -> TotalsRec { try reclaimCall(); return reclaim.totals(nodes) }
     func overridesNotice() throws -> String? { record(); return nil }
 
-    // Command runs and System Data: not scripted yet.
-    func planCommand(ruleId: String, items: [String]) throws -> CommandPlan { record(); throw unscripted() }
-    func measureCommand(ruleId: String) throws -> UInt64 { record(); throw unscripted() }
-    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { record(); throw unscripted() }
-    func systemData() throws -> SystemDataPage { record(); throw unscripted() }
-    func macosItems() throws -> [SystemDataItem] { record(); throw unscripted() }
+    func planCommand(ruleId: String, items: [String]) throws -> CommandPlan {
+        try reclaimCall()
+        return try reclaim.planCommand(ruleId, items: items)
+    }
+    func measureCommand(ruleId: String) throws -> UInt64 { try reclaimCall(); return try reclaim.measure(ruleId) }
+    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { try reclaimCall(); return reclaim.record(rec) }
+    func systemData() throws -> SystemDataPage { try reclaimCall(); return reclaim.systemData() }
+    func macosItems() throws -> [SystemDataItem] { try reclaimCall(); return reclaim.macosItems() }
 }

@@ -1,0 +1,376 @@
+import Foundation
+import Observation
+@preconcurrency import GrainFFI
+
+/// An open suggestion (spec §5.2, detail option A): its items, which are
+/// ticked, what the ticked items free, and the running apps that own any.
+struct DetailState: Equatable {
+    var detail: SuggestionDetail
+    /// Ticked items. Items that need an administrator are never in it; an
+    /// all-or-nothing rule's items are all in it and can't be unticked.
+    var ticked: Set<ItemKeyRec>
+    /// What the ticked items free: `Engine.totals` over their nodes (each
+    /// file once) plus what the tool says a command item takes. Zero at
+    /// once when nothing is ticked.
+    var frees: TotalsRec
+    /// Names of running apps that own ticked items, sorted: "<App> is
+    /// open. Quit it first."
+    var openApps: [String]
+
+    /// The action button is enabled: something is ticked and no app that
+    /// owns a ticked item is open.
+    var canAct: Bool { !ticked.isEmpty && openApps.isEmpty }
+
+    /// Whether `item` shows a tick box that works: not for an item that
+    /// needs an administrator, not for an all-or-nothing command's items.
+    func isTickable(_ item: DetailItem) -> Bool {
+        !item.needsAdmin && !detail.allOrNothing
+    }
+
+    /// The ticked items, in the detail's order.
+    var tickedItems: [DetailItem] { detail.items.filter { ticked.contains($0.key) } }
+}
+
+/// What "Clean N safe items" trashes: the safe rows' items that can be
+/// moved to the Trash now. It leaves out items that need an administrator,
+/// items of open apps (`openApps` names them) and command items (they run
+/// through the command sheet, not the Trash).
+struct SafeClean: Equatable {
+    var nodes: [NodeRef]
+    var frees: TotalsRec
+    /// Names of the open apps whose items were left out, sorted.
+    var openApps: [String]
+    var count: Int { nodes.count }
+}
+
+/// Suggestions, Junk files, System Data and macOS, over the engine
+/// (spec §5): what the sidebar's "Free up space" and "Your Mac" sections
+/// and their screens show. It reads everything again whenever the index
+/// changes (`AppModel.contentVersion`: a scan, a trash, a Put back), once
+/// `start()` has been called.
+@MainActor
+@Observable
+final class ReclaimModel {
+    private(set) var page: SuggestionsPage?
+    private(set) var junk: [JunkGroup] = []
+    /// Over every junk item, each file once ("Junk files" in the sidebar).
+    private(set) var junkTotals: TotalsRec?
+    private(set) var systemData: SystemDataPage?
+    private(set) var macos: [SystemDataItem] = []
+    /// The open suggestion, if any.
+    private(set) var detail: DetailState?
+    /// Why Suggestions couldn't be read, shown inline.
+    private(set) var error: String?
+
+    @ObservationIgnored let app: AppModel
+    @ObservationIgnored private let runningApps: any RunningApps
+    @ObservationIgnored private let debounce: Duration
+    @ObservationIgnored private var reloads = 0
+    @ObservationIgnored private var opening: String?
+    @ObservationIgnored private var freesTask: Task<Void, Never>?
+    @ObservationIgnored private var appsTask: Task<Void, Never>?
+    @ObservationIgnored private var watching = false
+
+    init(app: AppModel, runningApps: any RunningApps = SystemRunningApps(), debounce: Duration = .milliseconds(50)) {
+        self.app = app
+        self.runningApps = runningApps
+        self.debounce = debounce
+        // Made now, so a launch or quit right after init isn't missed.
+        let changes = runningApps.changes()
+        appsTask = Task { [weak self] in
+            for await _ in changes {
+                guard let self else { return }
+                self.appsChanged()
+            }
+        }
+    }
+
+    isolated deinit {
+        appsTask?.cancel()
+        freesTask?.cancel()
+    }
+
+    private var engine: (any EngineAPI)? { app.engine }
+
+    // MARK: - the list
+
+    /// The rows that free something, in the engine's order.
+    var rows: [SuggestionRow] { page?.rows.filter { $0.reclaimable > 0 } ?? [] }
+
+    /// Rows whose every item needs an administrator ("Slim GarageBand" at
+    /// Zero KB): left out of `rows`, for a quiet note of their own.
+    var adminOnlyRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable == 0 } ?? [] }
+
+    /// Read everything again whenever the index changes, and now when one
+    /// is loaded.
+    func start() {
+        guard !watching else { return }
+        watching = true
+        watchContent()
+        if app.hasIndex { Task { await reload() } }
+    }
+
+    private func watchContent() {
+        withObservationTracking {
+            _ = app.contentVersion
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.watchContent()
+                if self.app.hasIndex { await self.reload() }
+            }
+        }
+    }
+
+    /// Suggestions, Junk files, System Data and macOS again, then the open
+    /// detail. A reload that a newer one overtook drops its results.
+    func reload() async {
+        guard let engine else { return }
+        reloads += 1
+        let mine = reloads
+        func current() -> Bool { mine == reloads }
+        do {
+            let fresh = try await engine.suggestions()
+            guard current() else { return }
+            page = fresh
+            error = nil
+        } catch {
+            guard current() else { return }
+            self.error = "Suggestions couldn't be read."
+            report("couldn't read suggestions", error)
+        }
+        if let groups = try? await engine.junkFindings() {
+            let totals = await Self.frees(of: groups.flatMap { $0.rules.flatMap(\.items) }.filter { !$0.needsAdmin },
+                                          engine: engine)
+            guard current() else { return }
+            junk = groups
+            junkTotals = totals
+        }
+        let system = try? await engine.systemData()
+        guard current() else { return }
+        if let system { systemData = system }
+        if let items = try? await engine.macosItems() {
+            guard current() else { return }
+            macos = items
+        }
+        if let id = detail?.detail.row.id { await refreshDetail(id) }
+    }
+
+    // MARK: - the detail
+
+    /// Open suggestion `id` with every tickable item ticked.
+    func open(_ id: String) async {
+        guard let engine else { return }
+        opening = id
+        do {
+            let fetched = try await engine.suggestionDetail(id: id)
+            let ticked = Set(fetched.items.filter { DetailState.startsTicked($0) }.map(\.key))
+            let frees = await Self.frees(of: fetched.items.filter { ticked.contains($0.key) }, engine: engine)
+            guard opening == id else { return }
+            freesTask?.cancel()
+            detail = DetailState(detail: fetched, ticked: ticked, frees: frees,
+                                 openApps: openApps(fetched.items.filter { ticked.contains($0.key) }))
+        } catch {
+            guard opening == id else { return }
+            report("couldn't open suggestion \(id)", error)
+            app.toasts.info("Couldn't open this suggestion. It may have changed since the scan.")
+        }
+    }
+
+    /// Back to the list.
+    func close() {
+        opening = nil
+        freesTask?.cancel()
+        detail = nil
+    }
+
+    /// Tick or untick `key`. "Frees" follows 50 ms after the last change
+    /// (at once when nothing is left ticked).
+    func toggle(_ key: ItemKeyRec) {
+        guard var d = detail, let item = d.detail.items.first(where: { $0.key == key }), d.isTickable(item) else {
+            return
+        }
+        if d.ticked.contains(key) { d.ticked.remove(key) } else { d.ticked.insert(key) }
+        d.openApps = openApps(d.tickedItems)
+        if d.ticked.isEmpty {
+            freesTask?.cancel()
+            d.frees = TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
+        }
+        detail = d
+        if !d.ticked.isEmpty { scheduleFrees() }
+    }
+
+    private func scheduleFrees() {
+        freesTask?.cancel()
+        guard let engine, let d = detail else { return }
+        let id = d.detail.row.id
+        let ticked = d.ticked
+        let items = d.tickedItems
+        let wait = debounce
+        freesTask = Task { [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            let frees = await Self.frees(of: items, engine: engine)
+            guard !Task.isCancelled, let self, self.detail?.detail.row.id == id, self.detail?.ticked == ticked else {
+                return
+            }
+            self.detail?.frees = frees
+        }
+    }
+
+    /// The open detail again (after a reload): items Grain still lists keep
+    /// their tick, new ones come ticked; gone entirely, the detail closes.
+    private func refreshDetail(_ id: String) async {
+        guard let engine else { return }
+        do {
+            let fetched = try await engine.suggestionDetail(id: id)
+            guard let old = detail, old.detail.row.id == id else { return }
+            let known = Set(old.detail.items.map(\.key))
+            let ticked = Set(fetched.items.filter { item in
+                DetailState.startsTicked(item) && (!known.contains(item.key) || old.ticked.contains(item.key))
+            }.map(\.key))
+            let chosen = fetched.items.filter { ticked.contains($0.key) }
+            let frees = await Self.frees(of: chosen, engine: engine)
+            guard detail?.detail.row.id == id else { return }
+            freesTask?.cancel()
+            detail = DetailState(detail: fetched, ticked: ticked, frees: frees, openApps: openApps(chosen))
+        } catch FfiError.NotFound {
+            if detail?.detail.row.id == id { close() }
+        } catch {
+            report("couldn't read suggestion \(id) again", error)
+        }
+    }
+
+    // MARK: - Keep and Not now
+
+    /// Never suggest `key` again; the toast offers Undo.
+    func keep(_ key: ItemKeyRec) async {
+        await override(key, keep: true)
+    }
+
+    /// Hide `key` for 30 days; the toast offers Undo.
+    func notNow(_ key: ItemKeyRec) async {
+        await override(key, keep: false)
+    }
+
+    private func override(_ key: ItemKeyRec, keep: Bool) async {
+        guard let engine else { return }
+        let name = itemName(key)
+        do {
+            if keep { try await engine.keep(key: key) } else { try await engine.notNow(key: key) }
+        } catch {
+            report(keep ? "couldn't keep \(key.path)" : "couldn't hide \(key.path)", error)
+            app.toasts.info("Couldn't change \(name). Nothing was changed.")
+            return
+        }
+        // Out of the open detail at once; the reload settles every total.
+        if var d = detail, d.detail.items.contains(where: { $0.key == key }) {
+            d.detail.items.removeAll { $0.key == key }
+            d.ticked.remove(key)
+            d.openApps = openApps(d.tickedItems)
+            detail = d
+        }
+        let text = keep ? "Kept \(name) · Grain won't suggest it again" : "Hidden \(name) for 30 days"
+        app.toasts.show(Toast(text, kind: keep ? .check : .exclude, undo: { [weak self] in
+            Task { await self?.clearOverride(key) }
+        }))
+        await reload()
+    }
+
+    /// Undo a Keep or a Not now.
+    func clearOverride(_ key: ItemKeyRec) async {
+        guard let engine else { return }
+        do {
+            try await engine.clearOverride(key: key)
+        } catch {
+            report("couldn't undo the override of \(key.path)", error)
+            app.toasts.info("Couldn't undo. Settings › Cleanup lists kept items.")
+            return
+        }
+        await reload()
+    }
+
+    private func itemName(_ key: ItemKeyRec) -> String {
+        detail?.detail.items.first { $0.key == key }?.name ?? URL(filePath: key.path).lastPathComponent
+    }
+
+    // MARK: - Clean N safe items
+
+    /// The safe rows' items "Clean N safe items" moves to the Trash now.
+    func safeClean() async -> SafeClean {
+        guard let engine, let page else { return SafeClean(nodes: [], frees: Self.zero, openApps: []) }
+        let running = runningApps.running()
+        var nodes: [NodeRef] = []
+        var seen = Set<NodeRef>()
+        var open = Set<String>()
+        for row in page.rows where row.safety == .safe && row.reclaimable > 0 {
+            guard let d = try? await engine.suggestionDetail(id: row.id), case .trash = d.action else { continue }
+            for item in d.items where !item.needsAdmin {
+                guard let node = item.node else { continue }
+                if let owner = item.ownerBundleId, running.contains(owner) {
+                    open.insert(item.ownerName ?? owner)
+                    continue
+                }
+                if seen.insert(node).inserted { nodes.append(node) }
+            }
+        }
+        nonisolated(unsafe) let asked = nodes
+        let frees = asked.isEmpty ? Self.zero : ((try? await engine.totals(nodes: asked)) ?? Self.zero)
+        return SafeClean(nodes: nodes, frees: frees, openApps: open.sorted())
+    }
+
+    // MARK: - running apps
+
+    /// Names of running apps that own any of `items`, sorted.
+    private func openApps(_ items: [DetailItem]) -> [String] {
+        let owners = items.compactMap { item in item.ownerBundleId.map { ($0, item.ownerName ?? $0) } }
+        guard !owners.isEmpty else { return [] }
+        let running = runningApps.running()
+        return Set(owners.filter { running.contains($0.0) }.map(\.1)).sorted()
+    }
+
+    /// An app launched or quit: the open detail's guard again.
+    private func appsChanged() {
+        guard var d = detail else { return }
+        let open = openApps(d.tickedItems)
+        guard open != d.openApps else { return }
+        d.openApps = open
+        detail = d
+    }
+
+    // MARK: - helpers
+
+    private static let zero = TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
+
+    /// What `items` free: `Engine.totals` over their nodes (each file
+    /// once) plus what the tool says each command item takes. If the engine
+    /// can't answer, the items' own sums.
+    private static func frees(of items: [DetailItem], engine: any EngineAPI) async -> TotalsRec {
+        let commands = items.filter { $0.node == nil }
+        var reclaimable = commands.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        var onDisk = commands.reduce(UInt64(0)) { $0.saturatingAdd($1.onDisk) }
+        // The UniFFI records carry no `Sendable` conformance.
+        nonisolated(unsafe) let nodes = items.compactMap(\.node)
+        if !nodes.isEmpty {
+            if let t = try? await engine.totals(nodes: nodes) {
+                reclaimable = reclaimable.saturatingAdd(t.reclaimable)
+                onDisk = onDisk.saturatingAdd(t.onDisk)
+            } else {
+                let files = items.filter { $0.node != nil }
+                reclaimable = files.reduce(reclaimable) { $0.saturatingAdd($1.reclaimable) }
+                onDisk = files.reduce(onDisk) { $0.saturatingAdd($1.onDisk) }
+            }
+        }
+        return TotalsRec(onDisk: onDisk, reclaimable: reclaimable, shared: onDisk.saturatingSubtract(reclaimable))
+    }
+
+    private func report(_ what: String, _ error: any Error) {
+        FileHandle.standardError.write(Data("Grain: \(what): \(error)\n".utf8))
+    }
+}
+
+extension DetailState {
+    /// Whether `item` starts ticked: every item that doesn't need an
+    /// administrator (an all-or-nothing command's too, without a tick box).
+    static func startsTicked(_ item: DetailItem) -> Bool { !item.needsAdmin }
+}
