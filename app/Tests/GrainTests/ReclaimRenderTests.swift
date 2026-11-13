@@ -554,6 +554,45 @@ extension WindowRenderTests {
             #expect(r.app.trash?.confirmation == nil)
         }
 
+        @Test func commandSheetShowsTheExactCommandAndCantBeUndone() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            await r.model.act()
+            guard let sheet = r.model.commandSheet else {
+                Issue.record("no sheet")
+                return
+            }
+            await sheet.plan()
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1280, height: 800),
+                                                  name: "command-sheet")
+            #expect(strings.contains("docker image rm --force postgres:15 node:18-bullseye grain-dev"))
+            #expect(strings.contains("Affects 3 items"))
+            #expect(strings.contains("This can't be undone"))
+            #expect(strings.contains("Stays: Containers and volumes"))
+            #expect(strings.contains("Run") && strings.contains("Cancel"))
+            #expect(r.fake.recordedCommands.isEmpty, "nothing runs before Run")
+        }
+
+        @Test func commandSheetShowsTheResultWithTheDockerNote() async {
+            let r = ReclaimRig()
+            r.model.launcher = OutputLauncher(lines: ["Deleted: sha256:a1b2"])
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            await r.model.act()
+            guard let sheet = r.model.commandSheet else {
+                Issue.record("no sheet")
+                return
+            }
+            await sheet.plan()
+            await sheet.run()
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1280, height: 800),
+                                                  name: "command-sheet-done")
+            // FakeReclaim measures before it records, so the size is
+            // whatever it measured; the title is "Freed X".
+            #expect(strings.contains { $0.hasPrefix("Freed ") })
+            #expect(strings.contains("Docker may take a while to hand this space back to macOS."))
+            #expect(strings.contains("Done"))
+        }
+
         @Test func moveToTrashOnASafeRowGoesStraightToTheConfirmation() async {
             let r = ReclaimRig()
             await r.reclaim.reload()
@@ -569,5 +608,15 @@ extension WindowRenderTests {
             r.app.trash?.answer(false)
             await run.value
         }
+    }
+}
+
+/// Prints `lines` and exits 0, running nothing.
+private struct OutputLauncher: ProcessLauncher {
+    let lines: [String]
+    func run(_ tool: String, _ args: [String], timeout: Duration,
+             output: @escaping @Sendable (String) -> Void) async -> Int32 {
+        for line in lines { output(line) }
+        return 0
     }
 }

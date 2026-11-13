@@ -16,6 +16,12 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     case detailTrash
     /// A command rule's detail ("Run docker command…", "By command").
     case detailCommand
+    /// The command sheet asking: the exact command, "Affects N items",
+    /// "This can't be undone".
+    case commandSheet
+    /// The command sheet after a Docker run: "Freed X", the Docker note,
+    /// the output.
+    case commandDone
 }
 
 /// The audit's suggestions: the m3a mockups' rows (with the real disk's
@@ -141,7 +147,28 @@ enum AuditReclaim {
     }
 
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
-        reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(), detail: detail(kind))
+        let shown: AuditSuggestions = kind == .commandSheet || kind == .commandDone ? .detailCommand : kind
+        reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(),
+                          detail: detail(shown))
+    }
+
+    /// The command sheet of `kind`, over the command detail, without
+    /// running anything.
+    static func seedCommand(_ model: SuggestionsModel, _ kind: AuditSuggestions) {
+        guard kind == .commandSheet || kind == .commandDone, let d = detail(.detailCommand) else { return }
+        model.commandRequest = CommandRequest(ruleId: d.detail.ruleId, title: d.detail.row.title, tool: "docker",
+                                              items: d.tickedItems.compactMap(\.commandItem), allOrNothing: false,
+                                              stays: d.detail.stays)
+        let plan = CommandPlan(ruleId: d.detail.ruleId, toolPath: "/usr/local/bin/docker",
+                               args: ["image", "rm", "--force"] + d.tickedItems.compactMap(\.commandItem),
+                               items: d.tickedItems, estimated: 3 * gb, undoable: false, allOrNothing: false)
+        if kind == .commandSheet {
+            model.commandSheet?.auditSeed(.ready(plan))
+        } else {
+            let output = ["Untagged: postgres:15", "Deleted: sha256:4f6b1a0c2e9d", "Untagged: node:18-bullseye",
+                          "Deleted: sha256:9a2c7e5b1d03"].joined(separator: "\n")
+            model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 0, freed: 2_900_000_000, output: output)))
+        }
     }
 }
 #endif

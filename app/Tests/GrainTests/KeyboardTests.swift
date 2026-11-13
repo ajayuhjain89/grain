@@ -385,6 +385,17 @@ private func escapeEvent() throws -> NSEvent {
     #expect(r.mover.calls.isEmpty)
 }
 
+@Test @MainActor func escClosesTheCommandSheetBeforeTheDetail() async throws {
+    let r = ReclaimRig()
+    await r.reclaim.open(FakeReclaim.dockerImages)
+    await r.model.act()
+    #expect(r.model.commandSheet != nil)
+    #expect(r.model.handleKey(try escapeEvent()))
+    #expect(r.model.commandSheet == nil && r.model.commandRequest == nil)
+    #expect(r.reclaim.detail != nil, "the first Esc only closes the sheet")
+    #expect(r.fake.recordedCommands.isEmpty, "nothing ran")
+}
+
 @Test @MainActor func cmdBracketClosesDetail() async {
     let r = ReclaimRig()
     let router = r.app.commands

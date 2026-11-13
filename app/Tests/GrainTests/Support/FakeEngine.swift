@@ -53,6 +53,12 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var recordTrashedHandler: (([TrashedItem]) throws -> [HistoryEntry])?
     var recordPutBackHandler: (([String]) throws -> Void)?
     var historyHandler: (() throws -> [HistoryEntry])?
+    /// Without them, command runs measure and record through `reclaim`.
+    var measureCommandHandler: ((String) throws -> UInt64)?
+    var recordCommandHandler: ((CommandRunRec) throws -> HistoryEntry)?
+    /// Every recorded command run, in order.
+    var recordedCommands: [CommandRunRec] { lock.withLock { _recordedCommands } }
+    private var _recordedCommands: [CommandRunRec] = []
     /// Told each call's method name as it is recorded (to interleave with
     /// another fake's log).
     var onCall: (@Sendable (String) -> Void)?
@@ -210,8 +216,17 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         try reclaimCall()
         return try reclaim.planCommand(ruleId, items: items)
     }
-    func measureCommand(ruleId: String) throws -> UInt64 { try reclaimCall(); return try reclaim.measure(ruleId) }
-    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { try reclaimCall(); return reclaim.record(rec) }
+    func measureCommand(ruleId: String) throws -> UInt64 {
+        try reclaimCall()
+        if let measureCommandHandler { return try measureCommandHandler(ruleId) }
+        return try reclaim.measure(ruleId)
+    }
+    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry {
+        try reclaimCall()
+        lock.withLock { _recordedCommands.append(rec) }
+        if let recordCommandHandler { return try recordCommandHandler(rec) }
+        return reclaim.record(rec)
+    }
     func systemData() throws -> SystemDataPage { try reclaimCall(); return reclaim.systemData() }
     func macosItems() throws -> [SystemDataItem] { try reclaimCall(); return reclaim.macosItems() }
 }

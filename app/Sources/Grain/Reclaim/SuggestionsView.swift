@@ -60,6 +60,14 @@ struct SuggestionsScreen: View {
             }
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: app.trash?.confirmation)
+        .overlay {
+            if let sheet = model.commandSheet {
+                CommandSheet(model: sheet, binary: app.settings.binary) { model.closeCommand() }
+                    .id(sheet.id)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.commandSheet?.id)
         .toasts(app.toasts)
         .background(WindowKeyMonitor { model.handleKey($0) })
         .onAppear {

@@ -221,6 +221,25 @@ final class AppModel {
         if case .putBack = change { putBackVersion = contentVersion }
     }
 
+    /// A command run finished (`CommandRunner`): read the tool's data
+    /// folder again when it has one, so the map follows, then the disk's
+    /// numbers, and everything that shows the index fetches again
+    /// (Suggestions and Junk files list the tools again).
+    func commandRan(folder: String?) async {
+        guard let engine else { return }
+        if let folder {
+            do {
+                // A folder grown past what a refresh can read waits for the
+                // next scan: a full rescan after every command is too much.
+                _ = try await engine.refreshFolder(path: folder)
+            } catch {
+                report("couldn't read \(folder) again", error)
+            }
+        }
+        if let fresh = try? await engine.disk() { disk = fresh }
+        contentVersion += 1
+    }
+
     /// Ask the map to fly to `node` (it shows next).
     func requestFly(to node: NodeRef) {
         flyRequest = node

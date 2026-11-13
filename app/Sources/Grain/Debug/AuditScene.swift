@@ -260,8 +260,10 @@ final class AuditScene {
         case let .suggestions(kind):
             let reclaim = ReclaimModel(app: app)
             AuditReclaim.seed(reclaim, kind)
+            let model = SuggestionsModel(reclaim: reclaim)
+            AuditReclaim.seedCommand(model, kind)
             return AnyView(AuditWindow(sidebar: sidebar) {
-                SuggestionsScreen(reclaim: reclaim, windowWidth: width)
+                SuggestionsScreen(reclaim: reclaim, windowWidth: width, model: model)
                     .overlay {
                         if kind == .confirm {
                             ConfirmSheet(confirmation: AuditReclaim.confirmation()) { _ in }

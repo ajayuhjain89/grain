@@ -5,7 +5,7 @@ import SwiftUI
 @preconcurrency import GrainFFI
 
 /// A command rule's action, asked from the detail view ("Run docker
-/// command…"): Task 17's command sheet plans it (`planCommand(ruleId:
+/// command…") or a Junk files row ("Run…"): the command sheet plans it (`planCommand(ruleId:
 /// items:)`), shows the exact command and runs it.
 struct CommandRequest: Identifiable, Equatable {
     let id = UUID()
@@ -36,8 +36,18 @@ final class SuggestionsModel {
     var listAnchor: String?
     /// How far the list is scrolled, in points (what it last reported).
     @ObservationIgnored var listOffset: CGFloat = 0
-    /// The command the detail view asks to run; Task 17's sheet shows it.
-    var commandRequest: CommandRequest?
+    /// The command the detail view asks to run; the command sheet shows
+    /// it (`commandSheet`), and closing the sheet sets it back to nil.
+    var commandRequest: CommandRequest? {
+        didSet {
+            guard commandRequest?.id != oldValue?.id else { return }
+            commandSheet = commandRequest.map { CommandSheetModel(request: $0, app: app, launcher: launcher) }
+        }
+    }
+    /// The command sheet showing, made from `commandRequest`.
+    private(set) var commandSheet: CommandSheetModel?
+    /// What runs a command's tool (tests put a fake here).
+    @ObservationIgnored var launcher: any ProcessLauncher = SystemProcessLauncher()
     /// "Clean N safe items" or the detail's Move to Trash is running.
     private(set) var trashing = false
 
@@ -104,6 +114,15 @@ final class SuggestionsModel {
         await trash(nodes, shown: d.frees.onDisk, ask: TrashAsk(stays: d.detail.stays.map { [$0] } ?? []))
     }
 
+    /// Close the command sheet (Cancel, Done, Esc); not while its tool
+    /// runs. False when it can't close or none shows.
+    @discardableResult
+    func closeCommand() -> Bool {
+        guard let sheet = commandSheet, sheet.canClose else { return false }
+        commandRequest = nil
+        return true
+    }
+
     private func trash(_ nodes: [NodeRef], shown: UInt64, ask: TrashAsk) async {
         guard let service = app.trash, !trashing else { return }
         trashing = true
@@ -123,6 +142,12 @@ final class SuggestionsModel {
     func perform(_ action: AppAction) -> Bool {
         switch action {
         case .escape:
+            if commandSheet != nil {
+                // Esc closes the command sheet first; while its tool runs
+                // it does nothing else.
+                closeCommand()
+                return true
+            }
             if let trash = app.trash, trash.confirmation != nil {
                 trash.answer(false)
                 return true
@@ -131,7 +156,7 @@ final class SuggestionsModel {
             back()
             return true
         case .back:
-            guard reclaim.detail != nil else { return false }
+            guard reclaim.detail != nil, commandSheet == nil else { return false }
             back()
             return true
         default:
