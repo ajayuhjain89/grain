@@ -57,7 +57,11 @@ struct MainWindow: View {
                 case .map:
                     MapArea(model: model, windowWidth: width)
                 case .suggestions:
-                    SuggestionsScreen(reclaim: sidebar.reclaim, windowWidth: width)
+                    SuggestionsScreen(reclaim: sidebar.reclaim, windowWidth: width) { node in
+                        // Clicking an item's name flies to it in the map.
+                        model.requestFly(to: node)
+                        sidebar.selection = .disk
+                    }
                 case .junk, .macOS, .systemData:
                     ReclaimScreen(screen: sidebar.screen, reclaim: sidebar.reclaim)
                 }

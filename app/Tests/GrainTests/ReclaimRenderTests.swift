@@ -363,5 +363,211 @@ extension WindowRenderTests {
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")
             #expect(strings.contains("All caught up. Grain will suggest more as things change."))
         }
+
+        // MARK: - the detail view (Task 16)
+
+        private func detailView(_ r: ReclaimRig) -> some View {
+            SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model)
+        }
+
+        @Test func detailShowsUnknownForMissingDates() async {
+            #expect(DetailText.lastUsed(nil) == "unknown")
+            #expect(DetailText.lastUsed(0) == "unknown")
+            let now = Date()
+            #expect(DetailText.lastUsed(Int64(now.timeIntervalSince1970) - 86_400, now: now) == "yesterday")
+            #expect(DetailText.lastUsed(Int64(now.timeIntervalSince1970) - 4 * 30 * 86_400, now: now) == "4 months ago")
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.buildCache)
+            #expect(r.reclaim.detail?.detail.items.first?.lastUsed == nil)
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                  name: "suggestion-detail-unknown")
+            #expect(strings.contains("unknown"))
+            #expect(strings.contains("Suggestions"))
+            #expect(strings.contains("Docker build cache"))
+            #expect(strings.contains("Fairly sure · 0 of 1 signal"))
+        }
+
+        @Test func footerFollowsTicks() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.derivedData)
+            guard let d = r.reclaim.detail else {
+                Issue.record("no detail")
+                return
+            }
+            var f = DetailFooter(state: d)
+            #expect(f.tickedLine == "3 of 3 ticked")
+            #expect(f.freesLine == "Frees 27 GB")
+            #expect(f.actionTitle == "Move to Trash")
+            #expect(f.actionEnabled)
+            r.reclaim.toggle(FakeReclaim.grainDerived)
+            guard await reclaimWait({ r.reclaim.detail?.frees.reclaimable == 24_600_000_000 }),
+                  let after = r.reclaim.detail else {
+                Issue.record("frees didn't follow the tick")
+                return
+            }
+            f = DetailFooter(state: after)
+            #expect(f.tickedLine == "2 of 3 ticked")
+            #expect(f.freesLine == "Frees 25 GB")
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                  name: "suggestion-detail-footer")
+            #expect(strings.contains("2 of 3 ticked"))
+            #expect(strings.contains("Frees 25 GB"))
+        }
+
+        @Test func nothingTickedDisablesAction() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.derivedData)
+            for item in r.reclaim.detail?.detail.items ?? [] { r.reclaim.toggle(item.key) }
+            guard let d = r.reclaim.detail else {
+                Issue.record("no detail")
+                return
+            }
+            let f = DetailFooter(state: d)
+            #expect(!f.actionEnabled)
+            #expect(f.freesLine == "Frees Zero KB")
+            #expect(f.tickedLine == "0 of 3 ticked")
+            // The action does nothing: no plan, no sheet, nothing moved.
+            await r.model.act()
+            await r.model.trashTicked()
+            #expect(r.app.trash?.confirmation == nil)
+            #expect(!r.fake.calls.contains { $0.method == "planTrash" })
+            #expect(r.mover.calls.isEmpty)
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                  name: "suggestion-detail-nothing")
+            #expect(strings.contains("Frees Zero KB"))
+        }
+
+        @Test func backReturnsToTheListAtTheSameScroll() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            r.model.listAnchor = FakeReclaim.matlab
+            await r.model.open(r.reclaim.rows.first { $0.id == FakeReclaim.matlab }!)
+            #expect(r.reclaim.detail != nil)
+            #expect(r.model.perform(.back))
+            #expect(r.reclaim.detail == nil)
+            #expect(r.model.listAnchor == FakeReclaim.matlab)
+            // Drawn: the list comes back scrolled to MATLAB, not at its top.
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 260),
+                                                  name: "suggestions-list-scrolled")
+            #expect(strings.contains("MATLAB"))
+            let scrolled = r.model.listOffset
+            #expect(scrolled > 200, "scrolled \(scrolled) pt")
+            #expect(r.model.listAnchor == FakeReclaim.matlab)
+            // The control: without the anchor, the list is at its top.
+            r.model.listAnchor = nil
+            _ = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 260), name: "suggestions-list-top")
+            #expect(r.model.listOffset < 1)
+        }
+
+        @Test func whyInspectorShowsCommandForByCommand() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            guard let d = r.reclaim.detail?.detail else {
+                Issue.record("no detail")
+                return
+            }
+            #expect(WhyInspector.comesBack(d.comesBack) == ("By command, when needed", "docker pull"))
+            #expect(WhyInspector.comesBack(.automatically) == ("Automatically", nil))
+            #expect(WhyInspector.comesBack(.no) == ("No", nil))
+            #expect(DetailFooter(state: r.reclaim.detail!).actionTitle == "Run docker command…")
+            let (strings, _) = await shownStrings(WhyInspector(detail: d).frame(width: 300, height: 700)
+                .background(Tokens.sheet), size: CGSize(width: 300, height: 700), name: "why-command")
+            #expect(strings.contains(WhyInspector.title))
+            #expect(strings.contains("No container uses them"))
+            #expect(strings.contains("By command, when needed"))
+            #expect(strings.contains("docker pull"))
+            #expect(strings.contains("turn off in Settings › Cleanup"))
+        }
+
+        @Test func whyInspectorShowsStays() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            guard let docker = r.reclaim.detail?.detail else {
+                Issue.record("no detail")
+                return
+            }
+            let (strings, _) = await shownStrings(WhyInspector(detail: docker).frame(width: 300, height: 700)
+                .background(Tokens.sheet), size: CGSize(width: 300, height: 700), name: "why-stays")
+            #expect(strings.contains("Stays"))
+            #expect(strings.contains("Containers and volumes"))
+            // MATLAB's rule has no "Stays": the section is hidden.
+            await r.reclaim.open(FakeReclaim.matlab)
+            guard let matlab = r.reclaim.detail?.detail else {
+                Issue.record("no MATLAB detail")
+                return
+            }
+            let (none, _) = await shownStrings(WhyInspector(detail: matlab).frame(width: 300, height: 700)
+                .background(Tokens.sheet), size: CGSize(width: 300, height: 700), name: "why-no-stays")
+            #expect(!none.contains("Stays"))
+            #expect(none.contains("No"))
+        }
+
+        @Test func needsAdminRowIsDisabledWithItsHelp() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.appCaches)
+            guard let d = r.reclaim.detail,
+                  let icon = d.detail.items.first(where: { $0.key == FakeReclaim.iconServices }) else {
+                Issue.record("no App caches detail")
+                return
+            }
+            #expect(icon.needsAdmin)
+            #expect(!d.isTickable(icon))
+            #expect(!d.ticked.contains(icon.key))
+            r.reclaim.toggle(icon.key)
+            #expect(r.reclaim.detail?.ticked.contains(icon.key) == false)
+            #expect(DetailText.adminHelp == "Needs an administrator · comes with the admin helper (milestone 4)")
+            let f = DetailFooter(state: d)
+            #expect(f.adminLine == "500 MB needs an administrator")
+            #expect(f.tickedLine == "3 of 4 ticked")
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                  name: "suggestion-detail-admin")
+            #expect(strings.contains("500 MB needs an administrator"))
+        }
+
+        @Test func footerSaysWhichAppIsOpen() async {
+            let r = ReclaimRig(running: [FakeReclaim.slackBundle])
+            await r.reclaim.open(FakeReclaim.appCaches)
+            guard let d = r.reclaim.detail else {
+                Issue.record("no detail")
+                return
+            }
+            let f = DetailFooter(state: d)
+            #expect(f.openLine == "Slack is open. Quit it first.")
+            #expect(!f.actionEnabled)
+            await r.model.act()
+            #expect(r.app.trash?.confirmation == nil)
+            let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
+                                                  name: "suggestion-detail-open-app")
+            #expect(strings.contains("Slack is open. Quit it first."))
+            // Unticking Slack's cache frees the action.
+            r.reclaim.toggle(FakeReclaim.slackCache)
+            #expect(r.reclaim.detail.map { DetailFooter(state: $0).actionEnabled } == true)
+        }
+
+        @Test func commandActionAsksForTheCommandSheet() async {
+            let r = ReclaimRig()
+            await r.reclaim.open(FakeReclaim.dockerImages)
+            await r.model.act()
+            #expect(r.model.commandRequest?.ruleId == "docker.unused_images")
+            #expect(r.model.commandRequest?.items == ["postgres:15", "node:18-bullseye", "grain-dev"])
+            #expect(r.model.commandRequest?.tool == "docker")
+            #expect(r.app.trash?.confirmation == nil)
+        }
+
+        @Test func moveToTrashOnASafeRowGoesStraightToTheConfirmation() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let row = r.reclaim.rows.first { $0.id == FakeReclaim.derivedData }!
+            let run = Task { await r.model.open(row, act: true) }
+            guard await reclaimWait({ r.app.trash?.confirmation != nil }), let ask = r.app.trash?.confirmation else {
+                Issue.record("no confirmation")
+                return
+            }
+            #expect(r.reclaim.detail?.detail.row.id == FakeReclaim.derivedData)
+            #expect(ask.staysLines == ["Stays: Your projects and Xcode"])
+            #expect(ask.freesText == "27 GB")
+            r.app.trash?.answer(false)
+            await run.value
+        }
     }
 }

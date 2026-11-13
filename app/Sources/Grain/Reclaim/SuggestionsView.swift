@@ -2,8 +2,10 @@ import SwiftUI
 @preconcurrency import GrainFFI
 
 /// Free up space › Suggestions (spec §5.2): the list with its header and
-/// inspector; a row opens its detail in place. The confirmation of a
-/// trash and the toasts show over it.
+/// inspector; a row opens its detail in place, like a zoom, with the
+/// breadcrumb "Suggestions › <title>" (back with ⌘[ or Esc) and "Why Grain
+/// suggests this" in the inspector. The confirmation of a trash and the
+/// toasts show over it.
 struct SuggestionsScreen: View {
     let reclaim: ReclaimModel
     var windowWidth: CGFloat = 1280
@@ -11,6 +13,10 @@ struct SuggestionsScreen: View {
     var fly: (NodeRef) -> Void = { _ in }
     @State private var model: SuggestionsModel
     @State private var commandsOwner: UUID?
+    /// In a narrow window the inspector would cover the rows' sizes and
+    /// the detail's action: there it starts hidden, behind the toggle.
+    @State private var overlayShown = false
+    @Environment(\.openSettings) private var openSettings
 
     init(reclaim: ReclaimModel, windowWidth: CGFloat = 1280, model: SuggestionsModel? = nil,
          fly: @escaping (NodeRef) -> Void = { _ in }) {
@@ -28,12 +34,25 @@ struct SuggestionsScreen: View {
             main
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .overlay(alignment: .trailing) {
-                    if case .overlay = placement { panel(placement) }
+                    if case .overlay = placement, overlayShown {
+                        panel(placement)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
+                .overlay(alignment: .topTrailing) {
+                    if case .overlay = placement {
+                        InspectorToggle(isOn: $overlayShown)
+                            .help("Inspector (⌥⌘I)")
+                            .padding(.top, 10)
+                            .padding(.trailing, 12)
+                    }
+                }
+                .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: overlayShown)
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Tokens.sheet)
+        .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: reclaim.detail?.detail.row.id)
         .overlay {
             if let trash = app.trash, let ask = trash.confirmation {
                 ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
@@ -44,18 +63,31 @@ struct SuggestionsScreen: View {
         .toasts(app.toasts)
         .background(WindowKeyMonitor { model.handleKey($0) })
         .onAppear {
-            commandsOwner = app.commands.attach({ model.perform($0) }, actions: SuggestionsModel.actions)
+            commandsOwner = app.commands.attach({ action in
+                if action == .inspector { overlayShown.toggle() } else { model.perform(action) }
+            }, actions: SuggestionsModel.actions.union([.inspector]))
         }
         .onDisappear { app.commands.detach(commandsOwner) }
     }
 
     @ViewBuilder private var main: some View {
-        SuggestionsList(model: model)
+        if let state = reclaim.detail {
+            SuggestionDetailView(model: model, state: state, fly: fly)
+                .transition(.asymmetric(insertion: .offset(x: 24).combined(with: .opacity), removal: .opacity))
+        } else {
+            SuggestionsList(model: model)
+                .transition(.opacity)
+        }
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
         InspectorPanel(placement: placement) {
-            SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary)
+            if let state = reclaim.detail {
+                WhyInspector(detail: state.detail, openSettings: { openSettings() })
+                    .id(state.detail.row.id)
+            } else {
+                SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary)
+            }
         }
     }
 }
@@ -111,6 +143,7 @@ struct SuggestionsList: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollPosition(id: $model.listAnchor, anchor: .top)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in model.listOffset = y }
     }
 
     /// The header's anchor (the list's top).

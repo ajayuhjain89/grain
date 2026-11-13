@@ -347,3 +347,60 @@ extension WindowRenderTests {
         #expect(!(window.firstResponder is MapKeyResponder.KeyView))
     }
 }
+
+// MARK: - Suggestions' detail view (Task 16)
+
+/// An Esc key press, as the window's monitor sees it.
+@MainActor
+private func escapeEvent() throws -> NSEvent {
+    try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                  windowNumber: 0, context: nil, characters: "\u{1b}",
+                                  charactersIgnoringModifiers: "\u{1b}", isARepeat: false,
+                                  keyCode: QuickLookController.KeyCode.escape))
+}
+
+@Test @MainActor func escClosesDetail() async throws {
+    let r = ReclaimRig()
+    await r.reclaim.open(FakeReclaim.derivedData)
+    #expect(r.reclaim.detail != nil)
+    // Esc through the window's key routing closes the detail…
+    #expect(r.model.handleKey(try escapeEvent()))
+    #expect(r.reclaim.detail == nil)
+    // …and on the list it isn't used (it goes on to whoever has focus).
+    #expect(!r.model.handleKey(try escapeEvent()))
+}
+
+@Test @MainActor func escClosesTheConfirmationBeforeTheDetail() async throws {
+    let r = ReclaimRig()
+    await r.reclaim.open(FakeReclaim.derivedData)
+    let run = Task { await r.model.trashTicked() }
+    guard await reclaimWait({ r.app.trash?.confirmation != nil }) else {
+        Issue.record("no confirmation")
+        return
+    }
+    #expect(r.model.handleKey(try escapeEvent()))
+    await run.value
+    #expect(r.app.trash?.confirmation == nil)
+    #expect(r.reclaim.detail != nil, "the first Esc only cancels the sheet")
+    #expect(r.mover.calls.isEmpty)
+}
+
+@Test @MainActor func cmdBracketClosesDetail() async {
+    let r = ReclaimRig()
+    let router = r.app.commands
+    // As the Suggestions screen attaches: ⌘[ and Esc only.
+    let owner = router.attach({ r.model.perform($0) }, actions: SuggestionsModel.actions)
+    defer { router.detach(owner) }
+    #expect(router.isAvailable(.back))
+    #expect(!router.isAvailable(.search) && !router.isAvailable(.trash))
+    await r.reclaim.open(FakeReclaim.derivedData)
+    #expect(r.reclaim.detail != nil)
+    router.perform(.back)
+    #expect(r.reclaim.detail == nil)
+    // A screen that went away detaches only itself.
+    let other = router.attach({ _ in })
+    router.detach(owner)
+    #expect(router.active)
+    router.detach(other)
+    #expect(!router.active)
+}

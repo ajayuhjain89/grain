@@ -121,6 +121,7 @@ struct MapArea: View {
         .onChange(of: model.phase, initial: true) { syncInspector() }
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
+        .task(id: model.flyRequest) { await flyRequested() }
         .onChange(of: model.contentVersion) {
             listRow = nil
             indexChangedInPlace()
@@ -371,6 +372,20 @@ struct MapArea: View {
             AuditHooks.shared.map = made
             #endif
         }
+    }
+
+    /// Another screen asked to fly to an item (Suggestions' item names):
+    /// once the map is laid out (within 5 s), fly there.
+    private func flyRequested() async {
+        guard model.flyRequest != nil else { return }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while map?.hasLayout != true || map?.canvasSize == .zero {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard let map, let node = model.takeFlyRequest() else { return }
+        if style == .list { style = .map }
+        await FlyTo.run(to: node, on: map)
     }
 
     /// A trash or a Put back changed the index: the map re-lays out the

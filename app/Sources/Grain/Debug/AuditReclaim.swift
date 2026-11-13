@@ -11,6 +11,11 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     /// "Clean N safe items" asking, with "Frees", "Stays" and what was left
     /// out.
     case confirm
+    /// A trash rule's detail: an item unticked, one that needs an
+    /// administrator, an open app, a date that is unknown.
+    case detailTrash
+    /// A command rule's detail ("Run docker command…", "By command").
+    case detailCommand
 }
 
 /// The audit's suggestions: the m3a mockups' rows (with the real disk's
@@ -76,8 +81,67 @@ enum AuditReclaim {
                                  leftOut: s.leftOutLine)
     }
 
+    private static func item(_ path: String, node: UInt32?, command: String? = nil, _ reclaimable: Double,
+                             daysAgo: Int64?, owner: (String, String)? = nil, needsAdmin: Bool = false) -> DetailItem {
+        let now = Int64(Date().timeIntervalSince1970)
+        return DetailItem(key: ItemKeyRec(path: command.map { "docker:\($0)" } ?? path, inode: UInt64(node ?? 0)),
+                          node: node.map { NodeRef(generation: 1, id: $0) }, commandItem: command,
+                          name: command ?? URL(filePath: path).lastPathComponent, path: command == nil ? path : "",
+                          lastUsed: daysAgo.map { now - $0 * 86_400 }, reclaimable: UInt64(reclaimable * Double(gb)),
+                          onDisk: UInt64(reclaimable * Double(gb)), ownerBundleId: owner?.0, ownerName: owner?.1,
+                          needsAdmin: needsAdmin)
+    }
+
+    static func detail(_ kind: AuditSuggestions) -> DetailState? {
+        switch kind {
+        case .detailTrash:
+            let caches = "/Users/me/Library/Caches"
+            let items = [
+                item("\(caches)/com.tinyspeck.slackmacgap", node: 21, 8, daysAgo: 2,
+                     owner: ("com.tinyspeck.slackmacgap", "Slack")),
+                item("\(caches)/com.spotify.client", node: 22, 4, daysAgo: 40),
+                item("\(caches)/com.microsoft.VSCode.ShipIt/update.1.96.2", node: 23, 2, daysAgo: nil),
+                item("/Library/Caches/com.apple.iconservices.store", node: 24, 0.5, daysAgo: 400, needsAdmin: true),
+            ]
+            let d = SuggestionDetail(row: rows[1], items: items,
+                                     evidence: [EvidenceRec(claim: "Cache folders", source: "Caches rule", reliable: true),
+                                                EvidenceRec(claim: "Apps rebuild them", source: "App lens", reliable: true),
+                                                EvidenceRec(claim: "Last used: unknown for 1 folder", source: "",
+                                                            reliable: false)],
+                                     consequence: "Apps may start a little slower once while they rebuild their caches.",
+                                     comesBack: .automatically, stays: "Your apps and their settings", action: .trash,
+                                     ruleId: "caches.apps", ruleTitle: "App caches", allOrNothing: false)
+            let ticked = Set([items[0].key, items[1].key])
+            return DetailState(detail: d, ticked: ticked, frees: TotalsRec(onDisk: 12 * gb, reclaimable: 12 * gb, shared: 0),
+                               openApps: ["Slack"])
+        case .detailCommand:
+            let items = [
+                item("", node: nil, command: "postgres:15", 1.9, daysAgo: 120),
+                item("", node: nil, command: "node:18-bullseye", 1.1, daysAgo: 210),
+                item("", node: nil, command: "grain-dev", 2.4, daysAgo: 1),
+            ]
+            let d = SuggestionDetail(row: rows[2], items: items,
+                                     evidence: [EvidenceRec(claim: "No container uses these images", source: "docker",
+                                                            reliable: true),
+                                                EvidenceRec(claim: "Not pulled or run in 4+ months", source: "docker",
+                                                            reliable: true),
+                                                EvidenceRec(claim: "Build cache has no reliable date", source: "",
+                                                            reliable: false)],
+                                     consequence: "The next docker run of these images downloads them again (minutes, a "
+                                         + "few GB of bandwidth). Containers and volumes are not touched.",
+                                     comesBack: .byCommand(command: "docker pull postgres:15 node:18-bullseye"),
+                                     stays: "Containers and volumes",
+                                     action: .command(tool: "docker", args: ["image", "rm", "--force"]),
+                                     ruleId: "docker.unused_images", ruleTitle: "Docker", allOrNothing: false)
+            return DetailState(detail: d, ticked: Set([items[0].key, items[1].key]),
+                               frees: TotalsRec(onDisk: 3 * gb, reclaimable: 3 * gb, shared: 0), openApps: [])
+        default:
+            return nil
+        }
+    }
+
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
-        reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(), detail: nil)
+        reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(), detail: detail(kind))
     }
 }
 #endif

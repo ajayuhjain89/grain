@@ -68,6 +68,9 @@ final class AppModel {
     /// The `contentVersion` a Put back made, if any: the list may select
     /// the put-back item again by its name and place.
     private(set) var putBackVersion: Int?
+    /// An item another screen asked the map to fly to (Suggestions' item
+    /// names); the map screen takes it once it is laid out.
+    private(set) var flyRequest: NodeRef?
     /// The app's toasts (design §32).
     let toasts: ToastCenter
     /// Move to Trash and Put back; made with the engine.
@@ -216,6 +219,17 @@ final class AppModel {
         }
         contentVersion += 1
         if case .putBack = change { putBackVersion = contentVersion }
+    }
+
+    /// Ask the map to fly to `node` (it shows next).
+    func requestFly(to node: NodeRef) {
+        flyRequest = node
+    }
+
+    /// The map takes the fly request (once).
+    func takeFlyRequest() -> NodeRef? {
+        defer { flyRequest = nil }
+        return flyRequest
     }
 
     /// Reveal in Finder: select `node` (named `name`) in a Finder window.

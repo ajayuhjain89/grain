@@ -34,6 +34,8 @@ final class SuggestionsModel {
     /// The row at the top of the list: the list comes back there after the
     /// detail view.
     var listAnchor: String?
+    /// How far the list is scrolled, in points (what it last reported).
+    @ObservationIgnored var listOffset: CGFloat = 0
     /// The command the detail view asks to run; Task 17's sheet shows it.
     var commandRequest: CommandRequest?
     /// "Clean N safe items" or the detail's Move to Trash is running.
