@@ -39,6 +39,13 @@ pub fn project_roots(index: &Index) -> Vec<String> {
         .collect()
 }
 
+/// The earliest last-used date taken as a real use: 2001-01-01, the start of
+/// Mac OS X's clock. Earlier dates are placeholders some apps ship with (every
+/// file stamped 1980 or 1970 for reproducible builds), which Spotlight copies
+/// into `kMDItemLastUsedDate`; read as a use they'd make a daily app look
+/// unused for decades. Such an app is "unknown" instead (spec §2).
+pub const PLAUSIBLE_USE: i64 = 978_307_200;
+
 /// What callers ask about usage. Every answer is `None` when unknown.
 pub trait UsageLookup {
     /// When the app at `app_path` was last opened, Unix seconds.
@@ -107,7 +114,9 @@ impl Usage {
                 Some(e) if e.mtime == mtime && mtime.is_some() => e,
                 _ => AppEntry {
                     mtime,
-                    used: spotlight.last_used(path),
+                    used: spotlight
+                        .last_used(path)
+                        .filter(|&(t, _)| t >= PLAUSIBLE_USE),
                 },
             };
             fresh_apps.insert(path.clone(), entry);
@@ -211,5 +220,35 @@ mod tests {
         assert_eq!(fake.calls.get(), 2);
         assert_eq!(usage.app_last_used(&used), Some(1_690_000_000));
         assert_eq!(usage.app_use_count(&never), None);
+    }
+
+    /// Apps built with every file stamped 1980 (or 1970) carry that stamp as
+    /// Spotlight's "last used": a placeholder, not a use. Claude.app did this
+    /// on the developer's Mac and was offered as "not opened in 570 months".
+    #[test]
+    fn a_placeholder_last_used_date_is_unknown_not_unused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stamped = tmp.path().join("Stamped.app");
+        let epoch = tmp.path().join("Epoch.app");
+        let real = tmp.path().join("Real.app");
+        for p in [&stamped, &epoch, &real] {
+            std::fs::create_dir(p).unwrap();
+        }
+        let [stamped, epoch, real] = [stamped, epoch, real].map(|p| p.display().to_string());
+        let fake = FakeSpotlight {
+            answers: HashMap::from([
+                // 1979-12-31 18:30 UTC, what mdls showed for Claude.app.
+                (stamped.clone(), (315_513_000, 0)),
+                (epoch.clone(), (0, 3)),
+                // 2001-01-02: the earliest date taken as a real use is 2001.
+                (real.clone(), (978_393_600, 1)),
+            ]),
+            calls: Cell::new(0),
+        };
+        let usage = Usage::gather(&[stamped.clone(), epoch.clone(), real.clone()], &[], &fake);
+        assert_eq!(usage.app_last_used(&stamped), None);
+        assert_eq!(usage.app_use_count(&stamped), None);
+        assert_eq!(usage.app_last_used(&epoch), None);
+        assert_eq!(usage.app_last_used(&real), Some(978_393_600));
     }
 }
