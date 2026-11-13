@@ -106,6 +106,8 @@ final class ReclaimModel {
     @ObservationIgnored private var freesTask: Task<Void, Never>?
     @ObservationIgnored private var appsTask: Task<Void, Never>?
     @ObservationIgnored private var watching = false
+    /// The running apps' paths the engine last heard, sorted.
+    @ObservationIgnored private var sentApps: [String]?
 
     init(app: AppModel, runningApps: any RunningApps = SystemRunningApps(), debounce: Duration = .milliseconds(50)) {
         self.app = app
@@ -166,6 +168,7 @@ final class ReclaimModel {
         reloads += 1
         let mine = reloads
         func current() -> Bool { mine == reloads }
+        await sendRunningApps()
         do {
             let fresh = try await engine.suggestions()
             guard current() else { return }
@@ -385,15 +388,41 @@ final class ReclaimModel {
         return Set(owners.filter { running.contains($0.0) }.map(\.1)).sorted()
     }
 
-    /// An app launched or quit: the open detail's guard again, and what
-    /// "Clean N safe items" can take.
+    /// Tell the engine which apps run now, when that changed since it last
+    /// heard: a running app is never an unused one (spec §3.5). True when
+    /// it heard something new.
+    @discardableResult
+    private func sendRunningApps() async -> Bool {
+        guard let engine else { return false }
+        let paths = Array(Set(runningApps.paths())).sorted()
+        guard paths != sentApps else { return false }
+        sentApps = paths
+        do {
+            try await engine.setRunningApps(paths: paths)
+            return true
+        } catch {
+            sentApps = nil
+            report("couldn't tell the engine which apps run", error)
+            return false
+        }
+    }
+
+    /// An app launched or quit: the engine hears it (Suggestions read
+    /// again when the running apps changed), the open detail's guard
+    /// again, and what "Clean N safe items" can take.
     private func appsChanged() {
-        if safe != nil {
-            Task { [weak self] in
-                guard let self else { return }
-                let fresh = await self.safeClean()
-                self.safe = fresh
+        let mine = reloads
+        Task { [weak self] in
+            guard let self else { return }
+            if await self.sendRunningApps(), self.app.hasIndex, self.watching {
+                await self.reload()
+                return
             }
+            guard self.safe != nil, mine == self.reloads else { return }
+            let fresh = await self.safeClean()
+            // A reload that started meanwhile has newer numbers.
+            guard mine == self.reloads else { return }
+            self.safe = fresh
         }
         guard var d = detail else { return }
         let open = openApps(d.tickedItems)

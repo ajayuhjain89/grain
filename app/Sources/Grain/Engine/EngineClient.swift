@@ -195,6 +195,10 @@ final class EngineClient: EngineAPI {
         try await call { try $0.clearOverride(key: key) }
     }
 
+    func setRunningApps(paths: [String]) async throws {
+        try await call { try $0.setRunningApps(paths: paths) }
+    }
+
     func totals(nodes: [NodeRef]) async throws -> TotalsRec {
         try await call { try $0.totals(nodes: nodes) }
     }

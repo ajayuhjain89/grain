@@ -215,7 +215,13 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     private var _ruleSwitches: [(id: String, on: Bool)] = []
     func keep(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "keep") }
     func notNow(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "notNow") }
-    func setRunningApps(paths: [String]) throws {}
+    func setRunningApps(paths: [String]) throws {
+        record()
+        lock.withLock { _runningApps.append(paths) }
+    }
+    /// Every `setRunningApps` call's paths, in order.
+    var runningApps: [[String]] { lock.withLock { _runningApps } }
+    private var _runningApps: [[String]] = []
     func clearOverride(key: ItemKeyRec) throws { try reclaimCall(); reclaim.clear(key) }
     func totals(nodes: [NodeRef]) throws -> TotalsRec { try reclaimCall(); return reclaim.totals(nodes) }
     func overridesNotice() throws -> String? { record(); return overridesNoticeText }

@@ -9,6 +9,7 @@ private let gb = FakeReclaim.gb
 private final class FakeRunningApps: RunningApps, @unchecked Sendable {
     private let lock = NSLock()
     private var ids: Set<String>
+    private var bundles: [String: String] = [:]
     private var continuation: AsyncStream<Void>.Continuation?
     private let stream: AsyncStream<Void>
 
@@ -20,10 +21,20 @@ private final class FakeRunningApps: RunningApps, @unchecked Sendable {
     }
 
     func running() -> Set<String> { lock.withLock { ids } }
+    /// `/Applications/<id>.app`, or the path `launch` gave.
+    func paths() -> [String] { lock.withLock { ids.map { bundles[$0] ?? "/Applications/\($0).app" } } }
     func changes() -> AsyncStream<Void> { stream }
 
     func quit(_ id: String) {
         _ = lock.withLock { ids.remove(id) }
+        continuation?.yield()
+    }
+
+    func launch(_ id: String, at path: String) {
+        lock.withLock {
+            ids.insert(id)
+            bundles[id] = path
+        }
         continuation?.yield()
     }
 }
@@ -280,4 +291,40 @@ private func summary() -> ScanSummary {
         return
     }
     #expect(!r.model.rows.contains { $0.id == FakeReclaim.matlab })
+}
+
+@Test @MainActor func theEngineHearsTheRunningAppsAtEveryReloadAndOnEveryLaunchOrQuit() async {
+    let apps = FakeRunningApps()
+    apps.launch("com.tinyspeck.slackmacgap", at: "/Applications/Slack.app")
+    let r = rig(apps: apps)
+    r.model.start()
+    r.app.scanFinished(summary())
+    guard await waitUntil({ r.model.page != nil }) else {
+        Issue.record("a new index didn't load suggestions")
+        return
+    }
+    #expect(r.fake.runningApps.last == ["/Applications/Slack.app"])
+    let reads = r.fake.calls.filter { $0.method == "suggestions" }.count
+    // A launch: the engine hears it and Suggestions are read again (a
+    // running app is never an unused one).
+    apps.launch("com.mathworks.matlab", at: "/Applications/MATLAB_R2024a.app")
+    guard await waitUntil({ r.fake.runningApps.last == ["/Applications/MATLAB_R2024a.app", "/Applications/Slack.app"] })
+    else {
+        Issue.record("the engine never heard MATLAB launch: \(r.fake.runningApps)")
+        return
+    }
+    guard await waitUntil({ r.fake.calls.filter { $0.method == "suggestions" }.count > reads }) else {
+        Issue.record("a launch didn't read Suggestions again")
+        return
+    }
+    // A quit too.
+    apps.quit("com.mathworks.matlab")
+    guard await waitUntil({ r.fake.runningApps.last == ["/Applications/Slack.app"] }) else {
+        Issue.record("the engine never heard MATLAB quit: \(r.fake.runningApps)")
+        return
+    }
+    // Nothing changed: the engine isn't told again.
+    let told = r.fake.runningApps.count
+    await r.model.reload()
+    #expect(r.fake.runningApps.count == told)
 }

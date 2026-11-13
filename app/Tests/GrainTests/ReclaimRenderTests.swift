@@ -22,6 +22,7 @@ private final class TestRunningApps: RunningApps, @unchecked Sendable {
     }
 
     func running() -> Set<String> { lock.withLock { ids } }
+    func paths() -> [String] { lock.withLock { ids.map { "/Applications/\($0).app" } } }
     func changes() -> AsyncStream<Void> { stream }
 
     func quit(_ id: String) {

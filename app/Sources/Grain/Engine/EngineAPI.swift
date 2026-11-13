@@ -83,6 +83,9 @@ protocol EngineAPI: Sendable {
     func notNow(key: ItemKeyRec) async throws
     /// Undo a Keep or a Not now.
     func clearOverride(key: ItemKeyRec) async throws
+    /// The bundle paths of the apps running now: they are never unused
+    /// apps, and System Data leaves their items out of its targets.
+    func setRunningApps(paths: [String]) async throws
     /// The three numbers of `nodes`, each file once.
     func totals(nodes: [NodeRef]) async throws -> TotalsRec
     /// Why overrides.json couldn't be read, once.
