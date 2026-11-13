@@ -62,6 +62,15 @@ final class CommandSheetModel: Identifiable {
         phase = .done(plan, result)
     }
 
+    /// Stop the tool (D7): SIGTERM, SIGKILL after 5 s; the run then
+    /// measures what it freed and Cleanup history records it as stopped.
+    func stop() {
+        runner?.stop()
+    }
+
+    /// Stop was pressed and the tool hasn't exited yet.
+    var stopping: Bool { runner?.stopping == true }
+
     /// The sheet can close (Cancel, Done, Esc): not while the tool runs.
     var canClose: Bool {
         if case .running = phase { return false }
@@ -86,8 +95,12 @@ final class CommandSheetModel: Identifiable {
         }
     }
 
-    /// "Freed 3.0 GB", or "docker failed (exit 1)".
+    /// "Freed 3.0 GB", "Stopped · freed 1.2 GB", or "docker failed (exit 1)".
     static func resultTitle(_ result: CommandResult, tool: String, binary: Bool = false) -> String {
+        if result.stopped {
+            guard result.measured else { return "Stopped" }
+            return "Stopped · freed \(ByteFormat.string(result.freed, binary: binary))"
+        }
         guard result.succeeded else { return "\(tool) failed (exit \(result.exit))" }
         guard result.measured else { return "\(tool) finished" }
         return "Freed \(ByteFormat.string(result.freed, binary: binary))"
@@ -96,7 +109,9 @@ final class CommandSheetModel: Identifiable {
     /// Under a result's title.
     func resultNote(_ result: CommandResult) -> [String] {
         var out: [String] = []
-        if result.exit == SystemProcessLauncher.timedOut {
+        if result.stopped {
+            out.append("You stopped \(tool). What it removed before it stopped is gone.")
+        } else if result.exit == SystemProcessLauncher.timedOut {
             out.append("It ran for more than 10 minutes, so Grain stopped it.")
         }
         if result.succeeded, !result.measured {
@@ -109,6 +124,8 @@ final class CommandSheetModel: Identifiable {
     }
 
     static let dockerNote = "Docker may take a while to hand this space back to macOS."
+    static let runningLine = "Running… Grain stops it after 10 minutes."
+    static let stoppingLine = "Stopping…"
     static let cantUndo = "This can't be undone"
 
     /// "Affects 3 items"
@@ -190,7 +207,7 @@ struct CommandSheet: View {
 
     private var icon: String {
         switch model.phase {
-        case let .done(_, r): r.succeeded ? "checkmark.circle" : "exclamationmark.triangle"
+        case let .done(_, r): r.succeeded ? "checkmark.circle" : r.stopped ? "stop.circle" : "exclamationmark.triangle"
         default: "terminal"
         }
     }
@@ -243,10 +260,17 @@ struct CommandSheet: View {
             outputBox(model.runner?.lines ?? [])
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Running… Grain stops it after 10 minutes.").auditText()
+                Text(model.stopping ? CommandSheetModel.stoppingLine : CommandSheetModel.runningLine).auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                Button { model.stop() } label: {
+                    Text("Stop").auditText()
+                }
+                .controlSize(.large)
+                .disabled(model.stopping)
+                .help("Stops \(model.tool). What it already removed stays removed.")
             }
             .padding(.top, 16)
         case let .done(plan, result):

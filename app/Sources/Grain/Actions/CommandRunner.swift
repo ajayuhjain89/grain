@@ -8,6 +8,9 @@ protocol ProcessLauncher: Sendable {
     /// Run `tool` (an absolute path) with `args`. Every line it prints (its
     /// output and errors together) goes to `output`, from any thread. The
     /// exit status, or −1 when it ran past `timeout` and was stopped.
+    /// Cancelling the calling task stops the tool (Stop): SIGTERM, then
+    /// SIGKILL `SystemProcessLauncher.killAfter` later; `run` still returns
+    /// once it has exited.
     func run(_ tool: String, _ args: [String], timeout: Duration,
              output: @escaping @Sendable (String) -> Void) async -> Int32
 }
@@ -22,6 +25,8 @@ struct SystemProcessLauncher: ProcessLauncher {
     static let couldNotStart: Int32 = 127
     /// What `run` returns when the tool ran past its timeout.
     static let timedOut: Int32 = -1
+    /// After Stop's SIGTERM, how long the tool gets before SIGKILL (D7).
+    static let killAfter: Duration = .seconds(5)
 
     func run(_ tool: String, _ args: [String], timeout: Duration,
              output: @escaping @Sendable (String) -> Void) async -> Int32 {
@@ -36,11 +41,8 @@ struct SystemProcessLauncher: ProcessLauncher {
         pipe.fileHandleForReading.readabilityHandler = { handle in
             state.read(handle.availableData)
         }
-        let exited = AsyncStream<Int32>.makeStream()
-        process.terminationHandler = { p in
-            exited.continuation.yield(p.terminationStatus)
-            exited.continuation.finish()
-        }
+        let exited = ExitWaiter()
+        process.terminationHandler = { p in exited.finish(p.terminationStatus) }
         do {
             try process.run()
         } catch {
@@ -59,15 +61,25 @@ struct SystemProcessLauncher: ProcessLauncher {
         let queue = DispatchQueue.global(qos: .userInitiated)
         queue.asyncAfter(deadline: .now() + Self.seconds(timeout), execute: term)
         queue.asyncAfter(deadline: .now() + Self.seconds(timeout) + 2, execute: killItem)
-        var status: Int32 = Self.couldNotStart
-        for await s in exited.stream { status = s }
+        // Waits for the exit whether or not the task is cancelled: a
+        // cancelled wait would return before the tool is gone.
+        let status = await withTaskCancellationHandler {
+            await exited.wait()
+        } onCancel: {
+            kill(pid, SIGTERM)
+            queue.asyncAfter(deadline: .now() + Self.seconds(Self.killAfter)) {
+                // Not once it has exited: the pid may be another's by then.
+                if !exited.done { kill(pid, SIGKILL) }
+            }
+        }
         term.cancel()
         killItem.cancel()
         // What it printed last: wait for the end of its output, briefly (a
         // child it left behind may hold the pipe open).
         let deadline = ContinuousClock.now + .seconds(1)
         while !state.atEnd, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+            // Not `Task.sleep`: it returns at once in a stopped task.
+            await ExitWaiter.pause(milliseconds: 10)
         }
         pipe.fileHandleForReading.readabilityHandler = nil
         state.flush()
@@ -78,6 +90,43 @@ struct SystemProcessLauncher: ProcessLauncher {
 extension SystemProcessLauncher {
     static func seconds(_ d: Duration) -> Double {
         Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+    }
+}
+
+/// A process's exit status, waited for without regard to cancellation.
+private final class ExitWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var status: Int32?
+    private var waiter: CheckedContinuation<Int32, Never>?
+
+    /// It has exited.
+    var done: Bool { lock.withLock { status != nil } }
+
+    func finish(_ s: Int32) {
+        let w: CheckedContinuation<Int32, Never>? = lock.withLock {
+            status = s
+            defer { waiter = nil }
+            return waiter
+        }
+        w?.resume(returning: s)
+    }
+
+    func wait() async -> Int32 {
+        await withCheckedContinuation { c in
+            let done: Int32? = lock.withLock {
+                if let status { return status }
+                waiter = c
+                return nil
+            }
+            if let done { c.resume(returning: done) }
+        }
+    }
+
+    /// A short pause that a cancelled task sits through too.
+    static func pause(milliseconds: Int) async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { c.resume() }
+        }
     }
 }
 
@@ -137,8 +186,10 @@ struct CommandResult: Equatable, Sendable {
     /// Both measurements were taken. When the lister failed, `freed` is 0
     /// and the sheet says it couldn't be measured.
     var measured = true
+    /// The user pressed Stop: `freed` is still what was measured.
+    var stopped = false
 
-    var succeeded: Bool { exit == 0 }
+    var succeeded: Bool { exit == 0 && !stopped }
 }
 
 /// What a command sheet shows of a command (spec §5.5).
@@ -183,6 +234,8 @@ final class CommandRunner {
     /// The last `keptLines` lines the tool printed, as they arrive.
     private(set) var lines: [String] = []
     private(set) var running = false
+    /// Stop was pressed: the tool has had SIGTERM (SIGKILL 5 s later).
+    private(set) var stopping = false
 
     #if DEBUG
     /// The UI audit's running sheet: output so far, nothing launched.
@@ -195,6 +248,7 @@ final class CommandRunner {
     @ObservationIgnored private let launcher: any ProcessLauncher
     @ObservationIgnored private let timeout: Duration
     @ObservationIgnored private let changed: @MainActor (_ folder: String?) async -> Void
+    @ObservationIgnored private var launch: Task<Int32, Never>?
 
     /// `changed` hears that a run finished, with the tool's data folder to
     /// read again (when there is one): the app refreshes the index and
@@ -210,30 +264,54 @@ final class CommandRunner {
 
     func run(_ plan: CommandPlan) async -> CommandResult {
         running = true
+        stopping = false
         lines = []
-        defer { running = false }
+        defer {
+            running = false
+            stopping = false
+            launch = nil
+        }
         let before = await measure(plan.ruleId)
         let buffer = LineBuffer(limit: Self.keptLines)
-        let exit = await launcher.run(plan.toolPath, plan.args, timeout: timeout) { [weak self] line in
-            buffer.append(line)
-            Task { @MainActor in self?.show(line) }
+        let launcher = launcher
+        let timeout = timeout
+        let task = Task { () -> Int32 in
+            await launcher.run(plan.toolPath, plan.args, timeout: timeout) { [weak self] line in
+                buffer.append(line)
+                Task { @MainActor in self?.show(line) }
+            }
         }
+        launch = task
+        // Stop pressed while measuring: the tool stops as soon as it starts.
+        if stopping { task.cancel() }
+        let exit = await task.value
+        let stopped = stopping
         let after = await measure(plan.ruleId)
         let measured = before != nil && after != nil
         // A measurement that failed must not look like "freed everything".
         let b = before ?? after ?? 0
         let a = measured ? after ?? b : b
-        let freed = exit == 0 ? b.saturatingSubtract(a) : 0
+        // A stopped run freed what it freed before it stopped (D7).
+        let freed = exit == 0 || stopped ? b.saturatingSubtract(a) : 0
         do {
             _ = try await engine.recordCommand(rec: CommandRunRec(ruleId: plan.ruleId, args: plan.args, exit: exit,
-                                                                  bytesBefore: b, bytesAfter: a, stopped: false))
+                                                                  bytesBefore: b, bytesAfter: a, stopped: stopped))
         } catch {
             report("couldn't record the run of \(plan.ruleId)", error)
         }
         let output = buffer.lines
         lines = output
         await changed(CommandText.dataFolder(ruleId: plan.ruleId))
-        return CommandResult(exit: exit, freed: freed, output: output.joined(separator: "\n"), measured: measured)
+        return CommandResult(exit: exit, freed: freed, output: output.joined(separator: "\n"), measured: measured,
+                             stopped: stopped)
+    }
+
+    /// Stop the running tool: SIGTERM, then SIGKILL after 5 s. The run then
+    /// measures what it freed and records itself as stopped.
+    func stop() {
+        guard running, !stopping else { return }
+        stopping = true
+        launch?.cancel()
     }
 
     private func measure(_ ruleId: String) async -> UInt64? {

@@ -227,6 +227,100 @@ private final class Lines: @unchecked Sendable {
         #expect(r.model.commandSheet == nil)
     }
 
+    // MARK: - Stop (user decision D7)
+
+    @Test func stopEndsTheRunMeasuresAndRecordsItAsStopped() async {
+        let fake = FakeEngine()
+        let sizes = Answers([10 * gb, 8 * gb])
+        fake.measureCommandHandler = { _ in sizes.next() }
+        let runner = CommandRunner(engine: EngineClient(engine: fake), launcher: StoppableLauncher())
+        let run = Task { await runner.run(plan()) }
+        guard await reclaimWait({ runner.running && fake.calls.contains { $0.method == "measureCommand" } }) else {
+            Issue.record("never ran")
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        runner.stop()
+        #expect(runner.stopping)
+        let result = await run.value
+        #expect(result.stopped)
+        #expect(!result.succeeded)
+        #expect(result.exit == 143)
+        #expect(result.freed == 2 * gb, "what it freed before it stopped")
+        let rec = fake.recordedCommands.first
+        #expect(rec?.stopped == true)
+        #expect(rec?.bytesBefore == 10 * gb && rec?.bytesAfter == 8 * gb)
+        #expect(CommandSheetModel.resultTitle(result, tool: "docker") == "Stopped · freed 2.0 GB")
+        #expect(!runner.running && !runner.stopping)
+    }
+
+    @Test func theSheetsStopStopsTheTool() async {
+        let r = ReclaimRig()
+        r.model.launcher = StoppableLauncher()
+        r.model.commandRequest = CommandRequest(ruleId: "docker.build_cache", title: "Docker build cache",
+                                                tool: "docker", items: [], allOrNothing: true, stays: nil)
+        guard let sheet = r.model.commandSheet else {
+            Issue.record("no sheet")
+            return
+        }
+        await sheet.plan()
+        let run = Task { await sheet.run() }
+        guard await reclaimWait({ !sheet.canClose && sheet.runner?.running == true }) else {
+            Issue.record("never ran")
+            return
+        }
+        sheet.stop()
+        await run.value
+        guard case let .done(_, result) = sheet.phase else {
+            Issue.record("the sheet didn't finish: \(sheet.phase)")
+            return
+        }
+        #expect(result.stopped)
+        #expect(sheet.resultNote(result).first == "You stopped docker. What it removed before it stopped is gone.")
+        #expect(r.fake.recordedCommands.first?.stopped == true)
+        #expect(sheet.canClose)
+    }
+
+    @Test func aRealToolGetsSigtermOnStop() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let marker = dir.appending(path: "term").path
+        // Perl handles the signal at once (a shell waits for its child).
+        let tool = try script(dir, "fake-docker", "exec /usr/bin/perl -e '$SIG{TERM}=sub{open(my $f,\">\",$ARGV[0]);"
+            + "close $f;exit 3}; $|=1; print \"ready\\n\"; select(undef,undef,undef,0.05) while 1' \(marker)")
+        let (exit, took) = await Task.detached { () -> (Int32, Duration) in
+            let lines = Lines()
+            let task = Task { await SystemProcessLauncher().run(tool.path, [], timeout: .seconds(30)) { lines.add($0) } }
+            await waitForReady(lines)
+            let stopped = ContinuousClock.now
+            task.cancel()
+            let exit = await task.value
+            return (exit, ContinuousClock.now - stopped)
+        }.value
+        #expect(exit == 3, "it handled SIGTERM and exited on its own")
+        #expect(FileManager.default.fileExists(atPath: marker), "it had SIGTERM first")
+        #expect(took < .seconds(4), "took \(took)")
+    }
+
+    @Test func aToolThatIgnoresSigtermIsKilledAfterFiveSeconds() async throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tool = try script(dir, "fake-docker",
+                              "exec /usr/bin/perl -e '$SIG{TERM}=\"IGNORE\"; $|=1; print \"ready\\n\"; "
+                                  + "select(undef,undef,undef,0.05) while 1'")
+        let (exit, took) = await Task.detached { () -> (Int32, Duration) in
+            let lines = Lines()
+            let task = Task { await SystemProcessLauncher().run(tool.path, [], timeout: .seconds(60)) { lines.add($0) } }
+            await waitForReady(lines)
+            let stopped = ContinuousClock.now
+            task.cancel()
+            let exit = await task.value
+            return (exit, ContinuousClock.now - stopped)
+        }.value
+        #expect(exit == SIGKILL, "killed: \(exit)")
+        #expect(took >= .seconds(5) && took < .seconds(15), "took \(took)")
+    }
+
     // MARK: - the real launcher
 
     @Test func aRealScriptRunsWithoutAShell() async throws {
@@ -287,5 +381,27 @@ private struct GatedLauncher: ProcessLauncher {
             try? await Task.sleep(for: .milliseconds(5))
         }
         return 0
+    }
+}
+
+/// Runs until its task is cancelled (Stop, at most 20 s), then exits 143
+/// as a tool that had SIGTERM.
+private struct StoppableLauncher: ProcessLauncher {
+    func run(_ tool: String, _ args: [String], timeout: Duration,
+             output: @escaping @Sendable (String) -> Void) async -> Int32 {
+        output("Deleting…")
+        let deadline = ContinuousClock.now + .seconds(20)
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return Task.isCancelled ? 143 : 0
+    }
+}
+
+/// Waits (at most 20 s) until a fake tool prints "ready".
+private func waitForReady(_ lines: Lines) async {
+    let deadline = ContinuousClock.now + .seconds(20)
+    while !lines.all.contains("ready"), ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(10))
     }
 }

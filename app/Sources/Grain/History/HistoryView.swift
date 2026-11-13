@@ -9,9 +9,16 @@ enum HistoryRowState: Equatable {
     case putBack
     /// It left the Trash: "Emptied from the Trash", no button.
     case emptied
+    /// A command run: "Ran", "Stopped" (D7) or "Failed"; nothing to put
+    /// back.
+    case ran
+    case stopped
+    case failed
 
     init(_ model: HistoryModel, _ e: HistoryEntry) {
-        if e.putBackAt != nil {
+        if e.kind == .command {
+            self = e.stopped ? .stopped : (e.exit ?? 0) == 0 ? .ran : .failed
+        } else if e.putBackAt != nil {
             self = .putBack
         } else if model.canPutBack(e) {
             self = .inTrash
@@ -142,13 +149,14 @@ struct HistoryRow: View {
                     .help(HistoryModel.name(entry))
                 // One line when it fits; in a narrow window the source goes
                 // on a line of its own (never a line starting with "·").
+                let (when, from) = model.line(entry)
                 ViewThatFits(in: .horizontal) {
-                    Text("Moved to Trash at \(model.time(entry)) · from \(entry.source)").auditText()
+                    Text("\(when) · \(from)").auditText()
                         .lineLimit(1)
                         .fixedSize()
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Moved to Trash at \(model.time(entry))").auditText()
-                        Text("from \(entry.source)").auditText()
+                        Text(when).auditText()
+                        Text(from).auditText()
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -166,6 +174,7 @@ struct HistoryRow: View {
                 case .inTrash:
                     Button("Put back") { putBack(entry) }
                         .controlSize(.regular)
+                        .accessibilityLabel("Put back \(HistoryModel.name(entry))")
                 case .putBack:
                     Text("Put back").auditText()
                         .font(.system(size: 12))
@@ -176,6 +185,11 @@ struct HistoryRow: View {
                         .help("Emptied from the Trash")
                         .foregroundStyle(Tokens.ink3)
                         .multilineTextAlignment(.trailing)
+                case .ran, .stopped, .failed:
+                    Text(HistoryRow.status(state)).auditText()
+                        .font(.system(size: 12))
+                        .help(HistoryItemDetail.whatHappens(state))
+                        .foregroundStyle(state == .ran ? Tokens.ink3 : Tokens.ink2)
                 }
             }
             .frame(width: 96, alignment: .trailing)
@@ -194,12 +208,25 @@ struct HistoryRow: View {
                 model.hovered = nil
             }
         }
-        .accessibilityElement(children: .combine)
+        // Its own element whose children (Put back) stay reachable: a
+        // combined row hid every Put back but the first from VoiceOver.
+        .accessibilityElement(children: .contain)
     }
 
-    /// A folder for a name without an extension, else a document.
+    /// "Stopped", "Failed", "Ran": a command run's status.
+    static func status(_ state: HistoryRowState) -> String {
+        switch state {
+        case .stopped: "Stopped"
+        case .failed: "Failed"
+        default: "Ran"
+        }
+    }
+
+    /// A terminal for a command run; a folder for a name without an
+    /// extension, else a document.
     static func symbol(_ e: HistoryEntry) -> String {
-        URL(filePath: e.originalPath).pathExtension.isEmpty ? "folder" : "doc"
+        if e.kind == .command { return "terminal" }
+        return URL(filePath: e.originalPath).pathExtension.isEmpty ? "folder" : "doc"
     }
 }
 
@@ -338,6 +365,9 @@ struct HistoryItemDetail: View {
         case .inTrash: "In the Trash. Put back returns it exactly where it was."
         case .putBack: "Put back. It's in its original location again."
         case .emptied: "Emptied from the Trash. It can't be put back."
+        case .ran: "A command Grain ran. It can't be undone."
+        case .stopped: "You stopped this command. What it removed before it stopped can't be undone."
+        case .failed: "The command failed, so Grain counts nothing as freed."
         }
     }
 
@@ -374,8 +404,8 @@ struct HistoryItemDetail: View {
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink3)
                 .padding(.top, 4)
-            InspectorHeading("Original location")
-            Text(entry.originalPath).auditText()
+            InspectorHeading(entry.kind == .command ? "Command" : "Original location")
+            Text(entry.kind == .command ? HistoryModel.name(entry) : entry.originalPath).auditText()
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Tokens.ink2)
                 .textSelection(.enabled)
