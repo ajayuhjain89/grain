@@ -32,6 +32,7 @@
 
 mod apps;
 mod commands;
+pub mod in_use;
 pub mod matchers;
 pub mod prefilter;
 pub mod toolchains;
@@ -39,6 +40,7 @@ pub mod tools;
 
 pub use apps::{evaluate_unused_apps, installed_names};
 pub use commands::{evaluate_commands, item_key, CommandFinding, CommandItem};
+pub use in_use::AppsInUse;
 
 use crate::classify::{app_data_folders, push_component};
 use crate::explain::Evidence;
@@ -533,7 +535,7 @@ fn resolve(
 /// What is left of folder `top` when the nodes in `cut` (all below it) are
 /// taken out: the children of `top` and of every folder between it and a cut
 /// node, except the cut nodes and those folders themselves.
-fn narrowed(index: &Index, top: NodeId, cut: &[NodeId]) -> Vec<NodeId> {
+pub(crate) fn narrowed(index: &Index, top: NodeId, cut: &[NodeId]) -> Vec<NodeId> {
     let cut_set: HashSet<NodeId> = cut.iter().copied().collect();
     let mut between = HashSet::new();
     for &c in cut {

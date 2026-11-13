@@ -7,8 +7,8 @@ mod suggest {
     use grain_core::index::derived::Derived;
     use grain_core::index::{Index, NodeId};
     use grain_core::junk::{
-        evaluate, evaluate_unused_apps, installed_names, CommandFinding, CommandItem, Context,
-        Finding, FindingItem,
+        evaluate, evaluate_unused_apps, installed_names, AppsInUse, CommandFinding, CommandItem,
+        Context, Finding, FindingItem,
     };
     use grain_core::lens::apps::InstalledApp;
     use grain_core::lens::{DiskTotals, LensCtx, ProjectionCache};
@@ -67,6 +67,7 @@ mod suggest {
         findings: Vec<Finding>,
         commands: Vec<CommandFinding>,
         ov: Overrides,
+        in_use: AppsInUse,
         _dir: tempfile::TempDir,
     }
 
@@ -84,6 +85,7 @@ mod suggest {
                 findings: Vec::new(),
                 commands: Vec::new(),
                 ov,
+                in_use: AppsInUse::none(),
                 _dir: dir,
             };
             w.evaluate();
@@ -122,7 +124,13 @@ mod suggest {
                 toolchain_defaults: &defaults,
             };
             let mut findings = evaluate(&self.set, &cx, &self.ov);
-            findings.extend(evaluate_unused_apps(&self.set, &cx, &self.apps, &self.ov));
+            findings.extend(evaluate_unused_apps(
+                &self.set,
+                &cx,
+                &self.apps,
+                &self.ov,
+                &self.in_use,
+            ));
             self.findings = findings;
         }
 
@@ -505,7 +513,8 @@ mod suggest {
             .iter()
             .find(|s| s.id == "apps.unused:/Applications/Mystery.app")
             .expect("an app with no date is still listed");
-        assert_eq!(mystery.reason, "Last used: unknown");
+        assert_eq!(mystery.reason, "Couldn't tell when it was last opened");
+        assert!(mystery.couldnt_tell);
         assert_eq!(mystery.confidence, Confidence::Low);
         assert_eq!(mystery.safety, Safety::Review);
         assert_eq!(mystery.top_evidence.claim, "Last used: unknown");
@@ -526,6 +535,192 @@ mod suggest {
         assert!(
             pos("apps.unused:/Applications/Unused.app")
                 < pos("apps.unused:/Applications/Mystery.app")
+        );
+    }
+
+    fn claude_home() -> (Index, FakeUsage) {
+        let mut t = VirtualTree::new(NOW);
+        t.app(
+            "/Applications/Claude.app",
+            "com.anthropic.claudefordesktop",
+            50 * KB,
+        )
+        .file(
+            "~/Library/Application Support/Claude/vm_bundles/claudevm.bundle/rootfs.img",
+            900 * KB,
+            1,
+        )
+        .file(
+            "~/Library/Application Support/Claude/config.json",
+            2 * KB,
+            1,
+        )
+        .file(
+            "~/Library/Application Support/Claude/Sessions/s.json",
+            20 * KB,
+            1,
+        );
+        let mut u = FakeUsage::default();
+        u.apps
+            .insert("/Applications/Claude.app".into(), NOW - 200 * DAY);
+        (t.finish(), u)
+    }
+
+    /// Final review I1: a specific rule inside an unused app's data (Claude's
+    /// VM image) is its own row; the app's row keeps the rest of the folder.
+    #[test]
+    fn a_specific_rule_inside_an_unused_apps_data_is_its_own_row() {
+        let (index, usage) = claude_home();
+        let mut w = World::new(index, usage);
+        let built = w.build();
+        let vms = by_rule(&built, "vms.app_managed").expect("vm_bundles has its own row");
+        assert_eq!(
+            node_paths(&w, vms),
+            [full(
+                "~/Library/Application Support/Claude/vm_bundles/claudevm.bundle"
+            )]
+        );
+        let app = by_rule(&built, "apps.unused").expect("Claude is still unused");
+        let mut paths = node_paths(&w, app);
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "/Applications/Claude.app".to_string(),
+                full("~/Library/Application Support/Claude/Sessions"),
+                full("~/Library/Application Support/Claude/config.json"),
+            ]
+        );
+
+        // Turning the unused-apps rule off leaves the VM row.
+        w.ov.set_rule("apps.unused", false);
+        let built = w.build();
+        assert!(by_rule(&built, "apps.unused").is_none());
+        assert!(by_rule(&built, "vms.app_managed").is_some());
+        // Turning the VM rule off gives its folder back to the app row.
+        w.ov.set_rule("apps.unused", true);
+        w.ov.set_rule("vms.app_managed", false);
+        let built = w.build();
+        assert!(by_rule(&built, "vms.app_managed").is_none());
+        let app = by_rule(&built, "apps.unused").unwrap();
+        assert!(node_paths(&w, app).contains(&full("~/Library/Application Support/Claude")));
+        // Keeping the VM image doesn't hand it to the app row either.
+        w.ov.set_rule("vms.app_managed", true);
+        let vm = w.key("~/Library/Application Support/Claude/vm_bundles/claudevm.bundle");
+        w.ov.keep(&vm);
+        let built = w.build();
+        assert!(by_rule(&built, "vms.app_managed").is_none());
+        let app = by_rule(&built, "apps.unused").unwrap();
+        for p in node_paths(&w, app) {
+            assert!(!p.ends_with("/Claude") && !p.contains("vm_bundles"), "{p}");
+        }
+    }
+
+    /// Final review I2: running apps and login items are never unused.
+    #[test]
+    fn running_apps_and_login_items_are_never_unused() {
+        let mut t = VirtualTree::new(NOW);
+        t.app(
+            "/Applications/Rectangle.app",
+            "com.knollsoft.Rectangle",
+            50 * KB,
+        )
+        .app(
+            "/Applications/Amphetamine.app",
+            "com.if.Amphetamine",
+            50 * KB,
+        )
+        .file(
+            "/Applications/Amphetamine.app/Contents/Library/LoginItems/Helper.app/x",
+            KB,
+            1,
+        )
+        .app("/Applications/Old.app", "com.example.old", 50 * KB);
+        let mut u = FakeUsage::default();
+        for app in ["Rectangle", "Amphetamine", "Old"] {
+            u.apps
+                .insert(format!("/Applications/{app}.app"), NOW - 600 * DAY);
+        }
+        let mut w = World::new(t.finish(), u);
+        w.in_use = AppsInUse::none()
+            .with_running(["/Applications/Rectangle.app/Contents/MacOS/Rectangle"]);
+        w.evaluate();
+        let built = w.build();
+        let titles: Vec<&str> = built
+            .iter()
+            .filter(|s| s.rule_id == "apps.unused")
+            .map(|s| s.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Old"]);
+    }
+
+    /// User decision D1: Low-confidence rows always rank below sure ones,
+    /// by size within each band.
+    #[test]
+    fn low_confidence_rows_rank_below_sure_ones() {
+        let mut t = VirtualTree::new(NOW);
+        t.app("/Applications/Mystery.app", "com.example.mystery", 900 * KB)
+            .file("~/Library/Caches/com.example.app/Cache.db", 10 * KB, 1)
+            .file("~/Library/Caches/com.example.big/Cache.db", 30 * KB, 1)
+            .file("~/Library/Logs/App/x.log", 20 * KB, 1);
+        let w = World::new(t.finish(), FakeUsage::default());
+        let built = w.build();
+        let order: Vec<&str> = built.iter().map(|s| s.rule_id.as_str()).collect();
+        assert_eq!(order, ["caches.app_caches", "caches.logs", "apps.unused"]);
+        let mystery = &built[2];
+        assert_eq!(mystery.confidence, Confidence::Low);
+        assert!(mystery.couldnt_tell);
+        assert!(built[..2].iter().all(|s| !s.couldnt_tell));
+    }
+
+    /// User decision D4 and final review I3: Low-confidence suggestions,
+    /// "Couldn't tell" apps and Review rules whose content doesn't come back
+    /// start unticked; the rest start ticked.
+    #[test]
+    fn default_ticks() {
+        let mut t = VirtualTree::new(NOW);
+        t.app("/Applications/Unused.app", "com.example.unused", 50 * KB)
+            .file("~/Library/Application Support/Unused/db", 10 * KB, 200)
+            .app("/Applications/Mystery.app", "com.example.mystery", 40 * KB)
+            .file("~/Library/Caches/com.example.app/Cache.db", 10 * KB, 1)
+            .file("~/Downloads/Old.dmg", 10 * KB, 90);
+        let mut u = FakeUsage::default();
+        u.apps
+            .insert("/Applications/Unused.app".into(), NOW - 200 * DAY);
+        let w = World::new(t.finish(), u);
+        let built = w.build();
+        let ticks = |id: &str| -> Vec<bool> {
+            built
+                .iter()
+                .find(|s| s.id.starts_with(id))
+                .unwrap_or_else(|| panic!("no {id}"))
+                .items
+                .iter()
+                .map(|it| it.ticked)
+                .collect()
+        };
+        assert!(ticks("caches.app_caches").iter().all(|&t| t));
+        assert!(ticks("installers.old").iter().all(|&t| !t));
+        assert!(ticks("apps.unused:/Applications/Unused.app")
+            .iter()
+            .all(|&t| !t));
+        assert!(ticks("apps.unused:/Applications/Mystery.app")
+            .iter()
+            .all(|&t| !t));
+    }
+
+    /// Final review M4: an item that takes nothing on disk is not listed.
+    #[test]
+    fn zero_byte_items_are_left_out() {
+        let mut t = VirtualTree::new(NOW);
+        t.file("~/Library/Caches/com.example.app/Cache.db", 10 * KB, 1)
+            .file("~/Library/Caches/com.example.empty/x", 0, 1);
+        let w = World::new(t.finish(), FakeUsage::default());
+        let built = w.build();
+        let caches = by_rule(&built, "caches.app_caches").unwrap();
+        assert_eq!(
+            node_paths(&w, caches),
+            [full("~/Library/Caches/com.example.app")]
         );
     }
 
@@ -594,6 +789,34 @@ mod suggest {
         );
         assert!(!d.all_or_nothing);
         assert_eq!(d.id, "docker.unused_images:docker");
+    }
+
+    /// Final review I6: an all-or-nothing command removes every item it
+    /// lists, so a kept or put-off item stays listed (and its Keep has no
+    /// effect): the row says everything the command affects.
+    #[test]
+    fn all_or_nothing_commands_list_every_item_kept_or_not() {
+        let mut w = World::new(VirtualTree::new(NOW).finish(), FakeUsage::default());
+        w.commands = vec![CommandFinding {
+            rule_id: "simulators.unavailable".into(),
+            items: ["A", "B"]
+                .iter()
+                .map(|id| CommandItem {
+                    id: (*id).into(),
+                    name: format!("iPhone {id}"),
+                    bytes: 100 * KB,
+                    last_used: None,
+                })
+                .collect(),
+            skipped: None,
+            all_or_nothing: true,
+        }];
+        w.ov.keep(&grain_core::junk::item_key("simulators.unavailable", "A"));
+        let built = w.build();
+        let sims = by_rule(&built, "simulators.unavailable").unwrap();
+        assert!(sims.all_or_nothing);
+        assert_eq!(sims.items.len(), 2);
+        assert_eq!(sims.totals.reclaimable, 200 * KB);
     }
 
     // ---- age never makes safe (property test) ----

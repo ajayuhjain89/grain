@@ -206,6 +206,26 @@ impl Overrides {
         !self.rules_off.contains(id)
     }
 
+    /// Nothing is kept or put off now (rules may still be off).
+    pub fn hides_nothing(&self) -> bool {
+        let now = self.clock.now();
+        self.keep.is_empty() && self.not_now.values().all(|&until| until <= now)
+    }
+
+    /// Every item put off ("Not now") whose 30 days are not over, with the
+    /// time it comes back, sorted by path.
+    pub fn not_now_items(&self) -> Vec<(ItemKey, i64)> {
+        let now = self.clock.now();
+        let mut v: Vec<_> = self
+            .not_now
+            .iter()
+            .filter(|(_, &until)| now < until)
+            .map(|(k, &until)| (k.clone(), until))
+            .collect();
+        v.sort();
+        v
+    }
+
     /// Every kept item with the time it was kept, sorted by path.
     pub fn kept(&self) -> Vec<(ItemKey, i64)> {
         let mut v: Vec<_> = self.keep.iter().map(|(k, &at)| (k.clone(), at)).collect();
@@ -311,12 +331,22 @@ mod tests {
         let k = key("/a", 1);
         o.not_now(&k);
         assert!(o.is_hidden(&k));
+        assert!(!o.hides_nothing());
+        assert_eq!(o.not_now_items(), vec![(k.clone(), t + 30 * 86_400)]);
         c.set(t + 30 * 86_400 - 1);
         assert!(o.is_hidden(&k));
         c.set(t + 30 * 86_400);
         assert!(!o.is_hidden(&k));
+        assert!(o.not_now_items().is_empty());
+        assert!(o.hides_nothing());
         // Not now is not Keep.
         assert!(o.kept().is_empty());
+        // Show again: clear brings it back before the 30 days are over.
+        c.set(t);
+        o.not_now(&k);
+        o.clear(&k);
+        assert!(!o.is_hidden(&k));
+        assert!(o.not_now_items().is_empty());
     }
 
     #[test]

@@ -8,7 +8,9 @@ use grain_core::explain::ComesBack;
 use grain_core::index::derived::Derived;
 use grain_core::index::{Index, NodeId};
 use grain_core::junk::tools::{ToolError, ToolOutput, ToolRunner};
-use grain_core::junk::{evaluate, evaluate_commands, evaluate_unused_apps, Context, Finding};
+use grain_core::junk::{
+    evaluate, evaluate_commands, evaluate_unused_apps, AppsInUse, Context, Finding,
+};
 use grain_core::lens::{DiskTotals, LensCtx, ProjectionCache};
 use grain_core::overrides::{Clock, Overrides};
 use grain_core::rules::{self, builtin, glob_specificity, RuleSafety, RuleSet, Toolchain};
@@ -424,7 +426,13 @@ impl World {
             cache: &cache,
         };
         let apps = grain_core::lens::apps::installed(&lens);
-        findings.extend(evaluate_unused_apps(&set, &cx, &apps, &ov));
+        findings.extend(evaluate_unused_apps(
+            &set,
+            &cx,
+            &apps,
+            &ov,
+            &AppsInUse::none(),
+        ));
         World {
             index,
             set,

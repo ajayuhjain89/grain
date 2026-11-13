@@ -9,6 +9,7 @@
 //! bundles, then every data folder the App lens gives it, each to be ticked
 //! on its own.
 
+use super::in_use::AppsInUse;
 use super::{eligible, Context, Finding, FindingItem};
 use crate::classify::app_data_owner_with_home;
 use crate::explain::Evidence;
@@ -31,12 +32,14 @@ pub(crate) fn app_rule_days(rule: &Rule) -> Option<u32> {
 /// Every app rule that is on, over `apps` (from
 /// [`crate::lens::apps::installed`]): one finding per unused app. Kept and
 /// put-off items are left out, and an app none of whose bundles is left is
-/// not listed.
+/// not listed. An app [`AppsInUse`] says is in use (running, a login item,
+/// a menu-bar or background app) is never listed, whatever Spotlight says.
 pub fn evaluate_unused_apps(
     rules: &RuleSet,
     cx: &Context,
     apps: &[InstalledApp],
     overrides: &Overrides,
+    in_use: &AppsInUse,
 ) -> Vec<Finding> {
     let index = cx.index;
     let protection = crate::safety::Protection::current();
@@ -83,6 +86,13 @@ pub fn evaluate_unused_apps(
                     },
                 ),
             };
+            if app
+                .bundles
+                .iter()
+                .any(|&b| in_use.is_in_use(index, b, &index.display_path(b)))
+            {
+                continue;
+            }
             let evidence = vec![
                 Evidence {
                     claim,
@@ -241,7 +251,7 @@ mod tests {
             excluded: &[],
             toolchain_defaults: &defaults,
         };
-        evaluate_unused_apps(&set, &cx, &apps, ov)
+        evaluate_unused_apps(&set, &cx, &apps, ov, &AppsInUse::none())
     }
 
     fn paths(w: &World, f: &Finding) -> Vec<String> {

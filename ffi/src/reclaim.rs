@@ -392,7 +392,7 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
     };
     // App rules are cheap (no pass over the tree) and drop a kept app as a
     // whole, so they run with the real overrides.
-    let unused = junk::evaluate_unused_apps(&r.rules, &cx, &base.apps, &state.overrides);
+    let unused = junk::evaluate_unused_apps(&r.rules, &cx, &base.apps, &state.overrides, &in_use);
     let mut findings = Vec::with_capacity(base.findings.len() + unused.len());
     findings.extend(base.findings.iter().cloned());
     findings.extend(unused.iter().cloned());

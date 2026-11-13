@@ -667,7 +667,12 @@ fn cleanup(ctx: &Ctx, index: &Index) -> Result<Cleanup, Failure> {
         toolchain_defaults: &defaults,
     };
     let mut findings = junk::evaluate(&set, &cx, &overrides);
-    findings.extend(junk::evaluate_unused_apps(&set, &cx, &apps, &overrides));
+    // Running apps (from `ps`) and login items are never unused.
+    let running = junk::in_use::running_app_paths();
+    let in_use = junk::AppsInUse::read(&home).with_running(running.iter().map(String::as_str));
+    findings.extend(junk::evaluate_unused_apps(
+        &set, &cx, &apps, &overrides, &in_use,
+    ));
     ctx.check()?;
     let commands = junk::evaluate_commands(&set, &SystemTools::default(), &overrides);
     let skipped = commands

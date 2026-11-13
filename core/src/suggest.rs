@@ -14,22 +14,37 @@
 //!   Review whenever confidence is Low: age or a missing signal never makes
 //!   anything Safe.
 //! - **Reason:** the rule's explanation cut to its first sentence; for an
-//!   unused app "Not opened in N months", or "Last used: unknown" when
-//!   Spotlight has no date (never "not opened"); for app extras "Keeps
-//!   <App>; removes what it downloads again by itself".
-//! - **Ranking:** reclaimable × 1.6 when Safe, highest first; ties go to the
-//!   higher confidence, then the larger size.
+//!   unused app "Not opened in N months", or "Couldn't tell when it was last
+//!   opened" when Spotlight has no date (never "not opened"; the evidence
+//!   line says "Last used: unknown"); for app extras "Keeps <App>; removes
+//!   what it downloads again by itself".
+//! - **Couldn't tell:** an unused-app suggestion with no Spotlight date is
+//!   flagged [`Suggestion::couldnt_tell`], to be shown apart; it is Low, so
+//!   Review and unticked.
+//! - **Default ticks** ([`SuggestionItem::ticked`]): every item of a
+//!   suggestion starts ticked, except when its confidence is Low or its rule
+//!   is Review and what it removes doesn't come back (leftovers, unused
+//!   apps and their data, old installers, videos): then none is (user
+//!   decision D4).
+//! - **Ranking:** Low-confidence suggestions always below Medium and High
+//!   ones (user decision D1); within each band reclaimable × 1.6 when Safe,
+//!   highest first; ties go to the higher confidence, then the larger size.
 //!
-//! Left out: managed and protected nodes, items kept, put off or under a
-//! kept folder, rules turned off, and suggestions left with no items. A node
-//! reached by two findings (the same node, or one inside another's item)
-//! appears once, under the first suggestion that lists it or its folder, so
-//! every byte is in at most one suggestion; [`combined`] counts distinct
-//! files across any set of suggestions.
+//! Left out: managed and protected nodes, nodes taking nothing on disk,
+//! items kept, put off or under a kept folder (except an all-or-nothing
+//! command's: the command removes them anyway), rules turned off, and
+//! suggestions left with no items. A node reached by two findings (the same
+//! node, or one inside another's item) appears once, under the first
+//! suggestion that lists it or its folder, so every byte is in at most one
+//! suggestion; only rules that are on claim nodes. Specific beats broad
+//! between an unused app and the tree rules: an app's folder holding
+//! another rule's item (Claude's `vm_bundles`) is narrowed to its other
+//! children, and that item is its own suggestion. [`combined`] counts
+//! distinct files across any set of suggestions.
 
 use crate::explain::{ComesBack, Confidence, Evidence, ExplainedFinding};
 use crate::index::{flags, Index, NodeId};
-use crate::junk::{item_key, CommandFinding, Finding};
+use crate::junk::{item_key, CommandFinding, Finding, FindingItem};
 use crate::lens::apps::InstalledApp;
 use crate::overrides::{ItemKey, Overrides};
 use crate::rules::{EvidenceKind, Rule, RuleAction, RuleSafety, RuleSet};
@@ -72,8 +87,12 @@ pub struct Suggestion {
     /// What the rule never touches.
     pub stays: Option<String>,
     pub action: RuleAction,
-    /// The command removes every item or none: no tick boxes.
+    /// The command removes every item or none: no tick boxes, no Keep or
+    /// Not now on its items, and every item the tool lists is shown.
     pub all_or_nothing: bool,
+    /// An app Spotlight has no date for: Grain couldn't tell whether it is
+    /// used. Shown apart ("Couldn't tell"), never ticked, never safe.
+    pub couldnt_tell: bool,
 }
 
 /// One thing a suggestion would remove.
@@ -93,6 +112,8 @@ pub struct SuggestionItem {
     /// The overrides key for Keep / Not now: path + inode for a node,
     /// [`item_key`] for a command item.
     pub key: ItemKey,
+    /// Ticked when the detail view opens (see [`build`]).
+    pub ticked: bool,
 }
 
 /// What an item is.
@@ -216,14 +237,29 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
     let home = input.home.trim_end_matches('/');
 
     // Each node once: the first finding to list it or a folder above it.
+    // Only rules that are on claim nodes, so turning a rule off never hides
+    // another rule's items. Kept and put-off items still claim theirs, so a
+    // broader finding never offers them again as part of a folder.
+    let on = |rule_id: &str| rules.contains_key(rule_id) && input.overrides.rule_on(rule_id);
     let mut claimed: HashSet<NodeId> = HashSet::new();
     let mut all: HashSet<NodeId> = HashSet::new();
-    for f in input.findings {
-        all.extend(f.items.iter().map(|it| it.node));
+    for f in input.findings.iter().filter(|f| f.rule_id != UNUSED_APPS) {
+        if on(&f.rule_id) {
+            all.extend(f.items.iter().map(|it| it.node));
+        }
     }
+    // Specific beats broad: an unused app's folder that holds another
+    // rule's item gives way to it, narrowed to its other children.
+    let findings = narrow_apps(index, input.findings, &all, &on);
+    for f in findings.iter().filter(|f| f.rule_id == UNUSED_APPS) {
+        if on(&f.rule_id) {
+            all.extend(f.items.iter().map(|it| it.node));
+        }
+    }
+    let hides = !input.overrides.hides_nothing();
 
     let mut out = Vec::new();
-    for f in input.findings {
+    for f in &findings {
         let Some(rule) = rules.get(f.rule_id.as_str()).copied() else {
             continue;
         };
@@ -239,8 +275,13 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 || !claimed.insert(id)
                 || has_ancestor_in(index, id, &all)
                 || !usable(index, id)
-                || hidden_at_or_above(index, id, input.overrides)
+                || (hides && hidden_at_or_above(index, id, input.overrides))
             {
+                continue;
+            }
+            let item_totals = totals::of(index, &[id]);
+            // Nothing on disk frees nothing: not worth a line or a risk.
+            if item_totals.on_disk == 0 {
                 continue;
             }
             let node = index.node(id);
@@ -272,8 +313,9 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 },
                 path,
                 last_used,
-                totals: totals::of(index, &[id]),
+                totals: item_totals,
                 owner_app: owners.of(index, id),
+                ticked: false,
             });
         }
         if items.is_empty() {
@@ -320,12 +362,13 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
             RuleAction::Trash => continue,
         };
         let mut seen = HashSet::new();
+        // An all-or-nothing command removes every item, kept or not.
         let items: Vec<SuggestionItem> = c
             .items
             .iter()
             .filter(|it| seen.insert(it.id.clone()))
             .map(|it| (it, item_key(&rule.id, &it.id)))
-            .filter(|(_, key)| !input.overrides.is_hidden(key))
+            .filter(|(_, key)| c.all_or_nothing || !input.overrides.is_hidden(key))
             .map(|(it, key)| SuggestionItem {
                 target: ItemTarget::Command(it.id.clone()),
                 name: it.name.clone(),
@@ -334,6 +377,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 totals: plus(Totals::default(), it.bytes),
                 owner_app: None,
                 key,
+                ticked: false,
             })
             .collect();
         if items.is_empty() {
@@ -364,9 +408,12 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
         ));
     }
 
+    // Low confidence always below Medium and High (user decision D1).
+    let sure = |s: &Suggestion| s.confidence != Confidence::Low;
     out.sort_by(|a, b| {
-        score(b)
-            .cmp(&score(a))
+        sure(b)
+            .cmp(&sure(a))
+            .then(score(b).cmp(&score(a)))
             .then(b.confidence.cmp(&a.confidence))
             .then(b.totals.reclaimable.cmp(&a.totals.reclaimable))
             .then(b.totals.on_disk.cmp(&a.totals.on_disk))
@@ -394,6 +441,20 @@ fn finish(
     } else {
         safety
     };
+    let couldnt_tell = rule.id == UNUSED_APPS && confidence == Confidence::Low;
+    let reason = if couldnt_tell {
+        "Couldn't tell when it was last opened".to_string()
+    } else {
+        reason
+    };
+    // Unticked when unsure, or when what it removes doesn't come back
+    // (user decision D4).
+    let ticked = confidence != Confidence::Low
+        && !(rule.safety == RuleSafety::Review && rule.comes_back == ComesBack::No);
+    let items = items
+        .into_iter()
+        .map(|it| SuggestionItem { ticked, ..it })
+        .collect();
     Suggestion {
         id,
         rule_id: rule.id.clone(),
@@ -411,6 +472,7 @@ fn finish(
         stays: rule.stays.clone(),
         action: rule.action.clone(),
         all_or_nothing,
+        couldnt_tell,
     }
 }
 
@@ -540,6 +602,65 @@ fn usable(index: &Index, id: NodeId) -> bool {
         return false;
     }
     !is_protected(&index.display_path(id))
+}
+
+/// `findings` with each unused app's items (rule on) that hold a node of
+/// `tree` (the other rules' items) narrowed around those nodes: such a
+/// folder is replaced by its other children along the way (as
+/// `junk::evaluate` narrows a broad rule), so `~/Library/Application
+/// Support/Claude` gives way to Claude's `vm_bundles` row and stays as its
+/// sessions and settings.
+fn narrow_apps<'f>(
+    index: &Index,
+    findings: &'f [Finding],
+    tree: &HashSet<NodeId>,
+    on: &dyn Fn(&str) -> bool,
+) -> Vec<std::borrow::Cow<'f, Finding>> {
+    use std::borrow::Cow;
+    let app_items: HashSet<NodeId> = findings
+        .iter()
+        .filter(|f| f.rule_id == UNUSED_APPS && on(&f.rule_id))
+        .flat_map(|f| f.items.iter().map(|it| it.node))
+        .collect();
+    let mut cuts: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+    if !app_items.is_empty() {
+        for &t in tree {
+            let mut cur = index.node(t).parent;
+            while cur != u32::MAX {
+                if app_items.contains(&NodeId(cur)) {
+                    cuts.entry(NodeId(cur)).or_default().push(t);
+                }
+                cur = index.node(NodeId(cur)).parent;
+            }
+        }
+    }
+    findings
+        .iter()
+        .map(|f| {
+            if f.rule_id != UNUSED_APPS || !f.items.iter().any(|it| cuts.contains_key(&it.node)) {
+                return Cow::Borrowed(f);
+            }
+            let mut items = Vec::new();
+            for it in &f.items {
+                match cuts.get(&it.node) {
+                    None => items.push(it.clone()),
+                    Some(cut) => items.extend(
+                        crate::junk::narrowed(index, it.node, cut)
+                            .into_iter()
+                            .filter(|&c| index.is_live(c))
+                            .map(|node| FindingItem {
+                                node,
+                                evidence: it.evidence.clone(),
+                            }),
+                    ),
+                }
+            }
+            Cow::Owned(Finding {
+                rule_id: f.rule_id.clone(),
+                items,
+            })
+        })
+        .collect()
 }
 
 fn has_ancestor_in(index: &Index, id: NodeId, set: &HashSet<NodeId>) -> bool {

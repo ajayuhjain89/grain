@@ -115,9 +115,13 @@ The **safety correction** from §33 is in this table: build output stays `safe` 
   - `not_now`: item key → until (now + 30 days).
   - `rules_off`: rule ids.
 
-  Overrides win over every rule. A kept item disappears from Suggestions and Junk files and is listed in Settings › Cleanup, where it can be un-kept.
-- **Ranking:** reclaimable × 1.6 when safe; ties broken by confidence, then by size.
-- **Excluded:** managed and protected nodes; items under a kept folder; empty findings.
+  Overrides win over every rule. A kept item disappears from Suggestions and Junk files and is listed in Settings › Cleanup, where it can be un-kept. Items put off ("Not now") are listed there too, with the date they come back and "Show again" (user decision D3). An all-or-nothing command's items (`simctl delete unavailable`, `docker builder prune`) have no Keep or Not now: the command removes every one of them, and they are all listed.
+- **Ranking:** Low-confidence suggestions always rank below Medium and High ones (user decision D1, 2026-11-14); within each band, reclaimable × 1.6 when safe, highest first; ties broken by confidence, then by size.
+- **Default ticks:** a suggestion's items start ticked, except when its confidence is Low or its rule is review and what it removes doesn't come back (leftovers, unused apps and their data, old installers, videos): then none is (D4).
+- **Couldn't tell:** an app Spotlight has no date for is not an unused-app candidate like the others: its suggestion is flagged `couldnt_tell`, shown on its own "Couldn't tell" line, never ticked, never in "Clean N safe items" nor in "You could free".
+- **In use:** an app that is running, starts at login (a launchd job in its bundle or naming its bundle id, or a login helper in `Contents/Library/LoginItems`) or lives in the menu bar or the background (`LSUIElement`, `LSBackgroundOnly`) is never an unused-app candidate. The app passes the running apps (`set_running_apps`); the CLI reads `ps`.
+- **Specific beats broad** also between an unused app and the tree rules: an app's data folder holding another rule's item (Claude's `vm_bundles`) is narrowed to its other children, and that item is its own row. Only rules that are on claim nodes.
+- **Excluded:** managed and protected nodes; nodes taking nothing on disk; items under a kept folder; empty findings.
 
 ### 3.6 Shared types for milestone 4
 
