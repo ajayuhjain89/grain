@@ -8,7 +8,9 @@
 //! - a Put back: `{"v":1,"kind":"put_back","ref":<id of the trash>,"time":…}`
 //! - a command run: `{"v":1,"kind":"command","id":…,"time":…,"rule":…,"command":[…],"exit":…,"bytes_before":…,"bytes_after":…,"freed":…}`
 //!   (spec §3.8), `freed` measured (`bytes_before - bytes_after`), 0 for a
-//!   failed run. Lines written before `bytes_before` / `bytes_after` were
+//!   failed run. A run the user stopped (SIGTERM, then SIGKILL after 5 s)
+//!   adds `"stopped":true` and keeps what it measured as `freed`: the
+//!   command may have removed some items before it stopped. Lines written before `bytes_before` / `bytes_after` were
 //!   added still read (without them).
 //!   A command can't be undone, so Put back refuses it.
 //!
@@ -69,12 +71,15 @@ pub struct CommandRecord {
     pub bytes_after: u64,
     /// Unix seconds.
     pub time: i64,
+    /// The user stopped the run before it finished.
+    pub stopped: bool,
 }
 
 impl CommandRecord {
-    /// What the run freed: measured, never estimated, and 0 for a failed run.
+    /// What the run freed: measured, never estimated; 0 for a failed run,
+    /// but what was measured for a stopped one.
     pub fn freed(&self) -> u64 {
-        if self.exit == 0 {
+        if self.exit == 0 || self.stopped {
             self.bytes_before.saturating_sub(self.bytes_after)
         } else {
             0
@@ -101,6 +106,8 @@ pub struct CommandRun {
     /// written before they were recorded.
     pub bytes_before: Option<u64>,
     pub bytes_after: Option<u64>,
+    /// The user stopped it before it finished.
+    pub stopped: bool,
 }
 
 /// A trash or a command run as [`History::entries`] reads it back.
@@ -214,6 +221,7 @@ impl History {
                 exit: run.exit,
                 bytes_before: Some(run.bytes_before),
                 bytes_after: Some(run.bytes_after),
+                stopped: run.stopped,
             }),
         };
         let mut lines = Vec::new();
@@ -230,6 +238,7 @@ impl History {
                 bytes_before: run.bytes_before,
                 bytes_after: run.bytes_after,
                 freed,
+                stopped: run.stopped,
             },
         )
         .map_err(|e| io_error(&self.path, e))?;
@@ -311,6 +320,7 @@ impl History {
                         exit: c.exit,
                         bytes_before: c.bytes_before,
                         bytes_after: c.bytes_after,
+                        stopped: c.stopped,
                     }),
                 }),
                 Some(Line::PutBack(p)) if p.v == LINE_VERSION => {
@@ -432,6 +442,12 @@ struct CommandLine<'a> {
     bytes_before: u64,
     bytes_after: u64,
     freed: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    stopped: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Any line as read.
@@ -470,6 +486,8 @@ struct CommandIn {
     #[serde(default)]
     bytes_after: Option<u64>,
     freed: u64,
+    #[serde(default)]
+    stopped: bool,
 }
 
 #[derive(Deserialize)]
@@ -751,7 +769,29 @@ mod tests {
             bytes_before: before,
             bytes_after: after,
             time: 40,
+            stopped: false,
         }
+    }
+
+    #[test]
+    fn a_stopped_run_keeps_what_it_measured() {
+        let (_tmp, h) = history();
+        let stopped = CommandRecord {
+            exit: -15,
+            stopped: true,
+            ..run(-15, 5_000, 3_000)
+        };
+        let e = h.record_command(&stopped).unwrap();
+        assert_eq!(e.reclaimable, 2_000);
+        assert!(e.command.as_ref().unwrap().stopped);
+        let back = h.entries().unwrap();
+        assert_eq!(back, vec![e]);
+        let text = std::fs::read_to_string(&h.path).unwrap();
+        assert!(text.contains(r#""freed":2000,"stopped":true}"#), "{text}");
+        // A run that wasn't stopped writes no `stopped`.
+        h.record_command(&run(0, 2, 1)).unwrap();
+        let text = std::fs::read_to_string(&h.path).unwrap();
+        assert!(!text.lines().last().unwrap().contains("stopped"));
     }
 
     #[test]
