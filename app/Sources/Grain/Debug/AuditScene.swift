@@ -667,7 +667,8 @@ final class AuditScene {
             let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
             return HistoryEntry(kind: .trash, id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name)",
                                 trashPath: "/Users/me/.Trash/\(name)", bytes: bytes, reclaimable: bytes, dev: 1,
-                                inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil)
+                                inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil,
+                                stopped: false)
         }
         let entries = [
             entry("a", hoursAgo: 1, bytes: 4_200_000_000, source: "Disk map",

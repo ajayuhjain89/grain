@@ -377,6 +377,7 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func setRuleEnabled(id: String, on: Bool) throws { try real.setRuleEnabled(id: id, on: on) }
     func keep(key: ItemKeyRec) throws { try real.keep(key: key) }
     func notNow(key: ItemKeyRec) throws { try real.notNow(key: key) }
+    func setRunningApps(paths: [String]) throws { try real.setRunningApps(paths: paths) }
     func clearOverride(key: ItemKeyRec) throws { try real.clearOverride(key: key) }
     func totals(nodes: [NodeRef]) throws -> TotalsRec { try real.totals(nodes: nodes) }
     func overridesNotice() throws -> String? { try real.overridesNotice() }

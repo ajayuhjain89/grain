@@ -19,7 +19,7 @@ private func entry(_ id: String, hoursAgo: Double, bytes: UInt64 = 1_000_000_000
     let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
     return HistoryEntry(kind: .trash, id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name ?? id).mov",
                         trashPath: "/Users/me/.Trash/\(name ?? id).mov", bytes: bytes, reclaimable: frees ?? bytes, dev: 1,
-                        inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil)
+                        inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil, stopped: false)
 }
 
 private func model(_ entries: [HistoryEntry], inTrash: Set<String>? = nil) -> HistoryModel {

@@ -151,7 +151,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return items.enumerated().map { i, item in
             HistoryEntry(kind: .trash, id: "e\(i)", time: 0, source: item.source, originalPath: item.originalPath,
                          trashPath: item.trashPath, bytes: item.bytes, reclaimable: item.reclaimable,
-                         dev: item.dev, inode: item.inode, putBackAt: nil, command: [], exit: nil)
+                         dev: item.dev, inode: item.inode, putBackAt: nil, command: [], exit: nil, stopped: false)
         }
     }
 
@@ -215,6 +215,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     private var _ruleSwitches: [(id: String, on: Bool)] = []
     func keep(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "keep") }
     func notNow(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "notNow") }
+    func setRunningApps(paths: [String]) throws {}
     func clearOverride(key: ItemKeyRec) throws { try reclaimCall(); reclaim.clear(key) }
     func totals(nodes: [NodeRef]) throws -> TotalsRec { try reclaimCall(); return reclaim.totals(nodes) }
     func overridesNotice() throws -> String? { record(); return overridesNoticeText }

@@ -68,7 +68,8 @@ enum AuditReclaim {
         SuggestionRow(id: id, title: title, reason: reason,
                       topEvidence: EvidenceRec(claim: claim, source: source, reliable: true), safety: safety,
                       confidence: confidence, reclaimable: UInt64(reclaimable * Double(gb)),
-                      onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), itemCount: items)
+                      onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), itemCount: items,
+                      couldntTell: false)
     }
 
     static let rows: [SuggestionRow] = [
@@ -99,7 +100,8 @@ enum AuditReclaim {
                                                               shared: onDisk - reclaimable),
                                safeTotals: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
                                safeCount: empty ? 0 : 6, purgeable: empty ? 0 : 4 * gb,
-                               inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000)
+                               inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
+                               junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR))
     }
 
     static func safe() -> SafeClean {
@@ -126,7 +128,7 @@ enum AuditReclaim {
                           name: command ?? URL(filePath: path).lastPathComponent, path: command == nil ? path : "",
                           lastUsed: daysAgo.map { now - $0 * 86_400 }, reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64(reclaimable * Double(gb)), ownerBundleId: owner?.0, ownerName: owner?.1,
-                          needsAdmin: needsAdmin)
+                          needsAdmin: needsAdmin, tickedByDefault: !needsAdmin, canKeep: true)
     }
 
     static func detail(_ kind: AuditSuggestions) -> DetailState? {
@@ -193,8 +195,10 @@ enum AuditReclaim {
         let usable = items.filter { !$0.needsAdmin }
         let r = usable.reduce(UInt64(0)) { $0 + $1.reclaimable }
         let d = usable.reduce(UInt64(0)) { $0 + $1.onDisk }
-        return JunkRule(id: id, title: title, explanation: explanation, stays: stays,
-                        totals: TotalsRec(onDisk: d, reclaimable: r, shared: d - r), items: items)
+        return JunkRule(id: id, ruleId: id, title: title, explanation: explanation, stays: stays,
+                        totals: TotalsRec(onDisk: d, reclaimable: r, shared: d - r), items: items,
+                        action: .trash, allOrNothing: false,
+                        tickedByDefault: items.contains { $0.tickedByDefault })
     }
 
     /// The tiers of the mockup's Junk screen, with the real disk's rules.
@@ -258,7 +262,7 @@ enum AuditReclaim {
         SystemDataItem(group: group, name: name, explanation: explanation, path: path,
                        bytes: UInt64(gbs * Double(gb)), action: action,
                        node: node.map { NodeRef(generation: 1, id: $0) },
-                       targets: targets.map { NodeRef(generation: 1, id: $0) })
+                       targets: targets.map { NodeRef(generation: 1, id: $0) }, suggestionIds: [])
     }
 
     /// The mockup's System Data, with the real disk's long paths.
@@ -338,7 +342,8 @@ enum AuditReclaim {
                      name: "com.microsoft.VSCode.ShipIt", keptAt: 0),
         ]
         let model = CleanupSettingsModel(app: app)
-        model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept),
+        model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept,
+                                  notNow: []),
                         notice: nil)
         return model
     }

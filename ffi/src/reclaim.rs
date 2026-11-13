@@ -45,14 +45,14 @@ use crate::map::Cx;
 use crate::{
     guard_ffi, ActionRec, ComesBackRec, CommandPlan, CommandRunRec, ConfidenceLevel, ContainerRec,
     DetailItem, Engine, EvidenceRec, FfiError, HistoryEntry, ItemKeyRec, JunkGroup, JunkRule,
-    JunkTier, KeptItem, NodeRef, RuleInfo, RulesPage, SafetyLevel, SuggestionDetail, SuggestionRow,
-    SuggestionsPage, SystemAction, SystemDataItem, SystemDataPage, SystemGroup, TotalsRec,
-    VolumeRec,
+    JunkTier, KeptItem, NodeRef, NotNowItem, RuleInfo, RulesPage, SafetyLevel, SuggestionDetail,
+    SuggestionRow, SuggestionsPage, SystemAction, SystemDataItem, SystemDataPage, SystemGroup,
+    TotalsRec, VolumeRec,
 };
 use grain_core::accounting::system_data::{self as sysdata, SystemItem};
 use grain_core::explain::{ComesBack, Confidence, Evidence};
 use grain_core::index::{Index, NodeId};
-use grain_core::junk::{self, tools::SystemTools, CommandFinding, Finding};
+use grain_core::junk::{self, tools::SystemTools, AppsInUse, CommandFinding, Finding};
 use grain_core::lens::apps::InstalledApp;
 use grain_core::lens::{LensCtx, ProjectionCache};
 use grain_core::overrides::{ItemKey, Overrides, SystemClock};
@@ -66,6 +66,9 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+
+/// The rule whose suggestions are one per app.
+const UNUSED_APPS: &str = "apps.unused";
 
 /// Stands in for a missing home, so `~` globs match nothing.
 const NO_HOME: &str = "/nonexistent-home";
@@ -99,12 +102,19 @@ pub(crate) struct ReclaimShared {
     usage: Mutex<Option<(u64, Usage)>>,
     /// The last generation [`prefetch`] finished for.
     pub(crate) prefetched: Mutex<u64>,
+    /// The running apps' bundle paths, as the app last passed them
+    /// (`set_running_apps`): never unused-app candidates.
+    pub(crate) running: Mutex<Vec<String>>,
     /// Junk passes and suggestion builds so far (the tests count them).
     pub(crate) passes: AtomicU64,
     pub(crate) builds: AtomicU64,
     /// Test hook: the home for rules (`~`), the App lens and the Trash.
     #[cfg(feature = "test-hooks")]
     pub(crate) home_override: Mutex<Option<String>>,
+    /// Test hook: every folder counts as writable (an in-memory tree's
+    /// folders aren't on disk).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) all_writable: std::sync::atomic::AtomicBool,
 }
 
 impl ReclaimShared {
@@ -131,10 +141,13 @@ impl ReclaimShared {
             command_stamp: AtomicU64::new(0),
             usage: Mutex::new(None),
             prefetched: Mutex::new(0),
+            running: Mutex::new(Vec::new()),
             passes: AtomicU64::new(0),
             builds: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
             home_override: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            all_writable: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -157,6 +170,9 @@ pub(crate) struct Base {
     pub(crate) usage: Usage,
     /// Every trash rule's findings, every rule on, nothing kept.
     pub(crate) findings: Vec<Finding>,
+    /// Login items, read once per version (running apps are added per
+    /// build).
+    in_use: AppsInUse,
 }
 
 /// The suggestions over a [`Base`] with the user's overrides.
@@ -172,6 +188,8 @@ pub(crate) struct Reclaim {
     /// Per suggestion: over its items that don't need an administrator.
     pub(crate) row_totals: Vec<Totals>,
     totals: Totals,
+    /// Over the Junk items ticked by default.
+    junk_ticked: Totals,
     safe_totals: Totals,
     safe_count: u32,
     needs_admin: u64,
@@ -332,6 +350,7 @@ fn base_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Base> {
     let usage = usage_for(shared, loaded.generation, &bundles, &projects);
     let installed = junk::installed_names(index, Some(&home), &apps);
     let defaults = junk::toolchains::read_defaults(&home);
+    let in_use = AppsInUse::read(&home);
     let neutral = Overrides::empty(Arc::new(SystemClock));
     let findings = {
         let cx = junk::Context {
@@ -354,6 +373,7 @@ fn base_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Base> {
         defaults,
         usage,
         findings,
+        in_use,
     });
     *slot = Some(Arc::clone(&base));
     base
@@ -391,7 +411,13 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
         toolchain_defaults: &base.defaults,
     };
     // App rules are cheap (no pass over the tree) and drop a kept app as a
-    // whole, so they run with the real overrides.
+    // whole, so they run with the real overrides and the running apps.
+    let in_use = {
+        let running = lock(&r.running);
+        base.in_use
+            .clone()
+            .with_running(running.iter().map(String::as_str))
+    };
     let unused = junk::evaluate_unused_apps(&r.rules, &cx, &base.apps, &state.overrides, &in_use);
     let mut findings = Vec::with_capacity(base.findings.len() + unused.len());
     findings.extend(base.findings.iter().cloned());
@@ -412,13 +438,17 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
     r.builds.fetch_add(1, Ordering::Relaxed);
 
     let mut writable: HashMap<NodeId, bool> = HashMap::new();
+    #[cfg(feature = "test-hooks")]
+    let all_writable = r.all_writable.load(Ordering::Relaxed);
+    #[cfg(not(feature = "test-hooks"))]
+    let all_writable = false;
     let admin: Vec<Vec<bool>> = suggestions
         .iter()
         .map(|s| {
             s.items
                 .iter()
                 .map(|it| match it.target {
-                    ItemTarget::Node(id) => needs_admin(index, id, &mut writable),
+                    ItemTarget::Node(id) => !all_writable && needs_admin(index, id, &mut writable),
                     ItemTarget::Command(_) => false,
                 })
                 .collect()
@@ -435,8 +465,31 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
             }
         })
         .collect();
-    let all = suggestions.iter().zip(admin.iter().map(Vec::as_slice));
+    let all = suggestions
+        .iter()
+        .zip(admin.iter().map(Vec::as_slice))
+        .filter(|(s, _)| !s.couldnt_tell);
     let totals = combine(index, all.clone());
+    // Junk's default ticks: an item ticked by default and not needing an
+    // administrator (masked as if it did).
+    let unticked: Vec<Vec<bool>> = suggestions
+        .iter()
+        .zip(&admin)
+        .map(|(s, a)| {
+            s.items
+                .iter()
+                .zip(a)
+                .map(|(it, &x)| x || !it.ticked)
+                .collect()
+        })
+        .collect();
+    let junk_ticked = combine(
+        index,
+        suggestions
+            .iter()
+            .zip(unticked.iter().map(Vec::as_slice))
+            .filter(|(s, _)| !s.couldnt_tell),
+    );
     let safe = all
         .clone()
         .filter(|(s, _)| s.safety == Safety::Safe)
@@ -474,6 +527,7 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
         admin,
         row_totals,
         totals,
+        junk_ticked,
         safe_totals,
         safe_count: count(safe_count),
         needs_admin,
@@ -607,6 +661,7 @@ impl Reclaim {
             reclaimable: t.reclaimable,
             on_disk: t.on_disk,
             item_count: count(s.items.len()),
+            couldnt_tell: s.couldnt_tell,
         }
     }
 
@@ -638,6 +693,8 @@ impl Reclaim {
                     owner_bundle_id,
                     owner_name,
                     needs_admin: admin,
+                    ticked_by_default: it.ticked && !admin,
+                    can_keep: !s.all_or_nothing,
                 }
             })
             .collect()
@@ -665,6 +722,7 @@ fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
             purgeable: cx.content.disk.purgeable.unwrap_or(0),
             in_trash: in_trash(&cx.content.index, &r.base.home),
             needs_admin: r.needs_admin,
+            junk_ticked: totals_rec(r.junk_ticked),
         })
     })
 }
@@ -733,21 +791,47 @@ fn junk_findings(shared: &Shared) -> Result<Vec<JunkGroup>, FfiError> {
             let Some(rule) = rules.iter().find(|x| x.id == id) else {
                 continue;
             };
-            let ats = &of_rule[id];
-            let parts = ats
+            // "Couldn't tell" apps are not in Junk files.
+            let ats: Vec<usize> = of_rule[id]
                 .iter()
-                .map(|&at| (&r.suggestions[at], r.admin[at].as_slice()));
-            let junk = JunkRule {
-                id: rule.id.clone(),
-                title: rule.title.clone(),
-                explanation: rule.explanation.clone(),
-                stays: rule.stays.clone(),
-                totals: totals_rec(combine(&cx.content.index, parts)),
-                items: ats.iter().flat_map(|&at| r.items(cx, at)).collect(),
+                .copied()
+                .filter(|&at| !r.suggestions[at].couldnt_tell)
+                .collect();
+            // One entry per app for the unused-apps rule, so one tick never
+            // removes every app; one per rule otherwise.
+            let entries: Vec<(String, String, Vec<usize>)> = if rule.id == UNUSED_APPS {
+                ats.iter()
+                    .map(|&at| {
+                        let s = &r.suggestions[at];
+                        (s.id.clone(), s.title.clone(), vec![at])
+                    })
+                    .collect()
+            } else if ats.is_empty() {
+                Vec::new()
+            } else {
+                vec![(rule.id.clone(), rule.title.clone(), ats)]
             };
-            let t = tier(rule.safety, &rule.comes_back);
-            if let Some(g) = groups.iter_mut().find(|g| g.tier == t) {
-                g.rules.push(junk);
+            for (entry_id, title, ats) in entries {
+                let parts = ats
+                    .iter()
+                    .map(|&at| (&r.suggestions[at], r.admin[at].as_slice()));
+                let items: Vec<DetailItem> = ats.iter().flat_map(|&at| r.items(cx, at)).collect();
+                let junk = JunkRule {
+                    id: entry_id,
+                    rule_id: rule.id.clone(),
+                    title,
+                    explanation: rule.explanation.clone(),
+                    stays: rule.stays.clone(),
+                    totals: totals_rec(combine(&cx.content.index, parts)),
+                    ticked_by_default: items.iter().any(|it| it.ticked_by_default),
+                    items,
+                    action: action_rec(&rule.action),
+                    all_or_nothing: ats.iter().any(|&at| r.suggestions[at].all_or_nothing),
+                };
+                let t = tier(rule.safety, &rule.comes_back);
+                if let Some(g) = groups.iter_mut().find(|g| g.tier == t) {
+                    g.rules.push(junk);
+                }
             }
         }
         for g in &mut groups {
@@ -774,7 +858,7 @@ fn rules_page(shared: &Shared) -> Result<RulesPage, FfiError> {
             None => format!("{}: {}", e.file, e.reason),
         })
         .collect();
-    let (on, kept) = {
+    let (on, kept, not_now) = {
         let state = lock(&r.overrides);
         let on: HashSet<String> = r
             .rules
@@ -783,8 +867,16 @@ fn rules_page(shared: &Shared) -> Result<RulesPage, FfiError> {
             .filter(|x| state.overrides.rule_on(&x.id))
             .map(|x| x.id.clone())
             .collect();
-        (on, state.overrides.kept())
+        (on, state.overrides.kept(), state.overrides.not_now_items())
     };
+    let not_now = not_now
+        .into_iter()
+        .map(|(k, until)| NotNowItem {
+            name: k.path.rsplit('/').next().unwrap_or(&k.path).to_string(),
+            key: key_rec(&k),
+            until,
+        })
+        .collect();
     let kept = kept
         .into_iter()
         .map(|(k, at)| KeptItem {
@@ -840,6 +932,7 @@ fn rules_page(shared: &Shared) -> Result<RulesPage, FfiError> {
         rules,
         load_errors,
         kept,
+        not_now,
     })
 }
 
@@ -856,6 +949,27 @@ fn change_overrides(shared: &Shared, change: impl FnOnce(&mut Overrides)) -> Res
         *lock(&loaded.reclaim) = None;
     }
     saved.map_err(FfiError::from)
+}
+
+/// `Invalid` when `key` is an item of a command that removes every item or
+/// none: Keep or Not now on it is a promise the command breaks.
+fn refuse_all_or_nothing(shared: &Shared, key: &ItemKey) -> Result<(), FfiError> {
+    if key.inode != 0 || shared.loaded().is_none() {
+        return Ok(());
+    }
+    let listed = commands(shared, shared.current()?.generation);
+    let hit = listed.findings.iter().any(|c| {
+        c.all_or_nothing
+            && c.items
+                .iter()
+                .any(|it| junk::item_key(&c.rule_id, &it.id) == *key)
+    });
+    if hit {
+        return Err(FfiError::invalid(
+            "this command removes every item it lists; it can't keep one",
+        ));
+    }
+    Ok(())
 }
 
 fn set_rule_enabled(shared: &Shared, id: &str, on: bool) -> Result<(), FfiError> {
@@ -993,6 +1107,7 @@ fn record_command(shared: &Shared, rec: CommandRunRec) -> Result<HistoryEntry, F
             bytes_before: rec.bytes_before,
             bytes_after: rec.bytes_after,
             time: crate::engine::now_secs(),
+            stopped: rec.stopped,
         })?;
     *lock(&shared.reclaim.commands) = None;
     if let Some(loaded) = shared.loaded() {
@@ -1014,28 +1129,113 @@ fn system_group(g: sysdata::SystemGroup) -> (SystemGroup, SystemAction) {
     }
 }
 
-fn system_item(cx: &Cx, it: SystemItem, details_only: bool) -> SystemDataItem {
+/// A System Data row. `offer` narrows a Safe-to-clear row's targets to
+/// what Suggestions offers inside them (see [`offered_within`]); `None`
+/// makes the row details-only (macOS).
+fn system_item(cx: &Cx, it: SystemItem, offer: Option<&Offer>) -> SystemDataItem {
     let (group, action) = system_group(it.group);
+    let (action, targets, suggestion_ids) = match offer {
+        None => (SystemAction::Details, Vec::new(), Vec::new()),
+        Some(offer) if action == SystemAction::Trash => {
+            let (targets, ids) = offered_within(&cx.content.index, offer, &it.targets);
+            if targets.is_empty() {
+                // Nothing Suggestions would offer: look, don't trash.
+                (SystemAction::ShowInMap, Vec::new(), Vec::new())
+            } else {
+                (action, targets, ids)
+            }
+        }
+        Some(_) => (action, Vec::new(), Vec::new()),
+    };
     SystemDataItem {
         group,
         name: it.name,
         explanation: it.explanation,
         path: crate::shown(Path::new(&it.path)),
         bytes: it.bytes,
-        action: if details_only {
-            SystemAction::Details
-        } else {
-            action
-        },
+        action,
         node: it.node.map(|n| cx.node_ref(n)),
-        targets: it.targets.into_iter().map(|n| cx.node_ref(n)).collect(),
+        targets: targets.into_iter().map(|n| cx.node_ref(n)).collect(),
+        suggestion_ids,
     }
 }
 
+/// What Suggestions offers to move to the Trash, item by item: the node,
+/// the suggestion it is in. Without "Couldn't tell" rows, command items,
+/// items that need an administrator and items of running apps.
+struct Offer {
+    items: Vec<(NodeId, usize)>,
+    ids: Vec<String>,
+}
+
+impl Offer {
+    fn new(index: &Index, r: &Reclaim, running: &[String]) -> Offer {
+        let running_ids: HashSet<String> = running
+            .iter()
+            .filter_map(|p| index.find(Path::new(p)))
+            .filter_map(|id| index.bundle(id).map(|b| b.id.to_lowercase()))
+            .collect();
+        let mut items = Vec::new();
+        for (at, (s, admin)) in r.suggestions.iter().zip(&r.admin).enumerate() {
+            if s.couldnt_tell || s.action != RuleAction::Trash {
+                continue;
+            }
+            for (it, &a) in s.items.iter().zip(admin) {
+                let ItemTarget::Node(id) = it.target else {
+                    continue;
+                };
+                let owner_runs = it
+                    .owner_app
+                    .as_ref()
+                    .is_some_and(|(b, _)| running_ids.contains(&b.to_lowercase()));
+                if !a && !owner_runs {
+                    items.push((id, at));
+                }
+            }
+        }
+        Offer {
+            items,
+            ids: r.suggestions.iter().map(|s| s.id.clone()).collect(),
+        }
+    }
+}
+
+/// The items of `offer` at or below one of `targets`, and the ids of their
+/// suggestions (in ranking order): never a target itself unless
+/// Suggestions offers it as one item.
+fn offered_within(index: &Index, offer: &Offer, targets: &[NodeId]) -> (Vec<NodeId>, Vec<String>) {
+    let tops: HashSet<NodeId> = targets.iter().copied().collect();
+    let mut nodes = Vec::new();
+    let mut ats: Vec<usize> = Vec::new();
+    for &(id, at) in &offer.items {
+        let mut cur = Some(id);
+        let inside = loop {
+            match cur {
+                Some(c) if tops.contains(&c) => break true,
+                Some(c) => cur = checked::parent(index, c),
+                None => break false,
+            }
+        };
+        if inside {
+            nodes.push(id);
+            if !ats.contains(&at) {
+                ats.push(at);
+            }
+        }
+    }
+    ats.sort_unstable();
+    (
+        nodes,
+        ats.into_iter().map(|at| offer.ids[at].clone()).collect(),
+    )
+}
+
 fn system_data(shared: &Shared) -> Result<SystemDataPage, FfiError> {
-    crate::map::with_cx(shared, |cx| {
+    let running = lock(&shared.reclaim.running).clone();
+    with_reclaim(shared, |cx, r| {
         let acc = &cx.content.accounting;
         let d = sysdata::system_data(&cx.content.index, acc);
+        let offer = Offer::new(&cx.content.index, r, &running);
         let c = &acc.container;
         Ok(SystemDataPage {
             total: d.total,
@@ -1043,7 +1243,7 @@ fn system_data(shared: &Shared) -> Result<SystemDataPage, FfiError> {
             items: d
                 .items
                 .into_iter()
-                .map(|it| system_item(cx, it, false))
+                .map(|it| system_item(cx, it, Some(&offer)))
                 .collect(),
             container: ContainerRec {
                 capacity: c.capacity,
@@ -1069,7 +1269,7 @@ fn macos_items(shared: &Shared) -> Result<Vec<SystemDataItem>, FfiError> {
         let items = sysdata::macos_items(&cx.content.index, &cx.content.accounting.container);
         Ok(items
             .into_iter()
-            .map(|it| system_item(cx, it, true))
+            .map(|it| system_item(cx, it, None))
             .collect())
     })
 }
@@ -1155,22 +1355,55 @@ impl Engine {
     }
 
     /// Never suggest this item again, until `clear_override` (saved).
+    /// `Invalid` for an all-or-nothing command's item (`can_keep` false):
+    /// the command would remove it anyway.
     pub fn keep(&self, key: ItemKeyRec) -> Result<(), FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             let key = item_key(key);
+            refuse_all_or_nothing(&self.shared, &key)?;
             change_overrides(&self.shared, |o| o.keep(&key))
         }))
     }
 
-    /// Hide this item for 30 days (saved).
+    /// Hide this item for 30 days (saved). `Invalid` for an all-or-nothing
+    /// command's item, as for `keep`.
     pub fn not_now(&self, key: ItemKeyRec) -> Result<(), FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             let key = item_key(key);
+            refuse_all_or_nothing(&self.shared, &key)?;
             change_overrides(&self.shared, |o| o.not_now(&key))
         }))
     }
 
-    /// Forget Keep or Not now for this item (saved).
+    /// The apps running now, as their bundle paths
+    /// (`NSRunningApplication.bundleURL`; a helper's path counts for the app
+    /// around it). Call at launch and whenever an app launches or quits: a
+    /// running app is never an unused-app candidate, and System Data's
+    /// Move to Trash leaves out its items. Suggestions are built again (no
+    /// pass over the index) when the set changed.
+    pub fn set_running_apps(&self, paths: Vec<String>) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            let mut paths = paths;
+            paths.sort();
+            paths.dedup();
+            let changed = {
+                let mut running = lock(&self.shared.reclaim.running);
+                let changed = *running != paths;
+                *running = paths;
+                changed
+            };
+            if changed {
+                lock(&self.shared.reclaim.overrides).epoch += 1;
+                if let Some(loaded) = self.shared.loaded() {
+                    *lock(&loaded.reclaim) = None;
+                }
+            }
+            Ok(())
+        }))
+    }
+
+    /// Forget Keep or Not now for this item (saved): "Show again" for a Not
+    /// now item in Settings › Cleanup.
     pub fn clear_override(&self, key: ItemKeyRec) -> Result<(), FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             let key = item_key(key);
@@ -1223,6 +1456,19 @@ impl Engine {
             *crate::engine::write(&self.shared.reclaim.spotlight) =
                 Arc::new(FakeSpotlight(answers));
             *lock(&self.shared.reclaim.usage) = None;
+            Ok(())
+        }))
+    }
+
+    /// Count every folder as writable from now on (no item needs an
+    /// administrator), for in-memory trees. Call before the first
+    /// suggestions.
+    pub fn debug_assume_writable(&self) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            self.shared
+                .reclaim
+                .all_writable
+                .store(true, Ordering::Relaxed);
             Ok(())
         }))
     }

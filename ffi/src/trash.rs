@@ -308,14 +308,20 @@ fn verify_target(shared: &Shared, node: NodeRef) -> Result<VerifiedTarget, FfiEr
 /// A history entry as Swift sees it: paths as strings (invalid UTF-8,
 /// which only another tool could have written, replaced).
 pub(crate) fn entry(e: actions::HistoryEntry) -> HistoryEntry {
-    let (kind, command, exit) = match e.command {
-        Some(run) => (HistoryKind::Command, run.command, Some(run.exit)),
-        None => (HistoryKind::Trash, Vec::new(), None),
+    let (kind, command, exit, stopped) = match e.command {
+        Some(run) => (
+            HistoryKind::Command,
+            run.command,
+            Some(run.exit),
+            run.stopped,
+        ),
+        None => (HistoryKind::Trash, Vec::new(), None, false),
     };
     HistoryEntry {
         kind,
         command,
         exit,
+        stopped,
         id: e.id,
         time: e.time,
         source: e.source,

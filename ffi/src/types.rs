@@ -476,6 +476,9 @@ pub struct HistoryEntry {
     pub command: Vec<String>,
     /// A command run's exit status; `None` for a trash.
     pub exit: Option<i32>,
+    /// A command run the user stopped (Stop: SIGTERM, then SIGKILL after
+    /// 5 s); `bytes` is still what was measured.
+    pub stopped: bool,
 }
 
 // ---- Suggestions, Junk files, rules and overrides (M3a) -------------------
@@ -531,6 +534,10 @@ pub struct SuggestionRow {
     pub reclaimable: u64,
     pub on_disk: u64,
     pub item_count: u32,
+    /// An app Spotlight has no date for: Grain couldn't tell whether it is
+    /// used. Shown on its own "Couldn't tell" line, below the other rows;
+    /// never ticked, never in `totals`, `safe_totals` or Junk files.
+    pub couldnt_tell: bool,
 }
 
 /// Suggestions, ranked, with the header's numbers.
@@ -538,7 +545,7 @@ pub struct SuggestionRow {
 pub struct SuggestionsPage {
     pub rows: Vec<SuggestionRow>,
     /// Over every row's items, distinct files, leaving out items that need
-    /// an administrator: "You could free".
+    /// an administrator and the "Couldn't tell" rows: "You could free".
     pub totals: TotalsRec,
     /// The same over the safe rows: "Clean N safe items · X".
     pub safe_totals: TotalsRec,
@@ -551,6 +558,11 @@ pub struct SuggestionsPage {
     /// What the items that need an administrator hold (reclaimable);
     /// never in a total.
     pub needs_admin: u64,
+    /// What Junk files' header counts when it opens: every Junk item ticked
+    /// by default (`DetailItem::ticked_by_default`), distinct files, items
+    /// that need an administrator left out, command items included. The
+    /// sidebar's Junk value (user decision D6).
+    pub junk_ticked: TotalsRec,
 }
 
 /// What Keep and Not now are set on: an item's path and inode (a command
@@ -586,6 +598,14 @@ pub struct DetailItem {
     /// Trash without an administrator, isn't tickable and is left out of
     /// every total.
     pub needs_admin: bool,
+    /// Ticked when the detail view or Junk files opens: false for Low
+    /// confidence, "Couldn't tell" apps and review rules whose content
+    /// doesn't come back (leftovers, unused apps, old installers, videos),
+    /// and for an item that needs an administrator (user decision D4).
+    pub ticked_by_default: bool,
+    /// Keep and Not now are offered: false for an all-or-nothing command's
+    /// items (the command removes them anyway).
+    pub can_keep: bool,
 }
 
 /// Whether removed content comes back.
@@ -635,16 +655,27 @@ pub enum JunkTier {
     GoneForGood,
 }
 
-/// One rule of Junk files with what it found.
+/// One rule of Junk files with what it found. The unused-apps rule gives one
+/// per app (its suggestion's id and the app's name), so one tick never
+/// removes every app; "Couldn't tell" apps aren't in Junk files.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct JunkRule {
+    /// The rule's id; for an unused app, its suggestion's id.
     pub id: String,
+    /// The rule's id (Settings › Cleanup, `set_rule_enabled`).
+    pub rule_id: String,
     pub title: String,
     pub explanation: String,
     pub stays: Option<String>,
     /// Over its items, leaving out those that need an administrator.
     pub totals: TotalsRec,
     pub items: Vec<DetailItem>,
+    /// Move to the Trash, or the command it runs (`plan_command`).
+    pub action: ActionRec,
+    /// The command removes every item or none: no tick boxes per item.
+    pub all_or_nothing: bool,
+    /// The rule's box starts ticked: some item is `ticked_by_default`.
+    pub ticked_by_default: bool,
 }
 
 /// A tier and its rules, largest first.
@@ -677,6 +708,17 @@ pub struct KeptItem {
     pub kept_at: i64,
 }
 
+/// An item put off with Not now, for Settings › Cleanup's "Show again"
+/// (`clear_override`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct NotNowItem {
+    pub key: ItemKeyRec,
+    /// Its last path component (a command item: its key).
+    pub name: String,
+    /// Seconds since 1970 when it is suggested again.
+    pub until: i64,
+}
+
 /// Settings › Cleanup.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct RulesPage {
@@ -684,6 +726,8 @@ pub struct RulesPage {
     /// User rule files that were skipped: "file:line: reason".
     pub load_errors: Vec<String>,
     pub kept: Vec<KeptItem>,
+    /// Items put off whose 30 days aren't over, by path (user decision D3).
+    pub not_now: Vec<NotNowItem>,
 }
 
 /// What a Cleanup history entry is.
@@ -730,6 +774,9 @@ pub struct CommandRunRec {
     pub exit: i32,
     pub bytes_before: u64,
     pub bytes_after: u64,
+    /// The user pressed Stop (SIGTERM, SIGKILL after 5 s): recorded as
+    /// stopped, with what before − after measured as freed.
+    pub stopped: bool,
 }
 
 /// The four groups of System Data (design plan §23).
@@ -770,10 +817,17 @@ pub struct SystemDataItem {
     pub action: SystemAction,
     /// The folder holding all of it; `None` for a volume.
     pub node: Option<NodeRef>,
-    /// For [`SystemAction::Trash`]: the largest folders and files holding
-    /// only this item, which Move to Trash moves (never a folder that also
-    /// holds something else). Empty for the other actions.
+    /// For [`SystemAction::Trash`]: exactly the items Suggestions would
+    /// offer inside this row (each app's own cache folder, never
+    /// `~/Library/Caches` itself), without those of rules turned off, kept
+    /// or put-off items, items of running apps and items that need an
+    /// administrator. Empty for the other actions; a Safe-to-clear row with
+    /// nothing left to offer gets `ShowInMap`.
     pub targets: Vec<NodeRef>,
+    /// The suggestions those targets come from, for opening their detail
+    /// (per-item ticks, the running-app guard, Stays) instead of a one-press
+    /// trash.
+    pub suggestion_ids: Vec<String>,
 }
 
 /// One APFS volume.

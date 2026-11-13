@@ -116,7 +116,7 @@ extension WindowRenderTests {
             id: "docker.unused_images:docker", title: "Docker images not used by any container",
             reason: "Downloaded again with docker pull",
             topEvidence: EvidenceRec(claim: "No container uses them", source: "docker", reliable: true),
-            safety: .review, confidence: .medium, reclaimable: 14 * gb, onDisk: 15 * gb, itemCount: 3)
+            safety: .review, confidence: .medium, reclaimable: 14 * gb, onDisk: 15 * gb, itemCount: 3, couldntTell: false)
 
         // MARK: - the header's three numbers
 
@@ -357,7 +357,8 @@ extension WindowRenderTests {
             let r = ReclaimRig()
             r.reclaim.auditSeed(page: SuggestionsPage(rows: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeTotals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
-                                                      safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0),
+                                                      safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0,
+                                                      junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)),
                                 safe: nil, detail: nil)
             let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")

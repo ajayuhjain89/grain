@@ -226,7 +226,7 @@ final class CommandRunner {
         let freed = exit == 0 ? b.saturatingSubtract(a) : 0
         do {
             _ = try await engine.recordCommand(rec: CommandRunRec(ruleId: plan.ruleId, args: plan.args, exit: exit,
-                                                                  bytesBefore: b, bytesAfter: a))
+                                                                  bytesBefore: b, bytesAfter: a, stopped: false))
         } catch {
             report("couldn't record the run of \(plan.ruleId)", error)
         }

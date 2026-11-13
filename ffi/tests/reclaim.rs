@@ -247,10 +247,19 @@ fn keep_hides_a_row_and_clear_brings_it_back() {
     );
     assert!(w.engine.rules().unwrap().kept.is_empty());
 
-    // Not now hides it too.
+    // Not now hides it too, and Settings › Cleanup lists it with the day
+    // it comes back (user decision D3); Show again is clear_override.
     w.engine.not_now(key.clone()).unwrap();
     assert!(row_of(&w.engine, "projects.build_output").is_none());
+    let rules = w.engine.rules().unwrap();
+    assert!(rules.kept.is_empty());
+    assert_eq!(rules.not_now.len(), 1);
+    assert_eq!(rules.not_now[0].key, key);
+    assert_eq!(rules.not_now[0].name, "target");
+    let in_days = (rules.not_now[0].until - grain_now()) / 86_400;
+    assert!((29..=30).contains(&in_days), "{in_days}");
     w.engine.clear_override(key).unwrap();
+    assert!(w.engine.rules().unwrap().not_now.is_empty());
     assert!(row_of(&w.engine, "projects.build_output").is_some());
     assert_eq!(w.engine.overrides_notice().unwrap(), None);
 }
@@ -441,6 +450,164 @@ fn detail_items_carry_their_owning_app() {
     assert!(bundle.last_used.is_some());
 }
 
+/// Two apps not opened for 200 days and one Spotlight has no date for.
+fn two_unused_apps() -> World {
+    World::with(
+        |f| {
+            for app in ["Foo", "Bar", "Baz"] {
+                f.file(
+                    &format!("Applications/{app}.app/Contents/MacOS/{app}"),
+                    500_000,
+                );
+            }
+        },
+        |root, _| {
+            for app in ["Foo", "Bar", "Baz"] {
+                std::fs::write(
+                    root.join(format!("Applications/{app}.app/Contents/Info.plist")),
+                    info_plist(&format!("com.example.{}", app.to_lowercase()), app),
+                )
+                .unwrap();
+            }
+        },
+        |e, root| {
+            e.debug_set_home(Some(root.display().to_string())).unwrap();
+            let old = grain_now() - 200 * 86_400;
+            e.debug_set_spotlight(HashMap::from([
+                (format!("{}/Applications/Foo.app", root.display()), old),
+                (format!("{}/Applications/Bar.app", root.display()), old),
+            ]))
+            .unwrap();
+        },
+    )
+}
+
+fn unused_titles(engine: &Engine) -> Vec<String> {
+    let mut v: Vec<String> = engine
+        .suggestions()
+        .unwrap()
+        .rows
+        .into_iter()
+        .filter(|r| r.id.starts_with("apps.unused:") && !r.couldnt_tell)
+        .map(|r| r.title)
+        .collect();
+    v.sort();
+    v
+}
+
+/// Final review I2: a running app is never offered as unused.
+#[test]
+fn a_running_app_is_never_unused() {
+    let w = two_unused_apps();
+    assert_eq!(unused_titles(&w.engine), ["Bar", "Foo"]);
+    w.engine
+        .set_running_apps(vec![w.path("Applications/Foo.app")])
+        .unwrap();
+    assert_eq!(unused_titles(&w.engine), ["Bar"]);
+    // A helper inside an app counts for the app.
+    w.engine
+        .set_running_apps(vec![
+            w.path("Applications/Bar.app/Contents/Library/LoginItems/Helper.app")
+        ])
+        .unwrap();
+    assert_eq!(unused_titles(&w.engine), ["Foo"]);
+    w.engine.set_running_apps(Vec::new()).unwrap();
+    assert_eq!(unused_titles(&w.engine), ["Bar", "Foo"]);
+}
+
+/// Final review I3/I5, user decisions D4/D6: unknown-date apps are apart,
+/// unticked and in no total; Junk files lists one entry per app, unticked;
+/// the sidebar's Junk value is what Junk's default ticks count.
+#[test]
+fn couldnt_tell_apps_and_per_app_junk_entries() {
+    let w = two_unused_apps();
+    let page = w.engine.suggestions().unwrap();
+    let baz = page
+        .rows
+        .iter()
+        .find(|r| r.title == "Baz")
+        .expect("Baz is listed apart");
+    assert!(baz.couldnt_tell);
+    assert_eq!(baz.reason, "Couldn't tell when it was last opened");
+    assert_eq!(
+        page.rows.last().map(|r| r.id.as_str()),
+        Some(baz.id.as_str()),
+        "Low ranks last"
+    );
+    let detail = w.engine.suggestion_detail(baz.id.clone()).unwrap();
+    assert!(detail
+        .items
+        .iter()
+        .all(|i| !i.ticked_by_default && i.can_keep));
+    // "You could free" leaves Baz out.
+    let others: u64 = page
+        .rows
+        .iter()
+        .filter(|r| !r.couldnt_tell)
+        .map(|r| r.reclaimable)
+        .sum();
+    assert_eq!(page.totals.reclaimable, others);
+
+    let groups = w.engine.junk_findings().unwrap();
+    let apps: Vec<&grain_ffi::JunkRule> = groups
+        .iter()
+        .flat_map(|g| &g.rules)
+        .filter(|r| r.rule_id == "apps.unused")
+        .collect();
+    let mut titles: Vec<&str> = apps.iter().map(|r| r.title.as_str()).collect();
+    titles.sort();
+    assert_eq!(titles, ["Bar", "Foo"], "one per app, Baz left out");
+    for r in &apps {
+        assert!(r.id.starts_with("apps.unused:"), "{}", r.id);
+        assert_eq!(r.action, grain_ffi::ActionRec::Trash);
+        assert!(!r.ticked_by_default);
+        assert!(r.items.iter().all(|i| !i.ticked_by_default));
+    }
+    // Nothing in Junk is ticked by default here: the sidebar shows zero.
+    assert_eq!(page.junk_ticked.reclaimable, 0);
+}
+
+/// User decision D6: the sidebar's Junk value is Junk's default ticks.
+#[test]
+fn junk_ticked_counts_what_junk_ticks_by_default() {
+    let w = World::with(
+        |f| {
+            for (name, mb) in [("safe", 4), ("auto", 3), ("cmd", 2), ("gone", 1)] {
+                f.file(&format!("tiers/{name}/x.bin"), mb * MB);
+            }
+        },
+        |root, data| {
+            std::fs::create_dir_all(data.join("rules")).unwrap();
+            std::fs::write(data.join("rules/tests.toml"), tier_rules(root)).unwrap();
+        },
+        |_, _| {},
+    );
+    let groups = w.engine.junk_findings().unwrap();
+    let ticked: u64 = groups
+        .iter()
+        .flat_map(|g| &g.rules)
+        .flat_map(|r| &r.items)
+        .filter(|i| i.ticked_by_default)
+        .map(|i| i.reclaimable)
+        .sum();
+    let page = w.engine.suggestions().unwrap();
+    assert_eq!(page.junk_ticked.reclaimable, ticked);
+    let gone = groups
+        .iter()
+        .flat_map(|g| &g.rules)
+        .find(|r| r.id == "test.gone")
+        .unwrap();
+    assert!(!gone.ticked_by_default, "doesn't come back: unticked");
+    let safe = groups
+        .iter()
+        .flat_map(|g| &g.rules)
+        .find(|r| r.id == "test.safe")
+        .unwrap();
+    assert!(safe.ticked_by_default);
+    assert_eq!(safe.rule_id, "test.safe");
+    assert!((9 * MB..10 * MB).contains(&ticked), "{ticked}");
+}
+
 fn grain_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -590,6 +757,7 @@ fn history_shows_command_runs_and_put_back_refuses_them() {
             bytes_before: 5 * MB,
             bytes_after: MB,
             time: 100,
+            stopped: false,
         })
         .unwrap();
     let entries = w.engine.history().unwrap();
@@ -709,6 +877,40 @@ fn plan_command_lists_only_ticked_images() {
     assert!(!plan.all_or_nothing);
 }
 
+/// Final review I6: an all-or-nothing command's items can't be kept, and
+/// Junk files says what each rule does (M6).
+#[test]
+fn all_or_nothing_items_cant_be_kept() {
+    let w = docker_world();
+    let row = row_of(&w.engine, "docker.build_cache").unwrap();
+    let detail = w.engine.suggestion_detail(row.id).unwrap();
+    let item = &detail.items[0];
+    assert!(!item.can_keep);
+    assert!(matches!(
+        w.engine.keep(item.key.clone()),
+        Err(FfiError::Invalid { .. })
+    ));
+    assert!(matches!(
+        w.engine.not_now(item.key.clone()),
+        Err(FfiError::Invalid { .. })
+    ));
+    let images = row_of(&w.engine, "docker.unused_images").unwrap();
+    let images = w.engine.suggestion_detail(images.id).unwrap();
+    assert!(images.items.iter().all(|i| i.can_keep));
+    w.engine.keep(images.items[0].key.clone()).unwrap();
+    let junk = w.engine.junk_findings().unwrap();
+    let cache = junk
+        .iter()
+        .flat_map(|g| &g.rules)
+        .find(|r| r.rule_id == "docker.build_cache")
+        .unwrap();
+    assert!(cache.all_or_nothing);
+    assert!(matches!(
+        &cache.action,
+        grain_ffi::ActionRec::Command { tool, .. } if tool == "docker"
+    ));
+}
+
 #[test]
 fn plan_command_refuses_nothing_ticked() {
     let w = docker_world();
@@ -776,6 +978,7 @@ fn a_recorded_command_shows_in_history_without_put_back() {
             exit: 0,
             bytes_before: before,
             bytes_after: after,
+            stopped: false,
         })
         .unwrap();
     assert_eq!(e.kind, grain_ffi::HistoryKind::Command);
@@ -806,10 +1009,27 @@ fn a_recorded_command_shows_in_history_without_put_back() {
             exit: 1,
             bytes_before: 5,
             bytes_after: 5,
+            stopped: false,
         })
         .unwrap();
     assert_eq!(failed.reclaimable, 0);
     assert_eq!(failed.exit, Some(1));
+    assert!(!failed.stopped);
+    // A run the user stopped keeps what it measured (user decision D7).
+    let stopped = w
+        .engine
+        .record_command(grain_ffi::CommandRunRec {
+            rule_id: "docker.unused_images".into(),
+            args: vec!["image".into(), "rm".into(), "aaa111".into()],
+            exit: -15,
+            bytes_before: 10,
+            bytes_after: 4,
+            stopped: true,
+        })
+        .unwrap();
+    assert!(stopped.stopped);
+    assert_eq!(stopped.reclaimable, 6);
+    assert!(w.engine.history().unwrap()[0].stopped);
     // A tool that is gone can't be measured.
     std::fs::remove_file(w.tools.path().join("docker")).unwrap();
     assert!(w
@@ -846,7 +1066,10 @@ fn system_data_puts_every_item_in_one_group_with_an_explanation_and_action() {
         |_| {},
         |_| {},
         |_, _| {},
-        |_, _| {},
+        |e, _| {
+            e.debug_set_home(Some("/Users/me".into())).unwrap();
+            e.debug_assume_writable().unwrap();
+        },
         |_, data| system_tree(data),
     );
     let page = w.engine.system_data().unwrap();
@@ -885,8 +1108,18 @@ fn system_data_puts_every_item_in_one_group_with_an_explanation_and_action() {
     let caches = find("/Users/me/Library/Caches");
     assert_eq!(caches.group, SystemGroup::SafeToClear);
     assert_eq!(caches.bytes, 4 * MB);
-    // Move to Trash takes what the row describes, and plan_trash plans it
-    // with the three numbers.
+    // Move to Trash takes what Suggestions offers in the row, app by app:
+    // never the Caches folder itself (final review C2).
+    assert_eq!(caches.targets.len(), 2, "{caches:?}");
+    assert!(caches
+        .targets
+        .iter()
+        .all(|t| Some(t) != caches.node.as_ref()));
+    assert_eq!(
+        caches.suggestion_ids,
+        ["caches.app_caches:/Users/me/Library/Caches"]
+    );
+    // ... and plan_trash plans it with the three numbers.
     let plan = w.engine.plan_trash(caches.targets.clone()).unwrap();
     assert!(plan.refused.is_empty(), "{plan:?}");
     assert_eq!(plan.reclaimable, 4 * MB);
@@ -906,6 +1139,23 @@ fn system_data_puts_every_item_in_one_group_with_an_explanation_and_action() {
     );
     // Documents aren't System Data.
     assert!(page.items.iter().all(|i| !i.path.contains("Documents")));
+    // A kept cache folder is not a target any more; with none left the row
+    // only shows the map.
+    let detail = w
+        .engine
+        .suggestion_detail(caches.suggestion_ids[0].clone())
+        .unwrap();
+    for it in &detail.items {
+        w.engine.keep(it.key.clone()).unwrap();
+    }
+    let page = w.engine.system_data().unwrap();
+    let caches = page
+        .items
+        .iter()
+        .find(|i| i.path == "/Users/me/Library/Caches")
+        .unwrap();
+    assert_eq!(caches.action, SystemAction::ShowInMap);
+    assert!(caches.targets.is_empty());
     // macOS: read-only.
     let macos = w.engine.macos_items().unwrap();
     assert!(macos.iter().all(|i| i.action == SystemAction::Details));

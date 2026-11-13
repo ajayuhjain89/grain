@@ -102,7 +102,7 @@ final class FakeReclaim: @unchecked Sendable {
         let t = sums(r.items)
         return SuggestionRow(id: r.id, title: r.title, reason: r.reason, topEvidence: r.evidence[0], safety: r.safety,
                              confidence: r.confidence, reclaimable: t.reclaimable, onDisk: t.onDisk,
-                             itemCount: UInt32(r.items.count))
+                             itemCount: UInt32(r.items.count), couldntTell: false)
     }
 
     func page() -> SuggestionsPage {
@@ -112,7 +112,8 @@ final class FakeReclaim: @unchecked Sendable {
         let admin = all.filter(\.needsAdmin).reduce(UInt64(0)) { $0 + $1.reclaimable }
         return SuggestionsPage(rows: rules.map(Self.row), totals: Self.sums(all), safeTotals: Self.sums(safe),
                                safeCount: UInt32(safe.filter { !$0.needsAdmin }.count), purgeable: 4 * Self.gb,
-                               inTrash: 6_200_000_000, needsAdmin: admin)
+                               inTrash: 6_200_000_000, needsAdmin: admin,
+                               junkTicked: Self.sums(all))
     }
 
     func detail(_ id: String) throws -> SuggestionDetail {
@@ -126,8 +127,9 @@ final class FakeReclaim: @unchecked Sendable {
         let rules = visible()
         return [JunkTier.nothingBreaks, .comesBack, .goneForGood].compactMap { tier in
             let these = rules.filter { $0.tier == tier }.map { r in
-                JunkRule(id: r.ruleId, title: r.ruleTitle, explanation: r.reason, stays: r.stays,
-                         totals: Self.sums(r.items), items: r.items)
+                JunkRule(id: r.ruleId, ruleId: r.ruleId, title: r.ruleTitle, explanation: r.reason, stays: r.stays,
+                         totals: Self.sums(r.items), items: r.items, action: .trash, allOrNothing: false,
+                         tickedByDefault: true)
             }
             return these.isEmpty ? nil : JunkGroup(tier: tier, rules: these)
         }
@@ -178,7 +180,7 @@ final class FakeReclaim: @unchecked Sendable {
             let kept = _hidden.filter { $0.value == "keep" }.keys.sorted { $0.path < $1.path }.map {
                 KeptItem(key: $0, name: URL(filePath: $0.path).lastPathComponent, keptAt: 0)
             }
-            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept)
+            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept, notNow: [])
         }
     }
 
@@ -231,7 +233,7 @@ final class FakeReclaim: @unchecked Sendable {
         let freed = rec.exit == 0 ? rec.bytesBefore - min(rec.bytesBefore, rec.bytesAfter) : 0
         return HistoryEntry(kind: .command, id: "c\(rec.ruleId)", time: 0, source: rec.ruleId, originalPath: "",
                             trashPath: "", bytes: freed, reclaimable: freed, dev: 0, inode: 0, putBackAt: nil,
-                            command: ["docker"] + rec.args, exit: rec.exit)
+                            command: ["docker"] + rec.args, exit: rec.exit, stopped: rec.stopped)
     }
 
     // MARK: - System Data and macOS (design plan §23, §27)
@@ -239,16 +241,16 @@ final class FakeReclaim: @unchecked Sendable {
     func systemData() -> SystemDataPage {
         let items = [
             SystemDataItem(group: .shrinksOnItsOwn, name: "Swap", explanation: "Memory macOS moved to disk. It shrinks when apps quit.",
-                           path: "/System/Volumes/VM", bytes: 4 * Self.gb, action: .details, node: nil, targets: []),
+                           path: "/System/Volumes/VM", bytes: 4 * Self.gb, action: .details, node: nil, targets: [], suggestionIds: []),
             SystemDataItem(group: .safeToClear, name: "App caches", explanation: "Apps rebuild them when needed.",
                            path: "~/Library/Caches", bytes: 6 * Self.gb, action: .trash, node: Self.node(50),
-                           targets: [Self.node(51), Self.node(52)]),
+                           targets: [Self.node(51), Self.node(52)], suggestionIds: []),
             SystemDataItem(group: .worthReviewing, name: "App data", explanation: "Settings and data of your apps.",
                            path: "~/Library/Application Support", bytes: 9 * Self.gb, action: .showInMap,
-                           node: Self.node(60), targets: []),
+                           node: Self.node(60), targets: [], suggestionIds: []),
             SystemDataItem(group: .needsAdmin, name: "System logs",
                            explanation: "Logs macOS keeps. Only an administrator can remove them.",
-                           path: "/private/var/log", bytes: 2 * Self.gb, action: .unlock, node: Self.node(70), targets: []),
+                           path: "/private/var/log", bytes: 2 * Self.gb, action: .unlock, node: Self.node(70), targets: [], suggestionIds: []),
         ]
         let container = ContainerRec(capacity: 994 * Self.gb, free: 103 * Self.gb, purgeable: 4 * Self.gb,
                                      volumes: [VolumeRec(name: "Macintosh HD", roles: ["System"], inUse: 12 * Self.gb),
@@ -261,9 +263,9 @@ final class FakeReclaim: @unchecked Sendable {
     func macosItems() -> [SystemDataItem] {
         [
             SystemDataItem(group: .shrinksOnItsOwn, name: "macOS", explanation: "The sealed system volume. It can't be changed.",
-                           path: "/", bytes: 12 * Self.gb, action: .details, node: nil, targets: []),
+                           path: "/", bytes: 12 * Self.gb, action: .details, node: nil, targets: [], suggestionIds: []),
             SystemDataItem(group: .shrinksOnItsOwn, name: "Recovery", explanation: "Starts your Mac when macOS can't.",
-                           path: "/System/Volumes/Recovery", bytes: Self.gb, action: .details, node: nil, targets: []),
+                           path: "/System/Volumes/Recovery", bytes: Self.gb, action: .details, node: nil, targets: [], suggestionIds: []),
         ]
     }
 
@@ -277,7 +279,7 @@ final class FakeReclaim: @unchecked Sendable {
                           name: name, path: command == nil ? path : "", lastUsed: lastUsed,
                           reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), ownerBundleId: owner?.0,
-                          ownerName: owner?.1, needsAdmin: needsAdmin)
+                          ownerName: owner?.1, needsAdmin: needsAdmin, tickedByDefault: !needsAdmin, canKeep: true)
     }
 
     private static func fixture() -> [Rule] {
