@@ -17,13 +17,16 @@
 //! 4. A strong term, or terms of two or more categories → sensitive; one
 //!    weak term → maybe. Rules 2–4 read the text Grain read, the text Vision
 //!    recognised and the file name.
-//! 5. Vision says it is a photo of a document or card → maybe (sensitive
-//!    when rule 2 or 4 holds on its text, which they already caught).
+//! 5. Vision says a photo (a camera photo, or a JPEG or HEIC image) shows a
+//!    document or card → maybe, labelled by its text or else generically
+//!    (final review I3). On a rendered PDF page, a screenshot or a slide it
+//!    says nothing.
 //! 6. A face → maybe (personal), except in screenshots, screen recordings
 //!    and AI images.
 //! 7. Camera photos and videos (a camera make, or a camera's own name such
-//!    as `IMG_1234`) and voice recordings (every `.m4a`, ruling F10) →
-//!    maybe (personal).
+//!    as `IMG_1234`), media saved from a messaging app (WhatsApp, Signal,
+//!    Telegram names and folder: final review I6) and voice recordings
+//!    (every `.m4a`, ruling F10) → maybe (personal).
 //! 8. An archive listing with a data file or a sensitive name → sensitive;
 //!    a weak name or personal media → maybe.
 //! 9. Not read yet, unreadable, or missing what its kind needs (an image
@@ -496,6 +499,43 @@ fn camera_name(name: &str) -> bool {
         || up.starts_with("DJI_")
 }
 
+/// `YYYY-MM-DD` at the start of `s`.
+fn starts_with_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+/// A photo, video or voice note saved from a messaging app, which strips
+/// the camera's metadata (final review I6): WhatsApp's `WhatsApp Image …`
+/// and `IMG-20230101-WA0001`, Signal's `signal-2023-01-01-…`, Telegram's
+/// `photo_2023-01-01_…`, or anything in Telegram's download folder.
+fn messaging_media(name: &str, path: &str) -> bool {
+    let wa_numbered = ["IMG-", "VID-", "AUD-", "PTT-"].iter().any(|p| {
+        name.get(..4).is_some_and(|h| h.eq_ignore_ascii_case(p))
+            && name
+                .get(4..12)
+                .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
+            && name
+                .get(12..16)
+                .is_some_and(|w| w.eq_ignore_ascii_case("-WA0") || w.eq_ignore_ascii_case("-WA1"))
+    });
+    let after = |p: &str| name.strip_prefix(p).is_some_and(starts_with_date);
+    name.starts_with("WhatsApp Image ")
+        || name.starts_with("WhatsApp Video ")
+        || name.starts_with("WhatsApp Audio ")
+        || name.starts_with("WhatsApp Ptt ")
+        || wa_numbered
+        || after("signal-")
+        || after("photo_")
+        || after("video_")
+        || path.contains("/Telegram Desktop/")
+}
+
 fn is_image(k: KindGroup) -> bool {
     matches!(
         k,
@@ -653,7 +693,8 @@ fn archive_verdict(names: &[String]) -> (Option<(Sensitivity, String)>, bool) {
             None => {}
         }
         let k = inner_kind(name);
-        if camera_name(name) && (is_image(k) || k == KindGroup::Videos) || is_voice(name, "") {
+        let media = is_image(k) || matches!(k, KindGroup::Videos | KindGroup::Audio);
+        if (camera_name(name) || messaging_media(name, full)) && media || is_voice(name, "") {
             let c = SensitiveCategory::PersonalMedia;
             maybe.get_or_insert((Sensitivity::Maybe(c), because(c, HOW)));
         }
@@ -714,9 +755,20 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
     if let Some(s) = from_hits(&all, "text read on the Mac").and_then(&mut note) {
         return s;
     }
-    // 5. A photo of a document or card.
-    if vision.is_some_and(|v| v.document) {
-        let c = SensitiveCategory::Identity;
+    // 5. A photo of a document or card: only in a photo (final review I3).
+    // A rendered PDF page, a screenshot or a slide image is a page, so the
+    // flag says nothing there. Its text, read above, says what it is;
+    // without telling text it is labelled generically, never "identity".
+    let ext = f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let photo = kind == KindGroup::CameraPhotos
+        || (kind == KindGroup::OtherImages
+            && (matches!(ext.as_deref(), Some("jpg" | "jpeg" | "heic" | "heif"))
+                || matches!(
+                    f.meta.content_type.as_str(),
+                    "public.jpeg" | "public.heic" | "public.heif"
+                )));
+    if photo && vision.is_some_and(|v| v.document) {
+        let c = SensitiveCategory::Other;
         note((
             Sensitivity::Maybe(c),
             because(c, "a photo of a document, recognised on the Mac"),
@@ -747,6 +799,13 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
             because(personal, "made by a camera or phone"),
         ));
     }
+    let saved_media = media || kind == KindGroup::Audio;
+    if saved_media && messaging_media(&f.name, &f.path) {
+        note((
+            Sensitivity::Maybe(personal),
+            because(personal, "saved from a messaging app"),
+        ));
+    }
     if is_voice(&f.name, &f.meta.content_type) {
         note((
             Sensitivity::Maybe(personal),
@@ -766,7 +825,6 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
         return m;
     }
     // 9. Unknown. An installer from the web is judged from that (F9).
-    let ext = f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     let downloaded_installer = kind == KindGroup::Installers
         && matches!(ext.as_deref(), Some("dmg" | "pkg"))
         && f.usage
@@ -1054,7 +1112,7 @@ mod tests {
             text_hits: text_hits(text),
         };
         let photo = seen("scan.jpeg", doc("hello"));
-        assert_eq!(verdict(&photo), Sensitivity::Maybe(Identity));
+        assert_eq!(verdict(&photo), Sensitivity::Maybe(Other));
         let card = seen("scan.jpeg", doc(&format!("No {}", aadhaar("23456789012"))));
         assert_eq!(verdict(&card), Sensitivity::Sensitive(Identity));
         let strong = seen("scan.jpeg", doc("Account Statement"));
@@ -1062,6 +1120,87 @@ mod tests {
         // Not a document and no hits: clean.
         let plain = seen("cat.png", VisionResult::default());
         assert_eq!(verdict(&plain), Sensitivity::No);
+    }
+
+    #[test]
+    fn a_document_photo_is_maybe_only_for_photos_and_labelled_generically() {
+        let doc = VisionResult {
+            document: true,
+            faces: 0,
+            text_hits: text_hits("hello"),
+        };
+        // A photo: maybe, with no category it can't tell (final review I3).
+        let photo = seen("IMG-0001.jpeg", doc.clone());
+        assert_eq!(kind_of(&photo), KindGroup::OtherImages);
+        assert_eq!(verdict(&photo), Sensitivity::Maybe(Other));
+        let mut camera = seen("beach.heic", doc.clone());
+        camera.meta.camera_make = Some("Apple".into());
+        assert!(verdict(&camera).protected().is_some());
+        // Its text says what it is.
+        let statement = seen(
+            "scan.jpeg",
+            VisionResult {
+                text_hits: text_hits("an invoice"),
+                ..doc.clone()
+            },
+        );
+        assert_eq!(verdict(&statement), Sensitivity::Maybe(Financial));
+        // A rendered PDF page, a screenshot or a slide image: the flag alone
+        // says nothing.
+        let page = seen("lecture.pdf", doc.clone());
+        assert_eq!(kind_of(&page), KindGroup::Documents);
+        assert_eq!(verdict(&page), Sensitivity::No);
+        let mut shot = seen("Screenshot 2026-01-01 at 10.00.00.png", doc.clone());
+        shot.meta.is_screen_capture = true;
+        assert_eq!(verdict(&shot), Sensitivity::No);
+        let slide = seen("Slide1.png", doc);
+        assert_eq!(verdict(&slide), Sensitivity::No);
+    }
+
+    #[test]
+    fn messaging_app_media_is_personal() {
+        let readable = |name: &str| {
+            let mut f = file(name);
+            f.content = Some(Content {
+                vision: Some(VisionResult::default()),
+                readable: true,
+                ..Content::default()
+            });
+            f
+        };
+        for name in [
+            "WhatsApp Image 2023-01-01 at 10.00.00.jpeg",
+            "WhatsApp Video 2023-01-01 at 10.00.00.mp4",
+            "WhatsApp Audio 2023-01-01 at 10.00.00.ogg",
+            "IMG-20230101-WA0001.jpg",
+            "VID-20230101-WA0001.mp4",
+            "PTT-20230101-WA0001.opus",
+            "AUD-20230101-WA0001.m4a",
+            "signal-2023-01-01-100000.jpg",
+            "signal-2023-01-01-10-00-00-123.mp4",
+            "photo_2023-01-01_10-00-00.jpg",
+            "video_2023-01-01_10-00-00.mp4",
+        ] {
+            assert_eq!(
+                verdict(&readable(name)),
+                Sensitivity::Maybe(PersonalMedia),
+                "{name}"
+            );
+        }
+        // Anything in Telegram's download folder.
+        let mut tg = readable("clip.mp4");
+        tg.path = "/Users/me/Downloads/Telegram Desktop/clip.mp4".into();
+        assert_eq!(verdict(&tg), Sensitivity::Maybe(PersonalMedia));
+        // Not media, or not the pattern.
+        for name in [
+            "photo_booth_tips.jpg",
+            "video_tutorial.mp4",
+            "signal-flow.png",
+        ] {
+            assert_eq!(verdict(&readable(name)), Sensitivity::No, "{name}");
+        }
+        let doc = read("WhatsApp Image guide.pdf", "hello");
+        assert_eq!(verdict(&doc), Sensitivity::No);
     }
 
     #[test]
