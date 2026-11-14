@@ -61,7 +61,8 @@ private struct Rig {
 /// turn (then nothing), with a fake pass 1, reader and power.
 @MainActor
 private func rig(batches: [[ContentRequest]], low: Bool = false, repeatLast: Bool = false,
-                 pass1: CollectResult = CollectResult(files: 3, spotlightOff: true, ended: true, fallback: true)) -> Rig {
+                 pass1: CollectResult = CollectResult(files: 3, spotlightOff: true, ended: true, fallback: true),
+                 reloadGap: Duration = .zero, pageChanges: Bool = true) -> Rig {
     let fake = FakeEngine()
     let log = Log()
     let queue = Locked(batches)
@@ -75,7 +76,11 @@ private func rig(batches: [[ContentRequest]], low: Bool = false, repeatLast: Boo
         }
         return next
     }
-    fake.putContentHandler = { key, _ in log.add("put \(key.inode)") }
+    // Each put changes the page the next ask applies (the stamp moves).
+    fake.putContentHandler = { key, _ in
+        log.add("put \(key.inode)")
+        if pageChanges { fake.bumpStamp() }
+    }
     fake.beforeSuggestions = { log.add("reload") }
     let app = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
                        probe: FullDiskAccess(), settings: .scratch(), mover: FakeMover())
@@ -84,7 +89,7 @@ private func rig(batches: [[ContentRequest]], low: Bool = false, repeatLast: Boo
     let scheduler = RelevanceScheduler(app: app, reclaim: reclaim, power: power, collect: { _ in
         log.add("pass1")
         return pass1
-    }, reader: { _ in FakeReader(log: log) })
+    }, reader: { _ in FakeReader(log: log) }, reloadGap: reloadGap)
     return Rig(app: app, fake: fake, scheduler: scheduler, power: power, log: log)
 }
 
@@ -191,6 +196,32 @@ private func settle(_ d: Duration = .milliseconds(250)) async {
     // → reload. No reload when nothing new was put.
     #expect(e == ["pass1", "reload", "needs", "put 0", "put 1", "put 2", "needs", "reload", "put 3", "put 4",
                   "needs", "reload"], "\(e)")
+}
+
+@Test @MainActor func reloadsAtMostEveryGapAndAlwaysAtTheEnd() async {
+    // A long gap: the batches in between show nothing; the end shows all.
+    let r = rig(batches: [(0..<3).map(req), (3..<5).map(req), (5..<6).map(req)], reloadGap: .seconds(3600))
+    r.app.scanFinished(summary())
+    r.scheduler.start()
+    guard await waitUntil({ r.scheduler.idle }) else {
+        Issue.record("pass 2 never finished: \(r.log.events)")
+        return
+    }
+    let e = r.log.events.filter { $0 == "pass1" || $0 == "needs" || $0 == "reload" }
+    #expect(e == ["pass1", "reload", "needs", "needs", "needs", "needs", "reload"], "\(e)")
+}
+
+@Test @MainActor func noReloadWhenThePageDidntChange() async {
+    // Content was put, but the engine's page stayed the same: no redraw.
+    let r = rig(batches: [(0..<3).map(req), (3..<5).map(req)], pageChanges: false)
+    r.app.scanFinished(summary())
+    r.scheduler.start()
+    guard await waitUntil({ r.scheduler.idle }) else {
+        Issue.record("pass 2 never finished: \(r.log.events)")
+        return
+    }
+    let e = r.log.events.filter { $0 == "pass1" || $0 == "needs" || $0 == "reload" }
+    #expect(e == ["pass1", "reload", "needs", "needs", "needs"], "\(e)")
 }
 
 @Test @MainActor func stopsWhenNothingIsLeft() async {

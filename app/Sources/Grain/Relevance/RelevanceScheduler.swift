@@ -61,8 +61,10 @@ extension ContentReader: ContentReading {}
 ///    (ruling F42): the Spotlight collector, or its last-opened fallback
 ///    when Spotlight is off. Suggestions reloads when the pass ended.
 /// 2. **Pass 2**: `needsContent(limit: 50)`, reload Suggestions (the call
-///    applied the previous batch), read each file and `putContent`, until
-///    nothing is left. A key already read this generation that comes back
+///    applied the previous batch) when the page changed (`suggestionsStamp`
+///    moved) and at most every `reloadGap`, read each file and
+///    `putContent`, until nothing is left; the last change is always shown
+///    (final review M8). A key already read this generation that comes back
 ///    is not read again, so the loop always ends.
 ///
 /// Pass 2 pauses on battery below 20 % and while a scan runs; pass 1 waits
@@ -108,6 +110,12 @@ final class RelevanceScheduler {
     @ObservationIgnored private var again = false
     /// Content was put since Suggestions last reloaded.
     @ObservationIgnored private var unshown = false
+    /// The page stamp Suggestions last reloaded at, and when.
+    @ObservationIgnored private var shownStamp: UInt64?
+    @ObservationIgnored private var lastReload: ContinuousClock.Instant?
+    /// The least time between two pass-2 reloads: rows re-sort and fade on
+    /// each, so a long pass doesn't redraw the list every batch.
+    @ObservationIgnored private let reloadGap: Duration
     /// On battery below 20 %, as last read (at every kick: the power
     /// changes kick), so the loop never asks IOKit per file.
     @ObservationIgnored private var lowBattery = false
@@ -119,7 +127,8 @@ final class RelevanceScheduler {
              await SpotlightCollector(engine: engine).collect()
          },
          reader: @escaping @Sendable (any EngineAPI) -> any ContentReading = { ContentReader(engine: $0) },
-         batch: UInt32 = RelevanceScheduler.batchSize) {
+         batch: UInt32 = RelevanceScheduler.batchSize, reloadGap: Duration = .seconds(10)) {
+        self.reloadGap = reloadGap
         self.app = app
         self.reclaim = reclaim
         self.power = power
@@ -210,7 +219,7 @@ final class RelevanceScheduler {
                 generation = g
                 spotlightOff = result.spotlightOff
                 fallback = result.fallback
-                if result.ended { await reclaim.reload() }
+                if result.ended { await showPage(engine) }
                 continue
             }
             if lowBattery {
@@ -219,12 +228,19 @@ final class RelevanceScheduler {
             }
             paused = false
             guard let reqs = try? await engine.needsContent(limit: batch) else { return }
-            // `needsContent` applied the last batch: show it.
-            if unshown {
-                unshown = false
-                await reclaim.reload()
-            }
             let fresh = reqs.filter { !read.contains($0.key) }
+            // `needsContent` applied the last batch: show it if the page
+            // changed, not more often than `reloadGap`, and always at the
+            // end.
+            if unshown {
+                let stamp = try? await engine.suggestionsStamp()
+                if stamp != nil, stamp == shownStamp {
+                    unshown = false
+                } else if fresh.isEmpty || lastReload.map({ ContinuousClock.now - $0 >= reloadGap }) ?? true {
+                    unshown = false
+                    await showPage(engine, stamp: stamp)
+                }
+            }
             if fresh.isEmpty {
                 idle = true
                 return
@@ -243,6 +259,14 @@ final class RelevanceScheduler {
                 }
             }
         }
+    }
+
+    /// Reload Suggestions and remember the page stamp it shows.
+    private func showPage(_ engine: any EngineAPI, stamp: UInt64?? = nil) async {
+        let shown: UInt64? = if let stamp { stamp } else { try? await engine.suggestionsStamp() }
+        shownStamp = shown
+        lastReload = ContinuousClock.now
+        await reclaim.reload()
     }
 
     #if DEBUG
