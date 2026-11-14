@@ -255,8 +255,9 @@ enum AuditReclaim {
                          [item("", node: nil, command: "build-cache", 8.6, daysAgo: nil, canKeep: false)]),
             ]),
             JunkGroup(tier: .goneForGood, rules: [
-                junkRule("downloads.installers", "Old installers in Downloads",
-                         "Disk images and packages for apps you already have.", stays: "The apps themselves",
+                junkRule("smart.installers_used", "Installers you already used",
+                         "Disk images and installer packages in your downloads folder that you already opened.",
+                         stays: "Anything you renamed, tagged, filed or keep opening, and anything that looks personal",
                          [item("/Users/me/Downloads/Xcode_26.dmg", node: 91, 4.1, daysAgo: 90, ticked: false)]),
                 junkRule("apps.unused:/Applications/MATLAB_R2026b.app", "MATLAB_R2026b",
                          "Not opened in 7 months.", stays: nil,

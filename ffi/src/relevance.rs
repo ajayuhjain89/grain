@@ -105,6 +105,10 @@ pub(crate) struct RelevanceShared {
     refresh: Mutex<RefreshState>,
     saver: Arc<Debounce>,
     stamps: AtomicU64,
+    /// Bumped whenever a refresh installs a new suggestions page that no
+    /// `suggestions()` call asked for ([`refresh_now`]): Swift reloads when
+    /// it moves while a background rebuild is pending.
+    pub(crate) page_stamp: AtomicU64,
     /// Smart layers computed so far (the tests count them).
     pub(crate) computes: AtomicU64,
     /// The engine's own `Shared`, for background refreshes.
@@ -138,6 +142,7 @@ impl RelevanceShared {
             refresh: Mutex::new(RefreshState::default()),
             saver: Arc::default(),
             stamps: AtomicU64::new(0),
+            page_stamp: AtomicU64::new(0),
             computes: AtomicU64::new(0),
             this: OnceLock::new(),
         }
@@ -536,7 +541,15 @@ pub(crate) fn refresh_now(shared: &Shared) {
     let commands = reclaim::commands(shared, loaded.generation);
     let content = read(&loaded.content);
     smart_in(shared, &loaded, &content);
-    reclaim::reclaim_in(shared, &loaded, &content, commands);
+    let before = lock(&loaded.reclaim).clone();
+    let after = reclaim::reclaim_in(shared, &loaded, &content, commands);
+    if !before.is_some_and(|b| Arc::ptr_eq(&b, &after)) {
+        shared
+            .reclaim
+            .relevance
+            .page_stamp
+            .fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// [`refresh_now`] on a utility-QoS thread of its own; one at a time, and
@@ -1251,6 +1264,22 @@ impl Engine {
     pub fn set_learning(&self, on: bool) -> Result<(), FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             change_learning(&self.shared, |l| l.set_enabled(on))
+        }))
+    }
+
+    /// Moves whenever a refresh installs a new suggestions page that no
+    /// `suggestions()` call asked for: the background rebuild after "Not
+    /// sensitive", pass 2's debounced results, the end of a usage pass.
+    /// While such a rebuild is pending, reload Suggestions when it moves.
+    /// Interactive queue.
+    pub fn suggestions_stamp(&self) -> Result<u64, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            Ok(self
+                .shared
+                .reclaim
+                .relevance
+                .page_stamp
+                .load(Ordering::SeqCst))
         }))
     }
 

@@ -185,6 +185,67 @@ private func onScanThread(_ body: @escaping @Sendable () -> Void) {
     #expect(order.value == ["map calls done", "refresh done"])
 }
 
+/// The relevance calls (stage 3b, ruling F37): pass 1 and pass 2's ingest
+/// on the utility relevance queue, the protected list with Suggestions on
+/// the reclaim queue, and the UI's quick calls on the interactive one.
+@Test func relevanceCallsRunOnTheUtilityQueue() async throws {
+    let fake = FakeEngine()
+    let client = EngineClient(engine: fake)
+    let key = FileKeyRec(dev: 1, inode: 2, mtime: 3, size: 4)
+    _ = try await client.relevanceScope(screenshotDir: "/Users/me/Desktop", downloadDirs: ["/Users/me/Downloads"])
+    try await client.putUsage(batch: [])
+    try await client.endUsagePass()
+    _ = try await client.needsContent(limit: 50)
+    _ = try await client.textHits(text: "hello")
+    try await client.putContent(key: key, content: ContentRec(textHits: nil, vision: nil, archiveNames: nil,
+                                                              readable: true, cameraMake: nil, aiSource: false))
+    _ = try await client.protectedFiles()
+    _ = try await client.protectedPage(category: "financial", offset: 0, limit: 50)
+    try await client.markNotSensitive(key: ItemKeyRec(path: "/Users/me/a.png", inode: 2))
+    try await client.setLearning(on: false)
+    _ = try await client.learningEnabled()
+    try await client.resetLearning()
+    _ = try await client.suggestionsStamp()
+
+    let ran = Dictionary(fake.queues.map { ($0.method, $0) }, uniquingKeysWith: { a, _ in a })
+    for m in ["relevanceScope", "putUsage", "endUsagePass", "needsContent", "textHits", "putContent"] {
+        #expect(ran[m]?.label == "dev.grain.engine.relevance", "\(m)")
+        #expect(ran[m]?.qos == QOS_CLASS_UTILITY, "\(m)")
+    }
+    for m in ["protectedFiles", "protectedPage"] {
+        #expect(ran[m]?.label == "dev.grain.engine.reclaim", "\(m)")
+    }
+    for m in ["markNotSensitive", "setLearning", "learningEnabled", "resetLearning", "suggestionsStamp"] {
+        #expect(ran[m]?.label == "dev.grain.engine.interactive", "\(m)")
+    }
+    #expect(fake.calls.allSatisfy { !$0.onMain })
+}
+
+/// A 2,000-file batch on the relevance queue never holds up Suggestions,
+/// the protected list or the learning switch (ruling F37).
+@Test func aUsageBatchNeverHoldsUpTheUIsCalls() async throws {
+    let fake = FakeEngine()
+    let client = EngineClient(engine: fake)
+    let release = DispatchSemaphore(value: 0)
+    let started = DispatchSemaphore(value: 0)
+    let order = Locked<[String]>([])
+    fake.putUsageHandler = { _ in
+        started.signal()
+        _ = release.wait(timeout: .now() + 30)
+        order.mutate { $0.append("batch done") }
+    }
+    let batch = Task { try await client.putUsage(batch: []) }
+    await withCheckedContinuation { c in DispatchQueue.global().async { started.wait(); c.resume() } }
+    _ = try await client.suggestions()
+    _ = try await client.protectedFiles()
+    try await client.setLearning(on: true)
+    _ = try await client.suggestionsStamp()
+    order.mutate { $0.append("ui calls done") }
+    release.signal()
+    try await batch.value
+    #expect(order.value == ["ui calls done", "batch done"])
+}
+
 @Test func theRealEngineWorksThroughTheClient() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let client = try EngineClient(config: EngineConfig(dataDir: dir.path, fixtureRoot: nil))

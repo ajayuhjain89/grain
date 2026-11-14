@@ -253,27 +253,132 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     func systemData() throws -> SystemDataPage { try reclaimCall(); return reclaim.systemData() }
     func macosItems() throws -> [SystemDataItem] { try reclaimCall(); return reclaim.macosItems() }
 
-    // MARK: - relevance (stage 3b): neutral stubs; Task 8 gives them behaviour.
+    // MARK: - relevance (stage 3b)
+    //
+    // Without a handler: `relevanceScope` answers home `/Users/me` with no
+    // folders, `needsContent` nothing, `textHits` no hits, the protected
+    // list is empty and learning is a plain switch. Every batch, content
+    // and "Not sensitive" mark is recorded.
+
+    var relevanceScopeHandler: ((_ screenshotDir: String, _ downloadDirs: [String]) throws -> RelevanceScope)?
+    var putUsageHandler: (([FileUsageRec]) throws -> Void)?
+    var endUsagePassHandler: (() throws -> Void)?
+    var needsContentHandler: ((UInt32) throws -> [ContentRequest])?
+    var textHitsHandler: ((String) throws -> TextHitsRec)?
+    var putContentHandler: ((FileKeyRec, ContentRec) throws -> Void)?
+    var protectedFilesHandler: (() throws -> [ProtectedCategory])?
+    var protectedPageHandler: ((_ category: String, _ offset: UInt32, _ limit: UInt32) throws -> [ProtectedItem])?
+    /// Runs after the mark is recorded (a test bumps the stamp from it, or
+    /// later, as the engine's background rebuild would).
+    var markNotSensitiveHandler: ((ItemKeyRec) throws -> Void)?
+
+    /// Every `relevanceScope` call's (screenshot folder, download folders).
+    var scopes: [(screenshotDir: String, downloadDirs: [String])] { lock.withLock { _scopes } }
+    private var _scopes: [(screenshotDir: String, downloadDirs: [String])] = []
+    /// Every `putUsage` batch, in order.
+    var usageBatches: [[FileUsageRec]] { lock.withLock { _usageBatches } }
+    private var _usageBatches: [[FileUsageRec]] = []
+    /// How many times `endUsagePass` ran.
+    var usagePassesEnded: Int { lock.withLock { _usagePassesEnded } }
+    private var _usagePassesEnded = 0
+    /// Every `putContent`, in order.
+    var contents: [(key: FileKeyRec, content: ContentRec)] { lock.withLock { _contents } }
+    private var _contents: [(key: FileKeyRec, content: ContentRec)] = []
+    /// Every text `textHits` was asked about (tests only: the app keeps none).
+    var texts: [String] { lock.withLock { _texts } }
+    private var _texts: [String] = []
+    /// Every `markNotSensitive` key, in order.
+    var notSensitive: [ItemKeyRec] { lock.withLock { _notSensitive } }
+    private var _notSensitive: [ItemKeyRec] = []
+    /// "Learn from my choices": `setLearning` changes it.
+    var learning: Bool {
+        get { lock.withLock { _learning } }
+        set { lock.withLock { _learning = newValue } }
+    }
+    private var _learning = true
+    /// How many times `resetLearning` ran.
+    var learningResets: Int { lock.withLock { _learningResets } }
+    private var _learningResets = 0
+    /// What `suggestionsStamp` answers; `bumpStamp` moves it as a
+    /// background rebuild would.
+    var stamp: UInt64 {
+        get { lock.withLock { _stamp } }
+        set { lock.withLock { _stamp = newValue } }
+    }
+    private var _stamp: UInt64 = 0
+    func bumpStamp() { lock.withLock { _stamp += 1 } }
+    /// Every call's queue label and QoS, in order (the queue split, F37).
+    var queues: [(method: String, label: String, qos: qos_class_t)] { lock.withLock { _queues } }
+    private var _queues: [(method: String, label: String, qos: qos_class_t)] = []
+
+    private func recordQueue(_ method: String = #function) {
+        let name = String(method.prefix { $0 != "(" })
+        let label = String(cString: __dispatch_queue_get_label(nil))
+        let qos = qos_class_self()
+        lock.withLock { _queues.append((name, label, qos)) }
+        record(method)
+    }
 
     func relevanceScope(screenshotDir: String, downloadDirs: [String]) throws -> RelevanceScope {
-        record()
+        recordQueue()
+        lock.withLock { _scopes.append((screenshotDir, downloadDirs)) }
+        if let relevanceScopeHandler { return try relevanceScopeHandler(screenshotDir, downloadDirs) }
         return RelevanceScope(home: "/Users/me", paths: [], excluded: [])
     }
-    func putUsage(batch: [FileUsageRec]) throws { record() }
-    func endUsagePass() throws { record() }
-    func needsContent(limit: UInt32) throws -> [ContentRequest] { record(); return [] }
+    func putUsage(batch: [FileUsageRec]) throws {
+        recordQueue()
+        lock.withLock { _usageBatches.append(batch) }
+        try putUsageHandler?(batch)
+    }
+    func endUsagePass() throws {
+        recordQueue()
+        lock.withLock { _usagePassesEnded += 1 }
+        try endUsagePassHandler?()
+    }
+    func needsContent(limit: UInt32) throws -> [ContentRequest] {
+        recordQueue()
+        return try needsContentHandler?(limit) ?? []
+    }
     func textHits(text: String) throws -> TextHitsRec {
-        record()
+        recordQueue()
+        lock.withLock { _texts.append(text) }
+        if let textHitsHandler { return try textHitsHandler(text) }
         return TextHitsRec(validated: [], formatOnly: [], strongTerms: [], weakTerms: [])
     }
-    func putContent(key: FileKeyRec, content: ContentRec) throws { record() }
-    func protectedFiles() throws -> [ProtectedCategory] { try reclaimCall(); return [] }
-    func protectedPage(category: String, offset: UInt32, limit: UInt32) throws -> [ProtectedItem] {
-        try reclaimCall()
-        return []
+    func putContent(key: FileKeyRec, content: ContentRec) throws {
+        recordQueue()
+        lock.withLock { _contents.append((key, content)) }
+        try putContentHandler?(key, content)
     }
-    func markNotSensitive(key: ItemKeyRec) throws { record() }
-    func setLearning(on: Bool) throws { record() }
-    func learningEnabled() throws -> Bool { record(); return true }
-    func resetLearning() throws { record() }
+    func protectedFiles() throws -> [ProtectedCategory] {
+        recordQueue()
+        if let reclaimError { throw reclaimError }
+        return try protectedFilesHandler?() ?? []
+    }
+    func protectedPage(category: String, offset: UInt32, limit: UInt32) throws -> [ProtectedItem] {
+        recordQueue()
+        if let reclaimError { throw reclaimError }
+        return try protectedPageHandler?(category, offset, limit) ?? []
+    }
+    func markNotSensitive(key: ItemKeyRec) throws {
+        recordQueue()
+        lock.withLock { _notSensitive.append(key) }
+        try markNotSensitiveHandler?(key)
+    }
+    func setLearning(on: Bool) throws {
+        recordQueue()
+        learning = on
+    }
+    func learningEnabled() throws -> Bool {
+        recordQueue()
+        return learning
+    }
+    func resetLearning() throws {
+        recordQueue()
+        lock.withLock { _learningResets += 1 }
+    }
+    func suggestionsStamp() throws -> UInt64 {
+        recordQueue()
+        return stamp
+    }
 }

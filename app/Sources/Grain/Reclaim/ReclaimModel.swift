@@ -114,14 +114,21 @@ final class ReclaimModel {
     @ObservationIgnored private var opening: String?
     @ObservationIgnored private var freesTask: Task<Void, Never>?
     @ObservationIgnored private var appsTask: Task<Void, Never>?
+    /// Waits for the engine's background rebuild (after "Not sensitive").
+    @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    @ObservationIgnored private let stampPoll: Duration
+    @ObservationIgnored private let rebuildDeadline: Duration
     @ObservationIgnored private var watching = false
     /// The running apps' paths the engine last heard, sorted.
     @ObservationIgnored private var sentApps: [String]?
 
-    init(app: AppModel, runningApps: any RunningApps = SystemRunningApps(), debounce: Duration = .milliseconds(50)) {
+    init(app: AppModel, runningApps: any RunningApps = SystemRunningApps(), debounce: Duration = .milliseconds(50),
+         stampPoll: Duration = .milliseconds(50), rebuildDeadline: Duration = .seconds(10)) {
         self.app = app
         self.runningApps = runningApps
         self.debounce = debounce
+        self.stampPoll = stampPoll
+        self.rebuildDeadline = rebuildDeadline
         // Made now, so a launch or quit right after init isn't missed.
         let changes = runningApps.changes()
         appsTask = Task { [weak self] in
@@ -135,6 +142,7 @@ final class ReclaimModel {
     isolated deinit {
         appsTask?.cancel()
         freesTask?.cancel()
+        rebuildTask?.cancel()
     }
 
     private var engine: (any EngineAPI)? { app.engine }
@@ -383,6 +391,53 @@ final class ReclaimModel {
             return
         }
         await reload()
+    }
+
+    // MARK: - Smart suggestions (stage 3b)
+
+    /// "Not sensitive" on a file of "Probably important to you" (ruling
+    /// F22): it leaves that list at once, and the engine rebuilds
+    /// Suggestions in the background; the page is read again when that
+    /// rebuild is in (`watchRebuild`). False when nothing was changed.
+    @discardableResult
+    func markNotSensitive(_ key: ItemKeyRec) async -> Bool {
+        guard let engine else { return false }
+        // Read before the mark, so a rebuild that finishes at once is seen.
+        let before = try? await engine.suggestionsStamp()
+        do {
+            try await engine.markNotSensitive(key: key)
+        } catch {
+            report("couldn't mark \(key.path) not sensitive", error)
+            app.toasts.info("Couldn't change \(itemName(key)). Nothing was changed.")
+            return false
+        }
+        watchRebuild(since: before)
+        return true
+    }
+
+    /// Reload once the engine installs a page in the background, that is
+    /// once `suggestionsStamp` moves past `stamp` (read before the call that
+    /// started the rebuild): no timed guess. The stamp is a quick read on
+    /// the interactive queue, asked every `stampPoll`; after
+    /// `rebuildDeadline` the page is read once anyway. A newer watch
+    /// replaces this one. Nothing here runs on, or holds up, the main
+    /// thread's drawing: the waits are suspensions.
+    func watchRebuild(since stamp: UInt64?) {
+        rebuildTask?.cancel()
+        guard let engine else { return }
+        let poll = stampPoll
+        let deadline = ContinuousClock.now + rebuildDeadline
+        rebuildTask = Task { [weak self] in
+            if let stamp {
+                while ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: poll)
+                    guard !Task.isCancelled else { return }
+                    if let now = try? await engine.suggestionsStamp(), now != stamp { break }
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.reload()
+        }
     }
 
     private func itemName(_ key: ItemKeyRec) -> String {

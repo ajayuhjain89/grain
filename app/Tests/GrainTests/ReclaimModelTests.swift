@@ -525,3 +525,47 @@ private final class SuggestionsGate: @unchecked Sendable {
     }
     #expect(r.model.junkState == .ready)
 }
+
+// MARK: - Smart suggestions (stage 3b)
+
+private func suggestionsCalls(_ fake: FakeEngine) -> Int {
+    fake.calls.filter { $0.method == "suggestions" }.count
+}
+
+@Test @MainActor func notSensitiveReloadsOnceTheBackgroundRebuildIsIn() async {
+    let r = rig()
+    await r.model.reload()
+    r.fake.stamp = 7
+    let before = suggestionsCalls(r.fake)
+    let key = ItemKeyRec(path: "/Users/me/Documents/Screenshot 1.png", inode: 42)
+    #expect(await r.model.markNotSensitive(key))
+    #expect(r.fake.notSensitive == [key])
+    // The rebuild isn't in yet: no reload.
+    try? await Task.sleep(for: .milliseconds(250))
+    #expect(suggestionsCalls(r.fake) == before)
+    // The engine installs the new page: Suggestions is read again.
+    r.fake.bumpStamp()
+    #expect(await waitUntil { suggestionsCalls(r.fake) > before })
+}
+
+@Test @MainActor func aRebuildFinishedBeforeTheMarkReturnedIsStillSeen() async {
+    let r = rig()
+    await r.model.reload()
+    let fake = r.fake
+    // The engine's rebuild is in before the call returns.
+    fake.markNotSensitiveHandler = { _ in fake.bumpStamp() }
+    let before = suggestionsCalls(fake)
+    #expect(await r.model.markNotSensitive(ItemKeyRec(path: "/Users/me/a.png", inode: 1)))
+    #expect(await waitUntil { suggestionsCalls(fake) > before })
+}
+
+@Test @MainActor func aFailedNotSensitiveChangesNothing() async {
+    let r = rig()
+    await r.model.reload()
+    r.fake.markNotSensitiveHandler = { key in throw FfiError.NotFound(path: key.path) }
+    let before = suggestionsCalls(r.fake)
+    #expect(await r.model.markNotSensitive(ItemKeyRec(path: "/Users/me/gone.png", inode: 1)) == false)
+    r.fake.bumpStamp()
+    try? await Task.sleep(for: .milliseconds(250))
+    #expect(suggestionsCalls(r.fake) == before)
+}

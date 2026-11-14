@@ -100,4 +100,40 @@ protocol EngineAPI: Sendable {
     func systemData() async throws -> SystemDataPage
     /// The macOS volumes, explained.
     func macosItems() async throws -> [SystemDataItem]
+
+    // MARK: - relevance (stage 3b)
+
+    /// The folders pass 1 queries (home's visible folders) and the roots it
+    /// leaves out, after telling the engine the screenshot and download
+    /// folders. `NotFound` before an index loads.
+    func relevanceScope(screenshotDir: String, downloadDirs: [String]) async throws -> RelevanceScope
+    /// A batch of pass-1 records (2,000 is good); kept until `endUsagePass`.
+    func putUsage(batch: [FileUsageRec]) async throws
+    /// The end of a pass 1 that ran: the batches become the feature store
+    /// and Suggestions is brought up to date before it returns. Never after
+    /// a failed or Spotlight-off query: with no records it empties the store.
+    func endUsagePass() async throws
+    /// Up to `limit` files pass 2 should read, newest first; applies what
+    /// `putContent` sent since the last call first (reload after it).
+    func needsContent(limit: UInt32) async throws -> [ContentRequest]
+    /// The categories `text` (NFC) hits, in memory; only categories return.
+    func textHits(text: String) async throws -> TextHitsRec
+    /// What pass 2 read from the file at `key`.
+    func putContent(key: FileKeyRec, content: ContentRec) async throws
+    /// "Probably important to you": its categories with counts.
+    func protectedFiles() async throws -> [ProtectedCategory]
+    /// One page (at most 50) of a protected category, by path.
+    func protectedPage(category: String, offset: UInt32, limit: UInt32) async throws -> [ProtectedItem]
+    /// "Not sensitive" on one protected file; Suggestions is rebuilt in the
+    /// background (watch `suggestionsStamp`).
+    func markNotSensitive(key: ItemKeyRec) async throws
+    /// "Learn from my choices".
+    func setLearning(on: Bool) async throws
+    /// Whether "Learn from my choices" is on.
+    func learningEnabled() async throws -> Bool
+    /// "Reset what Grain learned".
+    func resetLearning() async throws
+    /// Moves whenever the engine installs a Suggestions page in the
+    /// background (no `suggestions()` call asked for it).
+    func suggestionsStamp() async throws -> UInt64
 }

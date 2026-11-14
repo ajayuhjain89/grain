@@ -404,4 +404,5 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func setLearning(on: Bool) throws { try real.setLearning(on: on) }
     func learningEnabled() throws -> Bool { try real.learningEnabled() }
     func resetLearning() throws { try real.resetLearning() }
+    func suggestionsStamp() throws -> UInt64 { try real.suggestionsStamp() }
 }

@@ -510,6 +510,38 @@ fn not_sensitive_unprotects_one_file_only() {
 }
 
 #[test]
+fn suggestions_stamp_moves_when_a_background_rebuild_installs_a_page() {
+    let mut specs = history();
+    specs.push(shot(
+        "Documents/Screenshot s1.png",
+        opened(200, &[150]),
+        Some(statement_image()),
+    ));
+    let w = World::new(&specs, &[]);
+    w.ingest(&specs);
+    let e = &w.engine;
+    assert!(e.debug_wait_relevance().unwrap());
+    let s0 = e.suggestions_stamp().unwrap();
+    // A page `suggestions()` builds itself (after a Keep) doesn't move it.
+    let items = w.items(SMART_SHOTS);
+    e.keep(items[0].key.clone()).unwrap();
+    e.suggestions().unwrap();
+    e.suggestions().unwrap();
+    assert_eq!(e.suggestions_stamp().unwrap(), s0);
+    // "Not sensitive" rebuilds in the background: the stamp moves once
+    // the new page is in, and that page has the file.
+    let p = e.protected_page("financial".into(), 0, 50).unwrap()[0].clone();
+    e.mark_not_sensitive(p.key.clone()).unwrap();
+    assert!(e.debug_wait_relevance().unwrap());
+    let s1 = e.suggestions_stamp().unwrap();
+    assert!(s1 > s0, "{s1} after {s0}");
+    assert!(w.items(SMART_SHOTS).iter().any(|i| i.path == p.path));
+    // Nothing new to install: it stays.
+    e.suggestions().unwrap();
+    assert_eq!(e.suggestions_stamp().unwrap(), s1);
+}
+
+#[test]
 fn keep_three_times_hides_the_group() {
     let mut specs = history();
     for i in 0..3 {
