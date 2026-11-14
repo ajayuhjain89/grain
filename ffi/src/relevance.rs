@@ -1127,15 +1127,17 @@ pub(crate) fn groups_of_nodes(
         .collect()
 }
 
-/// Learn from trashes (history id, group).
+/// Learn from one trash action (history id, group per file): Trash once per
+/// group.
 pub(crate) fn learn_trashed(shared: &Shared, trashed: &[(String, GroupKey)]) {
     if trashed.is_empty() {
         return;
     }
     {
         let mut l = lock(&shared.reclaim.relevance.learning);
+        // One trash action is one decision per group (final review I7).
+        l.record_once(trashed.iter().map(|(_, g)| g), Decision::Trash);
         for (id, g) in trashed {
-            l.record(g, Decision::Trash);
             l.note_trashed(id, g);
         }
         let _ = l.save();
@@ -1143,7 +1145,8 @@ pub(crate) fn learn_trashed(shared: &Shared, trashed: &[(String, GroupKey)]) {
     learned(shared);
 }
 
-/// Learn from Put backs of the trashes `ids` (ruling F31).
+/// Learn from one Put back (or Undo) of the trashes `ids` (ruling F31):
+/// Put back once per group.
 pub(crate) fn learn_put_back(shared: &Shared, ids: &[String]) {
     let any = {
         let mut l = lock(&shared.reclaim.relevance.learning);
@@ -1151,9 +1154,9 @@ pub(crate) fn learn_put_back(shared: &Shared, ids: &[String]) {
             .iter()
             .filter_map(|id| l.trashed_group(id).cloned())
             .collect();
-        for g in &groups {
-            l.record(g, Decision::PutBack);
-        }
+        // One Put back (or Undo) is one decision per group (final review
+        // I7).
+        l.record_once(&groups, Decision::PutBack);
         if !groups.is_empty() {
             let _ = l.save();
         }

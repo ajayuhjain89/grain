@@ -735,6 +735,68 @@ fn put_back_records_a_put_back() {
 }
 
 #[test]
+fn a_batch_trash_and_its_undo_learn_once_per_group() {
+    // Final review I7: trashing 3 screenshots and undoing it moves the
+    // group's multiplier once each way (1.1, then 0.77), never ×1.1³ and
+    // ×0.7³.
+    let mut specs = history();
+    for i in 0..3 {
+        specs.push(shot(
+            &format!("Documents/Screenshot b{i}.png"),
+            opened(200, &[150]),
+            Some(clean_image()),
+        ));
+    }
+    let w = World::new(&specs, &[]);
+    w.ingest(&specs);
+    let e = &w.engine;
+    let nodes: Vec<_> = w
+        .items(SMART_SHOTS)
+        .into_iter()
+        .filter(|i| i.name.starts_with("Screenshot b"))
+        .map(|i| i.node.unwrap())
+        .collect();
+    assert_eq!(nodes.len(), 3);
+    let plan = e.plan_trash(nodes.clone()).unwrap();
+    assert!(plan.refused.is_empty(), "{plan:?}");
+    let trash = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let mut items = Vec::new();
+    let mut moved = Vec::new();
+    for (node, p) in nodes.iter().zip(&plan.items) {
+        let verified = e.verify_target(*node).unwrap();
+        let name = Path::new(&verified.path).file_name().unwrap().to_owned();
+        let to = trash.path().join(name);
+        std::fs::rename(&verified.path, &to).unwrap();
+        moved.push((to.clone(), verified.path.clone()));
+        items.push(TrashedItem {
+            node: *node,
+            original_path: verified.path.clone(),
+            trash_path: to.to_string_lossy().into_owned(),
+            bytes: p.bytes,
+            reclaimable: p.reclaimable,
+            dev: verified.dev,
+            inode: verified.inode,
+            source: "Suggestions".into(),
+        });
+    }
+    let entries = e.record_trashed(items).unwrap();
+    let m = e
+        .debug_multiplier(KindRec::Screenshots, w.documents())
+        .unwrap();
+    assert!((m - 1.1).abs() < 1e-6, "one trash: {m}");
+    for (to, from) in &moved {
+        std::fs::rename(to, from).unwrap();
+    }
+    e.record_put_back(entries.iter().map(|x| x.id.clone()).collect())
+        .unwrap();
+    let m = e
+        .debug_multiplier(KindRec::Screenshots, w.documents())
+        .unwrap();
+    assert!((m - 0.77).abs() < 1e-6, "one put back: {m}");
+    assert!(w.row(SMART_SHOTS).is_some(), "the group stays shown");
+}
+
+#[test]
 fn learning_off_is_neutral() {
     let mut specs = history();
     for i in 0..3 {

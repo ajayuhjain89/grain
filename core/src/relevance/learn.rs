@@ -4,7 +4,12 @@
 //! multiplies it by 1.1, Keep by 0.8, Not now by 0.94 and Put back by 0.7;
 //! it stays within [0.25, 2.0] and drifts back toward 1.0 by 10 % a month
 //! (`m ← 1 + (m − 1) × 0.9^(days / 30)`), so old choices fade. A group
-//! below 0.5 is hidden: about three Keeps do that.
+//! below 0.5 is hidden: four Keeps do that (0.8³ = 0.512 is still shown;
+//! final review M2).
+//!
+//! One user action is one decision per group ([`Learning::record_once`]):
+//! trashing 20 screenshots, or putting them back, moves their group's
+//! multiplier once (final review I7).
 //!
 //! Learning only reorders and filters: [`score`] ranks candidates that
 //! already passed the usage and sensitivity checks.
@@ -193,6 +198,19 @@ impl Learning {
         }
     }
 
+    /// One user action on many files: `d` once per distinct group (final
+    /// review I7: a batch trash, Undo or Put back moves each group's
+    /// multiplier once, not once per file).
+    pub fn record_once<'a>(&mut self, groups: impl IntoIterator<Item = &'a GroupKey>, d: Decision) {
+        let mut seen: Vec<&GroupKey> = Vec::new();
+        for g in groups {
+            if !seen.contains(&g) {
+                seen.push(g);
+                self.record(g, d);
+            }
+        }
+    }
+
     /// The group of the file trashed as history entry `id`, if remembered.
     pub fn trashed_group(&self, id: &str) -> Option<&GroupKey> {
         self.trashed.iter().find(|(i, _)| i == id).map(|(_, g)| g)
@@ -338,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn three_keeps_hide_a_group() {
+    fn four_keeps_hide_a_group() {
         let (_d, _c, mut l) = setup();
         let k = g("Documents");
         for _ in 0..3 {
@@ -460,6 +478,24 @@ mod tests {
         assert_eq!(fresh.multiplier(&g("a")), 1.0);
         assert!(fresh.enabled());
         assert!(d.path().join(format!("{FILE}.bad")).exists());
+    }
+
+    #[test]
+    fn one_action_on_many_files_is_one_decision_per_group() {
+        let (_d, _c, mut l) = setup();
+        let (a, b) = (g("Documents"), g("Desktop"));
+        // 20 trashed screenshots of one group, 3 of another: one each.
+        let batch: Vec<GroupKey> = (0..20)
+            .map(|_| a.clone())
+            .chain((0..3).map(|_| b.clone()))
+            .collect();
+        l.record_once(&batch, Decision::Trash);
+        assert!(close(l.multiplier(&a), 1.1));
+        assert!(close(l.multiplier(&b), 1.1));
+        // Undo puts them all back: once each, and the group stays shown.
+        l.record_once(&batch, Decision::PutBack);
+        assert!(close(l.multiplier(&a), 0.77));
+        assert!(!l.hidden(&a));
     }
 
     #[test]
