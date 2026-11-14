@@ -36,6 +36,8 @@ struct MapArea: View {
     /// The map's keyboard focus: while it has it, the arrows and Return
     /// reach it (`MapKeyFocus`).
     @State var mapKeys = MapKeyFocus()
+    /// This screen's hold on the menu bar's commands.
+    @State var commandsOwner: UUID?
     var mapFocused: Bool { mapKeys.isFocused }
     @Environment(\.openSettings) var openSettings
 
@@ -101,24 +103,25 @@ struct MapArea: View {
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: search?.isOpen)
         .overlay {
             if let trash = model.trash, let ask = trash.confirmation {
-                ConfirmSheet(confirmation: ask) { trash.answer($0) }
+                ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
                     .transition(.opacity)
             }
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.trash?.confirmation)
         // Above the confirmation and the search palette.
         .toasts(model.toasts)
-        .onAppear { model.commands.attach(perform, trashContext: trashKeyContext) }
+        .onAppear { commandsOwner = model.commands.attach(perform, trashContext: trashKeyContext) }
         .onChange(of: search?.isOpen == true || model.trash?.confirmation != nil, initial: true) { _, blocked in
             model.commands.trashBlocked = blocked
         }
-        .onDisappear { model.commands.detach() }
+        .onDisappear { model.commands.detach(commandsOwner) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.sheet)
         .background(QuickLookHost(controller: quickLook, onKey: handleKey))
         .onChange(of: model.phase, initial: true) { syncInspector() }
         .onChange(of: model.disk, initial: true) { syncInspector() }
         .task(id: model.indexVersion) { await loadMap() }
+        .task(id: model.flyRequest) { await flyRequested() }
         .onChange(of: model.contentVersion) {
             listRow = nil
             indexChangedInPlace()
@@ -192,6 +195,10 @@ struct MapArea: View {
                                     if let row { inspector?.hover(map.block(for: row)) } else { inspector?.leaveMap() }
                                 })
                     .transition(.opacity)
+                    #if DEBUG
+                    .onAppear { AuditHooks.shared.gallery = gallery }
+                    .onDisappear { if AuditHooks.shared.gallery === gallery { AuditHooks.shared.gallery = nil } }
+                    #endif
                 }
                 if shownStyle == .list, let list {
                     ChildListView(model: list, open: { row in Task { await map.open(row: row, under: list.parent(of: row)) } },
@@ -369,6 +376,20 @@ struct MapArea: View {
             AuditHooks.shared.map = made
             #endif
         }
+    }
+
+    /// Another screen asked to fly to an item (Suggestions' item names):
+    /// once the map is laid out (within 5 s), fly there.
+    private func flyRequested() async {
+        guard model.flyRequest != nil else { return }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while map?.hasLayout != true || map?.canvasSize == .zero {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard let map, let node = model.takeFlyRequest() else { return }
+        if style == .list { style = .map }
+        await FlyTo.run(to: node, on: map)
     }
 
     /// A trash or a Put back changed the index: the map re-lays out the

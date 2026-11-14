@@ -1,0 +1,13 @@
+pack = "Unused apps"
+
+[[rule]]
+id = "apps.unused"
+title = "Apps you haven't opened in 6 months"
+safety = "review"
+explanation = "An app Spotlight says you haven't opened in 6 months, and the data it keeps in your Library."
+consequence = "The app, its settings and its data are gone; to use it again you reinstall it and set it up again."
+comes_back = "no"
+evidence = ["spotlight"]
+stays = "Your other apps, and documents you saved outside the app's own folders"
+action = "trash"
+match = { unused_days = 183 }

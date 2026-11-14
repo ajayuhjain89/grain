@@ -1,0 +1,13 @@
+pack = "Leftovers"
+
+[[rule]]
+id = "leftovers.deleted_apps"
+title = "Leftovers of deleted apps"
+safety = "review"
+explanation = "Settings and data that apps you no longer have left in your Library."
+consequence = "If you install the app again it starts fresh, without these settings or data."
+comes_back = "no"
+evidence = ["rule"]
+stays = "The apps you have installed and their data"
+action = "trash"
+match = { app_not_installed = true }

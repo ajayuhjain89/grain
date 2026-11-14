@@ -1,0 +1,525 @@
+import AppKit
+import Observation
+import SwiftUI
+@preconcurrency import GrainFFI
+
+extension SystemGroup {
+    /// "Shrinks on its own", "Safe to clear", "Worth reviewing", "Needs an
+    /// administrator" (design §23).
+    var title: String {
+        switch self {
+        case .shrinksOnItsOwn: "Shrinks on its own"
+        case .safeToClear: "Safe to clear"
+        case .worthReviewing: "Worth reviewing"
+        case .needsAdmin: "Needs an administrator"
+        }
+    }
+
+    /// The line beside a group's title (mockup `drawSysData`).
+    var subtitle: String {
+        switch self {
+        case .shrinksOnItsOwn: "macOS frees these automatically when space runs low."
+        case .safeToClear: "Rebuilt or downloaded again when needed."
+        case .worthReviewing: "Probably yours to decide."
+        case .needsAdmin: "Grain shows these but can't touch them without an administrator."
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .shrinksOnItsOwn: "arrow.triangle.2.circlepath"
+        case .safeToClear: "checkmark.circle"
+        case .worthReviewing: "eye"
+        case .needsAdmin: "lock"
+        }
+    }
+
+    /// The group's colour: what you can do with it (design §27, "Safety").
+    var safety: GrainSafety {
+        switch self {
+        case .shrinksOnItsOwn: .managed
+        case .safeToClear: .safe
+        case .worthReviewing: .review
+        case .needsAdmin: .protected
+        }
+    }
+
+    /// How macOS frees an item of this group (the Details popover).
+    var howFreed: String {
+        switch self {
+        case .shrinksOnItsOwn: "macOS frees this by itself when space runs low. Grain only explains it."
+        case .safeToClear: "macOS doesn't free it, but apps and tools rebuild it when they need it. Move to Trash "
+            + "opens its items in Suggestions, where you choose what goes."
+        case .worthReviewing: "macOS doesn't free this by itself. Show it in the map to decide what to keep."
+        case .needsAdmin: "Only an administrator can remove it. Comes with the admin helper."
+        }
+    }
+
+    static let ordered: [SystemGroup] = [.shrinksOnItsOwn, .safeToClear, .worthReviewing, .needsAdmin]
+}
+
+extension SystemDataItem {
+    /// A row's identity in a list.
+    var rowID: String { "\(name)\u{0}\(path)" }
+}
+
+/// What a System Data or macOS row's one button says and does.
+struct SystemActionSpec: Equatable {
+    var title: String
+    var enabled: Bool
+    var help: String
+
+    /// The copy for these rows (common contract).
+    static let adminHelp = "Comes with the admin helper"
+    /// A Safe-to-clear row's action: it opens a view first.
+    static let trashTitle = "Move to Trash…"
+    static let managedNote = "macOS frees this"
+    /// How macOS frees a part of the sealed system (the macOS screen).
+    static let macOSHowFreed = "macOS replaces this as a whole on every update. Removing anything would break the "
+        + "seal, so nothing here can be removed."
+
+    /// The row's action. `readOnly` (the macOS screen) is always Details.
+    static func of(_ item: SystemDataItem, readOnly: Bool = false) -> SystemActionSpec {
+        if readOnly { return SystemActionSpec(title: "Details", enabled: true, help: "What it is") }
+        switch item.action {
+        case .details:
+            return SystemActionSpec(title: "Details", enabled: true, help: "What it is and how macOS frees it")
+        case .trash:
+            // Never a one-press trash: it opens the items in Suggestions,
+            // with their ticks, the open-app guard and "Stays" (review C2).
+            return SystemActionSpec(title: trashTitle, enabled: !item.suggestionIds.isEmpty,
+                                    help: item.suggestionIds.isEmpty ? "Nothing here can move on its own"
+                                        : "Opens its items in Suggestions, to choose what moves to the Trash")
+        case .showInMap:
+            return SystemActionSpec(title: "Show in map", enabled: item.node != nil, help: "Opens it in the map")
+        case .unlock:
+            return SystemActionSpec(title: "Unlock", enabled: false, help: adminHelp)
+        }
+    }
+}
+
+/// Your Mac › System Data (design §23, §27; mockup `drawSysData`): the
+/// items macOS lumps into "System Data", grouped by what you can do, and
+/// the Trash and fly-to they start. `ReclaimModel` reads the page once per
+/// content change (`system_data()` is uncached: two index passes).
+@MainActor
+@Observable
+final class SystemDataModel {
+    let reclaim: ReclaimModel
+    /// A trash this screen started is running.
+    private(set) var trashing = false
+    /// Show in map: fly to a node (switches to the map).
+    @ObservationIgnored var fly: (NodeRef) -> Void
+    /// Switch to Suggestions, where the detail `trash` opened shows.
+    @ObservationIgnored var review: () -> Void
+
+    static let source = "System Data"
+    static let actions: Set<AppAction> = [.escape]
+
+    init(reclaim: ReclaimModel, fly: @escaping (NodeRef) -> Void = { _ in }, review: @escaping () -> Void = {}) {
+        self.reclaim = reclaim
+        self.fly = fly
+        self.review = review
+    }
+
+    private var app: AppModel { reclaim.app }
+
+    var page: SystemDataPage? { reclaim.systemData }
+
+    /// The groups with items, in order, each largest first.
+    var groups: [(group: SystemGroup, items: [SystemDataItem])] { Self.grouped(page?.items ?? []) }
+
+    static func grouped(_ items: [SystemDataItem]) -> [(group: SystemGroup, items: [SystemDataItem])] {
+        SystemGroup.ordered.compactMap { g in
+            let these = items.filter { $0.group == g }.sorted { $0.bytes > $1.bytes }
+            return these.isEmpty ? nil : (g, these)
+        }
+    }
+
+    /// What a group's items take.
+    static func bytes(_ items: [SystemDataItem], in group: SystemGroup) -> UInt64 {
+        items.filter { $0.group == group }.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }
+    }
+
+    /// "22 items, each measured and explained"
+    static func countLine(_ n: Int) -> String {
+        n == 1 ? "1 item, measured and explained" : "\(n) items, each measured and explained"
+    }
+
+    /// Move to Trash…: the detail of the suggestion the row's items come
+    /// from, in Suggestions: per-item ticks, the open-app guard, "Stays",
+    /// Keep and the rules' switches all apply there, as they do to every
+    /// other trash of a suggestion (review C2). Several suggestions: the
+    /// first (the engine's order).
+    func trash(_ item: SystemDataItem) async {
+        guard !trashing, case .trash = item.action, let id = item.suggestionIds.first else { return }
+        trashing = true
+        defer { trashing = false }
+        await reclaim.open(id)
+        guard reclaim.detail?.detail.row.id == id else { return }
+        review()
+    }
+
+    /// Show in map: fly to the item.
+    func show(_ item: SystemDataItem) {
+        guard let node = item.node else { return }
+        fly(node)
+    }
+
+    /// Esc answers the confirmation "Cancel".
+    @discardableResult
+    func perform(_ action: AppAction) -> Bool {
+        guard action == .escape, let trash = app.trash, trash.confirmation != nil else { return false }
+        trash.answer(false)
+        return true
+    }
+
+    func handleKey(_ event: NSEvent) -> Bool {
+        let modified = !event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        let editing = event.window?.firstResponder is NSText
+        guard KeyRoute.window(KeyRoute.key(event), modified: modified, editingText: editing) == .escape else {
+            return false
+        }
+        return perform(.escape)
+    }
+}
+
+/// The System Data screen: the list and its inspector, the trash
+/// confirmation over them.
+struct SystemDataScreen: View {
+    let reclaim: ReclaimModel
+    var windowWidth: CGFloat = 1280
+    @State private var model: SystemDataModel
+    @State private var commandsOwner: UUID?
+    @State private var overlayShown = false
+
+    init(reclaim: ReclaimModel, windowWidth: CGFloat = 1280, model: SystemDataModel? = nil,
+         fly: @escaping (NodeRef) -> Void = { _ in }, review: @escaping () -> Void = {}) {
+        self.reclaim = reclaim
+        self.windowWidth = windowWidth
+        _model = State(initialValue: model ?? SystemDataModel(reclaim: reclaim, fly: fly, review: review))
+    }
+
+    private var app: AppModel { reclaim.app }
+
+    var body: some View {
+        let placement = InspectorPlacement(windowWidth: windowWidth)
+        HStack(spacing: 0) {
+            SystemDataList(model: model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .overlay(alignment: .trailing) {
+                    if case .overlay = placement, overlayShown {
+                        panel(placement).transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if case .overlay = placement {
+                        InspectorToggle(isOn: $overlayShown)
+                            .help("Inspector (⌥⌘I)")
+                            .padding(.top, 10)
+                            .padding(.trailing, 12)
+                    }
+                }
+                .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: overlayShown)
+            if case .docked = placement { panel(placement) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Tokens.sheet)
+        .overlay {
+            if let trash = app.trash, let ask = trash.confirmation {
+                ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
+                    .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: app.trash?.confirmation)
+        .toasts(app.toasts)
+        .background(WindowKeyMonitor { model.handleKey($0) })
+        .onAppear {
+            commandsOwner = app.commands.attach({ action in
+                if action == .inspector { overlayShown.toggle() } else { model.perform(action) }
+            }, actions: SystemDataModel.actions.union([.inspector]))
+        }
+        .onDisappear { app.commands.detach(commandsOwner) }
+    }
+
+    private func panel(_ placement: InspectorPlacement) -> some View {
+        InspectorPanel(placement: placement) {
+            SystemDataInspector(page: reclaim.systemData, binary: app.settings.binary)
+        }
+    }
+}
+
+/// The list: the header (System Settings' figure, the item count, the
+/// bar by group), the four groups and the unattributed line.
+struct SystemDataList: View {
+    let model: SystemDataModel
+
+    static let label = "What macOS Storage calls “System Data”"
+
+    private var binary: Bool { model.reclaim.app.settings.binary }
+    private func format(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let page = model.page {
+                    header(page)
+                        .padding(.bottom, 6)
+                    ForEach(model.groups, id: \.group) { entry in
+                        groupHeader(entry.group)
+                        ForEach(entry.items, id: \.rowID) { item in
+                            SystemItemRow(item: item, binary: binary, trashing: model.trashing,
+                                          trash: { await model.trash(item) }, show: { model.show(item) })
+                        }
+                    }
+                    if page.unattributed > 0 {
+                        Text("Plus \(format(page.unattributed)) unattributed · space the disk reports as used that "
+                            + "no file accounts for, usually APFS metadata").auditText()
+                            .font(.system(size: 12))
+                            .foregroundStyle(Tokens.ink3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 14)
+                    }
+                } else {
+                    Text("Measuring System Data…").auditText()
+                        .font(.system(size: 13))
+                        .foregroundStyle(Tokens.ink2)
+                }
+            }
+            .frame(maxWidth: 860, alignment: .leading)
+            .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func header(_ page: SystemDataPage) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(Self.label).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
+            Text(format(page.total)).auditText()
+                .font(.system(size: 30, weight: .semibold))
+                .monospacedDigit()
+                .tracking(-0.3)
+                .foregroundStyle(Tokens.ink)
+                .fixedSize()
+            Text(SystemDataModel.countLine(page.items.count)).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+            GroupBar(items: page.items, binary: binary)
+                .padding(.top, 16)
+        }
+    }
+
+    private func groupHeader(_ group: SystemGroup) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: group.symbol)
+                .font(.system(size: 13))
+                .foregroundStyle(Tokens.ink2)
+            Text(group.title).auditText()
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+                .fixedSize()
+            Text(group.subtitle).auditText(allowsTruncation: true)
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.top, 20)
+        .padding(.bottom, 4)
+    }
+}
+
+/// The header's bar of the groups' shares, with a legend of their sizes
+/// (mockup `drawSysData`).
+private struct GroupBar: View {
+    let items: [SystemDataItem]
+    var binary = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let theme: ThemeID = colorScheme == .dark ? .dark : .light
+        let shares = SystemGroup.ordered.map { ($0, SystemDataModel.bytes(items, in: $0)) }.filter { $0.1 > 0 }
+        let total = max(1, shares.reduce(UInt64(0)) { $0.saturatingAdd($1.1) })
+        VStack(alignment: .leading, spacing: 8) {
+            GeometryReader { geo in
+                let room = geo.size.width - CGFloat(max(0, shares.count - 1)) * 2
+                HStack(spacing: 2) {
+                    ForEach(shares, id: \.0) { group, bytes in
+                        Rectangle()
+                            .fill(Color(nsColor: Palette.chartSafety(group.safety, theme: theme).nsColor))
+                            .frame(width: max(2, room * CGFloat(Double(bytes) / Double(total))))
+                            .help(group.title)
+                    }
+                }
+            }
+            .frame(height: 10)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .accessibilityHidden(true)
+            FlowLegend(entries: shares.map { group, bytes in
+                (Palette.chartSafety(group.safety, theme: theme),
+                 "\(group.title) · \(ByteFormat.string(bytes, binary: binary))")
+            })
+        }
+    }
+}
+
+/// Legend entries in rows that wrap.
+private struct FlowLegend: View {
+    let entries: [(RGBA, String)]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { items }
+            VStack(alignment: .leading, spacing: 4) { items }
+        }
+    }
+
+    @ViewBuilder private var items: some View {
+        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+            HStack(spacing: 5) {
+                InspectorSwatch(colour: entry.0).frame(width: 8, height: 8)
+                Text(entry.1).auditText()
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink2)
+                    .fixedSize()
+            }
+        }
+    }
+}
+
+/// A System Data or macOS row: icon, name, the one-line explanation, the
+/// mono path, the size ("macOS frees this" under a managed one) and one
+/// action. `readOnly` (macOS): monochrome, Details only.
+struct SystemItemRow: View {
+    let item: SystemDataItem
+    var binary = false
+    var readOnly = false
+    var trashing = false
+    var trash: @MainActor () async -> Void = {}
+    var show: @MainActor () -> Void = {}
+    @State private var detailsShown = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var spec: SystemActionSpec { SystemActionSpec.of(item, readOnly: readOnly) }
+
+    var body: some View {
+        let theme: ThemeID = colorScheme == .dark ? .dark : .light
+        HStack(alignment: .center, spacing: 12) {
+            tile(theme)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).auditText(allowsTruncation: true)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Text(item.explanation).auditText(allowsTruncation: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(item.path).auditText(allowsTruncation: true)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(item.path)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(ByteFormat.string(item.bytes, binary: binary)).auditText()
+                    .font(.system(size: 15, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink)
+                    .fixedSize()
+                if !readOnly, item.group == .shrinksOnItsOwn {
+                    Text(SystemActionSpec.managedNote).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize()
+                }
+            }
+            .frame(minWidth: 70, alignment: .trailing)
+            action
+                .frame(width: 118, alignment: .trailing)
+        }
+        .padding(.vertical, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+    }
+
+    private func tile(_ theme: ThemeID) -> some View {
+        let fill = readOnly ? Tokens.hover
+            : Color(nsColor: Palette.chartSafety(item.group.safety, theme: theme).nsColor).opacity(0.22)
+        return RoundedRectangle(cornerRadius: 8)
+            .fill(fill)
+            .frame(width: 32, height: 32)
+            .overlay {
+                Image(systemName: readOnly ? "apple.logo" : item.group.symbol)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Tokens.ink2)
+            }
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var action: some View {
+        let spec = spec
+        let button = Button {
+            if readOnly { detailsShown = true; return }
+            switch item.action {
+            case .details: detailsShown = true
+            case .trash: Task { await trash() }
+            case .showInMap: show()
+            case .unlock: break
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if !readOnly, case .unlock = item.action { Image(systemName: "lock").font(.system(size: 10)) }
+                Text(spec.title).auditText()
+            }
+        }
+        .controlSize(.small)
+        .disabled(!spec.enabled || (!readOnly && item.action == .trash && trashing))
+        .popover(isPresented: $detailsShown, arrowEdge: .trailing) {
+            SystemDetailsPopover(item: item, readOnly: readOnly)
+        }
+        // A disabled button shows no tooltip of its own: the help sits on
+        // a wrapper.
+        HStack { button }
+            .contentShape(Rectangle())
+            .help(spec.help)
+    }
+}
+
+/// Details: what the item is and how macOS frees it.
+struct SystemDetailsPopover: View {
+    let item: SystemDataItem
+    var readOnly = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(item.name).auditText()
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+            Text(item.explanation).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(readOnly ? "Can it get smaller?" : "How macOS frees it").auditText()
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Tokens.ink3)
+                .padding(.top, 4)
+            Text(readOnly ? SystemActionSpec.macOSHowFreed : item.group.howFreed).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(item.path).auditText(allowsTruncation: true)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+                .truncationMode(.head)
+        }
+        .padding(14)
+        .frame(width: 280, alignment: .leading)
+    }
+}

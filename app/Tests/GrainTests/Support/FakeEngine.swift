@@ -53,6 +53,12 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var recordTrashedHandler: (([TrashedItem]) throws -> [HistoryEntry])?
     var recordPutBackHandler: (([String]) throws -> Void)?
     var historyHandler: (() throws -> [HistoryEntry])?
+    /// Without them, command runs measure and record through `reclaim`.
+    var measureCommandHandler: ((String) throws -> UInt64)?
+    var recordCommandHandler: ((CommandRunRec) throws -> HistoryEntry)?
+    /// Every recorded command run, in order.
+    var recordedCommands: [CommandRunRec] { lock.withLock { _recordedCommands } }
+    private var _recordedCommands: [CommandRunRec] = []
     /// Told each call's method name as it is recorded (to interleave with
     /// another fake's log).
     var onCall: (@Sendable (String) -> Void)?
@@ -143,9 +149,9 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         record()
         if let recordTrashedHandler { return try recordTrashedHandler(items) }
         return items.enumerated().map { i, item in
-            HistoryEntry(id: "e\(i)", time: 0, source: item.source, originalPath: item.originalPath,
+            HistoryEntry(kind: .trash, id: "e\(i)", time: 0, source: item.source, originalPath: item.originalPath,
                          trashPath: item.trashPath, bytes: item.bytes, reclaimable: item.reclaimable,
-                         dev: item.dev, inode: item.inode, putBackAt: nil)
+                         dev: item.dev, inode: item.inode, putBackAt: nil, command: [], exit: nil, stopped: false)
         }
     }
 
@@ -183,4 +189,60 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         guard let nodePathHandler else { throw unscripted() }
         return try nodePathHandler(node)
     }
+
+    // Suggestions, Junk files, overrides, command runs and System Data:
+    // `reclaim`'s fixture (the m3a mockups' numbers).
+    /// Each call can be scripted to fail instead (`reclaimError`).
+    let reclaim = FakeReclaim()
+    /// Thrown by every reclaim method while set.
+    var reclaimError: FfiError?
+    private func reclaimCall(_ method: String = #function) throws {
+        record(method)
+        if let reclaimError { throw reclaimError }
+    }
+
+    func suggestions() throws -> SuggestionsPage { try reclaimCall(); return reclaim.page() }
+    func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
+    func junkFindings() throws -> [JunkGroup] { try reclaimCall(); return reclaim.junk() }
+    func rules() throws -> RulesPage { try reclaimCall(); return reclaim.rulesPage() }
+    func setRuleEnabled(id: String, on: Bool) throws {
+        try reclaimCall()
+        lock.withLock { _ruleSwitches.append((id, on)) }
+        try reclaim.setEnabled(id, on: on)
+    }
+    /// Every `setRuleEnabled` call, in order.
+    var ruleSwitches: [(id: String, on: Bool)] { lock.withLock { _ruleSwitches } }
+    private var _ruleSwitches: [(id: String, on: Bool)] = []
+    func keep(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "keep") }
+    func notNow(key: ItemKeyRec) throws { try reclaimCall(); try reclaim.hide(key, as: "notNow") }
+    func setRunningApps(paths: [String]) throws {
+        record()
+        lock.withLock { _runningApps.append(paths) }
+    }
+    /// Every `setRunningApps` call's paths, in order.
+    var runningApps: [[String]] { lock.withLock { _runningApps } }
+    private var _runningApps: [[String]] = []
+    func clearOverride(key: ItemKeyRec) throws { try reclaimCall(); reclaim.clear(key) }
+    func totals(nodes: [NodeRef]) throws -> TotalsRec { try reclaimCall(); return reclaim.totals(nodes) }
+    func overridesNotice() throws -> String? { record(); return overridesNoticeText }
+    /// What `overridesNotice()` says.
+    var overridesNoticeText: String?
+
+    func planCommand(ruleId: String, items: [String]) throws -> CommandPlan {
+        try reclaimCall()
+        return try reclaim.planCommand(ruleId, items: items)
+    }
+    func measureCommand(ruleId: String) throws -> UInt64 {
+        try reclaimCall()
+        if let measureCommandHandler { return try measureCommandHandler(ruleId) }
+        return try reclaim.measure(ruleId)
+    }
+    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry {
+        try reclaimCall()
+        lock.withLock { _recordedCommands.append(rec) }
+        if let recordCommandHandler { return try recordCommandHandler(rec) }
+        return reclaim.record(rec)
+    }
+    func systemData() throws -> SystemDataPage { try reclaimCall(); return reclaim.systemData() }
+    func macosItems() throws -> [SystemDataItem] { try reclaimCall(); return reclaim.macosItems() }
 }

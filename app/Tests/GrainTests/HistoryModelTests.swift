@@ -17,9 +17,9 @@ private let now = Date(timeIntervalSince1970: 1_793_977_200)
 private func entry(_ id: String, hoursAgo: Double, bytes: UInt64 = 1_000_000_000, frees: UInt64? = nil,
                    source: String = "Disk map", name: String? = nil, putBack: Bool = false) -> HistoryEntry {
     let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
-    return HistoryEntry(id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name ?? id).mov",
+    return HistoryEntry(kind: .trash, id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name ?? id).mov",
                         trashPath: "/Users/me/.Trash/\(name ?? id).mov", bytes: bytes, reclaimable: frees ?? bytes, dev: 1,
-                        inode: 7, putBackAt: putBack ? t + 60 : nil)
+                        inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil, stopped: false)
 }
 
 private func model(_ entries: [HistoryEntry], inTrash: Set<String>? = nil) -> HistoryModel {
@@ -125,4 +125,37 @@ extension WindowRenderTests {
         _ = try await Offscreen.renderInWindow(empty, size: CGSize(width: 800, height: 300), appearance: .aqua,
                                                savingAs: "history-empty-light")
     }
+}
+
+private func run(_ id: String, hoursAgo: Double, bytes: UInt64, exit: Int32 = 0, stopped: Bool = false) -> HistoryEntry {
+    let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
+    return HistoryEntry(kind: .command, id: id, time: t, source: "docker.unused_images", originalPath: "",
+                        trashPath: "", bytes: bytes, reclaimable: bytes, dev: 0, inode: 0, putBackAt: nil,
+                        command: ["docker", "image", "rm", "--force", "my image"], exit: exit, stopped: stopped)
+}
+
+@Test @MainActor func commandRunsShowWithStoppedAndNoPutBack() {
+    let ran = run("c1", hoursAgo: 1, bytes: 2_000_000_000)
+    let stopped = run("c2", hoursAgo: 2, bytes: 500_000_000, exit: 15, stopped: true)
+    let failed = run("c3", hoursAgo: 3, bytes: 0, exit: 1)
+    let m = model([ran, stopped, failed], inTrash: [])
+    #expect(HistoryRowState(m, ran) == .ran)
+    #expect(HistoryRowState(m, stopped) == .stopped)
+    #expect(HistoryRowState(m, failed) == .failed)
+    #expect(HistoryRow.status(.stopped) == "Stopped")
+    #expect(!m.canPutBack(ran) && !m.isEmptied(ran))
+    #expect(HistoryModel.name(ran) == "docker image rm --force 'my image'")
+    #expect(m.line(stopped) == ("Ran at 13:00", "docker.unused_images"))
+    #expect(HistoryRow.symbol(ran) == "terminal")
+    // What a stopped run measured counts as freed.
+    #expect(m.freedTotal == 2_500_000_000)
+}
+
+@Test @MainActor func commandRunsAreReadFromTheLog() async {
+    let fake = FakeEngine()
+    fake.historyHandler = { [run("c1", hoursAgo: 1, bytes: 1, stopped: true), entry("a", hoursAgo: 2)] }
+    let m = model([])
+    await m.load(engine: EngineClient(engine: fake), mover: FakeMover())
+    #expect(m.entries.map(\.id) == ["c1", "a"])
+    #expect(HistoryRowState(m, m.entries[0]) == .stopped)
 }

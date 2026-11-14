@@ -17,11 +17,14 @@
 //!    Safe, although the files are inside a package.
 //! 5. Inside a package (`IN_PACKAGE`): Protected.
 //! 6. The Safe list: Xcode DerivedData, package manager caches, project
-//!    dependencies and build output, app caches, logs and diagnostics, iOS
-//!    software updates: Safe, except where the rule that put the space in
-//!    that group keeps it at Review (rules version 2: `~/.cache`,
-//!    `~/Library/pnpm`, `/Library/Logs`; see `classify::keeps_review`), so
-//!    re-categorising never made anything Safe.
+//!    build output, app caches, logs and diagnostics, iOS software updates:
+//!    Safe, except where the rule that put the space in that group keeps it
+//!    at Review (rules version 2: `~/.cache`, `~/Library/pnpm`,
+//!    `/Library/Logs`; see `classify::keeps_review`), so re-categorising never
+//!    made anything Safe. Project dependencies (`node_modules`, `.venv`,
+//!    `Pods`...) are not on the list: getting them back costs a download
+//!    (`npm install`), so they are Review (amended spec §3.2), which keeps
+//!    the map's colouring in step with Suggestions.
 //! 7. Everything else: Review.
 //!
 //! The stored level is never trusted for a decision: [`plan_cleanup`] works
@@ -91,6 +94,65 @@ const PROTECTED_PREFIXES: [&[u8]; 6] = [
 
 /// Grain's data directory, relative to a home.
 const DATA_DIR: &[u8] = b"Library/Application Support/Grain";
+
+/// Sign-in files kept among caches, relative to a home: protected with
+/// everything below them, so no cache rule (`~/.cache/*` included) ever
+/// offers them, whole or inside a folder it matches. Rule evaluation cuts
+/// matched folders around them (`junk::evaluate`).
+pub const HOME_CREDENTIALS: [&str; 2] = [
+    ".cache/huggingface/token",
+    ".cache/huggingface/stored_tokens",
+];
+
+/// Places relative to a home that hold what nobody can get back or what
+/// macOS itself runs on: protected with everything below them, so no rule
+/// offers them and no folder holding them is moved whole. Device backups,
+/// AI assistants' session histories (their age can't be read reliably), and
+/// macOS's own user settings: the per-machine `ByHost` folder and the login
+/// window's settings. `.GlobalPreferences*.plist` beside them is matched by
+/// name ([`is_macos_settings_name`]).
+pub const HOME_PROTECTED: [&str; 6] = [
+    "Library/Application Support/MobileSync/Backup",
+    ".claude/projects",
+    ".codex/sessions",
+    ".gemini/tmp",
+    "Library/Preferences/ByHost",
+    "Library/Preferences/loginwindow.plist",
+];
+
+/// The folder, relative to a home, of the user's settings files.
+const HOME_PREFERENCES: &[u8] = b"Library/Preferences";
+
+/// Whether `name`, directly in `~/Library/Preferences`, is macOS's
+/// system-wide settings file (`.GlobalPreferences.plist`,
+/// `.GlobalPreferences_m.plist`).
+pub fn is_macos_settings_name(name: &[u8]) -> bool {
+    name.starts_with(b".GlobalPreferences")
+}
+
+/// Folders, relative to a home, that hold every app's caches or logs: never
+/// moved whole (each app's own folder in them is judged on its own), like
+/// `~/Library`.
+const HOME_ROOTS_OF_APP_DATA: [&[u8]; 3] = [b"Library/Caches", b"Library/Logs", b".cache"];
+
+/// The cache folder, relative to a home, where any file with a sign-in
+/// name ([`is_credential_name`]) is protected, at any depth.
+pub const HOME_CACHE: &str = ".cache";
+
+/// Whether a file name looks like a sign-in file: `token`,
+/// `stored_tokens`, `credentials*`, `*.pem`, `*.key` or `auth*.json` (any
+/// case). Such files under `~/.cache` ([`HOME_CACHE`]) are protected, with
+/// everything below them, so a broad cache rule never carries them away.
+pub fn is_credential_name(name: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let n = lower.as_slice();
+    n == b"token"
+        || n == b"stored_tokens"
+        || n.starts_with(b"credentials")
+        || n.ends_with(b".pem")
+        || n.ends_with(b".key")
+        || (n.starts_with(b"auth") && n.ends_with(b".json"))
+}
 
 /// Folder names that hold regenerable media inside a `*.fcpbundle`.
 const FCP_MEDIA: [&[u8]; 4] = [
@@ -178,11 +240,49 @@ fn running_app() -> Option<&'static [u8]> {
     .as_deref()
 }
 
+/// [`is_protected`] with the environment (`$HOME`, the user under `sudo`,
+/// the running app) read once, for checking many paths in a row: rule
+/// evaluation asks for every candidate node, and reading the environment
+/// each time cost a third of a pass.
+#[derive(Debug, Clone)]
+pub struct Protection {
+    home: Option<String>,
+    app: Option<&'static [u8]>,
+}
+
+impl Protection {
+    /// The environment of this process, now.
+    pub fn current() -> Protection {
+        let home = home_from_env();
+        Protection {
+            home: normalize_home(home.as_deref()).map(str::to_string),
+            app: running_app(),
+        }
+    }
+
+    /// [`is_protected`] for a display path given as bytes.
+    pub fn is_protected(&self, display_path: &[u8]) -> bool {
+        is_protected_in(
+            display_path,
+            &Env {
+                home: self.home.as_deref(),
+                app: self.app,
+            },
+        )
+    }
+}
+
 /// Whether `display_path` must never be touched. Protected are `/`, `/System`,
 /// `/bin`, `/sbin`, `/usr` (but not `/usr/local`), `/private/etc`,
 /// `/private/var/db` and `/Library/Apple` with everything below them; the
-/// exact paths `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`;
-/// Grain's own data directory; every `*.photoslibrary`, inside and out; and
+/// exact paths `$HOME`, `$HOME/Library`, `$HOME/Library/Mobile Documents`
+/// and the folders of every app's caches and logs (`~/Library/Caches`,
+/// `~/Library/Logs`, `~/.cache`); Grain's own data directory and its data
+/// in any `~/Library` area (`Caches/Grain`, `dev.grain.*`); the places in
+/// [`HOME_PROTECTED`] and macOS's `.GlobalPreferences*.plist`; the sign-in
+/// files in [`HOME_CREDENTIALS`]
+/// and any file with a sign-in name under `~/.cache` ([`is_credential_name`]);
+/// every `*.photoslibrary`, inside and out; and
 /// the running app (the outermost `*.app` bundle around the current
 /// executable, or the executable itself outside a bundle).
 ///
@@ -220,12 +320,43 @@ fn is_protected_place(path: &[u8], env: &Env) -> bool {
     }
     env.home
         .and_then(|h| strip_dir(path, h.as_bytes()))
-        .is_some_and(|rest| strip_dir(rest, DATA_DIR).is_some())
+        .is_some_and(|rest| {
+            strip_dir(rest, DATA_DIR).is_some()
+                || HOME_CREDENTIALS
+                    .iter()
+                    .chain(HOME_PROTECTED.iter())
+                    .any(|c| strip_dir(rest, c.as_bytes()).is_some())
+                || is_grains_own(rest)
+                || strip_dir(rest, HOME_PREFERENCES).is_some_and(|inside| {
+                    inside
+                        .split(|&b| b == b'/')
+                        .next()
+                        .is_some_and(is_macos_settings_name)
+                })
+                || strip_dir(rest, HOME_CACHE.as_bytes()).is_some_and(|inside| {
+                    inside
+                        .split(|&b| b == b'/')
+                        .any(|c| !c.is_empty() && is_credential_name(c))
+                })
+        })
+}
+
+/// Whether `rest` (a path below the home) is Grain's own app data: what
+/// Grain keeps in any `~/Library` area under its name or bundle id
+/// (`~/Library/Caches/Grain`, `~/Library/Preferences/dev.grain.Grain.plist`).
+fn is_grains_own(rest: &[u8]) -> bool {
+    let mut comps = rest.split(|&b| b == b'/');
+    comps.next() == Some(b"Library")
+        && comps.next().is_some()
+        && comps
+            .next()
+            .is_some_and(|c| c == b"Grain" || c.starts_with(b"dev.grain."))
 }
 
 /// The places protected as exact paths, not with everything below: `/`,
-/// `$HOME`, `$HOME/Library` and `$HOME/Library/Mobile Documents`. `path`
-/// has no trailing slash.
+/// `$HOME`, `$HOME/Library`, `$HOME/Library/Mobile Documents` and the
+/// folders of every app's caches and logs (`~/Library/Caches`,
+/// `~/Library/Logs`, `~/.cache`). `path` has no trailing slash.
 fn is_exact_place(path: &[u8], env: &Env) -> bool {
     if path == b"/" {
         return true;
@@ -233,7 +364,10 @@ fn is_exact_place(path: &[u8], env: &Env) -> bool {
     env.home
         .and_then(|h| strip_dir(path, h.as_bytes()))
         .is_some_and(|rest| {
-            rest.is_empty() || rest == b"Library" || rest == b"Library/Mobile Documents"
+            rest.is_empty()
+                || rest == b"Library"
+                || rest == b"Library/Mobile Documents"
+                || HOME_ROOTS_OF_APP_DATA.contains(&rest)
         })
 }
 
@@ -321,7 +455,7 @@ fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, env: &Env) ->
         _ => {}
     }
     match c.project_part {
-        Some(ProjectPart::Dependencies | ProjectPart::BuildOutput) => Safety::Safe,
+        Some(ProjectPart::BuildOutput) => Safety::Safe,
         _ => Safety::Review,
     }
 }
@@ -337,7 +471,7 @@ pub fn apply(index: &mut Index) {
 
 /// [`apply`] as the user whose home is `home`, with no running app, for
 /// tests outside this module that build `/Users/<name>` trees.
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
     apply_in(index, &Env { home, app: None });
 }
@@ -410,6 +544,12 @@ pub struct Plan {
     /// Bytes that would actually come back: the targets' private sizes, so a
     /// clone that shares all its blocks counts 0.
     pub reclaimable: u64,
+    /// Allocated bytes of the distinct files in the targets
+    /// ([`crate::totals::of`]): a hard-linked file counts once.
+    pub on_disk: u64,
+    /// `on_disk - reclaimable`: blocks shared with clones or kept by other
+    /// hard links.
+    pub shared: u64,
     /// Targets that were turned down, with the reason: `Protected` for a
     /// protected or Managed item, `NotFound` for an id that is not in the
     /// index.
@@ -424,7 +564,9 @@ fn protected_roots(env: &Env) -> Vec<Vec<u8>> {
     let mut roots: Vec<Vec<u8>> = PROTECTED_PREFIXES.iter().map(|p| p.to_vec()).collect();
     roots.push(b"/usr".to_vec());
     if let Some(home) = env.home {
-        for rel in [&b""[..], b"Library", b"Library/Mobile Documents", DATA_DIR] {
+        let fixed = [&b""[..], b"Library", b"Library/Mobile Documents", DATA_DIR];
+        let more = HOME_PROTECTED.iter().map(|p| p.as_bytes());
+        for rel in fixed.into_iter().chain(more).chain(HOME_ROOTS_OF_APP_DATA) {
             let mut root = home.as_bytes().to_vec();
             if !rel.is_empty() {
                 root.push(b'/');
@@ -707,6 +849,8 @@ fn plan_cleanup_in(index: &Index, targets: &[NodeId], env: &Env) -> Plan {
             }
         }
     }
+    plan.on_disk = crate::totals::of(index, &plan.targets).on_disk;
+    plan.shared = plan.on_disk.saturating_sub(plan.reclaimable);
     plan
 }
 
@@ -1299,6 +1443,175 @@ mod tests {
     }
 
     #[test]
+    fn credential_files_under_the_cache_folder_are_protected() {
+        for p in [
+            "/Users/me/.cache/huggingface/token",
+            "/Users/me/.cache/huggingface/stored_tokens",
+            "/Users/me/.cache/huggingface/stored_tokens/x",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/.cache/huggingface",
+            "/Users/me/.cache/huggingface/hub",
+            "/Users/me/.cache/huggingface/tokens",
+            "/Users/you/.cache/huggingface/token",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        assert!(!is_protected_in(
+            b"/Users/me/.cache/huggingface/token",
+            &no_env()
+        ));
+        assert!(HOME_CREDENTIALS.contains(&".cache/huggingface/token"));
+    }
+
+    #[test]
+    fn backups_assistant_histories_and_macos_settings_are_protected() {
+        for p in [
+            "/Users/me/Library/Application Support/MobileSync/Backup",
+            "/Users/me/Library/Application Support/MobileSync/Backup/00008030-ABC/Manifest.db",
+            "/Users/me/.claude/projects",
+            "/Users/me/.claude/projects/-Users-me-old/session.jsonl",
+            "/Users/me/.codex/sessions/2025/rollout.jsonl",
+            "/Users/me/.gemini/tmp/abc/chat.json",
+            "/Users/me/Library/Preferences/ByHost",
+            "/Users/me/Library/Preferences/ByHost/com.apple.x.ABCD.plist",
+            "/Users/me/Library/Preferences/loginwindow.plist",
+            "/Users/me/Library/Preferences/.GlobalPreferences.plist",
+            "/Users/me/Library/Preferences/.GlobalPreferences_m.plist",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Application Support/MobileSync",
+            "/Users/me/.claude",
+            "/Users/me/.claude/settings.json",
+            "/Users/me/.codex",
+            "/Users/me/Library/Preferences",
+            "/Users/me/Library/Preferences/com.example.app.plist",
+            "/Users/you/.claude/projects/x",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        // Their folders are ancestors of protected places: never moved whole.
+        let roots = protected_roots(&env());
+        for p in [
+            "/Users/me/.claude",
+            "/Users/me/Library/Application Support/MobileSync",
+        ] {
+            assert!(is_ancestor_of_any(p.as_bytes(), &roots), "{p}");
+        }
+    }
+
+    #[test]
+    fn grains_own_app_data_is_protected() {
+        for p in [
+            "/Users/me/Library/Caches/Grain",
+            "/Users/me/Library/Caches/dev.grain.Grain/x",
+            "/Users/me/Library/Preferences/dev.grain.Grain.plist",
+            "/Users/me/Library/Preferences/dev.grain.Grain.audit.plist",
+            "/Users/me/Library/HTTPStorages/dev.grain.Grain",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Caches/Grainy",
+            "/Users/me/Library/Caches/com.example.grain",
+            "/Users/me/Documents/Grain",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+    }
+
+    #[test]
+    fn folders_of_every_apps_caches_and_logs_protect_only_themselves() {
+        for p in [
+            "/Users/me/Library/Caches",
+            "/Users/me/Library/Logs",
+            "/Users/me/.cache",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+            assert!(protects_only_itself_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/Library/Caches/com.example.app",
+            "/Users/me/Library/Logs/App",
+            "/Users/me/.cache/pip",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+    }
+
+    #[test]
+    fn plan_never_moves_the_caches_folder_whole() {
+        let mut t = Tree::new();
+        t.file("Users/me/Library/Caches/com.example.a/x", 10);
+        let caches = t.id("Users/me/Library/Caches");
+        let app = t.id("Users/me/Library/Caches/com.example.a");
+        let index = t.builder.finish();
+        let plan = plan_cleanup_in(&index, &[caches, app], &env());
+        assert_eq!(refused_ids(&plan), vec![caches]);
+        assert_eq!(plan.targets, vec![app]);
+    }
+
+    #[test]
+    fn protection_answers_as_is_protected_does() {
+        let p = Protection::current();
+        let home = home();
+        for path in [
+            "/".to_string(),
+            "/System/Library".to_string(),
+            "/usr/local/bin".to_string(),
+            home.clone(),
+            format!("{home}/Library"),
+            format!("{home}/Library/Caches"),
+            format!("{home}/.cache/gh/token"),
+            format!("{home}/Pictures/Photos Library.photoslibrary/x"),
+            "/Applications/Foo.app".to_string(),
+        ] {
+            assert_eq!(
+                p.is_protected(path.as_bytes()),
+                is_protected(&path),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn credential_looking_files_anywhere_under_the_cache_folder_are_protected() {
+        for p in [
+            "/Users/me/.cache/gh/token",
+            "/Users/me/.cache/tool/stored_tokens/a",
+            "/Users/me/.cache/gcloud/credentials.db",
+            "/Users/me/.cache/x/y/credentials",
+            "/Users/me/.cache/certs/client.pem",
+            "/Users/me/.cache/ssh/id.key",
+            "/Users/me/.cache/app/auth.json",
+            "/Users/me/.cache/app/auth_v2.json",
+            "/Users/me/.cache/app/Auth-Token.JSON",
+        ] {
+            assert!(is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        for p in [
+            "/Users/me/.cache/gh",
+            "/Users/me/.cache/app/tokens.txt",
+            "/Users/me/.cache/app/author.txt",
+            "/Users/me/.cache/app/keys",
+            "/Users/me/.cache/app/auth.jsonl",
+            // Only under `~/.cache`.
+            "/Users/me/Library/Caches/app/token",
+            "/Users/me/Projects/site/server.key",
+            "/Users/you/.cache/gh/token",
+        ] {
+            assert!(!is_protected_in(p.as_bytes(), &env()), "{p}");
+        }
+        assert!(is_credential_name(b"token"));
+        assert!(is_credential_name(b"credentials.json"));
+        assert!(!is_credential_name(b"tokenizer.json"));
+    }
+
+    #[test]
     fn protected_home_entries_are_exact() {
         for p in [
             "/Users/me",
@@ -1311,7 +1624,7 @@ mod tests {
         for p in [
             "/Users/me2",
             "/Users/me/Documents",
-            "/Users/me/Library/Caches",
+            "/Users/me/Library/Caches/x",
             "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/x",
             "/Users/me/Library/Application Support",
             "/Users/you",
@@ -1347,7 +1660,7 @@ mod tests {
             "/System",
             "/usr",
             "/Users/me/Documents",
-            "/Users/me/Library/Caches",
+            "/Users/me/Library/Caches/x",
             "/Users/me/Library/Application Support/Grain",
             "/Users/mel",
             "/Users/ana",
@@ -1609,8 +1922,56 @@ mod tests {
         );
     }
 
+    /// Classify and apply safety to `files` (paths relative to `/`).
+    fn applied(files: &[&str]) -> Index {
+        let mut t = Tree::new();
+        for f in files {
+            t.file(f, 10);
+        }
+        let mut index = t.builder.finish();
+        classify::apply_with_home(&mut index, Some(ME));
+        apply_in(&mut index, &env());
+        index
+    }
+
     #[test]
-    fn project_dependencies_and_build_output_are_safe() {
+    fn project_dependencies_are_review() {
+        // Dependencies cost a download to get back (`npm install`), so they
+        // are at most Review (amended spec §3.2).
+        for (marker, dep) in [
+            ("package.json", "node_modules/left-pad/index.js"),
+            ("pyproject.toml", ".venv/lib/site.py"),
+            ("App.xcodeproj/project.pbxproj", "Pods/Alamofire/a.swift"),
+        ] {
+            let index = applied(&[
+                &format!("Users/me/proj/{marker}"),
+                &format!("Users/me/proj/{dep}"),
+            ]);
+            let path = format!("/Users/me/proj/{dep}");
+            let id = index.find(Path::new(&path)).expect("node");
+            assert_eq!(
+                ProjectPart::from_u8(index.node(id).part),
+                Some(ProjectPart::Dependencies),
+                "{path} is classified as dependencies"
+            );
+            assert_eq!(level(&index, &path), Safety::Review, "{path}");
+            let top = format!("/Users/me/proj/{}", dep.split('/').next().unwrap());
+            assert_eq!(level(&index, &top), Safety::Review, "{top}");
+        }
+    }
+
+    #[test]
+    fn project_build_output_stays_safe() {
+        let index = applied(&["Users/me/proj/Cargo.toml", "Users/me/proj/target/debug/app"]);
+        assert_eq!(level(&index, "/Users/me/proj/target"), Safety::Safe);
+        assert_eq!(
+            level(&index, "/Users/me/proj/target/debug/app"),
+            Safety::Safe
+        );
+    }
+
+    #[test]
+    fn project_parts_safety() {
         let part = |p| {
             safety_for_in(
                 &class(Category::Projects, None, Some(p)),
@@ -1619,7 +1980,7 @@ mod tests {
                 &env(),
             )
         };
-        assert_eq!(part(ProjectPart::Dependencies), Safety::Safe);
+        assert_eq!(part(ProjectPart::Dependencies), Safety::Review);
         assert_eq!(part(ProjectPart::BuildOutput), Safety::Safe);
         assert_eq!(part(ProjectPart::Source), Safety::Review);
         assert_eq!(part(ProjectPart::GitHistory), Safety::Review);
@@ -1697,7 +2058,7 @@ mod tests {
             ("/Users/me", Protected),
             ("/", Protected),
             ("/Users/me/proj/src/main.js", Review),
-            ("/Users/me/proj/node_modules/dep/index.js", Safe),
+            ("/Users/me/proj/node_modules/dep/index.js", Review),
             ("/Users/me/proj/target/out.o", Safe),
             ("/Applications/Foo.app/Contents/x", Protected),
             ("/Users/me/Movies/Lib.fcpbundle/Ev/Render Files/r.mov", Safe),
@@ -2058,7 +2419,7 @@ mod tests {
             "/Users/me/Documents",
             "/Users/me2",
             "/Users/me/Library/Application Support/Grain",
-            "/Users/me/Library/Caches",
+            "/Users/me/Library/Caches/x",
             "/usr",
             "/usr/local",
             "/usr/local/bin",
@@ -2410,6 +2771,7 @@ mod tests {
         let mut fresh = Tree::at(&index.path(work));
         fresh.file("package.json", 1);
         fresh.file("node_modules/x/y.js", 7);
+        fresh.file("dist/app.js", 7);
         index
             .replace_children(work, fresh.builder.finish())
             .unwrap();
@@ -2419,9 +2781,14 @@ mod tests {
             Category::from_u8(index.node(work).category),
             Some(Category::Projects)
         );
+        // Build output became Safe because `work` is now a project.
+        assert_eq!(level(&index, "/Users/me/work/dist/app.js"), Safety::Safe);
+        let dep = index
+            .find(Path::new("/Users/me/work/node_modules/x/y.js"))
+            .expect("dep");
         assert_eq!(
-            level(&index, "/Users/me/work/node_modules/x/y.js"),
-            Safety::Safe
+            ProjectPart::from_u8(index.node(dep).part),
+            Some(ProjectPart::Dependencies)
         );
     }
 
@@ -2556,6 +2923,37 @@ mod tests {
 
         assert!(plan.targets.is_empty());
         assert!(matches!(&plan.refused[..], [(id, GrainError::Protected(_))] if *id == apps));
+    }
+
+    #[test]
+    fn plan_reports_on_disk_and_shared() {
+        let mut f = Fixture::new();
+        f.file("f/a.bin", 1_000_000)
+            .hardlink("f/a.bin", "f/a-link.bin")
+            .file("f/plain.bin", 500_000)
+            .clone_file("f/plain.bin", "g/clone.bin");
+        let index = scanned(&f);
+        let (folder, clone) = (at(&index, "f"), at(&index, "g/clone.bin"));
+        let plan = plan_cleanup(&index, &[folder, clone]);
+        let t = crate::totals::of(&index, &[folder, clone]);
+        assert_eq!(plan.on_disk, t.on_disk);
+        assert_eq!(plan.reclaimable, t.reclaimable);
+        assert_eq!(plan.shared, plan.on_disk - plan.reclaimable);
+        // The linked file is shared with its other link; the clone and
+        // plain.bin share their blocks.
+        let shared = |rel: &str| {
+            let n = index.node(at(&index, rel));
+            n.allocated - n.private
+        };
+        let linked = index.node(at(&index, "f/a.bin")).allocated;
+        assert_eq!(
+            plan.shared,
+            linked + shared("f/plain.bin") + shared("g/clone.bin")
+        );
+        assert!(plan.refused.is_empty());
+        // An empty plan has nothing.
+        let empty = plan_cleanup(&index, &[]);
+        assert_eq!((empty.on_disk, empty.shared), (0, 0));
     }
 
     #[test]

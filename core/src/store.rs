@@ -5,7 +5,8 @@
 //! Everything lives in `<home>/Library/Application Support/Grain`, where the
 //! home is the one classification uses ([`classify`]'s `$HOME`, or under
 //! `sudo` the home of `SUDO_USER`), so a `sudo grain` reads the user's own
-//! snapshot rather than root's.
+//! snapshot rather than root's. [`SUPPORT_DIR_ENV`] moves the folder (the
+//! CLI's tests use it).
 
 use crate::accounting::Container;
 use crate::classify::{self, RULES_VERSION};
@@ -20,7 +21,21 @@ use std::time::{Duration, SystemTime};
 /// absolute path (the folder would be relative to the current directory).
 /// Nothing is created.
 pub fn app_support_dir() -> Result<PathBuf> {
+    if let Some(dir) = support_override() {
+        return Ok(dir);
+    }
     app_support_dir_in(classify::home_from_env().as_deref())
+}
+
+/// The environment variable that puts Grain's folder somewhere else (an
+/// absolute path): the CLI's tests point it at a temp folder, so they never
+/// read or write the developer's own overrides, rules, snapshot or history.
+pub const SUPPORT_DIR_ENV: &str = "GRAIN_SUPPORT_DIR";
+
+/// [`SUPPORT_DIR_ENV`] when it is set to an absolute path.
+fn support_override() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os(SUPPORT_DIR_ENV)?);
+    dir.is_absolute().then_some(dir)
 }
 
 /// Where the snapshot of the Data volume in `c` lives:
@@ -30,11 +45,17 @@ pub fn app_support_dir() -> Result<PathBuf> {
 /// before the home. Characters of the uuid other than ASCII letters, digits,
 /// `-` and `_` become `_`, so the name cannot point outside `snapshots`.
 pub fn snapshot_file(c: &Container) -> Result<PathBuf> {
+    if let Some(dir) = support_override() {
+        return Ok(dir.join("snapshots").join(snapshot_name(c)?));
+    }
     snapshot_file_in(c, classify::home_from_env().as_deref())
 }
 
 /// Where the action log lives: [`app_support_dir`]`/history.jsonl`.
 pub fn history_file() -> Result<PathBuf> {
+    if let Some(dir) = support_override() {
+        return Ok(dir.join("history.jsonl"));
+    }
     history_file_in(classify::home_from_env().as_deref())
 }
 

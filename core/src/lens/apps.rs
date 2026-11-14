@@ -70,6 +70,8 @@ pub(crate) struct AppGroup {
     pub(crate) bundles: Vec<(NodeId, u64)>,
     /// Every other unit, largest first.
     pub(crate) data: Vec<(NodeId, u64)>,
+    /// One of its bundles is in an Applications folder: it is installed.
+    pub(crate) in_applications: bool,
 }
 
 impl AppGroup {
@@ -643,13 +645,25 @@ fn data_key(raw: &str, installed: &Installed) -> Key {
     Key::Named(readable)
 }
 
+/// Whether app data named `raw` (`com.apple.Safari`, `MobileSync`,
+/// `CrashReporter`) is macOS's or one of Apple's built-in apps' by name
+/// alone, with no installed app to match: never a deleted app's leftover.
+pub(crate) fn is_macos_data(raw: &str) -> bool {
+    matches!(
+        data_key(raw, &Installed::default()),
+        Key::Apple(_) | Key::Services
+    )
+}
+
 /// Whether bundle `id` is in one of macOS's own places (`/System`,
-/// `/Library/Apple`, `/usr`): an Apple bundle there is macOS's, while one
-/// anywhere else (`Xcode.app` in Downloads) is a user's download, an app of
-/// its own.
+/// `/Library`, `/usr`): an Apple bundle there is macOS's (XProtect in
+/// `/Library/Apple`, scanner and printer helpers in `/Library/Image Capture`
+/// and `/Library/Printers`), while one anywhere else (`Xcode.app` in
+/// Downloads) is a user's download, an app of its own. `/Applications` is
+/// handled before this is asked.
 fn in_system_place(index: &Index, id: NodeId) -> bool {
     let path = index.display_path(id);
-    ["/System/", "/Library/Apple/", "/usr/"]
+    ["/System/", "/Library/", "/usr/"]
         .iter()
         .any(|p| path.starts_with(p))
 }
@@ -732,13 +746,15 @@ fn find_apps(sums: &Sums) -> AppSet {
                 bytes: 0,
                 bundles: Vec::new(),
                 data: Vec::new(),
+                in_applications: false,
             });
             groups.len() - 1
         });
         let g = &mut groups[slot];
         g.bytes = g.bytes.saturating_add(bytes);
         match k {
-            Kind::Bundle(_) => {
+            Kind::Bundle(in_apps) => {
+                g.in_applications |= in_apps;
                 // The first bundle (the largest) names an app with data.
                 if g.bundles.is_empty() {
                     g.name = name;
@@ -782,6 +798,46 @@ fn find_apps(sums: &Sums) -> AppSet {
         }
     }
     set
+}
+
+/// An installed app: a bundle in an Applications folder, and the data the
+/// App lens gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub name: String,
+    /// Its top-level `.app` bundles, largest first (wherever they are).
+    pub bundles: Vec<NodeId>,
+    /// Every other unit it holds: its folders in the app data folders and
+    /// `~/Library` areas, largest first.
+    pub data: Vec<NodeId>,
+}
+
+/// Every app with a bundle in an Applications folder, largest first, for
+/// the unused-apps rule. macOS services and apps whose bundle the scan
+/// didn't see (Apple's apps on the System volume) are not in it.
+pub fn installed(ctx: &super::LensCtx) -> Vec<InstalledApp> {
+    let set = app_set(&Sums::new(ctx));
+    set.groups
+        .iter()
+        .filter(|g| g.in_applications)
+        .map(|g| InstalledApp {
+            name: g.name.clone(),
+            bundles: g.bundles.iter().map(|&(id, _)| id).collect(),
+            data: g.data.iter().map(|&(id, _)| id).collect(),
+        })
+        .collect()
+}
+
+/// The view `view` is now: an app level ([`Owner::App`], [`View::AppData`])
+/// opened by a unit its app is no longer known by becomes the app's current
+/// level, so one app never has two levels. Anything else is unchanged.
+pub(crate) fn canonical(sums: &Sums, view: &View) -> View {
+    let current = |id: NodeId| app_set(sums).group(id).map_or(id, |g| g.id);
+    match view {
+        View::Owner(Owner::App(id)) => View::Owner(Owner::App(current(*id))),
+        View::AppData(id) => View::AppData(current(*id)),
+        other => other.clone(),
+    }
 }
 
 /// The entry of app `g`: it opens as [`Owner::App`]; it is an item (has a
@@ -1609,5 +1665,117 @@ mod tests {
     /// keeps its own name.
     fn installed_free_zoom() -> bool {
         data_key("zoom.us", &Installed::default()) == Key::Named("zoomus".into())
+    }
+
+    /// M2 re-review: Apple's helper bundles elsewhere in `/Library` (scanner
+    /// and printer drivers) are macOS's, not apps of their own.
+    #[test]
+    fn apple_helpers_in_library_join_macos_services() {
+        const CAPTURE: &str = "Library/Image Capture/Devices/AirScanScanner.app";
+        const PRINTER: &str =
+            "Library/Printers/Canon/BJPrinter/Utilities/Canon IJ Printer Utility.app";
+        let mut t = Tree::new();
+        bundle(&mut t, CAPTURE, 30 * MB);
+        bundle(&mut t, PRINTER, 20 * MB);
+        // Someone else's driver there is still its own app.
+        bundle(&mut t, "Library/Printers/Acme/Acme Utility.app", 10 * MB);
+        let w = with_infos(
+            t.finish(),
+            &[
+                (
+                    &format!("/{CAPTURE}"),
+                    "com.apple.AirScanScanner",
+                    "AirScanScanner",
+                ),
+                (
+                    &format!("/{PRINTER}"),
+                    "com.apple.print.PrinterUtility",
+                    "Utility",
+                ),
+                (
+                    "/Library/Printers/Acme/Acme Utility.app",
+                    "com.acme.utility",
+                    "Acme Utility",
+                ),
+            ],
+        );
+        let level = apps_level(&w);
+        assert!(
+            level.contains(&(MACOS_SERVICES.into(), 50 * MB)),
+            "{level:?}"
+        );
+        assert!(
+            level.contains(&("Acme Utility".into(), 10 * MB)),
+            "{level:?}"
+        );
+        assert_eq!(level.len(), 2, "{level:?}");
+    }
+
+    /// M2 re-review minor M3: an app level opened by the unit the app was
+    /// known by is the same level as the one its new key opens.
+    #[test]
+    fn a_stale_app_view_equals_the_fresh_one() {
+        let mut t = Tree::new();
+        t.file(&format!("{SUPPORT}/Leftover/big"), 10 * MB);
+        t.file(&format!("{SUPPORT}/Leftover/small"), MB);
+        t.file(&format!("{CONTAINERS}/Leftover/x"), 5 * MB);
+        let mut w = World::new(t.finish());
+        let old = w.id(&format!("/{SUPPORT}/Leftover"));
+        let big = w.id(&format!("/{SUPPORT}/Leftover/big"));
+        w.index.detach(big).unwrap();
+        w.derived = crate::index::derived::Derived::build(&w.index);
+        w.cache.clear();
+        let ctx = w.ctx();
+        let new = w.id(&format!("/{CONTAINERS}/Leftover"));
+        let fresh = View::Owner(Owner::App(new));
+        let level = children(&ctx, &View::Category(Category::Apps));
+        assert_eq!(level.entries[0].view, Some(fresh.clone()));
+        let stale = View::Owner(Owner::App(old));
+        assert_ne!(stale, fresh);
+        assert_eq!(crate::lens::canonical(&ctx, &stale), fresh);
+        assert_eq!(crate::lens::canonical(&ctx, &fresh), fresh);
+        assert_eq!(
+            crate::lens::canonical(&ctx, &View::AppData(old)),
+            View::AppData(new)
+        );
+        // Other views, and an id in no app, stay as they are.
+        let folder = w.folder("/Users/me/Library", Scope::category(Category::Apps));
+        assert_eq!(crate::lens::canonical(&ctx, &folder), folder);
+        let lib = View::Owner(Owner::App(w.id("/Users/me/Library")));
+        assert_eq!(crate::lens::canonical(&ctx, &lib), lib);
+    }
+
+    #[test]
+    fn installed_apps_are_bundles_in_applications_with_their_data() {
+        let mut t = Tree::new();
+        bundle(&mut t, "Applications/Old.app", 50 * MB);
+        t.file(&format!("{SUPPORT}/Old/db"), 5 * MB);
+        t.file(&format!("{CONTAINERS}/com.example.old/Data/x"), 3 * MB);
+        bundle(&mut t, "Users/me/Downloads/Stray.app", 10 * MB);
+        t.file(&format!("{SUPPORT}/Gone/x"), MB);
+        let w = with_infos(
+            t.finish(),
+            &[
+                ("/Applications/Old.app", "com.example.old", "Old"),
+                (
+                    "/Users/me/Downloads/Stray.app",
+                    "com.example.stray",
+                    "Stray",
+                ),
+            ],
+        );
+        let apps = installed(&w.ctx());
+        assert_eq!(apps.len(), 1, "{apps:?}");
+        let old = &apps[0];
+        assert_eq!(old.name, "Old");
+        assert_eq!(old.bundles, [w.id("/Applications/Old.app")]);
+        let mut data = old.data.clone();
+        data.sort();
+        let mut want = vec![
+            w.id(&format!("/{SUPPORT}/Old")),
+            w.id(&format!("/{CONTAINERS}/com.example.old")),
+        ];
+        want.sort();
+        assert_eq!(data, want);
     }
 }

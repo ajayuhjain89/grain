@@ -71,6 +71,10 @@ pub(crate) struct Shared {
     /// Test hook: search-index builds wait until this is false.
     #[cfg(feature = "test-hooks")]
     pub(crate) hold_search: AtomicBool,
+    /// Everything Suggestions, Junk files and Settings › Cleanup read that
+    /// isn't the index: the rules, the overrides, the tools and Spotlight
+    /// (see `crate::reclaim`).
+    pub(crate) reclaim: crate::reclaim::ReclaimShared,
 }
 
 /// [`EngineConfig`] with paths.
@@ -83,6 +87,15 @@ pub(crate) struct Config {
 impl Config {
     pub(crate) fn fixture(&self) -> bool {
         self.fixture_root.is_some()
+    }
+
+    /// Grain's folder: the data dir, else
+    /// `~/Library/Application Support/Grain` (`None` without a home).
+    pub(crate) fn support_dir(&self) -> Option<PathBuf> {
+        match &self.data_dir {
+            Some(d) => Some(d.clone()),
+            None => store::app_support_dir().ok(),
+        }
     }
 }
 
@@ -99,6 +112,10 @@ pub(crate) struct Loaded {
     pub(crate) caches: Caches,
     /// The prefetch queue (see `map::prefetch`).
     pub(crate) prefetch: Mutex<PrefetchQueue>,
+    /// What the junk pass found over `content`, per content version.
+    pub(crate) reclaim_base: Mutex<Option<Arc<crate::reclaim::Base>>>,
+    /// The suggestions over that, per content version and overrides.
+    pub(crate) reclaim: Mutex<Option<Arc<crate::reclaim::Reclaim>>>,
 }
 
 /// The views waiting to be prefetched, and whether a thread works on them.
@@ -562,6 +579,8 @@ impl Shared {
             projections,
             caches: Caches::new(),
             prefetch: Mutex::new(PrefetchQueue::default()),
+            reclaim_base: Mutex::new(None),
+            reclaim: Mutex::new(None),
         });
         *state = Some(Arc::clone(&loaded));
         loaded
@@ -674,6 +693,7 @@ impl Shared {
         let disk = content.info.clone();
         let installed = self.install(content);
         crate::search::start_build(self, &installed);
+        crate::reclaim::prefetch(self, &installed);
         let generation = installed.generation;
         Ok(Some(LoadInfo {
             generation,
@@ -758,6 +778,7 @@ impl Engine {
     #[uniffi::constructor]
     pub fn new(config: EngineConfig) -> Result<Arc<Engine>, FfiError> {
         guard_ffi(move || {
+            let config_tool_path = config.tool_path;
             let fixture_root = config.fixture_root.map(PathBuf::from);
             if let Some(root) = &fixture_root {
                 if !root.is_dir() {
@@ -770,6 +791,10 @@ impl Engine {
                 data_dir: config.data_dir.map(PathBuf::from),
                 fixture_root,
             };
+            let reclaim = crate::reclaim::ReclaimShared::new(
+                &config.support_dir(),
+                config_tool_path.as_deref(),
+            );
             Ok(Arc::new(Engine {
                 shared: Arc::new(Shared {
                     config,
@@ -784,6 +809,7 @@ impl Engine {
                     hold_scan: AtomicBool::new(false),
                     #[cfg(feature = "test-hooks")]
                     hold_search: AtomicBool::new(false),
+                    reclaim,
                 }),
             }))
         })

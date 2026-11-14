@@ -1,0 +1,311 @@
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// What the detail view says, apart from its view (tests read it).
+enum DetailText {
+    /// A disabled tick box's hover text.
+    static let adminHelp = "Needs an administrator · comes with the admin helper (milestone 4)"
+    /// The header tick box's name and hover text.
+    static let tickAll = "Tick all items"
+    static let untickAll = "Untick all items"
+
+    /// "Last used": "yesterday", "4 months ago", or "unknown" when no
+    /// reliable date exists (never a guess).
+    static func lastUsed(_ seconds: Int64?, now: Date = Date()) -> String {
+        guard let seconds, seconds > 0 else { return "unknown" }
+        let days = Int((now.timeIntervalSince1970 - Double(seconds)) / 86_400)
+        func count(_ n: Int, _ unit: String) -> String { "\(n) \(unit)\(n == 1 ? "" : "s") ago" }
+        switch days {
+        case ..<1: return "today"
+        case 1: return "yesterday"
+        case ..<30: return count(days, "day")
+        case ..<365: return count(days / 30, "month")
+        default: return count(days / 365, "year")
+        }
+    }
+
+    /// "Fairly sure · 2 of 3 signals": the reliable evidence of all of it.
+    static func confidenceLine(_ d: SuggestionDetail) -> String {
+        let reliable = d.evidence.filter(\.reliable).count
+        let all = d.evidence.count
+        return "\(d.row.confidence.label) · \(reliable) of \(all) signal\(all == 1 ? "" : "s")"
+    }
+
+    /// The mono line under an item's name: its path, or for a command item
+    /// the tool that lists it.
+    static func path(_ item: DetailItem, action: ActionRec) -> String {
+        if !item.path.isEmpty { return item.path }
+        if case let .command(tool, _) = action { return "\(tool) · \(item.commandItem ?? item.name)" }
+        return item.name
+    }
+}
+
+/// The detail view's footer (design §34): "N of M ticked", "Frees X"
+/// (bold) and the action, disabled when nothing is ticked or an app that
+/// owns a ticked item is open.
+struct DetailFooter: Equatable {
+    let state: DetailState
+    var binary = false
+
+    private func format(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
+
+    /// "3 of 4 ticked"
+    var tickedLine: String { "\(state.ticked.count) of \(state.detail.items.count) ticked" }
+
+    /// "Frees 11.6 GB"; "Frees Zero KB" with nothing ticked.
+    var freesLine: String { "Frees \(format(state.ticked.isEmpty ? 0 : state.frees.reclaimable))" }
+
+    /// "500 MB needs an administrator", in `ink3`.
+    var adminLine: String? {
+        let bytes = state.detail.items.filter(\.needsAdmin).reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        return bytes == 0 ? nil : "\(format(bytes)) needs an administrator"
+    }
+
+    /// "Slack is open. Quit it first."
+    var openLine: String? {
+        guard !state.openApps.isEmpty else { return nil }
+        let names = SafeClean.list(state.openApps)
+        return state.openApps.count == 1 ? "\(names) is open. Quit it first." : "\(names) are open. Quit them first."
+    }
+
+    /// "Move to Trash", or "Run docker command…".
+    var actionTitle: String {
+        switch state.detail.action {
+        case .trash: "Move to Trash"
+        case let .command(tool, _): "Run \(tool) command…"
+        }
+    }
+
+    var actionEnabled: Bool { state.canAct }
+}
+
+/// A suggestion opened in place (mockup `suggestion-detail.html`, A): the
+/// breadcrumb back to Suggestions, the title with its safety tag,
+/// confidence dots and wording, the items' table and the footer.
+struct SuggestionDetailView: View {
+    let model: SuggestionsModel
+    let state: DetailState
+    /// Fly to an item in the map.
+    var fly: (NodeRef) -> Void = { _ in }
+
+    private var binary: Bool { model.reclaim.app.settings.binary }
+    private var detail: SuggestionDetail { state.detail }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    breadcrumb
+                    Text(detail.row.title).auditText()
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 8)
+                    HStack(spacing: 8) {
+                        SafetyTag(text: detail.row.safety.tag, safety: detail.row.safety.grain)
+                        ConfidenceDots(confidence: detail.row.confidence)
+                        Text(DetailText.confidenceLine(detail)).auditText()
+                            .font(.system(size: 12))
+                            .foregroundStyle(Tokens.ink3)
+                    }
+                    .padding(.top, 4)
+                    table
+                        .padding(.top, 12)
+                }
+                .padding(EdgeInsets(top: 16, leading: 44, bottom: 20, trailing: 44))
+                .frame(maxWidth: 860 + 88, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            footer
+                .frame(maxWidth: 860, alignment: .leading)
+                .padding(EdgeInsets(top: 12, leading: 44, bottom: 16, trailing: 44))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+        }
+    }
+
+    private var breadcrumb: some View {
+        HStack(spacing: 4) {
+            Button { model.back() } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                    Text("Suggestions").auditText()
+                }
+                .foregroundStyle(Tokens.ink2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Back to Suggestions (⌘[)")
+            Text("›").auditText().foregroundStyle(Tokens.ink3)
+            Text(detail.row.title).auditText(allowsTruncation: true)
+                .fontWeight(.semibold)
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(detail.row.title)
+        }
+        .font(.system(size: 12))
+    }
+
+    // MARK: - the table
+
+    private static let lastUsedWidth: CGFloat = 104
+    private static let freesWidth: CGFloat = 76
+    private static let linksWidth: CGFloat = 112
+
+    private var table: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                tickAllBox
+                    .frame(width: 18)
+                Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
+                Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
+                Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
+                Color.clear.frame(width: Self.linksWidth, height: 1)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Tokens.ink3)
+            .padding(.vertical, 6)
+            .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+            ForEach(detail.items, id: \.key) { item in
+                itemRow(item)
+            }
+        }
+    }
+
+    private func itemRow(_ item: DetailItem) -> some View {
+        let ticked = state.ticked.contains(item.key)
+        let ink = ticked || detail.allOrNothing ? Tokens.ink : Tokens.ink3
+        return HStack(spacing: 10) {
+            tickBox(item, ticked: ticked)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                if let node = item.node {
+                    Button { fly(node) } label: {
+                        Text(item.name).auditText(allowsTruncation: true)
+                            .foregroundStyle(ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show \(item.name) in the map")
+                } else {
+                    Text(item.name).auditText(allowsTruncation: true)
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(item.name)
+                }
+                let path = DetailText.path(item, action: detail.action)
+                Text(path).auditText(allowsTruncation: true)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(path)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            let used = DetailText.lastUsed(item.lastUsed)
+            Text(used).auditText()
+                .foregroundStyle(item.lastUsed == nil ? Tokens.ink3 : ink)
+                .frame(width: Self.lastUsedWidth, alignment: .leading)
+            Text(ByteFormat.string(item.reclaimable, binary: binary)).auditText()
+                .monospacedDigit()
+                .foregroundStyle(ink)
+                .frame(width: Self.freesWidth, alignment: .trailing)
+            HStack(spacing: 4) {
+                // An all-or-nothing command removes every item anyway.
+                if item.canKeep {
+                    link("Keep", help: "Never suggest this item again", label: "Keep \(item.name)") {
+                        await model.reclaim.keep(item.key)
+                    }
+                    Text("·").auditText().foregroundStyle(Tokens.ink3).accessibilityHidden(true)
+                    link("Not now", help: "Hide it for 30 days", label: "Not now: \(item.name)") {
+                        await model.reclaim.notNow(item.key)
+                    }
+                }
+            }
+            .font(.system(size: 11))
+            .frame(width: Self.linksWidth, alignment: .trailing)
+        }
+        .font(.system(size: 12))
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+    }
+
+    @ViewBuilder private func tickBox(_ item: DetailItem, ticked: Bool) -> some View {
+        if detail.allOrNothing {
+            // The command removes every item or none: no tick boxes.
+            Color.clear.frame(width: 14, height: 14)
+        } else {
+            // The item's name is the box's label (hidden): VoiceOver reads it.
+            Toggle(item.name, isOn: Binding(get: { ticked }, set: { _ in model.reclaim.toggle(item.key) }))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .disabled(!state.isTickable(item))
+                .help(item.needsAdmin ? DetailText.adminHelp : "")
+        }
+    }
+
+    /// The header's box: ticks every tickable item, or none; mixed while
+    /// some are ticked.
+    @ViewBuilder private var tickAllBox: some View {
+        let tickable = detail.items.filter(state.isTickable)
+        if detail.allOrNothing || tickable.isEmpty {
+            Color.clear.frame(width: 14, height: 1)
+        } else {
+            let sources = tickable.map { item in
+                Binding(get: { state.ticked.contains(item.key) },
+                        set: { on in if on != state.ticked.contains(item.key) { model.reclaim.toggle(item.key) } })
+            }
+            Toggle(sources: sources, isOn: \.self) { Text(DetailText.tickAll) }
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help(state.allTicked == .none ? DetailText.tickAll : DetailText.untickAll)
+        }
+    }
+
+    private func link(_ title: String, help: String, label: String,
+                      _ run: @escaping @MainActor () async -> Void) -> some View {
+        Button { Task { await run() } } label: {
+            Text(title).auditText().foregroundStyle(Tokens.accent)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: - the footer
+
+    private var footer: some View {
+        let f = DetailFooter(state: state, binary: binary)
+        return HStack(spacing: 10) {
+            Text(f.tickedLine).auditText()
+                .foregroundStyle(Tokens.ink3)
+                .fixedSize()
+            if let admin = f.adminLine {
+                Text(admin).auditText()
+                    .foregroundStyle(Tokens.ink3)
+                    .fixedSize()
+            }
+            Spacer(minLength: 8)
+            if let open = f.openLine {
+                Text(open).auditText()
+                    .foregroundStyle(Tokens.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(f.freesLine).auditText()
+                .fontWeight(.semibold)
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink)
+                .fixedSize()
+            Button { Task { await model.act() } } label: {
+                Text(f.actionTitle).auditText()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!f.actionEnabled || model.trashing)
+            .fixedSize()
+        }
+        .font(.system(size: 12))
+    }
+}

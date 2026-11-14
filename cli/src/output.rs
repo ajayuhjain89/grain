@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use grain_core::accounting::Accounting;
+use grain_core::totals::Totals;
 use grain_core::units::fmt_bytes;
 use serde::Serialize;
 
@@ -69,6 +70,177 @@ pub struct LargeReport {
     pub top: usize,
     /// Largest first.
     pub files: Vec<LargeFile>,
+}
+
+/// One line of evidence.
+#[derive(Debug, Serialize)]
+pub struct EvidenceRow {
+    pub claim: String,
+    pub source: String,
+    pub reliable: bool,
+}
+
+/// A command rule that found nothing, and why (the tool is missing, failed
+/// or didn't answer).
+#[derive(Debug, Serialize)]
+pub struct SkippedRule {
+    pub rule: String,
+    pub reason: String,
+}
+
+/// One row of `grain suggestions`.
+#[derive(Debug, Serialize)]
+pub struct SuggestionRow {
+    pub id: String,
+    pub rule: String,
+    pub title: String,
+    pub reason: String,
+    /// `safe` or `review`.
+    pub safety: &'static str,
+    /// `high`, `medium` or `low`.
+    pub confidence: &'static str,
+    /// The words the app shows for the confidence.
+    pub confidence_label: &'static str,
+    pub top_evidence: EvidenceRow,
+    pub reclaimable: u64,
+    pub on_disk: u64,
+    pub shared: u64,
+    pub items: usize,
+    /// An app Spotlight has no date for: shown apart, not in `total`.
+    pub couldnt_tell: bool,
+}
+
+/// `grain suggestions`.
+#[derive(Debug, Serialize)]
+pub struct SuggestionsReport {
+    pub root: String,
+    /// Over the distinct files of every suggestion but the "Couldn't tell"
+    /// ones.
+    pub total: Totals,
+    /// Ranked, first is best.
+    pub suggestions: Vec<SuggestionRow>,
+    pub skipped: Vec<SkippedRule>,
+}
+
+/// One item of `grain junk`.
+#[derive(Debug, Serialize)]
+pub struct JunkItem {
+    pub name: String,
+    /// Empty for a command item (a Docker image).
+    pub path: String,
+    pub reclaimable: u64,
+    pub on_disk: u64,
+}
+
+/// One rule's items in `grain junk`.
+#[derive(Debug, Serialize)]
+pub struct JunkRule {
+    pub rule: String,
+    pub title: String,
+    pub totals: Totals,
+    pub items: Vec<JunkItem>,
+}
+
+/// One safety level of `grain junk`.
+#[derive(Debug, Serialize)]
+pub struct JunkGroup {
+    /// `safe` or `review`.
+    pub safety: &'static str,
+    pub totals: Totals,
+    pub rules: Vec<JunkRule>,
+}
+
+/// `grain junk`.
+#[derive(Debug, Serialize)]
+pub struct JunkReport {
+    pub root: String,
+    pub total: Totals,
+    /// Safe first.
+    pub groups: Vec<JunkGroup>,
+    pub skipped: Vec<SkippedRule>,
+}
+
+/// `You could free X`, with what it takes on disk when that differs.
+fn could_free(out: &mut String, t: &Totals) {
+    let _ = write!(out, "You could free {}", fmt_bytes(t.reclaimable));
+    if t.on_disk != t.reclaimable {
+        let _ = write!(
+            out,
+            " of {} on disk · {} is shared with other files",
+            fmt_bytes(t.on_disk),
+            fmt_bytes(t.shared)
+        );
+    }
+    out.push('\n');
+}
+
+fn render_skipped(out: &mut String, skipped: &[SkippedRule]) {
+    for s in skipped {
+        let _ = writeln!(out, "Skipped {}: {}", s.rule, printable(&s.reason));
+    }
+}
+
+pub fn render_suggestions(r: &SuggestionsReport) -> String {
+    let mut out = String::new();
+    if r.suggestions.is_empty() {
+        out.push_str("No suggestions.\n");
+    } else {
+        could_free(&mut out, &r.total);
+        let (sure, unsure): (Vec<_>, Vec<_>) = r.suggestions.iter().partition(|s| !s.couldnt_tell);
+        for (i, s) in sure.iter().chain(&unsure).enumerate() {
+            if i == sure.len() {
+                out.push_str("Couldn't tell (not counted above):\n");
+            }
+            let _ = writeln!(
+                out,
+                "{:>10}  {:<6}  {:<11}  {}: {} ({})",
+                fmt_bytes(s.reclaimable),
+                if s.safety == "safe" { "Safe" } else { "Review" },
+                s.confidence_label,
+                printable(&s.title),
+                printable(&s.reason),
+                printable(&s.top_evidence.claim),
+            );
+        }
+    }
+    render_skipped(&mut out, &r.skipped);
+    out
+}
+
+pub fn render_junk(r: &JunkReport) -> String {
+    let mut out = String::new();
+    if r.groups.is_empty() {
+        out.push_str("No junk files.\n");
+    } else {
+        could_free(&mut out, &r.total);
+        for g in &r.groups {
+            let label = if g.safety == "safe" { "Safe" } else { "Review" };
+            let _ = writeln!(out, "\n{label}  {}", fmt_bytes(g.totals.reclaimable));
+            for rule in &g.rules {
+                let _ = writeln!(
+                    out,
+                    "  {:>10}  {}",
+                    fmt_bytes(rule.totals.reclaimable),
+                    printable(&rule.title)
+                );
+                for it in &rule.items {
+                    let shown = if it.path.is_empty() {
+                        &it.name
+                    } else {
+                        &it.path
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    {:>10}  {}",
+                        fmt_bytes(it.reclaimable),
+                        printable(shown)
+                    );
+                }
+            }
+        }
+    }
+    render_skipped(&mut out, &r.skipped);
+    out
 }
 
 /// `s` with control characters escaped (`\n`, `\t`, `\u{1b}`), for one-line

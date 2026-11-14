@@ -32,6 +32,11 @@ pub struct EngineConfig {
     /// snapshot. The snapshot it loads is `<data_dir>/snapshots/fixture.bin`
     /// (none without a `data_dir`).
     pub fixture_root: Option<String>,
+    /// Where command rules look for their tools (`docker`, `xcrun`), as a
+    /// `PATH` value; `None` for the process's own `PATH`. Tests put a fake
+    /// tool here.
+    #[uniffi(default = None)]
+    pub tool_path: Option<String>,
 }
 
 /// The whole disk.
@@ -417,6 +422,10 @@ pub struct TrashPlan {
     pub items: Vec<TrashItem>,
     pub bytes: u64,
     pub reclaimable: u64,
+    /// Allocated bytes of the distinct files (a hard-linked file once).
+    pub on_disk: u64,
+    /// `on_disk − reclaimable`: blocks shared with clones or other links.
+    pub shared: u64,
     pub refused: Vec<Refusal>,
 }
 
@@ -442,9 +451,13 @@ pub struct TrashedItem {
     pub source: String,
 }
 
-/// One trash in Cleanup history.
+/// One trash or command run in Cleanup history.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
+    /// A command run has the rule id as `source`, empty paths, dev and
+    /// inode 0, and what it freed (measured) as `bytes` and `reclaimable`;
+    /// Put back refuses it.
+    pub kind: HistoryKind,
     pub id: String,
     /// Seconds since 1970.
     pub time: i64,
@@ -459,4 +472,395 @@ pub struct HistoryEntry {
     pub inode: u64,
     /// When it was put back, if it was.
     pub put_back_at: Option<i64>,
+    /// A command run's command line, tool first; empty for a trash.
+    pub command: Vec<String>,
+    /// A command run's exit status; `None` for a trash.
+    pub exit: Option<i32>,
+    /// A command run the user stopped (Stop: SIGTERM, then SIGKILL after
+    /// 5 s); `bytes` is still what was measured.
+    pub stopped: bool,
+}
+
+// ---- Suggestions, Junk files, rules and overrides (M3a) -------------------
+
+/// Whether a suggestion can be removed without looking: two levels
+/// everywhere outside the map (spec §5.3).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SafetyLevel {
+    Safe,
+    Review,
+}
+
+/// How sure Grain is (spec §3.5): high with 2+ reliable signals agreeing,
+/// medium with one, low when a needed signal is missing or unreliable.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConfidenceLevel {
+    Low,
+    Medium,
+    High,
+}
+
+/// One piece of evidence: "Last opened 12 April" from "Spotlight".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceRec {
+    pub claim: String,
+    pub source: String,
+    /// False for a signal that is missing or can't be trusted ("Last used:
+    /// unknown"): the inspector shows "?" instead of "✓".
+    pub reliable: bool,
+}
+
+/// The three numbers (spec §3.7) over distinct files: hard links and clones
+/// count once in `reclaimable`; `shared = on_disk − reclaimable`.
+#[derive(uniffi::Record, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TotalsRec {
+    pub on_disk: u64,
+    pub reclaimable: u64,
+    pub shared: u64,
+}
+
+/// One row of Suggestions.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SuggestionRow {
+    /// Stable across rebuilds (`<rule id>:<root>`), for
+    /// [`crate::Engine::suggestion_detail`].
+    pub id: String,
+    pub title: String,
+    pub reason: String,
+    pub top_evidence: EvidenceRec,
+    pub safety: SafetyLevel,
+    pub confidence: ConfidenceLevel,
+    /// What removing every item that doesn't need an administrator frees.
+    pub reclaimable: u64,
+    pub on_disk: u64,
+    pub item_count: u32,
+    /// An app Spotlight has no date for: Grain couldn't tell whether it is
+    /// used. Shown on its own "Couldn't tell" line, below the other rows;
+    /// never ticked, never in `totals`, `safe_totals` or Junk files.
+    pub couldnt_tell: bool,
+}
+
+/// Suggestions, ranked, with the header's numbers.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SuggestionsPage {
+    pub rows: Vec<SuggestionRow>,
+    /// Over every row's items, distinct files, leaving out items that need
+    /// an administrator and the "Couldn't tell" rows: "You could free".
+    pub totals: TotalsRec,
+    /// The same over the safe rows: "Clean N safe items · X".
+    pub safe_totals: TotalsRec,
+    /// Items in the safe rows that don't need an administrator.
+    pub safe_count: u32,
+    /// What macOS can free by itself; never in a total.
+    pub purgeable: u64,
+    /// The size of `~/.Trash`; never in a total.
+    pub in_trash: u64,
+    /// What the items that need an administrator hold (reclaimable);
+    /// never in a total.
+    pub needs_admin: u64,
+    /// What Junk files' header counts when it opens: every Junk item ticked
+    /// by default (`DetailItem::ticked_by_default`), distinct files, items
+    /// that need an administrator left out, command items included. The
+    /// sidebar's Junk value (user decision D6).
+    pub junk_ticked: TotalsRec,
+}
+
+/// What Keep and Not now are set on: an item's path and inode (a command
+/// item: `<rule id>:<item id>` and 0).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ItemKeyRec {
+    pub path: String,
+    pub inode: u64,
+}
+
+/// One item of a suggestion or a Junk files rule.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DetailItem {
+    /// For Keep / Not now.
+    pub key: ItemKeyRec,
+    /// The node, for a trash (`plan_trash`) and to fly to it in the map;
+    /// `None` for a command item.
+    pub node: Option<NodeRef>,
+    /// A command item's id (an image id), for `plan_command`.
+    pub command_item: Option<String>,
+    pub name: String,
+    /// As Finder shows it; "" for a command item.
+    pub path: String,
+    /// Seconds since 1970, when Spotlight, git or the tool says; `None` is
+    /// "unknown".
+    pub last_used: Option<i64>,
+    pub reclaimable: u64,
+    pub on_disk: u64,
+    /// The installed app it belongs to, when the App lens knows.
+    pub owner_bundle_id: Option<String>,
+    pub owner_name: Option<String>,
+    /// Its folder isn't writable by the user: it can't be moved to the
+    /// Trash without an administrator, isn't tickable and is left out of
+    /// every total.
+    pub needs_admin: bool,
+    /// Ticked when the detail view or Junk files opens: false for Low
+    /// confidence, "Couldn't tell" apps and review rules whose content
+    /// doesn't come back (leftovers, unused apps, old installers, videos),
+    /// and for an item that needs an administrator (user decision D4).
+    pub ticked_by_default: bool,
+    /// Keep and Not now are offered: false for an all-or-nothing command's
+    /// items (the command removes them anyway).
+    pub can_keep: bool,
+}
+
+/// Whether removed content comes back.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq, Eq)]
+pub enum ComesBackRec {
+    Automatically,
+    ByCommand { command: String },
+    No,
+}
+
+/// What removing a suggestion does.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq, Eq)]
+pub enum ActionRec {
+    /// Move the ticked items to the Trash (Undo offered).
+    Trash,
+    /// Run `tool` with `args` (never through a shell); can't be undone.
+    Command { tool: String, args: Vec<String> },
+}
+
+/// A suggestion's detail view.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SuggestionDetail {
+    pub row: SuggestionRow,
+    pub items: Vec<DetailItem>,
+    pub evidence: Vec<EvidenceRec>,
+    pub consequence: String,
+    pub comes_back: ComesBackRec,
+    /// What the rule never touches ("Homebrew and your packages").
+    pub stays: Option<String>,
+    pub action: ActionRec,
+    pub rule_id: String,
+    pub rule_title: String,
+    /// The command can't remove single items (`docker builder prune`,
+    /// `xcrun simctl delete unavailable`): its items show without tick
+    /// boxes and `plan_command` takes them all.
+    pub all_or_nothing: bool,
+}
+
+/// The three groups of Junk files (spec §5.3).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JunkTier {
+    /// Safe rules.
+    NothingBreaks,
+    /// Review rules whose content comes back automatically or by command.
+    ComesBack,
+    /// Review rules whose content is gone for good.
+    GoneForGood,
+}
+
+/// One rule of Junk files with what it found. The unused-apps rule gives one
+/// per app (its suggestion's id and the app's name), so one tick never
+/// removes every app; "Couldn't tell" apps aren't in Junk files.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct JunkRule {
+    /// The rule's id; for an unused app, its suggestion's id.
+    pub id: String,
+    /// The rule's id (Settings › Cleanup, `set_rule_enabled`).
+    pub rule_id: String,
+    pub title: String,
+    pub explanation: String,
+    pub stays: Option<String>,
+    /// Over its items, leaving out those that need an administrator.
+    pub totals: TotalsRec,
+    pub items: Vec<DetailItem>,
+    /// Move to the Trash, or the command it runs (`plan_command`).
+    pub action: ActionRec,
+    /// The command removes every item or none: no tick boxes per item.
+    pub all_or_nothing: bool,
+    /// The rule's box starts ticked: some item is `ticked_by_default`.
+    pub ticked_by_default: bool,
+}
+
+/// A tier and its rules, largest first.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct JunkGroup {
+    pub tier: JunkTier,
+    pub rules: Vec<JunkRule>,
+}
+
+/// A rule in Settings › Cleanup.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct RuleInfo {
+    pub id: String,
+    pub title: String,
+    pub pack: String,
+    pub on: bool,
+    /// Items it finds now (for a rule turned off: what it would find).
+    pub item_count: u32,
+    /// Why it finds nothing: its tool is missing, failed or timed out.
+    pub problem: Option<String>,
+}
+
+/// An item the user kept.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct KeptItem {
+    pub key: ItemKeyRec,
+    /// Its last path component (a command item: its key).
+    pub name: String,
+    /// Seconds since 1970.
+    pub kept_at: i64,
+}
+
+/// An item put off with Not now, for Settings › Cleanup's "Show again"
+/// (`clear_override`).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct NotNowItem {
+    pub key: ItemKeyRec,
+    /// Its last path component (a command item: its key).
+    pub name: String,
+    /// Seconds since 1970 when it is suggested again.
+    pub until: i64,
+}
+
+/// Settings › Cleanup.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct RulesPage {
+    pub rules: Vec<RuleInfo>,
+    /// User rule files that were skipped: "file:line: reason".
+    pub load_errors: Vec<String>,
+    pub kept: Vec<KeptItem>,
+    /// Items put off whose 30 days aren't over, by path (user decision D3).
+    pub not_now: Vec<NotNowItem>,
+}
+
+/// What a Cleanup history entry is.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HistoryKind {
+    /// Items moved to the Trash: Put back can undo it.
+    Trash,
+    /// A command run: it can't be undone.
+    Command,
+}
+
+// ---- Command runs and System Data (M3a Task 12) ---------------------------
+
+/// What running a command rule would do (spec §3.8), shown in full before
+/// it runs: the tool's absolute path and the exact arguments (passed as an
+/// array, never through a shell).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CommandPlan {
+    pub rule_id: String,
+    /// The tool found on the engine's `PATH`, e.g. `/usr/local/bin/docker`.
+    pub tool_path: String,
+    /// The arguments, the ticked items' ids last (for an all-or-nothing
+    /// rule, the rule's own arguments alone).
+    pub args: Vec<String>,
+    /// The items the command affects.
+    pub items: Vec<DetailItem>,
+    /// What the tool says they take; the run measures what it freed.
+    pub estimated: u64,
+    /// Always false: a command run can't be undone.
+    pub undoable: bool,
+    /// The command removes every item or none (see
+    /// [`SuggestionDetail::all_or_nothing`]).
+    pub all_or_nothing: bool,
+}
+
+/// A command run, for Cleanup history: `args` as in the [`CommandPlan`]
+/// (the history line puts the tool's name in front), the exit status (−1
+/// for a timeout) and what [`crate::Engine::measure_command`] gave before
+/// and after.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CommandRunRec {
+    pub rule_id: String,
+    pub args: Vec<String>,
+    pub exit: i32,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    /// The user pressed Stop (SIGTERM, SIGKILL after 5 s): recorded as
+    /// stopped, with what before − after measured as freed.
+    pub stopped: bool,
+}
+
+/// The four groups of System Data (design plan §23).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemGroup {
+    /// Managed by macOS, which frees it by itself; never in a "you could
+    /// free" total.
+    ShrinksOnItsOwn,
+    SafeToClear,
+    WorthReviewing,
+    /// Another account or a system folder.
+    NeedsAdmin,
+}
+
+/// The one action of a System Data row.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemAction {
+    /// What it is and how macOS frees it.
+    Details,
+    /// Move [`SystemDataItem::targets`] to the Trash (`plan_trash`).
+    Trash,
+    /// Fly to [`SystemDataItem::node`] in the map.
+    ShowInMap,
+    /// Shown disabled: "Comes with the admin helper".
+    Unlock,
+}
+
+/// One row of System Data or macOS.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SystemDataItem {
+    pub group: SystemGroup,
+    pub name: String,
+    /// One line: what it is, what removing it does.
+    pub explanation: String,
+    /// As Finder shows it (a volume: its mount point).
+    pub path: String,
+    pub bytes: u64,
+    pub action: SystemAction,
+    /// The folder holding all of it; `None` for a volume.
+    pub node: Option<NodeRef>,
+    /// For [`SystemAction::Trash`]: exactly the items Suggestions would
+    /// offer inside this row (each app's own cache folder, never
+    /// `~/Library/Caches` itself), without those of rules turned off, kept
+    /// or put-off items, items of running apps and items that need an
+    /// administrator. Empty for the other actions; a Safe-to-clear row with
+    /// nothing left to offer gets `ShowInMap`.
+    pub targets: Vec<NodeRef>,
+    /// The suggestions those targets come from, for opening their detail
+    /// (per-item ticks, the running-app guard, Stays) instead of a one-press
+    /// trash.
+    pub suggestion_ids: Vec<String>,
+}
+
+/// One APFS volume.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct VolumeRec {
+    pub name: String,
+    /// APFS roles (`System`, `Data`, `Preboot`, `VM`, …); may be empty.
+    pub roles: Vec<String>,
+    pub in_use: u64,
+}
+
+/// The APFS container, for System Data's inspector.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ContainerRec {
+    pub capacity: u64,
+    pub free: u64,
+    pub purgeable: Option<u64>,
+    pub volumes: Vec<VolumeRec>,
+    /// Local snapshot names.
+    pub snapshots: Vec<String>,
+}
+
+/// System Data, item by item.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SystemDataPage {
+    /// System Settings' "System Data": Σ items' bytes + `unattributed` (at
+    /// load it equals `DiskInfo::system_data`; trashing lowers it).
+    pub total: u64,
+    /// What the scan couldn't see on the Data volume (APFS metadata, local
+    /// snapshots): in `total`, no row of its own.
+    pub unattributed: u64,
+    /// By group (Shrinks on its own, Safe to clear, Worth reviewing, Needs
+    /// an administrator), largest first.
+    pub items: Vec<SystemDataItem>,
+    pub container: ContainerRec,
 }

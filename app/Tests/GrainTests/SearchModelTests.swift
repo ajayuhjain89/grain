@@ -26,6 +26,19 @@ private func hit(_ name: String, group: HitGroup, bytes: UInt64, id: UInt32 = 0,
     let search = SearchModel(engine: EngineClient(engine: fake))
     search.query = "a"
     let first = search.pending
+    // The engine's search queue is serial: "a" must reach it before "ab"
+    // is typed, or "ab" can take the queue first and block on its gate
+    // with "a" waiting behind it (a hang under the parallel suite).
+    let deadline = ContinuousClock.now + .seconds(30)
+    while fake.searches.isEmpty && ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    guard !fake.searches.isEmpty else {
+        Issue.record("the first search never reached the engine")
+        gate.signal()
+        secondGate.signal()
+        return
+    }
     search.query = "ab"
     let second = search.pending
     #expect(search.seq == 2)

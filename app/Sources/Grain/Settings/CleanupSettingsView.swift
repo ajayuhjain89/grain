@@ -1,0 +1,367 @@
+import AppKit
+import Observation
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// Settings › Cleanup (spec §5, design §19): the rules by pack, each with
+/// a switch, what it finds and why it finds nothing; the kept items with
+/// Un-keep; the items put off with Not now, with Show again; the user
+/// rules folder; and the overrides notice.
+@MainActor
+@Observable
+final class CleanupSettingsModel {
+    /// The rules, the user rule files that were skipped, and kept items.
+    private(set) var page: RulesPage?
+    /// Why the overrides file was set aside, if it was.
+    private(set) var notice: String?
+    /// Why the rules couldn't be read, shown inline.
+    private(set) var error: String?
+    /// A switch or an Un-keep is on its way to the engine.
+    private(set) var busy = false
+
+    @ObservationIgnored let app: AppModel
+    @ObservationIgnored private var loads = 0
+    /// Off: the tab shows what was seeded (the UI audit).
+    @ObservationIgnored var loadsOnAppear = true
+
+    init(app: AppModel) {
+        self.app = app
+    }
+
+    /// Where the user's rules live (`<support>/rules`).
+    var rulesFolder: URL { app.dataDir.appending(path: "rules", directoryHint: .isDirectory) }
+
+    /// The packs in the engine's order, each with its rules.
+    var packs: [(pack: String, rules: [RuleInfo])] { Self.packs(page?.rules ?? []) }
+
+    static func packs(_ rules: [RuleInfo]) -> [(pack: String, rules: [RuleInfo])] {
+        var order: [String] = []
+        var by: [String: [RuleInfo]] = [:]
+        for rule in rules {
+            if by[rule.pack] == nil { order.append(rule.pack) }
+            by[rule.pack, default: []].append(rule)
+        }
+        return order.map { ($0, by[$0] ?? []) }
+    }
+
+    /// A pack's name for its heading: "docker" → "Docker".
+    static func packTitle(_ pack: String) -> String {
+        guard let first = pack.first else { return pack }
+        return first.uppercased() + pack.dropFirst().replacingOccurrences(of: "_", with: " ")
+    }
+
+    /// "3 items", "1 item", "Off"; a rule with a problem shows the problem.
+    static func countLine(_ rule: RuleInfo) -> String {
+        guard rule.on else { return "Off" }
+        return rule.itemCount == 1 ? "1 item" : "\(rule.itemCount) items"
+    }
+
+    /// Rules, kept items and the overrides notice again.
+    func load() async {
+        guard let engine = app.engine else { return }
+        loads += 1
+        let mine = loads
+        do {
+            let fresh = try await engine.rules()
+            guard mine == loads else { return }
+            page = fresh
+            error = nil
+        } catch {
+            guard mine == loads else { return }
+            self.error = "Cleanup rules couldn't be read."
+            report("couldn't read rules", error)
+        }
+        let n = try? await engine.overridesNotice()
+        guard mine == loads else { return }
+        notice = n ?? nil
+    }
+
+    /// Turn `rule` on or off, then read the rules again; Suggestions and
+    /// Junk files follow (`AppModel.rulesChanged`).
+    func setEnabled(_ rule: RuleInfo, on: Bool) async {
+        guard let engine = app.engine else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await engine.setRuleEnabled(id: rule.id, on: on)
+        } catch {
+            report("couldn't turn \(rule.id) \(on ? "on" : "off")", error)
+            app.toasts.show(Toast("Couldn't change \(rule.title). Nothing was changed.", kind: .info, host: .settings))
+            await load()
+            return
+        }
+        await load()
+        app.rulesChanged()
+    }
+
+    /// Un-keep: Grain may suggest `item` again.
+    func unkeep(_ item: KeptItem) async {
+        guard let engine = app.engine else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await engine.clearOverride(key: item.key)
+        } catch {
+            report("couldn't un-keep \(item.key.path)", error)
+            app.toasts.show(Toast("Couldn't un-keep \(item.name). Nothing was changed.", kind: .info, host: .settings))
+            return
+        }
+        await load()
+        app.rulesChanged()
+    }
+
+    /// Show again: an item put off with Not now may be suggested at once
+    /// (user decision D3).
+    func showAgain(_ item: NotNowItem) async {
+        guard let engine = app.engine else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await engine.clearOverride(key: item.key)
+        } catch {
+            report("couldn't show \(item.key.path) again", error)
+            app.toasts.show(Toast("Couldn't show \(item.name) again. Nothing was changed.", kind: .info, host: .settings))
+            return
+        }
+        await load()
+        app.rulesChanged()
+    }
+
+    /// "Suggested again from 30 November": when a Not now ends.
+    static func backLine(_ item: NotNowItem, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let f = DateFormatter()
+        f.locale = locale
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.setLocalizedDateFormatFromTemplate("dMMMM")
+        return "Suggested again from \(f.string(from: Date(timeIntervalSince1970: TimeInterval(item.until))))"
+    }
+
+    /// Finder at the user rules folder, made first if it isn't there.
+    func openRulesFolder(open: (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+        do {
+            try FileManager.default.createDirectory(at: rulesFolder, withIntermediateDirectories: true)
+        } catch {
+            report("couldn't make \(rulesFolder.path)", error)
+            app.toasts.show(Toast("Couldn't make the rules folder.", kind: .info, host: .settings))
+            return
+        }
+        open(rulesFolder)
+    }
+
+    #if DEBUG
+    /// The UI audit's rules, without an engine that lists them.
+    func auditSeed(_ page: RulesPage, notice: String?) {
+        loadsOnAppear = false
+        self.page = page
+        self.notice = notice
+        error = nil
+    }
+    #endif
+
+    private func report(_ what: String, _ error: any Error) {
+        FileHandle.standardError.write(Data("Grain: \(what): \(error)\n".utf8))
+    }
+}
+
+/// The Cleanup tab.
+struct CleanupSettings: View {
+    let model: CleanupSettingsModel
+
+    static let rulesNote = "Rules you add as TOML files in the rules folder appear here after the next scan."
+    static let notNowHeading = "Hidden for 30 days"
+
+    var body: some View {
+        ScrollView {
+            SettingsPage {
+                if let notice = model.notice {
+                    Label(notice, systemImage: "exclamationmark.triangle")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let error = model.error {
+                    Text(error).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                } else if model.page == nil {
+                    Text("Reading rules…").auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink2)
+                }
+                ForEach(model.packs, id: \.pack) { entry in
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsHeading(CleanupSettingsModel.packTitle(entry.pack))
+                        SettingsGroup {
+                            ForEach(Array(entry.rules.enumerated()), id: \.element.id) { i, rule in
+                                if i > 0 { SettingsDivider() }
+                                ruleRow(rule)
+                            }
+                        }
+                    }
+                }
+                if let errors = model.page?.loadErrors, !errors.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsHeading("Rule files Grain skipped")
+                        SettingsGroup {
+                            ForEach(Array(errors.enumerated()), id: \.offset) { i, line in
+                                if i > 0 { SettingsDivider() }
+                                Text(line).auditText(allowsTruncation: true)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Tokens.ink3)
+                                    .lineLimit(2)
+                                    .truncationMode(.middle)
+                                    .help(line)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 14)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                if model.page != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsHeading("Kept items")
+                        SettingsGroup {
+                            let kept = model.page?.kept ?? []
+                            if kept.isEmpty {
+                                Text("None. Keep an item in Suggestions and Grain won't suggest it again.")
+                                    .auditText()
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Tokens.ink3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 14)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            ForEach(Array(kept.enumerated()), id: \.element.key) { i, item in
+                                if i > 0 { SettingsDivider() }
+                                keptRow(item)
+                            }
+                        }
+                    }
+                }
+                if let notNow = model.page?.notNow, !notNow.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsHeading(Self.notNowHeading)
+                        SettingsGroup {
+                            ForEach(Array(notNow.enumerated()), id: \.element.key) { i, item in
+                                if i > 0 { SettingsDivider() }
+                                notNowRow(item)
+                            }
+                        }
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button { model.openRulesFolder() } label: { Text("Open rules folder").auditText() }
+                    Text(Self.rulesNote).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .task { if model.loadsOnAppear { await model.load() } }
+    }
+
+    private func ruleRow(_ rule: RuleInfo) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rule.title).auditText(allowsTruncation: true)
+                    .font(.system(size: 13))
+                    .foregroundStyle(rule.on ? Tokens.ink : Tokens.ink2)
+                    .lineLimit(1)
+                if let problem = rule.problem, rule.on {
+                    Text(problem).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            if rule.problem == nil || !rule.on {
+                Text(CleanupSettingsModel.countLine(rule)).auditText()
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink3)
+                    .fixedSize()
+            }
+            Toggle("", isOn: Binding(get: { rule.on },
+                                     set: { on in Task { await model.setEnabled(rule, on: on) } }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(model.busy)
+                .accessibilityLabel(rule.title)
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+    }
+
+    private func notNowRow(_ item: NotNowItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).auditText(allowsTruncation: true)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Text(item.key.path).auditText(allowsTruncation: true)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(item.key.path)
+                Text(CleanupSettingsModel.backLine(item)).auditText()
+                    .font(.system(size: 11))
+                    .foregroundStyle(Tokens.ink3)
+            }
+            Spacer(minLength: 0)
+            Button { Task { await model.showAgain(item) } } label: { Text("Show again").auditText() }
+                .controlSize(.small)
+                .disabled(model.busy)
+                .help("Grain may suggest it again now")
+                .accessibilityLabel("Show \(item.name) again")
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+    }
+
+    private func keptRow(_ item: KeptItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).auditText(allowsTruncation: true)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Text(item.key.path).auditText(allowsTruncation: true)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(item.key.path)
+            }
+            Spacer(minLength: 0)
+            Button { Task { await model.unkeep(item) } } label: { Text("Un-keep").auditText() }
+                .controlSize(.small)
+                .disabled(model.busy)
+                .help("Grain may suggest it again")
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+    }
+}
+
+/// A group's heading above its box: 11 pt semibold `ink3`.
+struct SettingsHeading: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title).auditText()
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Tokens.ink3)
+            .padding(.leading, 2)
+    }
+}

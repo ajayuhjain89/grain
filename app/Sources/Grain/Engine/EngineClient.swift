@@ -9,6 +9,10 @@ import Dispatch
 /// - `search`: search only, so a slow query never holds up the map.
 /// - `refresh`: reading a Put back's item again from disk, so a big one
 ///   never holds up the map (the engine takes its lock only to attach it).
+/// - `reclaim`: Suggestions, Junk files, System Data and command listings,
+///   which can wait up to 10 s on `docker` or `xcrun`, so they never hold
+///   up the map. Keep / Not now and `totals` stay on `interactive`: they
+///   are quick and a tick box answers at once.
 final class EngineClient: EngineAPI {
     /// The engine (the UniFFI `Engine`, or a fake in tests). Its methods
     /// are thread-safe; it is only reached through the queues below and
@@ -17,6 +21,7 @@ final class EngineClient: EngineAPI {
     private let interactive = DispatchQueue(label: "dev.grain.engine.interactive", qos: .userInitiated)
     private let searchQueue = DispatchQueue(label: "dev.grain.engine.search", qos: .userInitiated)
     private let refreshQueue = DispatchQueue(label: "dev.grain.engine.refresh", qos: .utility)
+    private let reclaimQueue = DispatchQueue(label: "dev.grain.engine.reclaim", qos: .userInitiated)
 
     init(engine: any EngineProtocol) {
         self.engine = engine
@@ -150,5 +155,75 @@ final class EngineClient: EngineAPI {
 
     func freedSince() async throws -> UInt64 {
         try await call { try $0.freedSince() }
+    }
+
+    // MARK: - reclaim
+
+    private func reclaim<T>(_ body: @escaping @Sendable (any EngineProtocol) throws -> T) async throws -> T {
+        try await run(on: reclaimQueue, body)
+    }
+
+    func suggestions() async throws -> SuggestionsPage {
+        try await reclaim { try $0.suggestions() }
+    }
+
+    func suggestionDetail(id: String) async throws -> SuggestionDetail {
+        try await reclaim { try $0.suggestionDetail(id: id) }
+    }
+
+    func junkFindings() async throws -> [JunkGroup] {
+        try await reclaim { try $0.junkFindings() }
+    }
+
+    func rules() async throws -> RulesPage {
+        try await reclaim { try $0.rules() }
+    }
+
+    func setRuleEnabled(id: String, on: Bool) async throws {
+        try await call { try $0.setRuleEnabled(id: id, on: on) }
+    }
+
+    func keep(key: ItemKeyRec) async throws {
+        try await call { try $0.keep(key: key) }
+    }
+
+    func notNow(key: ItemKeyRec) async throws {
+        try await call { try $0.notNow(key: key) }
+    }
+
+    func clearOverride(key: ItemKeyRec) async throws {
+        try await call { try $0.clearOverride(key: key) }
+    }
+
+    func setRunningApps(paths: [String]) async throws {
+        try await call { try $0.setRunningApps(paths: paths) }
+    }
+
+    func totals(nodes: [NodeRef]) async throws -> TotalsRec {
+        try await call { try $0.totals(nodes: nodes) }
+    }
+
+    func overridesNotice() async throws -> String? {
+        try await call { try $0.overridesNotice() }
+    }
+
+    func planCommand(ruleId: String, items: [String]) async throws -> CommandPlan {
+        try await reclaim { try $0.planCommand(ruleId: ruleId, items: items) }
+    }
+
+    func measureCommand(ruleId: String) async throws -> UInt64 {
+        try await reclaim { try $0.measureCommand(ruleId: ruleId) }
+    }
+
+    func recordCommand(rec: CommandRunRec) async throws -> HistoryEntry {
+        try await call { try $0.recordCommand(rec: rec) }
+    }
+
+    func systemData() async throws -> SystemDataPage {
+        try await reclaim { try $0.systemData() }
+    }
+
+    func macosItems() async throws -> [SystemDataItem] {
+        try await reclaim { try $0.macosItems() }
     }
 }

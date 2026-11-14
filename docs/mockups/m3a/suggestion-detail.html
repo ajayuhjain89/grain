@@ -1,0 +1,77 @@
+<style>
+.win{--ink:#1d1d1b;--ink2:#5c5a55;--ink3:#7f7c75;--line:rgba(28,25,20,.08);--line2:rgba(28,25,20,.14);--hover:rgba(28,25,20,.045);
+ font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:var(--ink);background:#fff;border-radius:12px;box-shadow:0 0 0 .5px var(--line2);display:flex;overflow:hidden;min-height:430px}
+.main{flex:1;padding:14px 18px;min-width:0}.insp{width:270px;flex:none;border-left:.5px solid var(--line);padding:14px 16px;background:#fcfbf9}
+.crumb{font-size:12px;color:var(--ink2)}.crumb b{color:var(--ink)}
+.h1{font-size:17px;font-weight:600;margin-top:8px}.mut{color:var(--ink3);font-size:12px}
+.tag{font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap}.review{background:rgba(239,159,39,.22);color:#8a5200}
+.dots{display:inline-flex;gap:2px;vertical-align:middle}.dots i{width:5px;height:5px;border-radius:50%;background:var(--ink3);opacity:.25}.dots i.on{opacity:.9}
+table{width:100%;border-collapse:collapse;margin-top:12px;font-size:12px}
+th{font-weight:500;color:var(--ink3);font-size:11px;text-align:left;padding:6px 6px;border-bottom:.5px solid var(--line)}
+td{padding:7px 6px;border-bottom:.5px solid var(--line);white-space:nowrap}td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--ink3)}
+.cb{width:14px;height:14px;border-radius:4px;background:#007AFF;display:inline-block;vertical-align:middle;position:relative}.cb:after{content:"✓";color:#fff;font-size:10px;position:absolute;left:2px;top:-1px}
+.cb.off{background:#fff;box-shadow:inset 0 0 0 1px var(--line2)}.cb.off:after{content:""}
+.lnk{color:#007AFF;font-size:11px;cursor:pointer}
+.k{font-size:11px;font-weight:600;color:var(--ink3);margin:16px 0 6px}
+.ev{display:flex;gap:8px;font-size:12px;padding:4px 0}.ev .s{color:var(--ink3);font-size:11px;margin-left:auto;white-space:nowrap}
+.foot{display:flex;align-items:center;gap:10px;margin-top:14px;padding-top:12px;border-top:.5px solid var(--line)}
+.btn{font-size:12px;padding:5px 11px;border-radius:7px;box-shadow:0 0 0 .5px var(--line2);background:#fff}
+.btnp{font-size:12px;padding:5px 11px;border-radius:7px;background:#007AFF;color:#fff}
+.code{font-family:ui-monospace,Menlo,monospace;font-size:11px;background:var(--hover);border-radius:6px;padding:6px 8px;margin-top:6px}
+</style>
+
+<h2>Suggestion detail: what opens when you click a row</h2>
+<p class="subtitle">Option A below is drawn in full. It opens like zooming into a folder: the items with tick boxes in the main area, and the "why" in the right panel. That matches how the map and inspector already work.</p>
+
+<div class="options">
+<div class="option" data-choice="a" onclick="toggleSelect(this)">
+<div class="letter">A</div>
+<div class="content" style="width:100%">
+<h3>Opens in place (breadcrumb back to Suggestions), reasons in the right panel</h3>
+<div class="win">
+ <div class="main">
+  <div class="crumb">‹ Suggestions › <b>Docker images and build cache</b></div>
+  <div class="h1">Docker images and build cache</div>
+  <div style="display:flex;gap:8px;align-items:center;margin-top:4px"><span class="tag review">review</span><span class="dots"><i class="on"></i><i class="on"></i><i></i></span><span class="mut">Fairly sure · 2 of 3 signals</span></div>
+  <table>
+   <tr><th style="width:18px"></th><th>Item</th><th>Last used</th><th class="r">Frees</th><th></th></tr>
+   <tr><td><span class="cb"></span></td><td>postgres:15 image<div class="mono">docker image · 412 MB layers shared</div></td><td>4 months ago</td><td class="r">1.9 GB</td><td><span class="lnk">Keep</span> · <span class="lnk">Not now</span></td></tr>
+   <tr><td><span class="cb"></span></td><td>node:18-bullseye image<div class="mono">docker image</div></td><td>7 months ago</td><td class="r">1.1 GB</td><td><span class="lnk">Keep</span> · <span class="lnk">Not now</span></td></tr>
+   <tr><td><span class="cb off"></span></td><td style="color:var(--ink3)">grain-dev image<div class="mono">docker image</div></td><td style="color:var(--ink3)">yesterday</td><td class="r" style="color:var(--ink3)">2.4 GB</td><td><span class="lnk">Keep</span> · <span class="lnk">Not now</span></td></tr>
+   <tr><td><span class="cb"></span></td><td>Build cache<div class="mono">docker builder cache</div></td><td><span class="mut">unknown</span></td><td class="r">8.6 GB</td><td><span class="lnk">Keep</span> · <span class="lnk">Not now</span></td></tr>
+  </table>
+  <div class="foot"><span class="mut">3 of 4 ticked</span><span style="flex:1"></span><span style="font-weight:600">Frees 11.6 GB</span><button class="btnp">Run docker command…</button></div>
+ </div>
+ <div class="insp">
+  <div style="font-weight:600">Why Grain suggests this</div>
+  <div class="k">Evidence</div>
+  <div class="ev">✓ No container uses these images<span class="s">docker</span></div>
+  <div class="ev">✓ Not pulled or run in 4+ months<span class="s">docker</span></div>
+  <div class="ev" style="color:var(--ink3)">? Build cache has no reliable date<span class="s">—</span></div>
+  <div class="k">If you remove it</div>
+  <div style="font-size:12px;line-height:1.5">The next <span class="mono" style="color:var(--ink)">docker run</span> of these images downloads them again (minutes, a few GB of bandwidth). Containers and volumes are not touched.</div>
+  <div class="k">Comes back</div>
+  <div style="font-size:12px">By command, when needed</div><div class="code">docker image rm postgres:15 node:18-bullseye<br>docker builder prune</div>
+  <div class="k">Rule</div><div class="mut">Docker (review) · <span class="lnk">turn off in Settings › Cleanup</span></div>
+ </div>
+</div>
+</div></div>
+
+<div class="option" data-choice="b" onclick="toggleSelect(this)">
+<div class="letter">B</div>
+<div class="content">
+<h3>A sheet over the Suggestions list</h3>
+<p>Same content (items with tick boxes, why, consequence, comes back) in a modal sheet ~640 pt wide, with the reasons above the table. Feels more like a confirmation step; you can't keep the map or list beside it, and long item lists scroll inside the sheet.</p>
+</div></div>
+</div>
+
+<p class="subtitle" style="margin-top:14px">What A settles:</p>
+<ul class="subtitle" style="line-height:1.7">
+ <li>"Last used" says <b>unknown</b> when no reliable date exists, never a guess.</li>
+ <li>Unticking an item updates "Frees" straight away: that number is the plan's reclaimable bytes for exactly what's ticked.</li>
+ <li><b>Keep</b> = never suggest this item again; <b>Not now</b> = hide it for 30 days. Both take effect at once and can be undone from a toast.</li>
+ <li>The action button says what it does: "Move to Trash" for files, or "Run docker command…" for command rules (it shows the exact command before running).</li>
+ <li>Clicking an item's name flies to it in the map, as rows do today.</li>
+</ul>
+<p class="subtitle">My pick: <b>A</b>.</p>

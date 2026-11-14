@@ -281,3 +281,20 @@ pub(crate) fn removed_count(index: &Index) -> usize {
         .filter(|&id| index.try_node(id).is_some_and(|n| n.has(flags::REMOVED)))
         .count()
 }
+
+/// `id`'s folder, `None` for the root or an id out of range.
+pub(crate) fn parent(index: &Index, id: NodeId) -> Option<NodeId> {
+    index
+        .try_node(id)
+        .map(|n| n.parent)
+        .filter(|&p| p != u32::MAX)
+        .map(NodeId)
+}
+
+/// `id`'s allocated bytes (with everything below it), 0 when it isn't live.
+pub(crate) fn allocated(index: &Index, id: NodeId) -> u64 {
+    if !index.is_live(id) {
+        return 0;
+    }
+    index.try_node(id).map_or(0, |n| n.allocated)
+}

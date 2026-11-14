@@ -65,9 +65,16 @@ final class AppModel {
     /// Bumped by every new index and every change to it in place (a trash,
     /// a Put back): lists, galleries and the inspector fetch again.
     private(set) var contentVersion = 0
+    /// Bumped when Settings › Cleanup turns a rule on or off or un-keeps an
+    /// item: Suggestions and Junk files read the engine again (the index
+    /// didn't change, so the map doesn't).
+    private(set) var rulesVersion = 0
     /// The `contentVersion` a Put back made, if any: the list may select
     /// the put-back item again by its name and place.
     private(set) var putBackVersion: Int?
+    /// An item another screen asked the map to fly to (Suggestions' item
+    /// names); the map screen takes it once it is laid out.
+    private(set) var flyRequest: NodeRef?
     /// The app's toasts (design §32).
     let toasts: ToastCenter
     /// Move to Trash and Put back; made with the engine.
@@ -216,6 +223,41 @@ final class AppModel {
         }
         contentVersion += 1
         if case .putBack = change { putBackVersion = contentVersion }
+    }
+
+    /// A command run finished (`CommandRunner`): read the tool's data
+    /// folder again when it has one, so the map follows, then the disk's
+    /// numbers, and everything that shows the index fetches again
+    /// (Suggestions and Junk files list the tools again).
+    func commandRan(folder: String?) async {
+        guard let engine else { return }
+        if let folder {
+            do {
+                // A folder grown past what a refresh can read waits for the
+                // next scan: a full rescan after every command is too much.
+                _ = try await engine.refreshFolder(path: folder)
+            } catch {
+                report("couldn't read \(folder) again", error)
+            }
+        }
+        if let fresh = try? await engine.disk() { disk = fresh }
+        contentVersion += 1
+    }
+
+    /// The rules or the kept items changed (Settings › Cleanup).
+    func rulesChanged() {
+        rulesVersion += 1
+    }
+
+    /// Ask the map to fly to `node` (it shows next).
+    func requestFly(to node: NodeRef) {
+        flyRequest = node
+    }
+
+    /// The map takes the fly request (once).
+    func takeFlyRequest() -> NodeRef? {
+        defer { flyRequest = nil }
+        return flyRequest
     }
 
     /// Reveal in Finder: select `node` (named `name`) in a Finder window.

@@ -17,6 +17,7 @@ uniffi::setup_scaffolding!();
 mod checked;
 mod engine;
 mod map;
+mod reclaim;
 mod scan;
 mod search;
 mod trash;
@@ -55,6 +56,9 @@ pub enum FfiError {
     RescanNeeded { path: String },
     #[error("I/O error on {path}: {message}")]
     Io { path: String, message: String },
+    /// A request that can't be carried out as asked ("nothing ticked").
+    #[error("{message}")]
+    Invalid { message: String },
 }
 
 impl FfiError {
@@ -70,6 +74,13 @@ impl FfiError {
     pub(crate) fn stale() -> FfiError {
         FfiError::Changed {
             path: String::new(),
+        }
+    }
+
+    /// A request that can't be carried out as asked.
+    pub(crate) fn invalid(message: impl Into<String>) -> FfiError {
+        FfiError::Invalid {
+            message: message.into(),
         }
     }
 

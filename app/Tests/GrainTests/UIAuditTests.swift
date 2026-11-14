@@ -58,6 +58,12 @@ import Testing
             #expect(issues.isEmpty, "\(state.name) \(theme): \(issues.map { "\($0.kind): \($0.detail)" })")
             #expect(!texts.isEmpty || state.surface == .gallery || state.drawsMap,
                     "\(state.name) \(theme): no probed text was laid out")
+            if state.surface == .galleryCards {
+                // The cards' own names were laid out (and checked), not
+                // only the gallery's header.
+                #expect(audit.shownStrings(screen: state.name).contains { $0.hasPrefix("Screenshot ") },
+                        "\(state.name) \(theme): no gallery card was laid out")
+            }
         }
     }
 
@@ -364,4 +370,22 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
         try real.search(query: query, limit: limit, within: within)
     }
     func verifyTarget(node: NodeRef) throws -> VerifiedTarget { try real.verifyTarget(node: node) }
+    func suggestions() throws -> SuggestionsPage { try real.suggestions() }
+    func suggestionDetail(id: String) throws -> SuggestionDetail { try real.suggestionDetail(id: id) }
+    func junkFindings() throws -> [JunkGroup] { try real.junkFindings() }
+    func rules() throws -> RulesPage { try real.rules() }
+    func setRuleEnabled(id: String, on: Bool) throws { try real.setRuleEnabled(id: id, on: on) }
+    func keep(key: ItemKeyRec) throws { try real.keep(key: key) }
+    func notNow(key: ItemKeyRec) throws { try real.notNow(key: key) }
+    func setRunningApps(paths: [String]) throws { try real.setRunningApps(paths: paths) }
+    func clearOverride(key: ItemKeyRec) throws { try real.clearOverride(key: key) }
+    func totals(nodes: [NodeRef]) throws -> TotalsRec { try real.totals(nodes: nodes) }
+    func overridesNotice() throws -> String? { try real.overridesNotice() }
+    func planCommand(ruleId: String, items: [String]) throws -> CommandPlan {
+        try real.planCommand(ruleId: ruleId, items: items)
+    }
+    func measureCommand(ruleId: String) throws -> UInt64 { try real.measureCommand(ruleId: ruleId) }
+    func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { try real.recordCommand(rec: rec) }
+    func systemData() throws -> SystemDataPage { try real.systemData() }
+    func macosItems() throws -> [SystemDataItem] { try real.macosItems() }
 }

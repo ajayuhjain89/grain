@@ -97,7 +97,7 @@ struct TextClipProbe: ViewModifier {
             verdict = .fine
         }
         UIAudit.shared.recordText(id: id, verdict: verdict, screen: UIAudit.shared.screen,
-                                  instance: ObjectIdentifier(sizes))
+                                  instance: ObjectIdentifier(sizes), string: string)
     }
 
     /// Whether a text shown in `visible` is cut off, given its height when

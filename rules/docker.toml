@@ -1,0 +1,23 @@
+pack = "Docker"
+
+[[rule]]
+id = "docker.unused_images"
+title = "Docker images no container uses"
+safety = "review"
+explanation = "Images Docker downloaded or built that no container, running or stopped, was made from."
+consequence = "To run one of these images again Docker downloads or builds it again (docker pull)."
+comes_back = { by_command = "docker pull" }
+evidence = ["tool"]
+stays = "Docker, your containers, the images they use and your volumes"
+action = { command = "docker", args = ["image", "rm", "--force"] }
+
+[[rule]]
+id = "docker.build_cache"
+title = "Docker build cache"
+safety = "review"
+explanation = "Layers Docker keeps from earlier builds so the next build is faster."
+consequence = "The next docker build runs every step again and takes longer."
+comes_back = "automatically"
+evidence = ["tool"]
+stays = "Docker, your images, containers and volumes"
+action = { command = "docker", args = ["builder", "prune", "-f"] }

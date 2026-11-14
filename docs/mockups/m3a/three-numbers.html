@@ -1,0 +1,62 @@
+<style>
+.g{--ink:#1d1d1b;--ink2:#5c5a55;--ink3:#7f7c75;--line:rgba(28,25,20,.08);--line2:rgba(28,25,20,.14);--hover:rgba(28,25,20,.045);
+  font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:var(--ink);background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 0 0 .5px var(--line2)}
+.big{font-size:30px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.lab{font-size:12px;color:var(--ink2)}.mut{color:var(--ink3);font-size:12px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink2);background:var(--hover);border-radius:7px;padding:4px 9px}
+.btn{font-size:12px;padding:5px 11px;border-radius:7px;box-shadow:0 0 0 .5px var(--line2);background:#fff}
+.btnp{font-size:12px;padding:5px 11px;border-radius:7px;background:#007AFF;color:#fff}
+.stat{flex:1;padding:10px 12px;border-radius:10px;background:var(--hover)}
+.stat .n{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.sheet{margin-top:14px;border-radius:12px;box-shadow:0 0 0 .5px var(--line2),0 12px 30px rgba(0,0,0,.12);padding:16px 18px;max-width:380px;background:#fff}
+.sheet .h{font-weight:600;font-size:14px}
+.sheet .row{display:flex;justify-content:space-between;font-size:12px;padding:3px 0;color:var(--ink2)}
+.sheet .row b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.k{font-size:11px;font-weight:600;color:var(--ink3);margin:16px 0 6px}
+</style>
+
+<h2>How should the three numbers be told apart?</h2>
+<p class="subtitle"><b>Reclaimable</b> = what removing it actually frees (clones and hard links counted once). <b>On disk</b> = allocated bytes (bigger when files share blocks). <b>Purgeable</b> = what macOS frees by itself, never part of "you could free". Each option shows the Suggestions header and the confirmation sheet.</p>
+
+<div class="options">
+ <div class="option" data-choice="a" onclick="toggleSelect(this)">
+  <div class="letter">A</div>
+  <div class="content" style="width:100%">
+   <h3>One headline number (reclaimable); the others in smaller words</h3>
+   <p>The big number is always what you'd get back. "On disk" shows only when it's different. Purgeable sits apart, in its own grey pill with a dashed-circle icon.</p>
+   <div class="g">
+    <div class="lab">You could free</div>
+    <div style="display:flex;align-items:baseline;gap:10px"><span class="big">58 GB</span><span class="mut">of 61 GB on disk · 3 GB is shared with other files</span></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button class="btnp">Clean 6 safe items · 41 GB</button><span style="flex:1"></span><span class="pill">◌ Also 4.0 GB purgeable · macOS frees it by itself</span></div>
+    <div class="sheet"><div class="h">Move 6 items to the Trash?</div>
+     <div class="row" style="margin-top:8px"><span>Frees</span><b>41 GB</b></div>
+     <div class="row"><span>Size on disk</span><span>43 GB</span></div>
+     <div class="mut" style="margin-top:6px">2 GB is shared with files that stay, so it isn't freed.</div>
+     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn">Cancel</button><button class="btnp">Move to Trash</button></div></div>
+   </div>
+  </div>
+ </div>
+
+ <div class="option" data-choice="b" onclick="toggleSelect(this)">
+  <div class="letter">B</div>
+  <div class="content" style="width:100%">
+   <h3>Three labelled tiles, always</h3>
+   <p>All three side by side every time, each with its own label. Nothing hidden, but busier, and the purgeable tile sits right next to the others.</p>
+   <div class="g">
+    <div style="display:flex;gap:8px"><div class="stat"><div class="mut">Frees</div><div class="n">58 GB</div></div><div class="stat"><div class="mut">On disk</div><div class="n">61 GB</div></div><div class="stat" style="opacity:.7"><div class="mut">Purgeable (macOS)</div><div class="n">4.0 GB</div></div></div>
+    <div style="margin-top:10px"><button class="btnp">Clean 6 safe items</button></div>
+    <div class="sheet"><div class="h">Move 6 items to the Trash?</div>
+     <div style="display:flex;gap:8px;margin-top:8px"><div class="stat"><div class="mut">Frees</div><div class="n">41 GB</div></div><div class="stat"><div class="mut">On disk</div><div class="n">43 GB</div></div></div>
+     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn">Cancel</button><button class="btnp">Move to Trash</button></div></div>
+   </div>
+  </div>
+ </div>
+</div>
+
+<div class="k" style="font-size:12px;margin-top:20px">How A carries over to other places</div>
+<ul class="subtitle" style="line-height:1.7">
+ <li><b>Donut centre</b> (inspector): the reclaimable number, labelled "frees"; on-disk appears in the legend's hover text only when it's different.</li>
+ <li><b>Rows</b>: each row's size is what it frees; hovering shows "61 GB on disk · 58 GB freed".</li>
+ <li><b>System Data</b>: managed items (snapshots, swap) show their size with "macOS frees this" and are never added to any "you could free" total.</li>
+</ul>
+<p class="subtitle">My pick: <b>A</b>. People care about one number, what they get back. The other two matter only when they differ, and purgeable is a different kind of space, so it stays visibly apart.</p>

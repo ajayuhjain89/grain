@@ -64,4 +64,40 @@ protocol EngineAPI: Sendable {
     func refreshFolder(path: String) async throws -> RefreshOutcome
     /// The bytes trashed and not put back, over the whole log.
     func freedSince() async throws -> UInt64
+
+    // MARK: - reclaim (milestone 3a)
+
+    /// Suggestions: rows and the three numbers' totals.
+    func suggestions() async throws -> SuggestionsPage
+    /// A suggestion's items, evidence and action.
+    func suggestionDetail(id: String) async throws -> SuggestionDetail
+    /// Junk files, in their three tiers.
+    func junkFindings() async throws -> [JunkGroup]
+    /// Settings › Cleanup: every rule, load errors and kept items.
+    func rules() async throws -> RulesPage
+    /// Turn a rule on or off.
+    func setRuleEnabled(id: String, on: Bool) async throws
+    /// Never suggest this item again.
+    func keep(key: ItemKeyRec) async throws
+    /// Hide this item for 30 days.
+    func notNow(key: ItemKeyRec) async throws
+    /// Undo a Keep or a Not now.
+    func clearOverride(key: ItemKeyRec) async throws
+    /// The bundle paths of the apps running now: they are never unused
+    /// apps, and System Data leaves their items out of its targets.
+    func setRunningApps(paths: [String]) async throws
+    /// The three numbers of `nodes`, each file once.
+    func totals(nodes: [NodeRef]) async throws -> TotalsRec
+    /// Why overrides.json couldn't be read, once.
+    func overridesNotice() async throws -> String?
+    /// The exact command for a command rule's ticked items.
+    func planCommand(ruleId: String, items: [String]) async throws -> CommandPlan
+    /// What a command rule's items take now, by its tool (up to 10 s).
+    func measureCommand(ruleId: String) async throws -> UInt64
+    /// Write a command run to Cleanup history.
+    func recordCommand(rec: CommandRunRec) async throws -> HistoryEntry
+    /// System Data's items by group, and the APFS container.
+    func systemData() async throws -> SystemDataPage
+    /// The macOS volumes, explained.
+    func macosItems() async throws -> [SystemDataItem]
 }

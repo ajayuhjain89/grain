@@ -1,0 +1,12 @@
+pack = "Xcode"
+
+[[rule]]
+id = "simulators.unavailable"
+title = "Unavailable simulators"
+safety = "review"
+explanation = "Simulators whose iOS, watchOS or tvOS version is no longer installed, so they can't run."
+consequence = "The simulators and the apps and data inside them are gone."
+comes_back = "no"
+evidence = ["tool"]
+stays = "Xcode, its installed simulator runtimes and the simulators that still run"
+action = { command = "xcrun", args = ["simctl", "delete", "unavailable"] }

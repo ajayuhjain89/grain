@@ -344,6 +344,14 @@ pub struct LensCtx<'a> {
     pub cache: &'a ProjectionCache,
 }
 
+/// `view` as one level has it now: an app level opened by a unit the app
+/// is no longer known by (a trash changed its largest folder) becomes the
+/// app's current level, so the same app never gets two view ids. Other
+/// views are returned as they are.
+pub fn canonical(ctx: &LensCtx, view: &View) -> View {
+    apps::canonical(&Sums::new(ctx), view)
+}
+
 /// What `view` holds; see the module docs. A view whose node is gone (removed
 /// or out of range) holds nothing.
 pub fn children(ctx: &LensCtx, view: &View) -> Children {

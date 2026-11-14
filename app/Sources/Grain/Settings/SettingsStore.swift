@@ -61,6 +61,9 @@ final class SettingsStore {
     var confirmAboveBytes: UInt64 {
         didSet { save(NSNumber(value: confirmAboveBytes), Keys.confirmAboveBytes) }
     }
+    /// The Settings window's tab (not saved): "turn off in Settings ›
+    /// Cleanup" opens it at Cleanup.
+    var tab: SettingsTab = .general
     /// Launch at login, as the system has it (read by
     /// `refreshLaunchAtLogin`, when Settings opens: asking the system is an
     /// XPC round trip, not for every launch).

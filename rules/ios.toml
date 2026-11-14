@@ -1,0 +1,13 @@
+pack = "iPhone and iPad"
+
+[[rule]]
+id = "ios.software_updates"
+title = "iPhone and iPad software updates"
+safety = "safe"
+explanation = "System updates the Finder downloaded to install on an iPhone or iPad."
+consequence = "The next update or restore downloads the software again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Your devices, their backups and their data"
+action = "trash"
+match = { path_glob = "~/Library/iTunes/*Software Updates/*.ipsw" }

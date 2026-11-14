@@ -1,0 +1,43 @@
+# Loaded last of the built-in packs: `~/Library/Caches/*` scores 3, the same
+# as `~/Library/Caches/*.ShipIt` (updaters.toml), so the specific rules must
+# load first to win the tie (see `rules::builtin`). Crash reports come before
+# logs for the same reason, though they also score higher.
+pack = "Caches and logs"
+
+[[rule]]
+id = "caches.diagnostics"
+title = "Crash and diagnostic reports"
+safety = "safe"
+explanation = "Reports macOS saves when an app crashes or hangs, for sending to the developer."
+consequence = "Past crash reports are gone; new ones are saved if something crashes again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The apps themselves and macOS's own system logs"
+action = "trash"
+match = { path_glob = "~/Library/Logs/DiagnosticReports/*" }
+
+[[rule]]
+id = "caches.logs"
+title = "App logs"
+safety = "safe"
+explanation = "Records apps write about what they did, kept for troubleshooting."
+consequence = "Older log entries are gone; apps start new logs as they run."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The apps themselves and everything they work with"
+action = "trash"
+match = { path_glob = "~/Library/Logs/*" }
+
+[[rule]]
+id = "caches.app_caches"
+title = "App caches"
+safety = "safe"
+explanation = "Files apps keep to start and load faster; each app makes them again as it needs them."
+consequence = "Apps may open a little slower the first time, while they rebuild their caches."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "The apps themselves, your settings, your documents and your sign-ins"
+action = "trash"
+# macOS's and Apple's own caches (com.apple.*, CloudKit, daemons) are left
+# out: their owners always run (user decision D5).
+match = { path_glob = "~/Library/Caches/*", not_macos = true }

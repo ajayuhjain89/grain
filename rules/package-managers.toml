@@ -1,0 +1,136 @@
+# The two rules under ~/.cache and ~/Library/pnpm are review: classify keeps
+# those places at review (`classify::keeps_review`), so the map and the
+# suggestions agree.
+pack = "Package manager caches"
+
+[[rule]]
+id = "pkg.npm"
+title = "npm download cache"
+safety = "safe"
+explanation = "Copies of packages npm downloaded, kept so the next install is faster."
+consequence = "The next npm install downloads its packages again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "npm, Node and the packages installed in your projects"
+action = "trash"
+match = { path_glob = "~/.npm/_cacache" }
+
+[[rule]]
+id = "pkg.pnpm"
+title = "pnpm package store"
+safety = "review"
+explanation = "The store pnpm installs packages from; projects link to the packages in it."
+consequence = "Projects installed with pnpm need pnpm install again before they run."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "pnpm, its global commands and your projects' source code"
+action = "trash"
+match = { path_glob = ["~/Library/pnpm/store", "~/.pnpm-store"] }
+
+[[rule]]
+id = "pkg.yarn"
+title = "Yarn download cache"
+safety = "safe"
+explanation = "Copies of packages Yarn downloaded, kept so the next install is faster."
+consequence = "The next yarn install downloads its packages again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Yarn and the packages installed in your projects"
+action = "trash"
+match = { path_glob = ["~/Library/Caches/Yarn", "~/.yarn/berry/cache"] }
+
+[[rule]]
+id = "pkg.pip"
+title = "pip download cache"
+safety = "safe"
+explanation = "Copies of Python packages pip downloaded, kept so the next install is faster."
+consequence = "The next pip install downloads its packages again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Python, pip and the packages you installed"
+action = "trash"
+match = { path_glob = "~/Library/Caches/pip" }
+
+[[rule]]
+id = "pkg.uv"
+title = "uv download cache"
+safety = "review"
+explanation = "Python packages and builds uv downloaded, kept so the next install is faster."
+consequence = "The next uv command downloads and builds what it needs again; environments that link into the cache need uv sync."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "uv, the Python versions it installed and your projects' environments' settings"
+action = "trash"
+match = { path_glob = "~/.cache/uv" }
+
+[[rule]]
+id = "pkg.bun"
+title = "Bun download cache"
+safety = "safe"
+explanation = "Copies of packages Bun downloaded, kept so the next install is faster."
+consequence = "The next bun install downloads its packages again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Bun and the packages installed in your projects"
+action = "trash"
+match = { path_glob = "~/.bun/install/cache" }
+
+[[rule]]
+id = "pkg.cargo_registry"
+title = "Cargo registry cache"
+safety = "safe"
+explanation = "Rust crates Cargo downloaded from crates.io, and their unpacked sources."
+consequence = "The next cargo build downloads the crates it needs again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Rust, Cargo and the tools you installed with cargo install"
+action = "trash"
+match = { path_glob = "~/.cargo/registry" }
+
+[[rule]]
+id = "pkg.go_build"
+title = "Go build cache"
+safety = "safe"
+explanation = "Compiled packages Go keeps so the next build is faster."
+consequence = "The next go build compiles everything again and takes longer."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Go, your modules and your source code"
+action = "trash"
+match = { path_glob = "~/Library/Caches/go-build" }
+
+[[rule]]
+id = "pkg.gradle"
+title = "Gradle cache"
+safety = "safe"
+explanation = "Libraries and build results Gradle downloaded or made for your projects."
+consequence = "The next Gradle build downloads and builds them again and takes longer."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Gradle, its settings and your projects"
+action = "trash"
+match = { path_glob = "~/.gradle/caches" }
+
+[[rule]]
+id = "pkg.cocoapods"
+title = "CocoaPods download cache"
+safety = "safe"
+explanation = "Copies of pods CocoaPods downloaded, kept so the next pod install is faster."
+consequence = "The next pod install downloads its pods again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "CocoaPods and the Pods folders in your projects"
+action = "trash"
+match = { path_glob = "~/Library/Caches/CocoaPods" }
+
+[[rule]]
+id = "pkg.homebrew"
+title = "Homebrew download cache"
+safety = "safe"
+explanation = "Installers Homebrew downloaded for packages you already installed or upgraded."
+consequence = "Reinstalling or downgrading a package downloads it again."
+comes_back = "automatically"
+evidence = ["rule"]
+stays = "Homebrew and the packages you installed with it"
+action = "trash"
+match = { path_glob = "~/Library/Caches/Homebrew" }

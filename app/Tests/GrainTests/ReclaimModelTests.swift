@@ -1,0 +1,387 @@
+import Foundation
+@preconcurrency import GrainFFI
+import Testing
+@testable import Grain
+
+private let gb = FakeReclaim.gb
+
+/// Running apps the test opens and quits.
+private final class FakeRunningApps: RunningApps, @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: Set<String>
+    private var bundles: [String: String] = [:]
+    private var continuation: AsyncStream<Void>.Continuation?
+    private let stream: AsyncStream<Void>
+
+    init(_ ids: Set<String> = []) {
+        self.ids = ids
+        var c: AsyncStream<Void>.Continuation?
+        stream = AsyncStream { c = $0 }
+        continuation = c
+    }
+
+    func running() -> Set<String> { lock.withLock { ids } }
+    /// `/Applications/<id>.app`, or the path `launch` gave.
+    func paths() -> [String] { lock.withLock { ids.map { bundles[$0] ?? "/Applications/\($0).app" } } }
+    func changes() -> AsyncStream<Void> { stream }
+
+    func quit(_ id: String) {
+        _ = lock.withLock { ids.remove(id) }
+        continuation?.yield()
+    }
+
+    func launch(_ id: String, at path: String) {
+        lock.withLock {
+            ids.insert(id)
+            bundles[id] = path
+        }
+        continuation?.yield()
+    }
+}
+
+private struct Rig {
+    let model: ReclaimModel
+    let fake: FakeEngine
+    let app: AppModel
+    let mover: FakeMover
+}
+
+@MainActor
+private func rig(running: Set<String> = [], apps: FakeRunningApps? = nil) -> Rig {
+    let fake = FakeEngine()
+    let mover = FakeMover()
+    let app = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
+                       probe: FullDiskAccess(), settings: .scratch(), mover: mover)
+    let model = ReclaimModel(app: app, runningApps: apps ?? FakeRunningApps(running))
+    return Rig(model: model, fake: fake, app: app, mover: mover)
+}
+
+/// Waits for `condition` with a deadline; false when it never held.
+@MainActor
+private func waitUntil(timeout: Duration = .seconds(20), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
+}
+
+private func summary() -> ScanSummary {
+    ScanSummary(generation: 1, files: 1000, skipped: 0, elapsedMs: 10, snapshotSaved: false,
+                disk: DiskInfo(name: "Macintosh HD", capacity: 994 * gb, free: 103 * gb, purgeable: nil,
+                               used: 891 * gb, unattributed: 0, macos: 12 * gb, systemData: 22 * gb,
+                               everythingElse: 0, categoryBytes: Array(repeating: 0, count: 17), files: 1000))
+}
+
+@Test @MainActor func reloadReadsSuggestionsJunkAndSystemData() async {
+    let r = rig()
+    await r.model.reload()
+    #expect(r.model.page?.totals.reclaimable == 58 * gb)
+    #expect(r.model.page?.totals.onDisk == 61 * gb)
+    #expect(r.model.page?.safeCount == 6)
+    #expect(r.model.junk.map(\.tier) == [.nothingBreaks, .comesBack])
+    // Every junk file once: 41 GB of files and 14 GB of Docker.
+    #expect(r.model.page?.junkTicked.reclaimable == 55 * gb)
+    #expect(r.model.systemData?.total == 22 * gb)
+    #expect(r.model.macos.count == 2)
+}
+
+@Test @MainActor func rowsWithNothingToFreeAreSetApart() async {
+    let r = rig()
+    await r.model.reload()
+    // "Slim GarageBand": every item needs an administrator.
+    #expect(!r.model.rows.contains { $0.id == FakeReclaim.garageBand })
+    #expect(r.model.adminOnlyRows.map(\.id) == [FakeReclaim.garageBand])
+    #expect(r.model.rows.count == 5)
+}
+
+@Test @MainActor func openingADetailTicksEveryItem() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.derivedData)
+    guard let d = r.model.detail else {
+        Issue.record("the detail didn't open")
+        return
+    }
+    #expect(d.ticked == Set(d.detail.items.map(\.key)))
+    #expect(d.ticked.count == 3)
+    #expect(d.frees.reclaimable == 27 * gb)
+    #expect(d.frees.onDisk == 28 * gb)
+    #expect(d.canAct)
+    r.model.close()
+    #expect(r.model.detail == nil)
+}
+
+@Test @MainActor func untickingUpdatesFrees() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.derivedData)
+    r.model.toggle(FakeReclaim.grainDerived)
+    #expect(r.model.detail?.ticked.contains(FakeReclaim.grainDerived) == false)
+    guard await waitUntil({ r.model.detail?.frees.reclaimable == 24_600_000_000 }) else {
+        Issue.record("frees never dropped by 2.4 GB: \(String(describing: r.model.detail?.frees))")
+        return
+    }
+    #expect(r.model.detail?.canAct == true)
+    // Ticked again: back to 27 GB.
+    r.model.toggle(FakeReclaim.grainDerived)
+    guard await waitUntil({ r.model.detail?.frees.reclaimable == 27 * gb }) else {
+        Issue.record("frees didn't come back")
+        return
+    }
+}
+
+@Test @MainActor func untickingEverythingDisablesTheAction() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.derivedData)
+    guard let items = r.model.detail?.detail.items else {
+        Issue.record("the detail didn't open")
+        return
+    }
+    for item in items { r.model.toggle(item.key) }
+    guard let d = r.model.detail else {
+        Issue.record("the detail closed")
+        return
+    }
+    #expect(d.ticked.isEmpty)
+    #expect(!d.canAct)
+    // At once, without asking the engine about nothing.
+    #expect(ByteFormat.string(d.frees.reclaimable) == "Zero KB")
+    let asked = r.fake.calls.filter { $0.method == "totals" }.count
+    try? await Task.sleep(for: .milliseconds(120))
+    #expect(r.fake.calls.filter { $0.method == "totals" }.count == asked)
+    #expect(r.model.detail?.frees.reclaimable == 0)
+}
+
+@Test @MainActor func keepRemovesTheItemAndUndoRestoresIt() async {
+    let r = rig()
+    await r.model.reload()
+    await r.model.open(FakeReclaim.derivedData)
+    await r.model.keep(FakeReclaim.grainDerived)
+    #expect(r.model.detail?.detail.items.contains { $0.key == FakeReclaim.grainDerived } == false)
+    #expect(r.model.detail?.frees.reclaimable == 24_600_000_000)
+    #expect(r.model.page?.totals.reclaimable == 55_600_000_000)
+    guard let toast = r.app.toasts.current, toast.undo != nil else {
+        Issue.record("no toast with Undo")
+        return
+    }
+    #expect(toast.text == "Kept Grain-abcdef · Grain won't suggest it again")
+
+    r.app.toasts.undo()
+    guard await waitUntil({ r.model.detail?.detail.items.contains { $0.key == FakeReclaim.grainDerived } == true }) else {
+        Issue.record("Undo didn't bring the item back")
+        return
+    }
+    // Back, ticked, and in every total again.
+    #expect(r.model.detail?.ticked.contains(FakeReclaim.grainDerived) == true)
+    #expect(await waitUntil({ r.model.detail?.frees.reclaimable == 27 * gb }))
+    #expect(r.model.page?.totals.reclaimable == 58 * gb)
+}
+
+@Test @MainActor func notNowHidesTheItemWithUndo() async {
+    let r = rig()
+    await r.model.reload()
+    await r.model.open(FakeReclaim.matlab)
+    await r.model.notNow(FakeReclaim.matlabKey)
+    // Its only item gone: the detail closes, the row leaves the list.
+    #expect(r.model.detail == nil)
+    #expect(!r.model.rows.contains { $0.id == FakeReclaim.matlab })
+    #expect(r.app.toasts.current?.text == "Hidden MATLAB_R2024a.app for 30 days")
+    r.app.toasts.undo()
+    #expect(await waitUntil({ r.model.rows.contains { $0.id == FakeReclaim.matlab } }))
+}
+
+@Test @MainActor func needsAdminItemsCantBeTicked() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.appCaches)
+    guard let d = r.model.detail else {
+        Issue.record("the detail didn't open")
+        return
+    }
+    #expect(d.detail.items.count == 4)
+    #expect(!d.ticked.contains(FakeReclaim.iconServices))
+    #expect(d.ticked.count == 3)
+    #expect(!d.isTickable(d.detail.items.first { $0.key == FakeReclaim.iconServices }!))
+    r.model.toggle(FakeReclaim.iconServices)
+    #expect(r.model.detail?.ticked.contains(FakeReclaim.iconServices) == false)
+    #expect(r.model.detail?.frees.reclaimable == 14 * gb)
+}
+
+@Test @MainActor func allOrNothingItemsHaveNoTickBoxes() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.buildCache)
+    guard let d = r.model.detail else {
+        Issue.record("the detail didn't open")
+        return
+    }
+    #expect(d.ticked.count == 1)
+    #expect(d.frees.reclaimable == 8_600_000_000)
+    r.model.toggle(d.detail.items[0].key)
+    #expect(r.model.detail?.ticked.count == 1)
+    #expect(r.model.detail?.canAct == true)
+}
+
+@Test @MainActor func commandItemsFreeWhatTheToolSays() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.dockerImages)
+    #expect(r.model.detail?.frees.reclaimable == 5_400_000_000)
+    let grainDev = r.model.detail?.detail.items.first { $0.commandItem == "grain-dev" }
+    r.model.toggle(grainDev!.key)
+    #expect(await waitUntil({ r.model.detail?.frees.reclaimable == 3_000_000_000 }))
+}
+
+@Test @MainActor func anOpenAppDisablesTheActionUntilItQuits() async {
+    let apps = FakeRunningApps([FakeReclaim.slackBundle])
+    let r = rig(apps: apps)
+    await r.model.open(FakeReclaim.appCaches)
+    #expect(r.model.detail?.openApps == ["Slack"])
+    #expect(r.model.detail?.canAct == false)
+    // Unticked, Slack's cache doesn't hold the action back.
+    r.model.toggle(FakeReclaim.slackCache)
+    #expect(r.model.detail?.openApps == [])
+    #expect(r.model.detail?.canAct == true)
+    r.model.toggle(FakeReclaim.slackCache)
+    #expect(r.model.detail?.canAct == false)
+    apps.quit(FakeReclaim.slackBundle)
+    guard await waitUntil({ r.model.detail?.canAct == true }) else {
+        Issue.record("the action stayed disabled after Slack quit")
+        return
+    }
+    #expect(r.model.detail?.openApps == [])
+}
+
+@Test @MainActor func cleanSafeItemsLeavesOutOpenAppsAndNeedsAdmin() async {
+    let r = rig(running: [FakeReclaim.slackBundle])
+    await r.model.reload()
+    let clean = await r.model.safeClean()
+    // DerivedData's three and App caches' Spotify and Chrome: not Slack's
+    // (open), not icon services (needs an administrator).
+    #expect(Set(clean.nodes) == Set([11, 12, 13, 22, 23].map(FakeReclaim.node)))
+    #expect(clean.count == 5)
+    #expect(clean.openApps == ["Slack"])
+    #expect(clean.frees.reclaimable == 33 * gb)
+}
+
+@Test @MainActor func aTrashElsewhereReloadsSuggestions() async {
+    let r = rig()
+    r.model.start()
+    r.app.scanFinished(summary())
+    guard await waitUntil({ r.model.page?.totals.reclaimable == 58 * gb }) else {
+        Issue.record("a new index didn't load suggestions")
+        return
+    }
+    // Trash MATLAB from the map.
+    let node = FakeReclaim.matlabNode
+    let path = "/Applications/MATLAB_R2024a.app"
+    r.mover.add("/Applications", inode: 2)
+    r.mover.add(path, inode: 31)
+    let fixture = r.fake.reclaim
+    r.fake.planTrashHandler = { _ in
+        TrashPlan(items: [TrashItem(node: node, path: path, displayPath: path, name: "MATLAB_R2024a.app",
+                                    bytes: 4 * gb, reclaimable: 3 * gb)],
+                  bytes: 4 * gb, reclaimable: 3 * gb, onDisk: 4 * gb, shared: gb, refused: [])
+    }
+    r.fake.verifyTargetHandler = { _ in VerifiedTarget(path: path, dev: 1, inode: 31) }
+    r.fake.recordTrashedHandler = { items in
+        fixture.remove(items.map(\.node))
+        return []
+    }
+    await r.app.moveToTrash([node], source: "Disk map")
+    guard await waitUntil({ r.model.page?.totals.reclaimable == 55 * gb }) else {
+        Issue.record("suggestions weren't read again: \(String(describing: r.model.page?.totals))")
+        return
+    }
+    #expect(!r.model.rows.contains { $0.id == FakeReclaim.matlab })
+}
+
+@Test @MainActor func theEngineHearsTheRunningAppsAtEveryReloadAndOnEveryLaunchOrQuit() async {
+    let apps = FakeRunningApps()
+    apps.launch("com.tinyspeck.slackmacgap", at: "/Applications/Slack.app")
+    let r = rig(apps: apps)
+    r.model.start()
+    r.app.scanFinished(summary())
+    guard await waitUntil({ r.model.page != nil }) else {
+        Issue.record("a new index didn't load suggestions")
+        return
+    }
+    #expect(r.fake.runningApps.last == ["/Applications/Slack.app"])
+    let reads = r.fake.calls.filter { $0.method == "suggestions" }.count
+    // A launch: the engine hears it and Suggestions are read again (a
+    // running app is never an unused one).
+    apps.launch("com.mathworks.matlab", at: "/Applications/MATLAB_R2024a.app")
+    guard await waitUntil({ r.fake.runningApps.last == ["/Applications/MATLAB_R2024a.app", "/Applications/Slack.app"] })
+    else {
+        Issue.record("the engine never heard MATLAB launch: \(r.fake.runningApps)")
+        return
+    }
+    guard await waitUntil({ r.fake.calls.filter { $0.method == "suggestions" }.count > reads }) else {
+        Issue.record("a launch didn't read Suggestions again")
+        return
+    }
+    // A quit too.
+    apps.quit("com.mathworks.matlab")
+    guard await waitUntil({ r.fake.runningApps.last == ["/Applications/Slack.app"] }) else {
+        Issue.record("the engine never heard MATLAB quit: \(r.fake.runningApps)")
+        return
+    }
+    // Nothing changed: the engine isn't told again.
+    let told = r.fake.runningApps.count
+    await r.model.reload()
+    #expect(r.fake.runningApps.count == told)
+}
+
+@Test @MainActor func aDetailTicksWhatTheEngineTicksByDefault() async {
+    let r = rig()
+    // MATLAB: low confidence, so the engine ticks nothing (D4).
+    await r.model.open(FakeReclaim.matlab)
+    guard let d = r.model.detail else {
+        Issue.record("the detail didn't open")
+        return
+    }
+    #expect(d.ticked.isEmpty)
+    #expect(!d.canAct)
+    #expect(d.frees.reclaimable == 0)
+    #expect(d.allTicked == .none)
+    // The header box ticks every tickable item, then none.
+    r.model.tickAll(true)
+    #expect(r.model.detail?.ticked == [FakeReclaim.matlabKey])
+    #expect(r.model.detail?.allTicked == .all)
+    r.model.tickAll(false)
+    #expect(r.model.detail?.ticked.isEmpty == true)
+    #expect(r.model.detail?.frees.reclaimable == 0)
+    // App caches: everything but the item that needs an administrator,
+    // which the header box never ticks either.
+    await r.model.open(FakeReclaim.appCaches)
+    #expect(r.model.detail?.ticked.count == 3)
+    #expect(r.model.detail?.allTicked == .all)
+    r.model.toggle(FakeReclaim.slackCache)
+    #expect(r.model.detail?.allTicked == .some)
+    r.model.tickAll(true)
+    #expect(r.model.detail?.ticked.count == 3)
+    #expect(r.model.detail?.ticked.contains(FakeReclaim.iconServices) == false)
+}
+
+@Test @MainActor func couldntTellAppsAreOnTheirOwnLineAndNeverCleaned() async {
+    let r = rig()
+    await r.model.reload()
+    #expect(r.model.couldntTellRows.map(\.id) == [FakeReclaim.zoom])
+    #expect(!r.model.rows.contains { $0.id == FakeReclaim.zoom })
+    #expect(!r.model.adminOnlyRows.contains { $0.id == FakeReclaim.zoom })
+    // Out of "You could free" and of "Clean N safe items".
+    #expect(r.model.page?.totals.reclaimable == 58 * gb)
+    let clean = await r.model.safeClean()
+    #expect(!clean.nodes.contains(FakeReclaim.node(32)))
+    // Its detail starts with nothing ticked.
+    await r.model.open(FakeReclaim.zoom)
+    #expect(r.model.detail?.ticked.isEmpty == true)
+}
+
+@Test @MainActor func allOrNothingItemsCantBeKept() async {
+    let r = rig()
+    await r.model.open(FakeReclaim.buildCache)
+    let item = r.model.detail?.detail.items.first
+    #expect(item?.canKeep == false)
+    // Asked anyway, the engine refuses and nothing changes.
+    await r.model.keep(item!.key)
+    #expect(r.model.detail?.detail.items.count == 1)
+    #expect(r.app.toasts.current?.text.hasPrefix("Couldn't change") == true)
+}

@@ -11,6 +11,8 @@ final class AuditHooks {
     weak var map: MapViewModel?
     weak var inspector: InspectorModel?
     weak var search: SearchModel?
+    /// The gallery while it shows (the grid style at a level of files).
+    weak var gallery: GalleryModel?
     /// The map canvas's frame in its window's content view (top-left
     /// origin), for the pixel checks.
     var canvasFrame: CGRect = .zero
@@ -19,6 +21,7 @@ final class AuditHooks {
         map = nil
         inspector = nil
         search = nil
+        gallery = nil
         canvasFrame = .zero
     }
 }
@@ -32,7 +35,7 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
-    case general, scanning, appearance
+    case general, scanning, appearance, cleanup
 }
 
 /// What one audited state shows.
@@ -46,6 +49,10 @@ enum AuditSurface: Hashable, Sendable {
     /// The Type root with block `n` hovered.
     case hovered(Int)
     case listRoot, listFolder, gallery
+    /// The gallery's cards: Photos › Screenshots › 2025 (2,000 files) shown
+    /// as a grid (`gallery` is the first level of files the largest blocks
+    /// reach, which opens as a list).
+    case galleryCards
     case inspector(AuditInspectorKind)
     case filterPopover
     case search(String)
@@ -53,6 +60,12 @@ enum AuditSurface: Hashable, Sendable {
     case history(entries: Bool)
     case settings(AuditSettingsTab)
     case onboarding, partialAccess
+    /// Free up space › Suggestions.
+    case suggestions(AuditSuggestions)
+    /// Free up space › Junk files.
+    case junk(AuditJunk)
+    /// Your Mac › System Data or macOS.
+    case yourMac(AuditYourMac)
 }
 
 /// One state of the UI audit: a surface at a window width.
@@ -85,10 +98,13 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
             for mode in ColorMode.allCases { surfaces.append(.mapRoot(lens, mode)) }
         }
         for n in 0..<rootBlocks { surfaces += [.inside(n), .below(n), .hovered(n)] }
-        surfaces += [.listRoot, .listFolder, .gallery]
+        surfaces += [.listRoot, .listFolder, .gallery, .galleryCards]
         surfaces += AuditInspectorKind.allCases.map(AuditSurface.inspector)
         surfaces += [.search("screen"), .search(noMatches), .confirm, .undoToast, .infoToast,
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
+        surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
+        surfaces += AuditJunk.allCases.map(AuditSurface.junk)
+        surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -108,6 +124,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .listRoot: return "list-root\(w)"
         case .listFolder: return "list-folder\(w)"
         case .gallery: return "gallery\(w)"
+        case .galleryCards: return "gallery-cards\(w)"
         case let .inspector(kind): return "inspector-\(kind.rawValue)\(w)"
         case .filterPopover: return "filter-popover"
         case let .search(q): return "search-\(q == Self.noMatches ? "none" : q)\(w)"
@@ -118,6 +135,9 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .settings(tab): return "settings-\(tab.rawValue)"
         case .onboarding: return "onboarding\(w)"
         case .partialAccess: return "partial-access\(w)"
+        case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
+        case let .junk(kind): return "junk-\(kind.rawValue)\(w)"
+        case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         }
     }
 
@@ -210,7 +230,8 @@ final class AuditScene {
     func view(for state: AuditState) -> AnyView {
         let width = state.width
         switch state.surface {
-        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .search, .undoToast, .infoToast,
+        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .galleryCards, .search, .undoToast,
+             .infoToast,
              .partialAccess:
             return AnyView(AuditWindow(sidebar: sidebar) { MapArea(model: self.app, windowWidth: width) })
         case .confirm:
@@ -247,11 +268,43 @@ final class AuditScene {
             case .general: AnyView(GeneralSettings(settings: settings))
             case .scanning: AnyView(ScanningSettings(settings: settings, toasts: app.toasts))
             case .appearance: AnyView(AppearanceSettings(settings: settings))
+            case .cleanup: AnyView(CleanupSettings(model: AuditReclaim.cleanup(app)))
             }
             return AnyView(page.frame(width: 520, height: 380, alignment: .top).background(Tokens.sheet))
         case .onboarding:
             return AnyView(AuditWindow(sidebar: SidebarModel(app: onboarding)) {
                 OnboardingView(model: self.onboarding)
+            })
+        case let .suggestions(kind):
+            let reclaim = ReclaimModel(app: app)
+            AuditReclaim.seed(reclaim, kind)
+            let model = SuggestionsModel(reclaim: reclaim)
+            AuditReclaim.seedCommand(model, kind)
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                SuggestionsScreen(reclaim: reclaim, windowWidth: width, model: model)
+                    .overlay {
+                        if kind == .confirm || kind == .trashStopping {
+                            ConfirmSheet(confirmation: AuditReclaim.confirmation(),
+                                         progress: AuditReclaim.progress(kind)) { _ in }
+                        }
+                    }
+            })
+        case let .junk(kind):
+            let reclaim = ReclaimModel(app: app)
+            AuditReclaim.seedJunk(reclaim, kind)
+            let model = JunkModel(reclaim: reclaim)
+            AuditReclaim.prepareJunk(model, kind)
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
+            })
+        case let .yourMac(kind):
+            let reclaim = ReclaimModel(app: app)
+            AuditReclaim.seedYourMac(reclaim)
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                switch kind {
+                case .systemData: SystemDataScreen(reclaim: reclaim, windowWidth: width)
+                case .macOS: MacOSScreen(reclaim: reclaim, windowWidth: width)
+                }
             })
         }
     }
@@ -294,7 +347,8 @@ final class AuditScene {
     /// SwiftUI catch up.
     func prepare(_ state: AuditState, settle: () async -> Void) async throws {
         switch state.surface {
-        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .search, .undoToast, .infoToast,
+        case .mapRoot, .inside, .below, .hovered, .listRoot, .listFolder, .gallery, .galleryCards, .search, .undoToast,
+             .infoToast,
              .partialAccess, .confirm:
             let map = try await mapReady(settle)
             try await drive(state.surface, map: map, settle: settle)
@@ -303,6 +357,14 @@ final class AuditScene {
             for _ in 0..<100 where map.animator.isAnimating { await settle() }
         case .history(entries: false):
             sidebar.selection = .history
+        case .suggestions:
+            sidebar.selection = .suggestions
+        case .junk:
+            sidebar.selection = .junk
+        case .yourMac(.systemData):
+            sidebar.selection = .systemData
+        case .yourMac(.macOS):
+            sidebar.selection = .macOS
         default:
             break
         }
@@ -371,13 +433,34 @@ final class AuditScene {
                 await settle()
             }
             if map.levelKind != .files { throw Missing(description: "a level of files") }
+        case .galleryCards:
+            // The Photos category, then its screenshots of 2025 (the
+            // fixture's gallery folder), as the gallery.
+            guard let photos = map.blocks.first(where: { $0.category == GrainCategory.photos.rawValue && $0.kind.opens })
+            else { throw Missing(description: "the Photos block") }
+            await map.zoom(into: photos)
+            await settle()
+            // The fixture's photos outside the library, then its folders
+            // down to Screenshots › 2025.
+            let way = ["2025", "Screenshots", "Photos", "Other photos"]
+            for _ in 0..<6 where map.levelKind != .files {
+                let next = way.lazy.compactMap { name in map.blocks.first { $0.name == name && $0.kind.opens } }.first
+                guard let next else { throw Missing(description: "the way to Screenshots in \(map.blocks.map(\.name))") }
+                await map.zoom(into: next)
+                await settle()
+            }
+            if map.levelKind != .files { throw Missing(description: "the screenshots' level of files") }
+            if AuditHooks.shared.gallery == nil { app.commands.perform(.mapOrGrid) }
+            await settle()
+            for _ in 0..<100 where AuditHooks.shared.gallery?.rows.isEmpty != false { await settle() }
+            if AuditHooks.shared.gallery?.rows.isEmpty != false { throw Missing(description: "the gallery's cards") }
         case let .search(query):
             guard let search = AuditHooks.shared.search else { throw Missing(description: "the search model") }
             search.open()
             search.query = query
             await search.pending?.value
         case .undoToast:
-            app.toasts.show(Toast("Moved Screen recordings to Trash · 52 GB", kind: .trash, undo: {}))
+            app.toasts.show(Toast(TrashService.movedText(52_000_000_000), kind: .trash, undo: {}))
             app.toasts.pause()
         case .infoToast:
             app.toasts.info("Path copied", kind: .copy)
@@ -576,15 +659,23 @@ final class AuditScene {
     }
 
     /// Cleanup history with a few trashes: still in the Trash, put back,
-    /// emptied, from each source.
+    /// emptied, from each source; and two command runs, one stopped.
     static func historyModel() -> HistoryModel {
         let now = Date()
         func entry(_ id: String, hoursAgo: Double, bytes: UInt64, source: String, name: String,
                    putBack: Bool = false) -> HistoryEntry {
             let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
-            return HistoryEntry(id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name)",
+            return HistoryEntry(kind: .trash, id: id, time: t, source: source, originalPath: "/Users/me/Movies/\(name)",
                                 trashPath: "/Users/me/.Trash/\(name)", bytes: bytes, reclaimable: bytes, dev: 1,
-                                inode: 7, putBackAt: putBack ? t + 60 : nil)
+                                inode: 7, putBackAt: putBack ? t + 60 : nil, command: [], exit: nil,
+                                stopped: false)
+        }
+        func command(_ id: String, hoursAgo: Double, bytes: UInt64, stopped: Bool) -> HistoryEntry {
+            let t = Int64(now.timeIntervalSince1970 - hoursAgo * 3_600)
+            return HistoryEntry(kind: .command, id: id, time: t, source: "docker.unused_images", originalPath: "",
+                                trashPath: "", bytes: bytes, reclaimable: bytes, dev: 0, inode: 0, putBackAt: nil,
+                                command: ["docker", "image", "rm", "--force", "postgres:15", "node:18-bullseye"],
+                                exit: stopped ? 15 : 0, stopped: stopped)
         }
         let entries = [
             entry("a", hoursAgo: 1, bytes: 4_200_000_000, source: "Disk map",
@@ -592,7 +683,9 @@ final class AuditScene {
             entry("b", hoursAgo: 3, bytes: 812_000_000, source: "Gallery", name: "IMG_2041.heic", putBack: true),
             entry("c", hoursAgo: 20, bytes: 21_000_000_000, source: "List", name: "Old projects"),
             entry("d", hoursAgo: 16 * 24, bytes: 2_000_000_000, source: "Disk map", name: "Wedding edit.fcpbundle"),
-        ]
+            command("e", hoursAgo: 2, bytes: 1_400_000_000, stopped: true),
+            command("f", hoursAgo: 26, bytes: 3_000_000_000, stopped: false),
+        ].sorted { $0.time > $1.time }
         return HistoryModel(entries: entries, inTrash: ["a", "d"])
     }
 }

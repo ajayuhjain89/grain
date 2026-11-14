@@ -93,6 +93,13 @@ final class MapViewModel {
     private(set) var focused: Int?
     /// Layouts by level and canvas size; cleared when the index changes.
     @ObservationIgnored var layoutCache: [LayoutKey: [MapBlock]] = [:]
+    /// Layouts being fetched: a second ask for the same level and size (a
+    /// zoom and a resize both laying the new level out) waits for the
+    /// first instead of calling the engine again.
+    @ObservationIgnored private var inFlight: [LayoutKey: Task<[MapBlock], any Error>] = [:]
+    /// Bumped when the index changes: a fetch begun before then neither
+    /// fills the cache nor is shared.
+    @ObservationIgnored private var layoutEpoch = 0
 
     /// Every spatial move becomes a 150 ms crossfade.
     var reduceMotion: Bool
@@ -278,8 +285,7 @@ final class MapViewModel {
     /// The index changed (a scan finished): forget every layout and view id
     /// and show the current lens's root.
     func reload() async {
-        layoutCache.removeAll()
-        laidOut.removeAll()
+        forgetLayouts()
         rootViews.removeAll()
         path.removeAll()
         filters.setLevelKind(.root)
@@ -299,8 +305,7 @@ final class MapViewModel {
     /// laid out again, its blocks moving to their new places. When the
     /// level itself is gone, back up to the nearest level that is left.
     func indexChanged() async {
-        layoutCache.removeAll()
-        laidOut.removeAll()
+        forgetLayouts()
         guard canvasSize != .zero else { return }
         while true {
             let level = levelStamp
@@ -367,6 +372,23 @@ final class MapViewModel {
         }
     }
 
+    /// The canvas was resized while a level's layout was being fetched (a
+    /// resize's own relayout can finish first when its size is cached):
+    /// what arrived is laid out for the old size, so lay the level out
+    /// again at this one. Quietly (no drawing) for a quiet zoom.
+    private func relayoutIfResized(since size: CGSize, quiet: Bool = false) async {
+        guard canvasSize != size, canvasSize != .zero else { return }
+        guard quiet else {
+            await relayout(style: .move)
+            return
+        }
+        let level = levelStamp
+        guard let view = try? await currentViewID(),
+              let fetched = try? await layout(view: view, root: path.isEmpty),
+              levelStamp == level else { return }
+        show(fetched, style: nil)
+    }
+
     private func currentViewID() async throws -> UInt64 {
         if let last = path.last { return last.view }
         return try await rootView(lens)
@@ -379,11 +401,20 @@ final class MapViewModel {
         return id
     }
 
+    /// The index changed: no cached or in-flight layout stands.
+    private func forgetLayouts() {
+        layoutCache.removeAll()
+        laidOut.removeAll()
+        inFlight.removeAll()
+        layoutEpoch += 1
+    }
+
     /// The layout of `view` with `filter` (the current level's by
     /// default), cached or from the engine.
     private func layout(view: UInt64, root: Bool, filter: FilterSpec? = nil) async throws -> [MapBlock] {
         let key = layoutKey(view: view, root: root, filter: filter)
         if let hit = layoutCache[key] { return hit }
+        if let pending = inFlight[key] { return try await pending.value }
         let req = LayoutRequest(view: view, w: Float(key.width), h: Float(key.height), showFree: key.showFree,
                                 filter: key.filter)
         // Timed apart (spec §5): a re-layout of a level the engine has
@@ -391,8 +422,14 @@ final class MapViewModel {
         // entries (cold, much longer on a real disk; inside a zoom's lift or
         // the launch).
         let token = signposts.begin(laidOut.contains(view) ? .relayout : .levelLoad)
-        let blocks = try await engine.layout(req: req)
+        let engine = engine
+        let fetch = Task { try await engine.layout(req: req) }
+        let epoch = layoutEpoch
+        inFlight[key] = fetch
+        defer { if layoutEpoch == epoch { inFlight[key] = nil } }
+        let blocks = try await fetch.value
         signposts.end(token)
+        guard layoutEpoch == epoch else { return blocks }
         laidOut.insert(view)
         // Every window size leaves an entry: keep the cache bounded.
         if layoutCache.count >= Self.cachedLayouts { layoutCache.removeAll(keepingCapacity: true) }
@@ -503,6 +540,7 @@ final class MapViewModel {
         // The level's own remembered filter.
         let kind = Self.levelKind(path: path + [crumb])
         let levelFilter = filters.spec(for: kind)
+        let size = canvasSize
         let key = layoutKey(view: block.view, root: false, filter: levelFilter)
         let children: [MapBlock]
         if let hit = layoutCache[key] {
@@ -520,6 +558,7 @@ final class MapViewModel {
         path.append(crumb)
         filters.setLevelKind(kind)
         show(children, style: quiet ? nil : .zoomIn(from: from))
+        await relayoutIfResized(since: size, quiet: quiet)
         Signposts.shared.end(started)
         return true
     }
@@ -541,6 +580,7 @@ final class MapViewModel {
         guard row.view != 0, row.hasChildren, !zooming else { return }
         zooming = true
         defer { zooming = false }
+        let size = canvasSize
         do {
             var crumbs: [Crumb] = []
             for r in [parent, row].compactMap({ $0 }) {
@@ -558,6 +598,7 @@ final class MapViewModel {
             path += crumbs
             filters.setLevelKind(kind)
             show(children, style: .crossfade)
+            await relayoutIfResized(since: size)
         } catch {
             fail("couldn't open \(row.name)", error)
         }
@@ -576,6 +617,7 @@ final class MapViewModel {
         defer { zooming = false }
         let leaving = path[index]
         let kept = Array(path.prefix(index))
+        let size = canvasSize
         do {
             let view: UInt64
             if let last = kept.last {
@@ -590,6 +632,7 @@ final class MapViewModel {
             let to = parent.first { $0.key == leaving.key }.map(canvasRect) ?? leaving.rect
             // A level opened from the list has no rect to shrink back into.
             show(parent, style: to.isEmpty ? .crossfade : .zoomOut(to: to))
+            await relayoutIfResized(since: size)
         } catch {
             fail("couldn't go back", error)
         }
@@ -599,12 +642,14 @@ final class MapViewModel {
     /// morph; the colour mode goes back to Type.
     func setLens(_ new: Lens) async {
         guard path.isEmpty, new != lens else { return }
+        let size = canvasSize
         do {
             let view = try await rootView(new)
             let root = try await layout(view: view, root: true, filter: filters.spec(for: .root))
             lens = new
             colorMode = .type
             show(root, style: .move)
+            await relayoutIfResized(since: size)
         } catch {
             fail("couldn't switch the lens", error)
         }

@@ -29,6 +29,7 @@ fn engine_for(f: &Fixture, data: &Path) -> Arc<Engine> {
     Engine::new(EngineConfig {
         data_dir: Some(data.to_string_lossy().into_owned()),
         fixture_root: Some(f.root().to_string_lossy().into_owned()),
+        ..Default::default()
     })
     .expect("engine")
 }
@@ -187,6 +188,7 @@ fn a_missing_fixture_root_is_not_found() {
     let err = Engine::new(EngineConfig {
         data_dir: Some(data.path().to_string_lossy().into_owned()),
         fixture_root: Some(data.path().join("nope").to_string_lossy().into_owned()),
+        ..Default::default()
     })
     .err()
     .expect("an error");

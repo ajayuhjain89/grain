@@ -22,6 +22,9 @@ tempfile = { workspace = true, optional = true }
 plist = { workspace = true }
 # The `history.jsonl` lines (`actions`).
 serde_json = { workspace = true }
+# Rule packs (`rules`): TOML parsing, and checking `path_glob` patterns at load.
+toml = { workspace = true }
+globset = { workspace = true }
 # `geteuid` and `getpwnam_r` through safe wrappers (sudo handling in classify);
 # `openat` and `fstatat` for the no-follow walk in `safety::recheck`.
 nix = { workspace = true, features = ["user", "fs", "signal"] }
@@ -37,4 +40,12 @@ peak_alloc = { workspace = true }
 
 [[test]]
 name = "scan_integration"
+required-features = ["testkit"]
+
+[[test]]
+name = "rule_packs"
+required-features = ["testkit"]
+
+[[test]]
+name = "suggest_rules"
 required-features = ["testkit"]

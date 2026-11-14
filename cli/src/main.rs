@@ -29,8 +29,21 @@ use grain_core::units::fmt_bytes;
 use grain_core::{safety, GrainError};
 use serde::Serialize;
 
+use grain_core::explain::Confidence;
+use grain_core::index::derived::Derived;
+use grain_core::junk::{self, tools::SystemTools};
+use grain_core::lens::{DiskTotals, LensCtx, ProjectionCache};
+use grain_core::overrides::{Clock, Overrides, SystemClock};
+use grain_core::rules;
+use grain_core::safety::Safety;
+use grain_core::suggest::{self, Suggestion};
+use grain_core::usage::{self, spotlight::MdItemSource, Usage};
+use std::sync::Arc;
+
 use output::{
-    fmt_count, printable, CategoriesReport, CategoryRow, LargeFile, LargeReport, ScanSummary,
+    fmt_count, printable, CategoriesReport, CategoryRow, EvidenceRow, JunkGroup, JunkItem,
+    JunkReport, JunkRule, LargeFile, LargeReport, ScanSummary, SkippedRule, SuggestionRow,
+    SuggestionsReport,
 };
 
 #[derive(Parser)]
@@ -70,6 +83,16 @@ enum Cmd {
         /// Show at most this many files.
         #[arg(long, default_value_t = 50)]
         top: usize,
+    },
+    /// Files the cleanup rules found, by safety and rule.
+    Junk {
+        /// Folder to scan [default: the latest Data volume snapshot]
+        path: Option<PathBuf>,
+    },
+    /// What Grain suggests removing, ranked, with how sure it is.
+    Suggestions {
+        /// Folder to scan [default: the latest Data volume snapshot]
+        path: Option<PathBuf>,
     },
     /// Measure the performance targets on a generated tree.
     Bench {
@@ -199,6 +222,8 @@ fn main() -> ExitCode {
         Cmd::Accounting => cmd_accounting(&ctx),
         Cmd::Categories { path } => cmd_categories(&ctx, path),
         Cmd::Large { path, min, top } => cmd_large(&ctx, path, min, top),
+        Cmd::Junk { path } => cmd_junk(&ctx, path),
+        Cmd::Suggestions { path } => cmd_suggestions(&ctx, path),
         Cmd::Bench { files, keep } => bench::run(&ctx, files, keep),
         Cmd::BenchLoad { snapshot } => bench::load_child(&snapshot),
     };
@@ -567,6 +592,239 @@ fn cmd_large(ctx: &Ctx, path: Option<PathBuf>, min: u64, top: usize) -> Result<(
         files,
     };
     emit(ctx, &report, output::render_large)
+}
+
+/// What the cleanup rules found over an index.
+struct Cleanup {
+    suggestions: Vec<Suggestion>,
+    skipped: Vec<SkippedRule>,
+}
+
+/// Run every rule (built-in packs and the user's, minus those turned off)
+/// over `index`, with the user's Keep and Not now, Spotlight and git dates,
+/// and the tools on `PATH`; then rank the suggestions. Reads, never writes.
+fn cleanup(ctx: &Ctx, index: &Index) -> Result<Cleanup, Failure> {
+    let home = classify::home_from_env()
+        .map(|h| h.trim_end_matches('/').to_string())
+        .ok_or_else(|| Failure::Other("no home directory".into()))?;
+    let support = store::app_support_dir().ok();
+    let set = rules::load(
+        rules::builtin(),
+        support.as_ref().map(|d| d.join("rules")).as_deref(),
+    );
+    for e in &set.errors {
+        warn(&format!(
+            "rule file {}{}: {}",
+            e.file,
+            e.line.map_or_else(String::new, |l| format!(":{l}")),
+            e.reason
+        ));
+    }
+    let clock = Arc::new(SystemClock);
+    let now = clock.now();
+    let (overrides, notice) = Overrides::load(
+        support.as_deref().unwrap_or(Path::new("/nonexistent")),
+        clock,
+    );
+    if let Some(n) = notice {
+        warn(&n);
+    }
+    ctx.check()?;
+
+    let derived = Derived::build(index);
+    let disk = DiskTotals {
+        capacity: 0,
+        free: 0,
+        purgeable: None,
+        macos_volumes: Vec::new(),
+        vm: 0,
+        scanned: index.node(index.root()).allocated,
+    };
+    let cache = ProjectionCache::default();
+    let lens = LensCtx {
+        index,
+        derived: &derived,
+        disk: &disk,
+        home: Some(&home),
+        now,
+        cache: &cache,
+    };
+    let apps = grain_core::lens::apps::installed(&lens);
+    let bundles: Vec<String> = apps
+        .iter()
+        .flat_map(|a| a.bundles.iter().map(|&b| index.display_path(b)))
+        .collect();
+    let usage = Usage::gather(&bundles, &usage::project_roots(index), &MdItemSource);
+    let installed = junk::installed_names(index, Some(&home), &apps);
+    let defaults = junk::toolchains::read_defaults(&home);
+    let cx = junk::Context {
+        index,
+        home: &home,
+        now,
+        usage: &usage,
+        installed_apps: &installed,
+        excluded: &[],
+        toolchain_defaults: &defaults,
+    };
+    let mut findings = junk::evaluate(&set, &cx, &overrides);
+    // Running apps (from `ps`) and login items are never unused.
+    let running = junk::in_use::running_app_paths();
+    let in_use = junk::AppsInUse::read(&home).with_running(running.iter().map(String::as_str));
+    findings.extend(junk::evaluate_unused_apps(
+        &set, &cx, &apps, &overrides, &in_use,
+    ));
+    ctx.check()?;
+    let commands = junk::evaluate_commands(&set, &SystemTools::default(), &overrides);
+    let skipped = commands
+        .iter()
+        .filter_map(|c| {
+            c.skipped.as_ref().map(|r| SkippedRule {
+                rule: c.rule_id.clone(),
+                reason: r.clone(),
+            })
+        })
+        .collect();
+    let suggestions = suggest::build(&suggest::Input {
+        rules: &set,
+        findings: &findings,
+        commands: &commands,
+        index,
+        usage: &usage,
+        overrides: &overrides,
+        apps: &apps,
+        home: &home,
+        now,
+    });
+    Ok(Cleanup {
+        suggestions,
+        skipped,
+    })
+}
+
+fn safety_word(s: Safety) -> &'static str {
+    match s {
+        Safety::Safe => "safe",
+        _ => "review",
+    }
+}
+
+fn confidence_word(c: Confidence) -> &'static str {
+    match c {
+        Confidence::High => "high",
+        Confidence::Medium => "medium",
+        Confidence::Low => "low",
+    }
+}
+
+fn cmd_suggestions(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
+    let index = report_index(ctx, path)?;
+    let found = cleanup(ctx, &index)?;
+    let refs: Vec<&Suggestion> = found
+        .suggestions
+        .iter()
+        .filter(|s| !s.couldnt_tell)
+        .collect();
+    let report = SuggestionsReport {
+        root: lossy(&index.root_path()),
+        total: suggest::combined(&index, &refs),
+        suggestions: found
+            .suggestions
+            .iter()
+            .map(|s| SuggestionRow {
+                id: s.id.clone(),
+                rule: s.rule_id.clone(),
+                title: s.title.clone(),
+                reason: s.reason.clone(),
+                safety: safety_word(s.safety),
+                confidence: confidence_word(s.confidence),
+                confidence_label: s.confidence.label(),
+                top_evidence: EvidenceRow {
+                    claim: s.top_evidence.claim.clone(),
+                    source: s.top_evidence.source.clone(),
+                    reliable: s.top_evidence.reliable,
+                },
+                reclaimable: s.totals.reclaimable,
+                on_disk: s.totals.on_disk,
+                shared: s.totals.shared,
+                items: s.items.len(),
+                couldnt_tell: s.couldnt_tell,
+            })
+            .collect(),
+        skipped: found.skipped,
+    };
+    emit(ctx, &report, output::render_suggestions)
+}
+
+fn cmd_junk(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
+    let index = report_index(ctx, path)?;
+    let found = cleanup(ctx, &index)?;
+    // "Couldn't tell" apps are not junk.
+    let all: Vec<&Suggestion> = found
+        .suggestions
+        .iter()
+        .filter(|s| !s.couldnt_tell)
+        .collect();
+    let mut groups = Vec::new();
+    for level in [Safety::Safe, Safety::Review] {
+        let in_group: Vec<&Suggestion> =
+            all.iter().copied().filter(|s| s.safety == level).collect();
+        if in_group.is_empty() {
+            continue;
+        }
+        // Rules in ranking order; an app rule's suggestions under one rule.
+        let mut order: Vec<&str> = Vec::new();
+        for s in &in_group {
+            if !order.contains(&s.rule_id.as_str()) {
+                order.push(&s.rule_id);
+            }
+        }
+        let rules = order
+            .into_iter()
+            .map(|rule| {
+                let of_rule: Vec<&Suggestion> = in_group
+                    .iter()
+                    .copied()
+                    .filter(|s| s.rule_id == rule)
+                    .collect();
+                let title = if of_rule.len() == 1 {
+                    of_rule[0].title.clone()
+                } else {
+                    of_rule
+                        .iter()
+                        .map(|s| s.title.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                JunkRule {
+                    rule: rule.to_string(),
+                    title,
+                    totals: suggest::combined(&index, &of_rule),
+                    items: of_rule
+                        .iter()
+                        .flat_map(|s| &s.items)
+                        .map(|it| JunkItem {
+                            name: it.name.clone(),
+                            path: it.path.clone(),
+                            reclaimable: it.totals.reclaimable,
+                            on_disk: it.totals.on_disk,
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        groups.push(JunkGroup {
+            safety: safety_word(level),
+            totals: suggest::combined(&index, &in_group),
+            rules,
+        });
+    }
+    let report = JunkReport {
+        root: lossy(&index.root_path()),
+        total: suggest::combined(&index, &all),
+        groups,
+        skipped: found.skipped,
+    };
+    emit(ctx, &report, output::render_junk)
 }
 
 #[cfg(test)]

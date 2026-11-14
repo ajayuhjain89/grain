@@ -69,12 +69,12 @@ pub enum Category {
 /// Version of the classification rules a snapshot was classified with.
 /// Bump it whenever `classify/rules.rs` or the decisions in
 /// `safety::safety_for_in` change, so stored snapshots are classified again.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 3;
 
 /// FNV-1a (64-bit) of `classify/rules.rs` as of [`RULES_VERSION`]. A test
 /// fails when the file changes, as a reminder to bump the version.
 #[cfg(test)]
-const RULES_SOURCE_HASH: u64 = 14_708_179_303_661_463_574;
+const RULES_SOURCE_HASH: u64 = 8_943_792_107_333_847_905;
 
 /// FNV-1a, 64-bit.
 #[cfg(test)]

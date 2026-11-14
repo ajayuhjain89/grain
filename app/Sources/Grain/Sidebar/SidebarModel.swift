@@ -2,11 +2,19 @@ import Foundation
 import Observation
 @preconcurrency import GrainFFI
 
-/// The sidebar's rows. Only rows that work in milestone 2 exist; later ones
-/// arrive with their milestone (design §30).
+/// The sidebar's rows, in the sidebar's order (design §30). Later rows
+/// (Duplicates, Growth, …) arrive with their milestone.
 enum SidebarItem: CaseIterable, Hashable, Sendable {
     /// Storage › Macintosh HD: the map.
     case disk
+    /// Free up space › Suggestions.
+    case suggestions
+    /// Free up space › Junk files.
+    case junk
+    /// Your Mac › macOS.
+    case macOS
+    /// Your Mac › System Data.
+    case systemData
     /// Over time › Cleanup history.
     case history
 
@@ -14,9 +22,54 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
     var place: String {
         switch self {
         case .disk: "disk"
+        case .suggestions: "suggestions"
+        case .junk: "junk"
+        case .macOS: "macos"
+        case .systemData: "systemData"
         case .history: "history"
         }
     }
+
+    /// The item whose place name is `place`.
+    init?(place: String) {
+        guard let item = Self.allCases.first(where: { $0.place == place }) else { return nil }
+        self = item
+    }
+
+    /// Its row's title.
+    var title: String {
+        switch self {
+        case .disk: "Macintosh HD"
+        case .suggestions: "Suggestions"
+        case .junk: "Junk files"
+        case .macOS: "macOS"
+        case .systemData: "System Data"
+        case .history: "Cleanup history"
+        }
+    }
+
+    /// Its row's SF Symbol (the mockup's Tabler icons' nearest).
+    var symbol: String {
+        switch self {
+        case .disk: "laptopcomputer"
+        case .suggestions: "sparkles"
+        case .junk: "arrow.3.trianglepath"
+        case .macOS: "apple.logo"
+        case .systemData: "cpu"
+        case .history: "clock.arrow.circlepath"
+        }
+    }
+}
+
+/// A titled group of sidebar rows ("Free up space").
+struct SidebarSection: Equatable, Sendable {
+    let title: String
+    let items: [SidebarItem]
+}
+
+/// What the main window's detail shows.
+enum DetailScreen: Hashable, Sendable {
+    case map, history, suggestions, junk, macOS, systemData
 }
 
 /// What the sidebar shows, derived from the app model, plus its selection.
@@ -26,11 +79,52 @@ final class SidebarModel {
     var selection: SidebarItem = .disk
 
     @ObservationIgnored let app: AppModel
+    /// Suggestions, Junk files, System Data and macOS: the sections' values
+    /// and their screens.
+    @ObservationIgnored let reclaim: ReclaimModel
     @ObservationIgnored private let now: () -> Date
 
-    init(app: AppModel, now: @escaping () -> Date = Date.init) {
+    init(app: AppModel, reclaim: ReclaimModel? = nil, now: @escaping () -> Date = Date.init) {
         self.app = app
+        self.reclaim = reclaim ?? ReclaimModel(app: app)
         self.now = now
+    }
+
+    /// The sections, in the mockup's order: Storage, Free up space, Your
+    /// Mac, Over time.
+    static let sections = [
+        SidebarSection(title: "Storage", items: [.disk]),
+        SidebarSection(title: "Free up space", items: [.suggestions, .junk]),
+        SidebarSection(title: "Your Mac", items: [.macOS, .systemData]),
+        SidebarSection(title: "Over time", items: [.history]),
+    ]
+
+    /// The screen the selection shows.
+    var screen: DetailScreen {
+        switch selection {
+        case .disk: .map
+        case .suggestions: .suggestions
+        case .junk: .junk
+        case .macOS: .macOS
+        case .systemData: .systemData
+        case .history: .history
+        }
+    }
+
+    /// A row's trailing value: what Suggestions and Junk files free
+    /// (reclaimable), the size of macOS and of System Data; `nil` until it
+    /// is known, and for rows without one.
+    func value(for item: SidebarItem) -> String? {
+        let bytes: UInt64?
+        switch item {
+        case .suggestions: bytes = reclaim.page?.totals.reclaimable
+        // What Junk files ticks when it opens (its header), not all it lists (D6).
+        case .junk: bytes = reclaim.page?.junkTicked.reclaimable
+        case .macOS: bytes = app.disk.map(\.macos)
+        case .systemData: bytes = reclaim.systemData?.total ?? app.disk.map(\.systemData)
+        case .disk, .history: bytes = nil
+        }
+        return bytes.map { ByteFormat.string($0, binary: app.settings.binary) }
     }
 
     /// The disk card's title.

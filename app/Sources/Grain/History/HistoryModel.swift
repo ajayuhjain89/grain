@@ -45,12 +45,14 @@ final class HistoryModel {
     @MainActor
     func load(engine: any EngineAPI, mover: any FileMover) async {
         do {
+            // Trashes and command runs (no item to put back; "Stopped"
+            // when the user stopped one).
             let fresh = try await engine.history()
             let total = try await engine.freedSince()
             nonisolated(unsafe) let all = fresh
             let present = await Task.detached { () -> Set<String> in
                 var ids = Set<String>()
-                for e in all where e.putBackAt == nil {
+                for e in all where e.kind == .trash && e.putBackAt == nil {
                     if let id = try? mover.identity(URL(filePath: e.trashPath)), id.dev == e.dev, id.inode == e.inode {
                         ids.insert(e.id)
                     }
@@ -73,12 +75,12 @@ final class HistoryModel {
     /// Whether Put back can be offered: the item is still in the Trash and
     /// wasn't put back.
     func canPutBack(_ e: HistoryEntry) -> Bool {
-        e.putBackAt == nil && inTrash.contains(e.id)
+        e.kind == .trash && e.putBackAt == nil && inTrash.contains(e.id)
     }
 
     /// The item left the Trash (emptied, or moved away) without a Put back.
     func isEmptied(_ e: HistoryEntry) -> Bool {
-        e.putBackAt == nil && !inTrash.contains(e.id)
+        e.kind == .trash && e.putBackAt == nil && !inTrash.contains(e.id)
     }
 
     /// The entries by day, newest first: "Today", "Yesterday", then the
@@ -128,9 +130,19 @@ final class HistoryModel {
         "\(dayTitle(calendar.startOfDay(for: Self.date(e)))), \(time(e))"
     }
 
-    /// The row's name: the last path component.
+    /// The row's name: the last path component; a command run's command.
     static func name(_ e: HistoryEntry) -> String {
-        URL(filePath: e.originalPath).lastPathComponent
+        if e.kind == .command {
+            guard let tool = e.command.first else { return e.source }
+            return CommandText.line(tool: tool, args: Array(e.command.dropFirst()))
+        }
+        return URL(filePath: e.originalPath).lastPathComponent
+    }
+
+    /// Under the name: "Moved to Trash at 14:05 · from Suggestions", or for
+    /// a command run "Ran at 14:05 · docker.unused_images".
+    func line(_ e: HistoryEntry) -> (String, String) {
+        e.kind == .command ? ("Ran at \(time(e))", e.source) : ("Moved to Trash at \(time(e))", "from \(e.source)")
     }
 
     static func date(_ e: HistoryEntry) -> Date { Date(timeIntervalSince1970: TimeInterval(e.time)) }

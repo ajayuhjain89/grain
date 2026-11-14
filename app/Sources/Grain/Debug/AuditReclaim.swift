@@ -1,0 +1,419 @@
+#if DEBUG
+import Foundation
+@preconcurrency import GrainFFI
+
+/// A Suggestions state the UI audit shows.
+enum AuditSuggestions: String, CaseIterable, Sendable {
+    /// The list with its header, pills and the admin-only note.
+    case list
+    /// Nothing to suggest.
+    case empty
+    /// "Clean N safe items" asking, with "Frees", "Stays" and what was left
+    /// out.
+    case confirm
+    /// A trash rule's detail: an item unticked, one that needs an
+    /// administrator, an open app, a date that is unknown.
+    case detailTrash
+    /// A command rule's detail ("Run docker command…", "By command").
+    case detailCommand
+    /// The command sheet asking: the exact command, "Affects N items",
+    /// "This can't be undone".
+    case commandSheet
+    /// The command sheet after a Docker run: "Freed X", the Docker note,
+    /// the output.
+    case commandDone
+    /// The command sheet while the tool runs: its output so far, the
+    /// 10-minute note, Stop.
+    case commandRunning
+    /// Stop pressed, the tool not gone yet: "Stopping…", Stop disabled.
+    case commandStopping
+    /// The command sheet after Stop: "Stopped · freed X", the note.
+    case commandStopped
+    /// The trash detail with every item unticked: "Frees Zero KB", the
+    /// action disabled.
+    case detailNothingTicked
+    /// "Clean N safe items" moving, Stop pressed: "Stopping after this
+    /// item…".
+    case trashStopping
+
+    /// Whether the state shows the command detail under a command sheet.
+    var showsCommandSheet: Bool {
+        [.commandSheet, .commandDone, .commandRunning, .commandStopping, .commandStopped].contains(self)
+    }
+}
+
+/// A Junk files state the UI audit shows.
+enum AuditJunk: String, CaseIterable, Sendable {
+    /// The three tiers, a command rule with "Run…", the admin-only note.
+    case list
+    /// A rule open to its items.
+    case expanded
+    /// No junk left.
+    case empty
+}
+
+/// A Your Mac screen the UI audit shows.
+enum AuditYourMac: String, CaseIterable, Sendable {
+    /// System Data: the four groups, every action, the unattributed line,
+    /// the container in the inspector.
+    case systemData = "system-data"
+    /// macOS: the sealed parts, Details only.
+    case macOS = "macos"
+}
+
+/// The audit's suggestions: the m3a mockups' rows (with the real disk's
+/// long titles), seeded into a `ReclaimModel` without an engine that has
+/// them.
+@MainActor
+enum AuditReclaim {
+    static let gb: UInt64 = 1_000_000_000
+
+    private static func row(_ id: String, _ title: String, _ reason: String, _ claim: String, _ source: String,
+                            _ safety: SafetyLevel, _ confidence: ConfidenceLevel, _ reclaimable: Double,
+                            onDisk: Double? = nil, items: UInt32 = 3, couldntTell: Bool = false) -> SuggestionRow {
+        SuggestionRow(id: id, title: title, reason: reason,
+                      topEvidence: EvidenceRec(claim: claim, source: source, reliable: true), safety: safety,
+                      confidence: confidence, reclaimable: UInt64(reclaimable * Double(gb)),
+                      onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), itemCount: items,
+                      couldntTell: couldntTell)
+    }
+
+    static let rows: [SuggestionRow] = [
+        row("xcode.derived_data:~/Library/Developer/Xcode/DerivedData", "Xcode DerivedData",
+            "Rebuilt on the next build", "Build cache", "Xcode rule · 3 signals agree", .safe, .high, 27, onDisk: 28),
+        row("caches.apps:~/Library/Caches", "App caches", "Apps rebuild them when needed", "Cache folders",
+            "Caches rule", .safe, .high, 14, onDisk: 15),
+        row("docker.unused_images:docker", "Docker images not used by any container",
+            "Downloaded again with docker pull", "No container uses them", "docker", .review, .medium, 5.4),
+        row("projects.dependencies:~/Developer", "Dependencies in idle projects",
+            "Downloaded again with npm install", "Git untouched for 9 months", "git · 14 projects", .review,
+            .medium, 11.2, items: 14),
+        row("apps.unused:/Applications/MATLAB_R2026b.app", "MATLAB_R2026b",
+            "Not opened in 7 months", "Last opened 12 April", "Spotlight · its data folders have no dates",
+            .review, .low, 9.7, onDisk: 10.4, items: 1),
+        row("apps.extras:/Applications/GarageBand.app", "Slim GarageBand", "Sound library you can download again",
+            "Downloadable content", "GarageBand rule", .review, .medium, 0, items: 1),
+        row("apps.unused:/Applications/zoom.us.app", "zoom.us", "Couldn't tell when it was last opened",
+            "Last used: unknown", "Spotlight", .review, .low, 1.5, items: 1, couldntTell: true),
+        row("apps.unused:/Applications/Microsoft Remote Desktop Beta Preview.app",
+            "Microsoft Remote Desktop Beta Preview", "Couldn't tell when it was last opened", "Last used: unknown",
+            "Spotlight", .review, .low, 0.4, items: 1, couldntTell: true),
+    ]
+
+    static func page(empty: Bool) -> SuggestionsPage {
+        let shown = empty ? [] : rows
+        // "Couldn't tell" rows are never in a total.
+        let counted = shown.filter { !$0.couldntTell }
+        let reclaimable = counted.reduce(UInt64(0)) { $0 + $1.reclaimable }
+        let onDisk = counted.reduce(UInt64(0)) { $0 + $1.onDisk }
+        let safe = shown.filter { $0.safety == .safe }
+        let safeR = safe.reduce(UInt64(0)) { $0 + $1.reclaimable }
+        let safeD = safe.reduce(UInt64(0)) { $0 + $1.onDisk }
+        return SuggestionsPage(rows: shown, totals: TotalsRec(onDisk: onDisk, reclaimable: reclaimable,
+                                                              shared: onDisk - reclaimable),
+                               safeTotals: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
+                               safeCount: empty ? 0 : 6, purgeable: empty ? 0 : 4 * gb,
+                               inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
+                               junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR))
+    }
+
+    static func safe() -> SafeClean {
+        SafeClean(nodes: (1...6).map { NodeRef(generation: 1, id: UInt32($0)) },
+                  frees: TotalsRec(onDisk: 43 * gb, reclaimable: 41 * gb, shared: 2 * gb), openApps: ["Slack"],
+                  openAppItems: 1, needsAdminItems: 1,
+                  stays: ["Your projects and Xcode", "Your apps and their settings"])
+    }
+
+    /// "Clean 6 safe items" asking.
+    static func confirmation() -> TrashConfirmation {
+        let s = safe()
+        return TrashConfirmation(bytes: 43 * gb, names: ["Grain-abcdef", "Signal-ghijkl", "WebKit-mnopqr",
+                                                          "com.spotify.client", "com.google.Chrome", "Arc"],
+                                 frees: s.frees.reclaimable, onDisk: s.frees.onDisk, stays: s.stays,
+                                 leftOut: s.leftOutLine)
+    }
+
+    private static func item(_ path: String, node: UInt32?, command: String? = nil, _ reclaimable: Double,
+                             daysAgo: Int64?, owner: (String, String)? = nil, needsAdmin: Bool = false,
+                             ticked: Bool = true, canKeep: Bool = true) -> DetailItem {
+        let now = Int64(Date().timeIntervalSince1970)
+        return DetailItem(key: ItemKeyRec(path: command.map { "docker:\($0)" } ?? path, inode: UInt64(node ?? 0)),
+                          node: node.map { NodeRef(generation: 1, id: $0) }, commandItem: command,
+                          name: command ?? URL(filePath: path).lastPathComponent, path: command == nil ? path : "",
+                          lastUsed: daysAgo.map { now - $0 * 86_400 }, reclaimable: UInt64(reclaimable * Double(gb)),
+                          onDisk: UInt64(reclaimable * Double(gb)), ownerBundleId: owner?.0, ownerName: owner?.1,
+                          needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin, canKeep: canKeep)
+    }
+
+    static func detail(_ kind: AuditSuggestions) -> DetailState? {
+        switch kind {
+        case .detailTrash:
+            let caches = "/Users/me/Library/Caches"
+            let items = [
+                item("\(caches)/com.tinyspeck.slackmacgap", node: 21, 8, daysAgo: 2,
+                     owner: ("com.tinyspeck.slackmacgap", "Slack")),
+                item("\(caches)/com.spotify.client", node: 22, 4, daysAgo: 40),
+                item("\(caches)/com.microsoft.VSCode.ShipIt/update.1.96.2", node: 23, 2, daysAgo: nil),
+                item("/Library/Caches/com.apple.iconservices.store", node: 24, 0.5, daysAgo: 400, needsAdmin: true),
+            ]
+            let d = SuggestionDetail(row: rows[1], items: items,
+                                     evidence: [EvidenceRec(claim: "Cache folders", source: "Caches rule", reliable: true),
+                                                EvidenceRec(claim: "Apps rebuild them", source: "App lens", reliable: true),
+                                                EvidenceRec(claim: "Last used: unknown for 1 folder", source: "",
+                                                            reliable: false)],
+                                     consequence: "Apps may start a little slower once while they rebuild their caches.",
+                                     comesBack: .automatically, stays: "Your apps and their settings", action: .trash,
+                                     ruleId: "caches.apps", ruleTitle: "App caches", allOrNothing: false)
+            let ticked = Set([items[0].key, items[1].key])
+            return DetailState(detail: d, ticked: ticked, frees: TotalsRec(onDisk: 12 * gb, reclaimable: 12 * gb, shared: 0),
+                               openApps: ["Slack"])
+        case .detailCommand:
+            let items = [
+                item("", node: nil, command: "postgres:15", 1.9, daysAgo: 120),
+                item("", node: nil, command: "node:18-bullseye", 1.1, daysAgo: 210),
+                item("", node: nil, command: "grain-dev", 2.4, daysAgo: 1),
+            ]
+            let d = SuggestionDetail(row: rows[2], items: items,
+                                     evidence: [EvidenceRec(claim: "No container uses these images", source: "docker",
+                                                            reliable: true),
+                                                EvidenceRec(claim: "Not pulled or run in 4+ months", source: "docker",
+                                                            reliable: true),
+                                                EvidenceRec(claim: "Build cache has no reliable date", source: "",
+                                                            reliable: false)],
+                                     consequence: "The next docker run of these images downloads them again (minutes, a "
+                                         + "few GB of bandwidth). Containers and volumes are not touched.",
+                                     comesBack: .byCommand(command: "docker pull postgres:15 node:18-bullseye"),
+                                     stays: "Containers and volumes",
+                                     action: .command(tool: "docker", args: ["image", "rm", "--force"]),
+                                     ruleId: "docker.unused_images", ruleTitle: "Docker", allOrNothing: false)
+            return DetailState(detail: d, ticked: Set([items[0].key, items[1].key]),
+                               frees: TotalsRec(onDisk: 3 * gb, reclaimable: 3 * gb, shared: 0), openApps: [])
+        case .detailNothingTicked:
+            guard let d = detail(.detailTrash) else { return nil }
+            return DetailState(detail: d.detail, ticked: [], frees: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                               openApps: [])
+        default:
+            return nil
+        }
+    }
+
+    /// The trash sheet's progress for `kind` (Stop pressed on item 3 of 6).
+    static func progress(_ kind: AuditSuggestions) -> TrashProgress? {
+        kind == .trashStopping ? TrashProgress(current: 3, total: 6, stopping: true) : nil
+    }
+
+    // MARK: - Junk files
+
+    private static func junkRule(_ id: String, _ title: String, _ explanation: String, stays: String?,
+                                 action: ActionRec = .trash, allOrNothing: Bool = false,
+                                 _ items: [DetailItem]) -> JunkRule {
+        let usable = items.filter { !$0.needsAdmin }
+        let r = usable.reduce(UInt64(0)) { $0 + $1.reclaimable }
+        let d = usable.reduce(UInt64(0)) { $0 + $1.onDisk }
+        return JunkRule(id: id, ruleId: String(id.prefix { $0 != ":" }), title: title, explanation: explanation, stays: stays,
+                        totals: TotalsRec(onDisk: d, reclaimable: r, shared: d - r), items: items,
+                        action: action, allOrNothing: allOrNothing,
+                        tickedByDefault: items.contains { $0.tickedByDefault })
+    }
+
+    /// The tiers of the mockup's Junk screen, with the real disk's rules.
+    static func junkGroups() -> [JunkGroup] {
+        let lib = "/Users/me/Library"
+        let dev = "/Users/me/Developer"
+        return [
+            JunkGroup(tier: .nothingBreaks, rules: [
+                junkRule("caches.apps", "App caches", "Data apps keep for speed. Re-created as needed.",
+                         stays: "Your apps and their settings",
+                         [item("\(lib)/Caches/com.spotify.client", node: 22, 4, daysAgo: 40),
+                          item("\(lib)/Caches/com.google.Chrome", node: 23, 8.1, daysAgo: 1),
+                          item("/Library/Caches/com.apple.iconservices.store", node: 24, 0.5, daysAgo: nil,
+                               needsAdmin: true)]),
+                junkRule("xcode.derived_data", "Xcode DerivedData", "Build products Xcode makes again on the next build.",
+                         stays: "Your projects and Xcode",
+                         [item("\(lib)/Developer/Xcode/DerivedData/Grain-abcdef", node: 11, 14.6, daysAgo: 30)]),
+                junkRule("projects.build_output", "Build output in idle projects",
+                         "target/, build/ and dist/ folders in projects untouched for 6 months.", stays: "Your source code",
+                         [item("\(dev)/old-site/dist", node: 81, 1.3, daysAgo: 300),
+                          item("\(dev)/rust-toy/target", node: 82, 4.2, daysAgo: 400)]),
+            ]),
+            JunkGroup(tier: .comesBack, rules: [
+                junkRule("projects.dependencies", "Dependencies in idle projects",
+                         "Downloaded again with npm install (or your package manager).", stays: "Your source code",
+                         [item("\(dev)/old-site/node_modules", node: 83, 2.2, daysAgo: 300)]),
+                junkRule("docker.build_cache", "Docker build cache", "Rebuilt by the next docker build.",
+                         stays: "Images, containers and volumes",
+                         action: .command(tool: "docker", args: ["builder", "prune", "--force"]), allOrNothing: true,
+                         [item("", node: nil, command: "build-cache", 8.6, daysAgo: nil, canKeep: false)]),
+            ]),
+            JunkGroup(tier: .goneForGood, rules: [
+                junkRule("downloads.installers", "Old installers in Downloads",
+                         "Disk images and packages for apps you already have.", stays: "The apps themselves",
+                         [item("/Users/me/Downloads/Xcode_26.dmg", node: 91, 4.1, daysAgo: 90, ticked: false)]),
+                junkRule("apps.unused:/Applications/MATLAB_R2026b.app", "MATLAB_R2026b",
+                         "Not opened in 7 months.", stays: nil,
+                         [item("/Applications/MATLAB_R2026b.app", node: 92, 9.7, daysAgo: 210, ticked: false)]),
+                junkRule("apps.extras", "Slim GarageBand", "Sound library you can download again.",
+                         stays: "GarageBand",
+                         [item("/Library/Application Support/GarageBand", node: 41, 1.2, daysAgo: nil,
+                               needsAdmin: true)]),
+            ]),
+        ]
+    }
+
+    static func seedJunk(_ reclaim: ReclaimModel, _ kind: AuditJunk) {
+        reclaim.auditSeedJunk(kind == .empty ? [] : junkGroups(), page: page(empty: kind == .empty))
+    }
+
+    /// The expanded state opens "Build output in idle projects".
+    static func prepareJunk(_ model: JunkModel, _ kind: AuditJunk) {
+        model.totalsFromEngine = false
+        model.adopt()
+        if kind == .expanded, let rule = model.rules.first(where: { $0.id == "projects.build_output" }) {
+            model.toggleExpanded(rule)
+        }
+    }
+
+    // MARK: - System Data and macOS
+
+    private static func sys(_ group: SystemGroup, _ name: String, _ explanation: String, _ path: String,
+                            _ gbs: Double, _ action: SystemAction, node: UInt32? = nil,
+                            targets: [UInt32] = [], suggestions: [String] = []) -> SystemDataItem {
+        SystemDataItem(group: group, name: name, explanation: explanation, path: path,
+                       bytes: UInt64(gbs * Double(gb)), action: action,
+                       node: node.map { NodeRef(generation: 1, id: $0) },
+                       targets: targets.map { NodeRef(generation: 1, id: $0) }, suggestionIds: suggestions)
+    }
+
+    /// The mockup's System Data, with the real disk's long paths.
+    static func systemDataPage() -> SystemDataPage {
+        let items = [
+            sys(.shrinksOnItsOwn, "Swap and sleep image", "Memory macOS moved to disk. It shrinks when apps quit.",
+                "/System/Volumes/VM", 6.4, .details),
+            sys(.shrinksOnItsOwn, "Spotlight index", "Makes search fast. macOS rebuilds it automatically.",
+                "/System/Volumes/Data/.Spotlight-V100", 1.8, .details),
+            sys(.shrinksOnItsOwn, "Apple Intelligence models", "Models macOS downloads and removes as it needs them.",
+                "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_GenerativeModels", 4.9, .details),
+            sys(.safeToClear, "App caches", "Data apps keep for speed. Re-created as needed.",
+                "/Users/me/Library/Caches", 5.2, .trash, node: 50, targets: [51, 52],
+                suggestions: ["caches.apps:~/Library/Caches"]),
+            sys(.safeToClear, "Logs and crash reports", "App logs and crash reports. Safe to remove.",
+                "/Users/me/Library/Logs", 0.6, .trash, node: 53, targets: [54],
+                suggestions: ["logs.apps:~/Library/Logs"]),
+            sys(.worthReviewing, "Temporary files", "Files apps left in the temporary folder.",
+                "/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T", 3.1, .showInMap, node: 60),
+            sys(.worthReviewing, "Docker", "Docker's virtual disk: images, volumes and build cache.",
+                "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data", 9.4, .showInMap, node: 61),
+            sys(.needsAdmin, "Other accounts", "Files in other users' home folders. Only an administrator can "
+                + "remove them.", "/Users/guest", 2.2, .unlock, node: 70),
+            sys(.needsAdmin, "System caches", "Caches macOS keeps for every user. Only an administrator can "
+                + "remove them.", "/Library/Caches", 1.3, .unlock, node: 71),
+        ]
+        let sum = items.reduce(UInt64(0)) { $0 + $1.bytes }
+        let unattributed: UInt64 = 1_200_000_000
+        let container = ContainerRec(capacity: 994 * gb, free: 103 * gb, purgeable: 21 * gb,
+                                     volumes: [VolumeRec(name: "Macintosh HD", roles: ["System"], inUse: 14 * gb),
+                                               VolumeRec(name: "Macintosh HD – Data", roles: ["Data"],
+                                                         inUse: 846 * gb),
+                                               VolumeRec(name: "Preboot", roles: ["Preboot"], inUse: 7 * gb),
+                                               VolumeRec(name: "Recovery", roles: ["Recovery"],
+                                                         inUse: 1_300_000_000),
+                                               VolumeRec(name: "VM", roles: ["VM"], inUse: 6_400_000_000)],
+                                     snapshots: ["com.apple.TimeMachine.2026-11-13-090000.local"])
+        return SystemDataPage(total: sum + unattributed, unattributed: unattributed, items: items,
+                              container: container)
+    }
+
+    static func macosItems() -> [SystemDataItem] {
+        [
+            sys(.shrinksOnItsOwn, "Sealed system volume",
+                "A read-only snapshot of macOS, cryptographically verified at every start.", "/", 14.2, .details),
+            sys(.shrinksOnItsOwn, "Preboot", "Files needed before macOS starts, plus Cryptexes.",
+                "/System/Volumes/Preboot", 7.1, .details),
+            sys(.shrinksOnItsOwn, "Recovery", "macOS Recovery, used to repair or reinstall.",
+                "/System/Volumes/Recovery", 1.3, .details),
+            sys(.shrinksOnItsOwn, "Update", "A downloaded macOS update waiting to install.",
+                "/System/Volumes/Update", 0.4, .details),
+        ]
+    }
+
+    // MARK: - Settings › Cleanup
+
+    /// The Cleanup tab with the real disk's packs: a rule off, a tool that
+    /// isn't running, a skipped rule file, two kept items, two put off
+    /// with Not now, the notice.
+    static func cleanup(_ app: AppModel) -> CleanupSettingsModel {
+        func rule(_ id: String, _ title: String, on: Bool = true, _ count: UInt32, problem: String? = nil) -> RuleInfo {
+            RuleInfo(id: id, title: title, pack: String(id.prefix { $0 != "." }), on: on, itemCount: count,
+                     problem: problem)
+        }
+        let rules = [
+            rule("xcode.derived_data", "Xcode DerivedData", 3),
+            rule("xcode.archives", "Old Xcode archives", 0),
+            rule("caches.apps", "App caches", 41),
+            rule("docker.unused_images", "Docker images not used by any container", 0,
+                 problem: "Docker isn't running. Start Docker Desktop to see its images."),
+            rule("docker.build_cache", "Docker build cache", 0,
+                 problem: "Docker isn't running. Start Docker Desktop to see its images."),
+            rule("simulators.unavailable", "Unavailable simulators", 0, problem: "xcrun found no simulators"),
+            rule("apps.unused", "Apps you haven't opened in 6 months", on: false, 4),
+        ]
+        let kept = [
+            KeptItem(key: ItemKeyRec(path: "/Applications/MATLAB_R2026b.app", inode: 31), name: "MATLAB_R2026b.app",
+                     keptAt: 0),
+            KeptItem(key: ItemKeyRec(path: "/Users/me/Library/Caches/com.microsoft.VSCode.ShipIt", inode: 23),
+                     name: "com.microsoft.VSCode.ShipIt", keptAt: 0),
+        ]
+        let model = CleanupSettingsModel(app: app)
+        let now = Int64(Date().timeIntervalSince1970)
+        let notNow = [
+            NotNowItem(key: ItemKeyRec(path: "/Users/me/Library/Caches/com.spotify.client", inode: 22),
+                       name: "com.spotify.client", until: now + 21 * 86_400),
+            NotNowItem(key: ItemKeyRec(path: "/Users/me/Developer/old-site/node_modules", inode: 83),
+                       name: "node_modules", until: now + 29 * 86_400),
+        ]
+        model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept,
+                                  notNow: notNow),
+                        notice: nil)
+        return model
+    }
+
+    static func seedYourMac(_ reclaim: ReclaimModel) {
+        reclaim.auditSeedSystem(systemDataPage(), macos: macosItems())
+    }
+
+    static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
+        let shown: AuditSuggestions = kind.showsCommandSheet ? .detailCommand : kind
+        reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(),
+                          detail: detail(shown))
+    }
+
+    /// The command sheet of `kind`, over the command detail, without
+    /// running anything.
+    static func seedCommand(_ model: SuggestionsModel, _ kind: AuditSuggestions) {
+        guard kind.showsCommandSheet, let d = detail(.detailCommand) else { return }
+        model.commandRequest = CommandRequest(ruleId: d.detail.ruleId, title: d.detail.row.title, tool: "docker",
+                                              items: d.tickedItems.compactMap(\.commandItem), allOrNothing: false,
+                                              stays: d.detail.stays)
+        let plan = CommandPlan(ruleId: d.detail.ruleId, toolPath: "/usr/local/bin/docker",
+                               args: ["image", "rm", "--force"] + d.tickedItems.compactMap(\.commandItem),
+                               items: d.tickedItems, estimated: 3 * gb, undoable: false, allOrNothing: false)
+        let output = ["Untagged: postgres:15", "Deleted: sha256:4f6b1a0c2e9d", "Untagged: node:18-bullseye",
+                      "Deleted: sha256:9a2c7e5b1d03"]
+        switch kind {
+        case .commandSheet:
+            model.commandSheet?.auditSeed(.ready(plan))
+        case .commandRunning:
+            model.commandSheet?.auditSeed(.running(plan), lines: Array(output.prefix(3)))
+        case .commandStopping:
+            model.commandSheet?.auditSeed(.running(plan), lines: Array(output.prefix(3)), stopping: true)
+        case .commandStopped:
+            model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 15, freed: 1_400_000_000,
+                                                                    output: output.prefix(2).joined(separator: "\n"),
+                                                                    stopped: true)))
+        default:
+            model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 0, freed: 2_900_000_000,
+                                                                    output: output.joined(separator: "\n"))))
+        }
+    }
+}
+#endif

@@ -4,7 +4,7 @@
 - **Status:** Pending written-spec review
 - **Owner:** Ayush Jain
 - **Companion documents:**
-  - UI design plan: [`docs/design/2026-10-30-grain-ui-design-plan.md`](../../design/2026-10-30-grain-ui-design-plan.md) (sections 1–31)
+  - UI design plan: [`docs/design/2026-10-30-grain-ui-design-plan.md`](../../design/2026-10-30-grain-ui-design-plan.md) (sections 1–34)
   - Interactive mockup: [`docs/mockups/grain-disk-map.html`](../../mockups/grain-disk-map.html)
 
 This spec defines what Grain does and how it's built. The UI design plan defines exactly how each screen looks and moves. Where the two overlap, the design plan wins on visuals and this spec wins on behaviour and engineering.

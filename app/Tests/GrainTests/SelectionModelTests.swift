@@ -115,7 +115,8 @@ private func planningFake() -> (FakeEngine, Asked) {
     fake.planTrashHandler = { nodes in
         asked.set(nodes)
         // Frees less than the size: a clone shares blocks.
-        return TrashPlan(items: [], bytes: 9_000_000_000, reclaimable: 3_200_000_000, refused: [])
+        return TrashPlan(items: [], bytes: 9_000_000_000, reclaimable: 3_200_000_000,
+                         onDisk: 9_000_000_000, shared: 5_800_000_000, refused: [])
     }
     return (fake, asked)
 }
