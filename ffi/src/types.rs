@@ -735,6 +735,19 @@ pub struct NotNowItem {
     pub until: i64,
 }
 
+/// A file the user marked "Not sensitive", for Settings › Cleanup's
+/// "Protect again" (`unmark_not_sensitive`; final review I5).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct NotSensitiveItem {
+    pub key: ItemKeyRec,
+    /// Its last path component.
+    pub name: String,
+    /// The mark still applies: the file is at its path with the inode,
+    /// mtime and size it had when marked. False when it was edited, moved
+    /// or deleted since (it is protected again, or gone).
+    pub current: bool,
+}
+
 /// Settings › Cleanup.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct RulesPage {
@@ -744,6 +757,8 @@ pub struct RulesPage {
     pub kept: Vec<KeptItem>,
     /// Items put off whose 30 days aren't over, by path (user decision D3).
     pub not_now: Vec<NotNowItem>,
+    /// Files marked "Not sensitive", by path (final review I5).
+    pub not_sensitive: Vec<NotSensitiveItem>,
 }
 
 /// What a Cleanup history entry is.

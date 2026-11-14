@@ -600,6 +600,23 @@ fn not_sensitive_unprotects_one_file_only() {
     let items = w.items(SMART_SHOTS);
     assert!(items.iter().any(|i| i.path == p1.path), "{items:?}");
     assert!(!items.iter().any(|i| i.path.ends_with("Screenshot p2.png")));
+    // Settings lists it, and "Protect again" (or the toast's Undo) takes
+    // the mark off: it is protected again (final review I5).
+    let listed = e.rules().unwrap().not_sensitive;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].key, p1.key);
+    assert_eq!(listed[0].name, "Screenshot p1.png");
+    assert!(listed[0].current);
+    e.unmark_not_sensitive(p1.key.clone()).unwrap();
+    assert!(e.rules().unwrap().not_sensitive.is_empty());
+    assert!(e.debug_wait_relevance().unwrap());
+    assert_eq!(e.suggestions().unwrap().protected_count, 2);
+    let items = w.items(SMART_SHOTS);
+    assert!(!items.iter().any(|i| i.path == p1.path), "{items:?}");
+    let page = e.protected_page("financial".into(), 0, 50).unwrap();
+    assert_eq!(page.len(), 2);
+    // Unmarking a file with no mark changes nothing.
+    e.unmark_not_sensitive(p1.key.clone()).unwrap();
     // A file that is gone can't be marked.
     let mut gone = p1.key.clone();
     gone.inode += 1_000_000;

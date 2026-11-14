@@ -1053,11 +1053,14 @@ fn rules_page(shared: &Shared) -> Result<RulesPage, FfiError> {
         Some(_) => with_reclaim(shared, |_, rc| Ok(counts(Some(rc))))?,
         None => counts(None),
     };
+    let marked = lock(&r.overrides).overrides.not_sensitive_items();
+    let not_sensitive = crate::relevance::not_sensitive_items(shared, marked);
     Ok(RulesPage {
         rules,
         load_errors,
         kept,
         not_now,
+        not_sensitive,
     })
 }
 

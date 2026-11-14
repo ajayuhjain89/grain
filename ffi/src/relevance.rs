@@ -44,8 +44,8 @@ use crate::reclaim::{self, Base};
 use crate::trash::Debounce;
 use crate::{
     guard_ffi, CategoryRec, ContentRec, ContentRequest, Engine, FfiError, FileKeyRec, FileUsageRec,
-    FormatHitRec, ItemKeyRec, KindRec, MetaRec, ProtectedCategory, ProtectedItem, RelevanceScope,
-    TextHitsRec, UsageRec,
+    FormatHitRec, ItemKeyRec, KindRec, MetaRec, NotSensitiveItem, ProtectedCategory, ProtectedItem,
+    RelevanceScope, TextHitsRec, UsageRec,
 };
 use grain_core::index::{Index, NodeId};
 use grain_core::junk::{Finding, FindingItem};
@@ -648,7 +648,12 @@ fn usage(u: UsageRec) -> Usage {
         use_count: u.use_count,
         used_dates: u.used_dates,
         date_added: u.date_added,
-        where_from: u.where_from,
+        // Only the host and file name are kept: a signed URL's tokens are
+        // not (final review M4).
+        where_from: u
+            .where_from
+            .as_deref()
+            .map(grain_core::relevance::kind::trimmed_source),
         fallback: u.fallback,
     }
 }
@@ -1079,6 +1084,54 @@ fn mark_not_sensitive(shared: &Shared, key: ItemKeyRec) -> Result<(), FfiError> 
     saved
 }
 
+/// "Protect again" on a file marked "Not sensitive" (final review I5): the
+/// mark is removed, whatever the file's version, and the suggestions are
+/// rebuilt in the background so it is protected again. A key with no mark
+/// changes nothing.
+fn unmark_not_sensitive(shared: &Shared, key: ItemKeyRec) -> Result<(), FfiError> {
+    let k = ItemKey {
+        path: key.path,
+        inode: key.inode,
+    };
+    let saved = reclaim::change_overrides(shared, |o| o.unmark_not_sensitive(&k));
+    shared
+        .reclaim
+        .relevance
+        .ns_epoch
+        .fetch_add(1, Ordering::SeqCst);
+    kick_refresh(shared);
+    saved
+}
+
+/// The files marked "Not sensitive" for Settings › Cleanup, each with
+/// whether the mark still applies (the file is at its path with the
+/// marked version).
+pub(crate) fn not_sensitive_items(
+    shared: &Shared,
+    marked: Vec<(ItemKey, i64, u64)>,
+) -> Vec<NotSensitiveItem> {
+    let loaded = shared.loaded();
+    let content = loaded.as_ref().map(|l| read(&l.content));
+    marked
+        .into_iter()
+        .map(|(k, mtime, size)| {
+            let current = content.as_ref().is_some_and(|c| {
+                checked::find_live(&c.index, Path::new(&k.path), k.inode)
+                    .and_then(|id| checked::file_stamp(&c.index, id))
+                    .is_some_and(|st| st.mtime == mtime && st.size == size)
+            });
+            NotSensitiveItem {
+                name: k.path.rsplit('/').next().unwrap_or(&k.path).to_string(),
+                key: ItemKeyRec {
+                    path: k.path,
+                    inode: k.inode,
+                },
+                current,
+            }
+        })
+        .collect()
+}
+
 /// Learning changed: the suggestions are built again (no evaluation).
 pub(crate) fn learned(shared: &Shared) {
     lock(&shared.reclaim.overrides).epoch += 1;
@@ -1268,6 +1321,16 @@ impl Engine {
     /// queue.
     pub fn mark_not_sensitive(&self, key: ItemKeyRec) -> Result<(), FfiError> {
         guard_ffi(AssertUnwindSafe(|| mark_not_sensitive(&self.shared, key)))
+    }
+
+    /// "Protect again": take the "Not sensitive" mark off a file (saved
+    /// with the overrides), so it is protected again once the suggestions
+    /// are rebuilt in the background (watch `suggestions_stamp`). Also the
+    /// Undo of "Not sensitive". Settings › Cleanup lists the marked files
+    /// (`RulesPage::not_sensitive`). A key with no mark changes nothing.
+    /// Interactive queue.
+    pub fn unmark_not_sensitive(&self, key: ItemKeyRec) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| unmark_not_sensitive(&self.shared, key)))
     }
 
     /// "Learn from my choices" (saved). Off, every group counts the same and

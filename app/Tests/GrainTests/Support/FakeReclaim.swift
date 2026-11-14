@@ -196,7 +196,7 @@ final class FakeReclaim: @unchecked Sendable {
             let notNow = _hidden.filter { $0.value == "notNow" }.keys.sorted { $0.path < $1.path }.map {
                 NotNowItem(key: $0, name: URL(filePath: $0.path).lastPathComponent, until: _until[$0] ?? 0)
             }
-            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept, notNow: notNow)
+            return RulesPage(rules: infos, loadErrors: _loadErrors, kept: kept, notNow: notNow, notSensitive: [])
         }
     }
 
@@ -296,7 +296,7 @@ final class FakeReclaim: @unchecked Sendable {
                           reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), ownerBundleId: owner?.0,
                           ownerName: owner?.1, needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin,
-                          canKeep: canKeep, timesOpened: nil)
+                          canKeep: canKeep, timesOpened: nil, reason: nil)
     }
 
     private static func fixture() -> [Rule] {

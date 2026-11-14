@@ -127,6 +127,10 @@ protocol EngineAPI: Sendable {
     /// "Not sensitive" on one protected file; Suggestions is rebuilt in the
     /// background (watch `suggestionsStamp`).
     func markNotSensitive(key: ItemKeyRec) async throws
+    /// "Protect again" (and the Undo of "Not sensitive"): takes the mark
+    /// off; Suggestions is rebuilt in the background (watch
+    /// `suggestionsStamp`).
+    func unmarkNotSensitive(key: ItemKeyRec) async throws
     /// "Learn from my choices".
     func setLearning(on: Bool) async throws
     /// Whether "Learn from my choices" is on.

@@ -266,6 +266,26 @@ pub fn is_renamed(f: &FileFeatures) -> bool {
 /// The file name at the end of the download URL, percent-decoded, when it
 /// looks like a file name (has an extension). A URL ending in `download` or
 /// `?id=3` names no file, so the download's default name is unknown.
+/// What Grain keeps of a download URL (final review M4): its scheme, host
+/// and last path component, without the query, fragment or the rest of the
+/// path, where signed URLs carry tokens. Only "is there a source" and the
+/// file name are ever used.
+pub fn trimmed_source(url: &str) -> String {
+    let url = url.trim();
+    let url = url.split(['?', '#']).next().unwrap_or("");
+    let Some((scheme, rest)) = url.split_once("://").filter(|(s, _)| !s.contains(':')) else {
+        // `blob:…`, `data:…` or a bare string: only that there is one.
+        return url.split(':').next().unwrap_or("").to_string() + ":";
+    };
+    match rest.split_once('/') {
+        Some((host, path)) => {
+            let last = path.rsplit('/').next().unwrap_or("");
+            format!("{scheme}://{host}/{last}")
+        }
+        None => format!("{scheme}://{rest}"),
+    }
+}
+
 fn url_name(f: &FileFeatures) -> Option<String> {
     let url = f.usage.where_from.as_deref()?;
     let url = url.split(['?', '#']).next()?;
@@ -834,5 +854,21 @@ pub(crate) mod tests {
         assert!(!s.is_filed("/Users/me/Downloads/x.png"));
         assert!(s.in_download_dir("/Users/me/Downloads/x.png"));
         assert!(!s.in_download_dir("/Users/me/Downloads/Sub/x.png"));
+    }
+
+    #[test]
+    fn download_sources_keep_no_tokens() {
+        assert_eq!(
+            trimmed_source("https://dl.example.com/a/b/c/Tool%201.dmg?sig=SECRET#x"),
+            "https://dl.example.com/Tool%201.dmg"
+        );
+        assert_eq!(trimmed_source("https://example.com"), "https://example.com");
+        assert_eq!(trimmed_source("blob:https://web.whatsapp.com/123"), "blob:");
+        // The file name still reads as the default name.
+        let f = download(
+            "Tool 1.dmg",
+            &trimmed_source("https://x.com/p/q/Tool%201.dmg?t=1"),
+        );
+        assert!(has_default_name(&f));
     }
 }

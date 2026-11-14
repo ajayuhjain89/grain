@@ -742,8 +742,8 @@ mod tests {
             format!("Aadhaar No.: {aadhaar}"),
             format!("{aadhaar}\nमेरा आधार, मेरी पहचान"),
             format!("Name: A Kumar\nDOB: 01/01/1990\n{aadhaar}\nVID : 9123 4567 8901 2345"),
-            format!("{}", aadhaar.replace(' ', "")),
-            format!("{}", aadhaar.replace(' ', "-")),
+            aadhaar.replace(' ', ""),
+            aadhaar.replace(' ', "-"),
         ] {
             assert!(kinds(&text).contains(&IdKind::Aadhaar), "{text}");
         }

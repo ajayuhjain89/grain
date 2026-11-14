@@ -275,6 +275,10 @@ final class EngineClient: EngineAPI {
         try await call { try $0.markNotSensitive(key: key) }
     }
 
+    func unmarkNotSensitive(key: ItemKeyRec) async throws {
+        try await call { try $0.unmarkNotSensitive(key: key) }
+    }
+
     func setLearning(on: Bool) async throws {
         try await call { try $0.setLearning(on: on) }
     }

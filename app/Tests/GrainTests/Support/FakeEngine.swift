@@ -365,6 +365,13 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         lock.withLock { _notSensitive.append(key) }
         try markNotSensitiveHandler?(key)
     }
+    /// Every `unmarkNotSensitive` key, in order.
+    var unmarked: [ItemKeyRec] { lock.withLock { _unmarked } }
+    private var _unmarked: [ItemKeyRec] = []
+    func unmarkNotSensitive(key: ItemKeyRec) throws {
+        recordQueue()
+        lock.withLock { _unmarked.append(key) }
+    }
     func setLearning(on: Bool) throws {
         recordQueue()
         learning = on

@@ -470,7 +470,7 @@ enum AuditReclaim {
                        name: "node_modules", until: now + 29 * 86_400),
         ]
         model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept,
-                                  notNow: notNow),
+                                  notNow: notNow, notSensitive: []),
                         notice: nil, learning: true)
         return model
     }

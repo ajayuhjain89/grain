@@ -436,6 +436,7 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
         try real.protectedPage(category: category, offset: offset, limit: limit)
     }
     func markNotSensitive(key: ItemKeyRec) throws { try real.markNotSensitive(key: key) }
+    func unmarkNotSensitive(key: ItemKeyRec) throws { try real.unmarkNotSensitive(key: key) }
     func setLearning(on: Bool) throws { try real.setLearning(on: on) }
     func learningEnabled() throws -> Bool { try real.learningEnabled() }
     func resetLearning() throws { try real.resetLearning() }

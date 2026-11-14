@@ -284,6 +284,19 @@ impl Overrides {
         v
     }
 
+    /// Every file marked "Not sensitive", with the mtime and size of the
+    /// version marked, sorted by path (Settings › Cleanup's "Protect
+    /// again": final review I5).
+    pub fn not_sensitive_items(&self) -> Vec<(ItemKey, i64, u64)> {
+        let mut v: Vec<_> = self
+            .not_sensitive
+            .iter()
+            .map(|(k, &(mtime, size))| (k.clone(), mtime, size))
+            .collect();
+        v.sort();
+        v
+    }
+
     /// Every kept item with the time it was kept, sorted by path.
     pub fn kept(&self) -> Vec<(ItemKey, i64)> {
         let mut v: Vec<_> = self.keep.iter().map(|(k, &at)| (k.clone(), at)).collect();
@@ -341,7 +354,22 @@ impl Overrides {
             source: std::io::Error::other(e),
         })?;
         std::fs::create_dir_all(&self.dir).map_err(|e| io_error(&self.dir, e))?;
-        std::fs::write(&tmp, bytes).map_err(|e| io_error(&tmp, e))?;
+        // It names the files marked "Not sensitive": only this user reads
+        // it (final review M11).
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| io_error(&tmp, e))?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .and_then(|()| file.write_all(&bytes))
+                .map_err(|e| io_error(&tmp, e))?;
+        }
         std::fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))
     }
 }
@@ -478,12 +506,21 @@ mod tests {
         // Another inode at the path is another file.
         assert!(!o.is_not_sensitive(&key("/Users/me/Downloads/notes.pdf", 10), 100, 2000));
         o.save().unwrap();
+        // It names files: only this user reads it (M11).
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.path().join("overrides.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         let (mut o2, notice) = Overrides::load(d.path(), c);
         assert!(notice.is_none());
         assert!(o2.is_not_sensitive(&k, 100, 2000));
         assert_eq!(o2.not_sensitive_len(), 1);
+        assert_eq!(o2.not_sensitive_items(), [(k.clone(), 100, 2000)]);
         o2.unmark_not_sensitive(&k);
         assert!(!o2.is_not_sensitive(&k, 100, 2000));
+        assert!(o2.not_sensitive_items().is_empty());
         // An older file without the list still loads.
         std::fs::write(d.path().join("overrides.json"), r#"{"v":1,"keep":[]}"#).unwrap();
         let (o3, notice) = Overrides::load(d.path(), Arc::new(SystemClock));
