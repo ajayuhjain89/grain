@@ -875,6 +875,14 @@ mod smart {
             // No download source: Unknown, never suggested (ruling F9).
             spec("Downloads/Mine.dmg", opened(420, &[400]), None),
         ];
+        // Four opened installers don't show the kind records use (user
+        // decision D1: 5 real opens); none is suggested.
+        let w = World::new(specs.clone());
+        let o = w.run(&w.learning(), &w.overrides());
+        assert!(o.row("smart.installers_used").is_none());
+        // A fifth, used recently (too young to suggest), does.
+        let mut specs = specs;
+        specs.push(dl("Downloads/Other.pkg", opened(30, &[20])));
         let w = World::new(specs);
         let o = w.run(&w.learning(), &w.overrides());
         assert!(o.rules.rules.iter().all(|r| r.id != "installers.old"));

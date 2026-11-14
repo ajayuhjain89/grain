@@ -11,14 +11,19 @@
 //!   at least that long ago. A file never opened counts only with proof
 //!   that use is recorded there: 5 other files in its group used after it
 //!   was added.
-//! - A kind group where fewer than 10 % of the files have any used date is
-//!   never suggested: it doesn't record use on this Mac.
+//! - A kind with fewer than 5 real opens recorded ([`PROOF`]) is never
+//!   suggested: it doesn't record use on this Mac (user decision D1,
+//!   2026-11-14, replacing "10 % of its files have a used date"; arrival
+//!   stamps don't count).
+//! - A file never opened, with its proof from its own kind and folder, is
+//!   Medium on the 180-day default window too (D1); without that proof it
+//!   is never a candidate.
 //!
 //! **The last-opened fallback** (Spotlight off, user decision 2026-11-14):
 //! a file's own last-opened date and creation time, no count, no per-day
 //! history ([`Usage::fallback`]). The rules are the same, but such a
-//! candidate is at most Medium, and on a fallback window it is Low (never
-//! suggested).
+//! candidate is at most Medium, and one with a last-opened date on a
+//! fallback window is Low (never suggested).
 //!
 //! **An arrival stamp is not an open** (ruling, Task 12): browsers and
 //! `screencapture` write the last-opened date when the file is created. A
@@ -204,8 +209,9 @@ pub struct Baselines {
     windows: HashMap<GroupKey, u32>,
     /// Kinds with 20 or more such files over all folders.
     kind_windows: HashMap<KindGroup, u32>,
-    /// Per kind: files with a used date, and all files.
-    recorded: HashMap<KindGroup, (usize, usize)>,
+    /// Per kind: files with a real open recorded (arrival stamps and
+    /// impossible dates left out).
+    recorded: HashMap<KindGroup, usize>,
     /// Per group: every file's last use, sorted (for the never-opened proof).
     uses: HashMap<GroupKey, Vec<i64>>,
 }
@@ -246,10 +252,8 @@ impl Baselines {
         let mut spans: HashMap<GroupKey, Vec<i64>> = HashMap::new();
         let mut kind_spans: HashMap<KindGroup, Vec<i64>> = HashMap::new();
         for (f, kind, c) in &files {
-            let rec = b.recorded.entry(*kind).or_default();
-            rec.1 += 1;
             if c.last_use.is_some() {
-                rec.0 += 1;
+                *b.recorded.entry(*kind).or_default() += 1;
             }
             // A file counts in its top-level folder, and in its own folder
             // when that has a group of its own.
@@ -345,12 +349,10 @@ impl Baselines {
         }
     }
 
-    /// Whether the kind records use on this Mac: 10 % or more of its files
-    /// have a used date.
+    /// Whether the kind records use on this Mac: [`PROOF`] (5) or more of
+    /// its files have a real open recorded (user decision D1, 2026-11-14).
     pub fn recorded(&self, kind: KindGroup) -> bool {
-        self.recorded
-            .get(&kind)
-            .is_some_and(|&(used, all)| all > 0 && used * 10 >= all)
+        self.recorded.get(&kind).is_some_and(|&n| n >= PROOF)
     }
 
     /// Files in group `g` last used after `t`.
@@ -427,7 +429,7 @@ fn reason(kind: KindGroup, w: Window, never_opened: bool, arrived: bool, idle: i
 /// the user filed, tagged or renamed, one opened 3 or more times, one in a
 /// kind group that doesn't record use, one with no date added or with an
 /// impossible date, one Spotlight counts as opened without a date, and one
-/// never opened without proof.
+/// never opened without proof from its own kind and folder.
 pub fn candidates(
     files: &[&FileFeatures],
     b: &Baselines,
@@ -478,9 +480,10 @@ pub fn candidates(
                 (now - l, false, conf)
             }
             None => {
-                // Never opened: only with proof, and a fallback window
-                // drops it from Medium to Low.
-                if w.fallback || b.used_after(&group, added) < PROOF {
+                // Never opened: only with proof from its own kind and
+                // folder (its group). That proof keeps it Medium on the
+                // 180-day window too (user decision D1, 2026-11-14).
+                if b.used_after(&group, added) < PROOF {
                     continue;
                 }
                 (now - added, true, Confidence::Medium)
@@ -718,7 +721,16 @@ mod tests {
             "fallback drops High to Medium"
         );
         assert!(hit.reason.contains("180 days"));
-        // Never opened on a fallback window would be Low: not returned.
+        // Never opened with its proof from the same kind and folder stays
+        // Medium on the 180-day window (user decision D1, 2026-11-14).
+        let hit = find(&c, &never).unwrap();
+        assert!(hit.never_opened);
+        assert_eq!(hit.confidence, Confidence::Medium);
+        // Without that proof it is not a candidate.
+        let mut lone = history(13, |_| 5);
+        lone.push(never.clone());
+        let (b, c) = run(&lone);
+        assert!(b.window(&docs()).fallback);
         assert!(find(&c, &never).is_none());
         // 360 days unused is the threshold: 359 is too soon.
         let soon = shot("Documents/Screenshot s.png", 400, &[359]);
@@ -731,25 +743,35 @@ mod tests {
 
     #[test]
     fn unrecorded_kind_groups_are_skipped() {
-        // 100 screenshots, 9 with used dates (9 %).
-        let mut files: Vec<FileFeatures> = (0..91)
+        // User decision D1 (2026-11-14): a kind records use once 5 real
+        // opens of it are recorded, however many files it has.
+        // 100 screenshots, 4 opened.
+        let mut files: Vec<FileFeatures> = (0..96)
             .map(|i| shot(&format!("Documents/Screenshot z{i}.png"), 400, &[]))
             .collect();
-        let used: Vec<FileFeatures> = (0..9)
+        let used: Vec<FileFeatures> = (0..4)
             .map(|i| shot(&format!("Documents/Screenshot u{i}.png"), 400, &[370]))
             .collect();
         files.extend(used.iter().cloned());
         let (b, c) = run(&files);
         assert!(!b.recorded(KindGroup::Screenshots));
         assert!(c.is_empty());
-        // At 10 % (10 of 100) the kind records use.
+        // The fifth open: 5 of 100 (5 %, under the old 10 % rule) records.
         files.remove(0);
-        files.push(shot("Documents/Screenshot u9.png", 400, &[370]));
+        files.push(shot("Documents/Screenshot u4.png", 400, &[370]));
         let (b, c) = run(&files);
         assert!(b.recorded(KindGroup::Screenshots));
         assert!(find(&c, &used[0]).is_some());
         // A kind with no files at all records nothing.
         assert!(!b.recorded(KindGroup::Videos));
+        // Arrival stamps are not opens: 50 stamped screenshots and 4 real
+        // opens don't record.
+        let mut files: Vec<FileFeatures> = (0..50)
+            .map(|i| stamped(shot(&format!("Documents/Screenshot s{i}.png"), 400, &[]), 3))
+            .collect();
+        files.extend(used.iter().cloned());
+        let (b, _) = run(&files);
+        assert!(!b.recorded(KindGroup::Screenshots));
     }
 
     #[test]
