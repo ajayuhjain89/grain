@@ -940,6 +940,15 @@ extension WindowRenderTests {
             // The label is the row's AXDescription; no "Opens it" hint as its
             // AXHelp (final review M1); its id is the row's.
             #expect(row.accessibilityHelp() != "Opens it")
+            // The evidence line's tooltip reaches AXHelp once, never once
+            // per piece of the line (hand check 2026-11-15: "X, X").
+            for shown in r.reclaim.rows {
+                guard let el = elements.first(where: { $0.accessibilityIdentifier() == shown.id }) else { continue }
+                let evidence = SuggestionRowText(row: shown).evidence
+                let help = el.accessibilityHelp() ?? ""
+                #expect(help.components(separatedBy: evidence).count - 1 <= 1, "\(shown.id) AXHelp: \(help)")
+                #expect(!help.hasPrefix(", ") && !help.hasSuffix(", "), "\(shown.id) AXHelp: \(help)")
+            }
             #expect(row.accessibilityIdentifier() == FakeReclaim.derivedData)
             #expect(labels.contains("Move to Trash: Xcode DerivedData"), "the row's action is its own element")
             _ = row.accessibilityPerformPress()
