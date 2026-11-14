@@ -6,3 +6,4 @@
 //! flags and categories only (spec §6.1, §6.6).
 
 pub mod features;
+pub mod kind;

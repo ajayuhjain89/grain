@@ -424,7 +424,10 @@ mod tests {
         let mut s = FeatureStore::empty(Path::new("/nonexistent"));
         let old = full(7);
         s.put(old.clone());
-        for new_key in [key(7, old.key.mtime + 60, 4096), key(7, old.key.mtime, 5000)] {
+        for new_key in [
+            key(7, old.key.mtime + 60, 4096),
+            key(7, old.key.mtime, 5000),
+        ] {
             let mut new = old.clone();
             new.key = new_key;
             new.content = None;
@@ -518,7 +521,10 @@ mod tests {
             assert!(s.is_empty());
             assert!(notice.unwrap().contains("damaged"));
             assert!(!dir.path().join(FILE).exists());
-            assert_eq!(std::fs::read(dir.path().join(format!("{FILE}.bad"))).unwrap(), bad);
+            assert_eq!(
+                std::fs::read(dir.path().join(format!("{FILE}.bad"))).unwrap(),
+                bad
+            );
             // The next load is quiet: the notice is one-time.
             assert!(FeatureStore::load(dir.path()).1.is_none());
         }
@@ -571,6 +577,8 @@ mod tests {
             assert!(!bytes.windows(PHRASE.len()).any(|w| w == PHRASE.as_bytes()));
         }
         // The check can see strings: the path is there in the decoded body.
-        assert!(decoded.windows(f.path.len()).any(|w| w == f.path.as_bytes()));
+        assert!(decoded
+            .windows(f.path.len())
+            .any(|w| w == f.path.as_bytes()));
     }
 }

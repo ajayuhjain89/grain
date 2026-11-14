@@ -260,6 +260,15 @@ impl Protection {
         }
     }
 
+    /// The protection of the user whose home is `home` (the running app as
+    /// now), for callers that already know the home they judge.
+    pub fn for_home(home: Option<&str>) -> Protection {
+        Protection {
+            home: normalize_home(home).map(str::to_string),
+            app: running_app(),
+        }
+    }
+
     /// [`is_protected`] for a display path given as bytes.
     pub fn is_protected(&self, display_path: &[u8]) -> bool {
         is_protected_in(
