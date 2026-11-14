@@ -96,6 +96,8 @@ fn cost(m: &Matcher) -> u8 {
         Matcher::AppNotInstalled => 2,
         Matcher::ProjectUntouchedDays(_) | Matcher::UnusedDays(_) => 3,
         Matcher::OlderThanDays(_) => 4,
+        // Never evaluated here (smart rules are skipped); cheapest anyway.
+        Matcher::Smart(_) => 0,
     }
 }
 

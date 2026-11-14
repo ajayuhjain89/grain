@@ -535,9 +535,6 @@ const CASES: &[Case] = &[
     case!("pkg.homebrew",
         matches: ["~/Library/Caches/Homebrew"],
         not: ["/opt/homebrew/Cellar/wget"]),
-    case!("installers.old",
-        matches: ["~/Downloads/Old.dmg", "~/Downloads/sub/Tool.pkg"],
-        not: ["~/Downloads/New.dmg", "~/Desktop/Old.dmg", "~/Downloads/notes.txt"]),
     case!("leftovers.deleted_apps",
         matches: ["~/Library/Containers/com.oldvendor.oldapp",
                   "~/Library/Preferences/com.oldvendor.oldapp.plist",
@@ -598,9 +595,6 @@ const CASES: &[Case] = &[
         matches: ["/Applications/Unused.app", "~/Library/Application Support/Unused",
                   "~/Library/Containers/com.example.unused"],
         not: ["/Applications/Daily.app", "~/Library/Application Support/Daily"]),
-    case!("downloads.videos",
-        matches: ["~/Downloads/talk.mp4", "~/Downloads/clip.MOV"],
-        not: ["~/Downloads/new.mkv", "~/Movies/old.mp4", "~/Downloads/Old.dmg"]),
 ];
 
 #[test]
@@ -678,7 +672,6 @@ fn safety_and_comes_back_are_as_the_spec_says() {
         ("pkg.gradle", Safe, Automatically),
         ("pkg.cocoapods", Safe, Automatically),
         ("pkg.homebrew", Safe, Automatically),
-        ("installers.old", Review, No),
         ("leftovers.deleted_apps", Review, No),
         ("ios.software_updates", Safe, Automatically),
         ("extras.garageband_sounds", Review, Automatically),
@@ -707,7 +700,13 @@ fn safety_and_comes_back_are_as_the_spec_says() {
             by_cmd("pyenv install <version>"),
         ),
         ("updaters.leftovers", Safe, Automatically),
-        ("downloads.videos", Review, No),
+        // Smart groups (stage 3b) replace the age-only installer and
+        // download video rules.
+        ("smart.screenshots", Review, No),
+        ("smart.downloads_unopened", Review, No),
+        ("smart.ai_images", Review, No),
+        ("smart.videos_unwatched", Review, No),
+        ("smart.installers_used", Review, No),
         ("docker.unused_images", Review, by_cmd("docker pull")),
         ("docker.build_cache", Review, Automatically),
         ("simulators.unavailable", Review, No),
@@ -744,7 +743,13 @@ fn safety_and_comes_back_are_as_the_spec_says() {
 #[test]
 fn every_builtin_rule_has_a_fixture_test() {
     let set = rules::load(builtin(), None);
-    let builtin_ids: HashSet<&str> = set.rules.iter().map(|r| r.id.as_str()).collect();
+    // Smart rules match nothing here; `tests/smart.rs` covers them.
+    let builtin_ids: HashSet<&str> = set
+        .rules
+        .iter()
+        .filter(|r| !r.is_smart())
+        .map(|r| r.id.as_str())
+        .collect();
     let ids = || {
         CASES
             .iter()
@@ -839,6 +844,36 @@ fn every_rule_matches_its_fixtures_and_not_its_near_misses() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+fn smart_rules_match_nothing_in_rule_evaluation_and_old_age_rules_are_gone() {
+    let w = World::new();
+    assert!(w.findings.iter().all(|f| !f.rule_id.starts_with("smart.")));
+    for gone in ["installers.old", "downloads.videos"] {
+        assert!(w.set.rules.iter().all(|r| r.id != gone), "{gone}");
+    }
+    // Nothing offers old installers or videos in Downloads by age any more.
+    for path in ["~/Downloads/Old.dmg", "~/Downloads/talk.mp4"] {
+        assert_eq!(w.covered(path), None, "{path}");
+    }
+    let smart: Vec<&str> = w
+        .set
+        .rules
+        .iter()
+        .filter(|r| r.is_smart())
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(
+        smart,
+        [
+            "smart.screenshots",
+            "smart.downloads_unopened",
+            "smart.ai_images",
+            "smart.videos_unwatched",
+            "smart.installers_used"
+        ]
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@
 //! problem) and the reason.
 
 use super::model::{
-    EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet, Toolchain,
+    EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet, SmartGroup, Toolchain,
 };
 use crate::classify::ProjectPart;
 use crate::explain::ComesBack;
@@ -46,11 +46,11 @@ pub fn load(builtin: &[(&str, &str)], user_dir: Option<&Path>) -> RuleSet {
     let mut set = RuleSet::default();
     let mut ids = HashSet::new();
     for (name, src) in builtin {
-        load_pack(name, src, &mut ids, &mut set);
+        load_pack(name, src, true, &mut ids, &mut set);
     }
     if let Some(dir) = user_dir {
         for (file, src) in user_files(dir, &mut set.errors) {
-            load_pack(&file, &src, &mut ids, &mut set);
+            load_pack(&file, &src, false, &mut ids, &mut set);
         }
     }
     set
@@ -99,7 +99,7 @@ fn line_of(src: &str, at: usize) -> usize {
         + 1
 }
 
-fn load_pack(file: &str, src: &str, ids: &mut HashSet<String>, set: &mut RuleSet) {
+fn load_pack(file: &str, src: &str, builtin: bool, ids: &mut HashSet<String>, set: &mut RuleSet) {
     let raw: RawPack = match toml::from_str(src) {
         Ok(r) => r,
         Err(e) => {
@@ -114,7 +114,7 @@ fn load_pack(file: &str, src: &str, ids: &mut HashSet<String>, set: &mut RuleSet
     for spanned in raw.rule {
         let line = Some(line_of(src, spanned.span().start));
         let table = spanned.into_inner();
-        match parse_rule(&raw.pack, table) {
+        match parse_rule(&raw.pack, table, builtin) {
             Ok(rule) => {
                 if ids.insert(rule.id.clone()) {
                     set.rules.push(rule);
@@ -177,7 +177,7 @@ impl Fields {
     }
 }
 
-fn parse_rule(pack: &str, table: Table) -> Result<Rule, Vec<String>> {
+fn parse_rule(pack: &str, table: Table, builtin: bool) -> Result<Rule, Vec<String>> {
     let mut f = Fields {
         table,
         id: String::new(),
@@ -258,6 +258,28 @@ fn parse_rule(pack: &str, table: Table) -> Result<Rule, Vec<String>> {
                 "`unused_days` picks unused apps and their data; it can't be combined with other matchers"
                     .into(),
             );
+        }
+    }
+
+    // A smart group (stage 3b) is code, not a pattern: built-in only, alone,
+    // and always review, gone for good, to the Trash (ruling F19).
+    if let Some(m) = &matchers {
+        if m.iter().any(|m| matches!(m, Matcher::Smart(_))) {
+            if !builtin {
+                f.fail("`smart` groups are built into Grain; a user pack can't use them".into());
+            }
+            if m.len() > 1 {
+                f.fail("`smart` can't be combined with other matchers".into());
+            }
+            if safety.is_some_and(|s| s != RuleSafety::Review)
+                || comes_back.as_ref().is_some_and(|c| *c != ComesBack::No)
+                || action.as_ref().is_some_and(|a| *a != RuleAction::Trash)
+            {
+                f.fail(
+                    "a `smart` rule must be safety = \"review\", comes_back = \"no\" and action = \"trash\""
+                        .into(),
+                );
+            }
         }
     }
 
@@ -387,6 +409,7 @@ const MATCHER_KEYS: &[&str] = &[
     "not_macos",
     "toolchain_not_default",
     "project_part",
+    "smart",
 ];
 
 fn matchers(v: Value) -> Result<Vec<Matcher>, Vec<String>> {
@@ -434,6 +457,14 @@ fn matcher(key: &str, v: Value) -> Result<Matcher, String> {
             Some("build_output") => Ok(Matcher::ProjectPart(ProjectPart::BuildOutput)),
             _ => Err("`project_part` must be \"dependencies\" or \"build_output\"".into()),
         },
+        "smart" => v
+            .as_str()
+            .and_then(SmartGroup::from_name)
+            .map(Matcher::Smart)
+            .ok_or_else(|| {
+                let names: Vec<&str> = SmartGroup::ALL.iter().map(|g| g.name()).collect();
+                format!("`smart` must be one of {}", names.join(", "))
+            }),
         "dir_name" => names(key, v).map(Matcher::DirName),
         "file_ext" => names(key, v).map(Matcher::FileExt),
         "older_than_days" => days(key, v).map(Matcher::OlderThanDays),
@@ -556,6 +587,53 @@ match = { path_glob = "~/Library/Developer/CoreSimulator/Devices/*" }
                 tool: "xcrun".into(),
                 args: vec!["simctl".into(), "delete".into(), "unavailable".into()],
             }
+        );
+    }
+
+    const SMART_BODY: &str = "safety = \"review\"\nconsequence = \"c\"\ncomes_back = \"no\"\nevidence = [\"spotlight\"]\n";
+
+    #[test]
+    fn smart_rules_load_only_as_builtin_review_no_trash_and_alone() {
+        let good = pack(&format!(
+            "{SMART_BODY}match = {{ smart = \"screenshots\" }}"
+        ));
+        let set = builtin_only(&good);
+        assert!(set.errors.is_empty(), "{:?}", set.errors);
+        let r = &set.rules[0];
+        assert_eq!(r.matchers, vec![Matcher::Smart(SmartGroup::Screenshots)]);
+        assert_eq!(r.smart_group(), Some(SmartGroup::Screenshots));
+        assert!(r.is_smart());
+        for g in SmartGroup::ALL {
+            let src = pack(&format!(
+                "{SMART_BODY}match = {{ smart = \"{}\" }}",
+                g.name()
+            ));
+            assert_eq!(builtin_only(&src).rules[0].smart_group(), Some(g));
+        }
+        // Each wrong shape is an error and the rule is skipped.
+        for body in [
+            format!("{SMART_BODY}match = {{ smart = \"photos\" }}"),
+            format!("{SMART_BODY}match = {{ smart = \"screenshots\", in_downloads = true }}"),
+            "safety = \"safe\"\nconsequence = \"c\"\ncomes_back = \"automatically\"\nevidence = [\"spotlight\"]\nmatch = { smart = \"screenshots\" }".to_string(),
+            "safety = \"review\"\nconsequence = \"c\"\ncomes_back = \"automatically\"\nevidence = [\"spotlight\"]\nmatch = { smart = \"screenshots\" }".to_string(),
+        ] {
+            let set = builtin_only(&pack(&body));
+            assert!(set.rules.is_empty(), "{body}");
+            assert!(!set.errors.is_empty(), "{body}");
+        }
+        let command = "pack = \"T\"\n[[rule]]\nid = \"t.c\"\ntitle = \"C\"\nexplanation = \"x\"\n\
+             safety = \"review\"\nconsequence = \"c\"\ncomes_back = \"no\"\nevidence = [\"tool\"]\n\
+             action = { command = \"docker\" }\nmatch = { smart = \"screenshots\" }\n";
+        assert!(builtin_only(command).rules.is_empty());
+        // A user pack can't use it (ruling F19).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mine.toml"), &good).unwrap();
+        let set = load(&[], Some(dir.path()));
+        assert!(set.rules.is_empty());
+        assert!(
+            set.errors[0].reason.contains("built into Grain"),
+            "{:?}",
+            set.errors
         );
     }
 

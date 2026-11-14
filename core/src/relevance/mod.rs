@@ -11,3 +11,4 @@ pub mod ids;
 pub mod kind;
 pub mod learn;
 pub mod sensitive;
+pub mod smart;

@@ -683,7 +683,11 @@ mod suggest {
             .file("~/Library/Application Support/Unused/db", 10 * KB, 200)
             .app("/Applications/Mystery.app", "com.example.mystery", 40 * KB)
             .file("~/Library/Caches/com.example.app/Cache.db", 10 * KB, 1)
-            .file("~/Downloads/Old.dmg", 10 * KB, 90);
+            .file(
+                "~/Library/Developer/Xcode/Archives/2026-01-01/App.xcarchive",
+                10 * KB,
+                90,
+            );
         let mut u = FakeUsage::default();
         u.apps
             .insert("/Applications/Unused.app".into(), NOW - 200 * DAY);
@@ -700,7 +704,7 @@ mod suggest {
                 .collect()
         };
         assert!(ticks("caches.app_caches").iter().all(|&t| t));
-        assert!(ticks("installers.old").iter().all(|&t| !t));
+        assert!(ticks("xcode.archives").iter().all(|&t| !t));
         assert!(ticks("apps.unused:/Applications/Unused.app")
             .iter()
             .all(|&t| !t));

@@ -18,6 +18,10 @@
 //!   opened" when Spotlight has no date (never "not opened"; the evidence
 //!   line says "Last used: unknown"); for app extras "Keeps <App>; removes
 //!   what it downloads again by itself".
+//! - **Smart rows** (stage 3b, `relevance::smart`): confidence is the lowest
+//!   of the items' own, each from its usage evidence only (Spotlight and
+//!   [`USAGE_BASELINE`]; the content check says nothing about use), and the
+//!   top evidence is the Spotlight baseline sentence (ruling F13).
 //! - **Couldn't tell:** an unused-app suggestion with no Spotlight date is
 //!   flagged [`Suggestion::couldnt_tell`], to be shown apart; it is Low, so
 //!   Review and unticked.
@@ -58,6 +62,9 @@ const UNUSED_APPS: &str = "apps.unused";
 /// The pack whose rules slim an app that stays.
 const APP_EXTRAS: &str = "App extras";
 const DAY: i64 = 86_400;
+/// The evidence source of a smart item's learned window: reliable only for
+/// a window learned from 20 or more files and a file with used dates.
+pub const USAGE_BASELINE: &str = "Usage baseline";
 
 /// One row of Suggestions, with everything its detail view shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +121,10 @@ pub struct SuggestionItem {
     pub key: ItemKey,
     /// Ticked when the detail view opens (see [`build`]).
     pub ticked: bool,
+    /// Times opened, for a smart item (`Some(0)`: never opened); `None` for
+    /// everything else. [`build`] leaves it `None`;
+    /// `relevance::smart::annotate` fills it.
+    pub times_opened: Option<u32>,
 }
 
 /// What an item is.
@@ -193,6 +204,17 @@ pub fn confidence(evidence: &[Evidence], needs: &[EvidenceKind]) -> Confidence {
     }
 }
 
+/// A smart item's confidence, from its usage evidence only: Spotlight and
+/// [`USAGE_BASELINE`] (ruling F13).
+pub fn smart_item_confidence(evidence: &[Evidence], needs: &[EvidenceKind]) -> Confidence {
+    let usage: Vec<Evidence> = evidence
+        .iter()
+        .filter(|e| e.source == "Spotlight" || e.source == USAGE_BASELINE)
+        .cloned()
+        .collect();
+    confidence(&usage, needs)
+}
+
 /// [`Totals`] over the distinct files of every item of `suggestions`: a file
 /// reached twice (nested items, hard links) counts once, and a command item
 /// listed twice once.
@@ -269,6 +291,8 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
         let mut items = Vec::new();
         let mut evidence: Vec<Evidence> = Vec::new();
         let mut safety = rule_safety(rule.safety);
+        let smart = rule.is_smart();
+        let mut lowest: Option<Confidence> = None;
         for it in &f.items {
             let id = it.node;
             if !index.is_live(id)
@@ -286,6 +310,10 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
             }
             let node = index.node(id);
             safety = safety.max(Safety::from_u8(node.safety).unwrap_or(Safety::Review));
+            if smart {
+                let c = smart_item_confidence(&it.evidence, &rule.evidence);
+                lowest = Some(lowest.map_or(c, |l| l.min(c)));
+            }
             for e in &it.evidence {
                 push_distinct(&mut evidence, e);
             }
@@ -316,6 +344,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 totals: item_totals,
                 owner_app: owners.of(index, id),
                 ticked: false,
+                times_opened: None,
             });
         }
         if items.is_empty() {
@@ -346,7 +375,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
         };
         let reason = reason(rule, &evidence, input.now);
         out.push(finish(
-            rule, id, title, reason, evidence, safety, totals, items, false,
+            rule, id, title, reason, evidence, safety, totals, items, false, lowest,
         ));
     }
 
@@ -378,6 +407,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 owner_app: None,
                 key,
                 ticked: false,
+                times_opened: None,
             })
             .collect();
         if items.is_empty() {
@@ -405,6 +435,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
             totals,
             items,
             c.all_or_nothing,
+            None,
         ));
     }
 
@@ -422,7 +453,8 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
     out
 }
 
-/// Confidence, safety and top evidence, then the suggestion.
+/// Confidence, safety and top evidence, then the suggestion. `forced` is a
+/// smart row's confidence, worked out from its items.
 #[allow(clippy::too_many_arguments)]
 fn finish(
     rule: &Rule,
@@ -434,8 +466,9 @@ fn finish(
     totals: Totals,
     items: Vec<SuggestionItem>,
     all_or_nothing: bool,
+    forced: Option<Confidence>,
 ) -> Suggestion {
-    let confidence = confidence(&evidence, &rule.evidence);
+    let confidence = forced.unwrap_or_else(|| confidence(&evidence, &rule.evidence));
     let safety = if confidence == Confidence::Low {
         safety.max(Safety::Review)
     } else {
@@ -460,7 +493,15 @@ fn finish(
         rule_id: rule.id.clone(),
         title,
         reason,
-        top_evidence: top_evidence(&evidence, &rule.evidence),
+        top_evidence: if rule.is_smart() {
+            evidence
+                .iter()
+                .find(|e| evidence_kind(e) == EvidenceKind::Spotlight)
+                .cloned()
+                .unwrap_or_else(|| top_evidence(&evidence, &rule.evidence))
+        } else {
+            top_evidence(&evidence, &rule.evidence)
+        },
         evidence,
         safety,
         confidence,

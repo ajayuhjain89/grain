@@ -124,6 +124,17 @@ fn clean(u: &Usage, now: i64) -> Clean {
     c
 }
 
+/// Times opened, by Spotlight: the larger of its use count and the distinct
+/// days with a use, impossible dates left out (0 when they spoil the file).
+pub fn times_opened(u: &Usage, now: i64) -> u32 {
+    let c = clean(u, now);
+    if c.spoiled {
+        0
+    } else {
+        c.opens
+    }
+}
+
 /// The nearest-rank percentile `p` (0–100) of `v`, or `None` when empty.
 pub fn percentile(v: &mut [i64], p: u32) -> Option<i64> {
     if v.is_empty() {
@@ -333,9 +344,11 @@ pub fn age_words(secs: i64) -> String {
     }
 }
 
-/// The reason a candidate is shown, quoting the group's window.
-fn reason(kind: KindGroup, w: Window, never_opened: bool, idle: i64) -> String {
-    let habit = if w.fallback {
+/// The group's habit in one sentence, quoting its window: "You usually stop
+/// opening screenshots after 6 days." The same for every file of the group
+/// (the evidence line); [`Candidate::reason`] adds the file's own part.
+pub fn habit(kind: KindGroup, w: Window) -> String {
+    if w.fallback {
         // Ruling: a fallback window is not the user's habit, so it isn't
         // quoted as one.
         format!(
@@ -349,7 +362,12 @@ fn reason(kind: KindGroup, w: Window, never_opened: bool, idle: i64) -> String {
             kind.plural(),
             days_words(w.days)
         )
-    };
+    }
+}
+
+/// The reason a candidate is shown, quoting the group's window.
+fn reason(kind: KindGroup, w: Window, never_opened: bool, idle: i64) -> String {
+    let habit = habit(kind, w);
     if never_opened {
         format!(
             "{habit} This one is {} old and was never reopened.",

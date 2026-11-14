@@ -14,7 +14,7 @@ mod model;
 pub use load::load;
 pub use model::{
     glob_specificity, EvidenceKind, LoadError, Matcher, Rule, RuleAction, RuleSafety, RuleSet,
-    Toolchain,
+    SmartGroup, Toolchain,
 };
 
 /// The built-in packs as `(file name, TOML)`, in load order.
@@ -24,7 +24,9 @@ pub use model::{
 /// whose `~/Library/Caches/*` ties with `~/Library/Caches/*.ShipIt`
 /// (`updaters.toml`), and `dev-tools.toml` (whose `~/.cache/*` is the broad
 /// rule there) comes after the AI model and package manager packs.
-/// `tests/rule_packs.rs` pins both.
+/// `tests/rule_packs.rs` pins both. `smart.toml` holds the smart
+/// suggestion groups (stage 3b), which replace the age-only installer and
+/// download video rules.
 pub fn builtin() -> &'static [(&'static str, &'static str)] {
     macro_rules! pack {
         ($name:literal) => {
@@ -35,18 +37,19 @@ pub fn builtin() -> &'static [(&'static str, &'static str)] {
         pack!("xcode.toml"),
         pack!("projects.toml"),
         pack!("package-managers.toml"),
-        pack!("installers.toml"),
         pack!("leftovers.toml"),
         pack!("ios.toml"),
         pack!("app-extras.toml"),
         pack!("ai-models.toml"),
         pack!("virtual-machines.toml"),
         pack!("updaters.toml"),
-        pack!("downloads.toml"),
         pack!("apps.toml"),
         pack!("docker.toml"),
         pack!("simulators.toml"),
         pack!("dev-tools.toml"),
         pack!("caches.toml"),
+        // Smart groups match nothing in rule evaluation; last, so they
+        // never decide a tie.
+        pack!("smart.toml"),
     ]
 }
