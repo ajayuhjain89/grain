@@ -757,11 +757,19 @@ mod smart {
             .collect();
         assert!(ids.contains(&old));
         assert!(!ids.contains(&o.node("Documents/Screenshot recent.png")));
-        // The reason quotes the baseline, with the top item's own words.
+        // The row's reason quotes the baseline and describes the group,
+        // never one file (final review I4); the item has its own words.
         // (22 reopened screenshots: nearest-rank p90 is the 20th, 20 days.)
         let habit = "You usually stop opening screenshots after 20 days.";
-        assert!(row.reason.starts_with(habit), "{}", row.reason);
-        assert!(row.reason.contains("You last opened it"), "{}", row.reason);
+        let n = row.items.len();
+        assert_eq!(
+            row.reason,
+            format!(
+                "You usually stop opening screenshots in Documents after 20 days. \
+                 These {n} haven't been opened in that time."
+            )
+        );
+        assert!(!row.reason.contains("You last opened it"), "{}", row.reason);
         assert_eq!(row.top_evidence.source, "Spotlight");
         assert_eq!(row.top_evidence.claim, habit);
         assert!(row
@@ -780,6 +788,10 @@ mod smart {
             .unwrap();
         assert_eq!(item.times_opened, Some(1));
         assert_eq!(item.last_used, Some(days_ago(120)));
+        assert_eq!(
+            item.reason.as_deref(),
+            Some("You usually stop opening screenshots after 20 days. You last opened it 4 months ago.")
+        );
         assert_eq!(o.smart.use_counts.get(&old), Some(&1));
         // Items in score order (older, larger first).
         let f = &o.smart.findings[0];
@@ -815,7 +827,12 @@ mod smart {
         let row = o.row("smart.screenshots").expect("a screenshots row");
         assert_eq!(row.confidence, Confidence::Medium);
         assert_eq!(row.top_evidence.source, grain_core::suggest::LAST_OPENED);
-        assert!(row.reason.contains("You last opened it"), "{}", row.reason);
+        assert!(
+            row.reason.contains("haven't been opened in that time")
+                || row.reason.contains("hasn't been opened in that time"),
+            "{}",
+            row.reason
+        );
         assert!(
             !row.evidence
                 .iter()
@@ -832,6 +849,11 @@ mod smart {
         // The fallback has no count: "times opened" is unknown, never 0
         // ("never opened") and never a guess.
         assert_eq!(item.times_opened, None);
+        assert!(item
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("You last opened it"));
         assert_eq!(item.last_used, Some(days_ago(120)));
         assert!(!o.suggested().contains(&o.node(bare)));
     }
@@ -1099,7 +1121,11 @@ mod smart {
         assert!(o.smart_items().contains(&o.node("Downloads/never.pdf")));
         let row = o.row("smart.downloads_unopened").unwrap();
         assert_eq!(row.confidence, Confidence::Medium);
-        assert!(row.reason.contains("was never reopened"), "{}", row.reason);
+        assert!(
+            row.reason.contains("since it arrived") || row.reason.contains("since they arrived"),
+            "{}",
+            row.reason
+        );
         let never = o.node("Downloads/never.pdf");
         let item = row
             .items

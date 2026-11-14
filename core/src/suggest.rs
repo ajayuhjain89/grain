@@ -130,6 +130,9 @@ pub struct SuggestionItem {
     /// everything else. [`build`] leaves it `None`;
     /// `relevance::smart::annotate` fills it.
     pub times_opened: Option<u32>,
+    /// A smart item's own reason ("You last opened it 4 months ago"), for
+    /// the detail; `None` for everything else. Filled like `times_opened`.
+    pub reason: Option<String>,
 }
 
 /// What an item is.
@@ -350,6 +353,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 owner_app: owners.of(index, id),
                 ticked: false,
                 times_opened: None,
+                reason: None,
             });
         }
         if items.is_empty() {
@@ -413,6 +417,7 @@ pub fn build(input: &Input) -> Vec<Suggestion> {
                 key,
                 ticked: false,
                 times_opened: None,
+                reason: None,
             })
             .collect();
         if items.is_empty() {

@@ -709,7 +709,7 @@ extension WindowRenderTests {
                 DetailItem(key: ItemKeyRec(path: path, inode: UInt64(node)), node: NodeRef(generation: 1, id: node),
                            commandItem: nil, name: URL(filePath: path).lastPathComponent, path: path, lastUsed: nil,
                            reclaimable: gb, onDisk: gb, ownerBundleId: nil, ownerName: nil, needsAdmin: false,
-                           tickedByDefault: ticked, canKeep: true, timesOpened: nil)
+                           tickedByDefault: ticked, canKeep: true, timesOpened: nil, reason: nil)
             }
             let leftovers = [item("\(lib)/Application Support/com.old.App", 1, ticked: false),
                              item("\(lib)/Containers/com.old.App", 2, ticked: false)]

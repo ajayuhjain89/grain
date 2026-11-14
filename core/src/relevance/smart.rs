@@ -37,7 +37,8 @@
 //! `suggest::build`.
 
 use super::baseline::{
-    candidates, habit, times_opened, Baselines, Candidate, GroupKey, MIN_REOPENED,
+    age_words, candidates, habit, times_opened, Baselines, Candidate, GroupKey, Window,
+    MIN_REOPENED,
 };
 use super::features::{FeatureStore, FileFeatures, FileKey, SensitiveCategory};
 use super::kind::{has_default_name, kind_of, KindGroup, Scope};
@@ -93,6 +94,16 @@ pub struct Protected {
     pub reason: String,
 }
 
+/// What one suggested item's row reason needs ([`group_reason`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemFacts {
+    pub group: GroupKey,
+    pub window: Window,
+    /// Seconds unused.
+    pub idle: i64,
+    pub never_opened: bool,
+}
+
 /// What [`evaluate`] found.
 #[derive(Debug, Clone, Default)]
 pub struct SmartOutput {
@@ -109,9 +120,12 @@ pub struct SmartOutput {
     /// Times opened per item (`0`: never opened) for the detail (ruling
     /// F15).
     pub use_counts: HashMap<NodeId, u32>,
-    /// Each item's own reason: its group's habit and its age. A row's reason
-    /// is its top item's ([`annotate`]).
+    /// Each item's own reason: its group's habit and its age, for the
+    /// detail (final review I4: never a row's reason, which describes the
+    /// whole group, see [`group_reason`]).
     pub reasons: HashMap<NodeId, String>,
+    /// What a row's reason is built from, per item.
+    pub facts: HashMap<NodeId, ItemFacts>,
     /// Each item's learning group, for the Keep / Not now / trash hooks.
     pub groups: HashMap<NodeId, GroupKey>,
     /// Items in an iCloud-synced folder.
@@ -363,6 +377,15 @@ pub fn evaluate(i: &SmartInput) -> SmartOutput {
                     out.use_counts.insert(node, times_opened(&f.usage, i.now));
                 }
                 out.reasons.insert(node, c.reason.clone());
+                out.facts.insert(
+                    node,
+                    ItemFacts {
+                        group: c.group.clone(),
+                        window: i.baselines.window(&c.group),
+                        idle: c.idle,
+                        never_opened: c.never_opened,
+                    },
+                );
                 out.scores.insert(node, s);
                 out.groups.insert(node, c.group.clone());
                 if f.meta.icloud {
@@ -453,9 +476,72 @@ pub fn protect_rule_findings_with(
     protected
 }
 
-/// Give smart rows their per-file words after `suggest::build`: the reason
-/// is the top item's (spec §6.2's "This one is 4 months old…"), each item
-/// gets its times opened, and a row holding an iCloud-synced file says
+/// The last part of a folder's display path ("Downloads").
+fn folder_name(folder: &str) -> &str {
+    folder.rsplit('/').find(|p| !p.is_empty()).unwrap_or(folder)
+}
+
+/// A row's reason, describing its whole group (final review I4: never one
+/// file's words). One kind and window: the habit, in the folder when they
+/// share one ("You usually stop opening documents in Downloads after 159
+/// days."), then "These 12 haven't been opened in that time." Mixed kinds
+/// or windows: no one window is quoted. `None` for no items.
+pub fn group_reason(rule: Option<SmartGroup>, facts: &[&ItemFacts]) -> Option<String> {
+    let first = facts.first()?;
+    let n = facts.len();
+    let newest = age_words(facts.iter().map(|f| f.idle).min().unwrap_or(0));
+    let all_never = facts.iter().all(|f| f.never_opened);
+    let one_kind = facts
+        .iter()
+        .all(|f| f.group.kind == first.group.kind && f.window == first.window);
+    let one_folder = facts.iter().all(|f| f.group.folder == first.group.folder);
+    let tail = match (n, all_never) {
+        (1, true) => format!("This one hasn't been opened since it arrived {newest} ago."),
+        (_, true) => {
+            format!("These {n} haven't been opened since they arrived, the newest {newest} ago.")
+        }
+        (1, false) => "This one hasn't been opened in that time.".to_string(),
+        (_, false) => format!("These {n} haven't been opened in that time."),
+    };
+    if one_kind {
+        let w = first.window;
+        let kind = first.group.kind;
+        let habit = if w.fallback || !one_folder {
+            habit(kind, w)
+        } else {
+            format!(
+                "You usually stop opening {} in {} after {}.",
+                kind.plural(),
+                folder_name(&first.group.folder),
+                if w.days == 1 {
+                    "1 day".to_string()
+                } else {
+                    format!("{} days", w.days)
+                }
+            )
+        };
+        return Some(format!("{habit} {tail}"));
+    }
+    let lead = if rule == Some(SmartGroup::DownloadsUnopened) {
+        "You open other downloads here".to_string()
+    } else {
+        "You open other files like these".to_string()
+    };
+    Some(if all_never {
+        format!(
+            "{lead}, but these {n} haven't been opened since they arrived, the newest {newest} ago."
+        )
+    } else {
+        format!(
+            "{lead}, but these {n} haven't been opened in at least {newest}, longer than you usually keep going back to them."
+        )
+    })
+}
+
+/// Give smart rows their words after `suggest::build`: the row's reason
+/// describes the group ([`group_reason`]; final review I4, amending preflight
+/// ruling 14), each item gets its own reason and times opened for the
+/// detail, and a row holding an iCloud-synced file says
 /// [`ICLOUD_CONSEQUENCE`] in its consequence.
 pub fn annotate(suggestions: &mut [Suggestion], out: &SmartOutput) {
     for s in suggestions
@@ -470,12 +556,18 @@ pub fn annotate(suggestions: &mut [Suggestion], out: &SmartOutput) {
                 crate::suggest::ItemTarget::Command(_) => None,
             })
             .collect();
-        if let Some(r) = nodes.first().and_then(|n| out.reasons.get(n)) {
-            s.reason = r.clone();
+        let rule = s
+            .rule_id
+            .strip_prefix(RULE_PREFIX)
+            .and_then(SmartGroup::from_name);
+        let facts: Vec<&ItemFacts> = nodes.iter().filter_map(|n| out.facts.get(n)).collect();
+        if let Some(r) = group_reason(rule, &facts) {
+            s.reason = r;
         }
         for it in &mut s.items {
             if let crate::suggest::ItemTarget::Node(id) = it.target {
                 it.times_opened = out.use_counts.get(&id).copied();
+                it.reason = out.reasons.get(&id).cloned();
             }
         }
         if nodes.iter().any(|n| out.icloud.contains(n))
@@ -483,5 +575,66 @@ pub fn annotate(suggestions: &mut [Suggestion], out: &SmartOutput) {
         {
             s.consequence = format!("{} {ICLOUD_CONSEQUENCE}.", s.consequence.trim_end());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(kind: KindGroup, folder: &str, days: u32, idle_days: i64, never: bool) -> ItemFacts {
+        ItemFacts {
+            group: GroupKey {
+                kind,
+                folder: folder.to_string(),
+            },
+            window: Window {
+                days,
+                fallback: false,
+            },
+            idle: idle_days * DAY,
+            never_opened: never,
+        }
+    }
+
+    #[test]
+    fn a_rows_reason_describes_the_group_never_one_file() {
+        let dl = "/Users/me/Downloads";
+        let a = facts(KindGroup::Documents, dl, 159, 400, false);
+        let b = facts(KindGroup::Documents, dl, 159, 700, false);
+        assert_eq!(
+            group_reason(Some(SmartGroup::DownloadsUnopened), &[&a, &b]).unwrap(),
+            "You usually stop opening documents in Downloads after 159 days. \
+             These 2 haven't been opened in that time."
+        );
+        let n1 = facts(KindGroup::Documents, dl, 159, 400, true);
+        let n2 = facts(KindGroup::Documents, dl, 159, 500, true);
+        assert_eq!(
+            group_reason(Some(SmartGroup::DownloadsUnopened), &[&n1, &n2]).unwrap(),
+            "You usually stop opening documents in Downloads after 159 days. \
+             These 2 haven't been opened since they arrived, the newest 1 year ago."
+        );
+        // Mixed kinds: no one kind's window is quoted.
+        let img = facts(KindGroup::OtherImages, dl, 30, 200, true);
+        let r = group_reason(Some(SmartGroup::DownloadsUnopened), &[&n1, &img]).unwrap();
+        assert_eq!(
+            r,
+            "You open other downloads here, but these 2 haven't been opened since they arrived, \
+             the newest 6 months ago."
+        );
+        assert!(!r.contains("This one") && !r.contains("days."), "{r}");
+        // One file: it may say "this one", since it is the whole group.
+        assert_eq!(
+            group_reason(Some(SmartGroup::Screenshots), &[&a]).unwrap(),
+            "You usually stop opening documents in Downloads after 159 days. \
+             This one hasn't been opened in that time."
+        );
+        // A fallback window isn't called a habit.
+        let mut f = facts(KindGroup::AiImages, dl, 180, 400, true);
+        f.window.fallback = true;
+        assert!(group_reason(Some(SmartGroup::AiImages), &[&f])
+            .unwrap()
+            .starts_with("Grain hasn't learned how long you keep opening AI images yet"));
+        assert_eq!(group_reason(None, &[]), None);
     }
 }

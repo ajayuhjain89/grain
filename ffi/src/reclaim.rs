@@ -817,6 +817,7 @@ impl Reclaim {
                     ticked_by_default: it.ticked && !admin,
                     can_keep: !s.all_or_nothing,
                     times_opened: it.times_opened,
+                    reason: it.reason.clone(),
                 }
             })
             .collect()

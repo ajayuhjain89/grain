@@ -461,6 +461,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uniffi",
+ "zstd",
 ]
 
 [[package]]

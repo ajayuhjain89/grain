@@ -211,7 +211,7 @@ enum AuditReclaim {
                           lastUsed: daysAgo.map { now - $0 * 86_400 }, reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64(reclaimable * Double(gb)), ownerBundleId: owner?.0, ownerName: owner?.1,
                           needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin, canKeep: canKeep,
-                          timesOpened: nil)
+                          timesOpened: nil, reason: nil)
     }
 
     static func detail(_ kind: AuditSuggestions) -> DetailState? {

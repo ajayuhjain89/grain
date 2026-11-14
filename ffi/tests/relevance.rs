@@ -387,7 +387,9 @@ fn zip_member_names_are_never_stored() {
         }
     }
     // The check can see strings: the zip's own path is in the body.
-    assert!(body.windows(b"backup.zip".len()).any(|x| x == b"backup.zip"));
+    assert!(body
+        .windows(b"backup.zip".len())
+        .any(|x| x == b"backup.zip"));
 }
 
 #[test]
@@ -416,14 +418,28 @@ fn smart_rows_join_suggestions_and_totals_once() {
     );
     assert_eq!(after.safe_totals, before.safe_totals);
     let detail = w.engine.suggestion_detail(row.id.clone()).unwrap();
+    // The row describes its group; each item has its own words (final
+    // review I4).
     assert!(
         detail
             .row
             .reason
-            .starts_with("You usually stop opening screenshots after "),
+            .starts_with("You usually stop opening screenshots in Documents after "),
         "{}",
         detail.row.reason
     );
+    assert!(
+        detail
+            .row
+            .reason
+            .ends_with("These 23 haven't been opened in that time."),
+        "{}",
+        detail.row.reason
+    );
+    assert!(detail.items.iter().all(|i| i
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("You usually stop opening screenshots after "))));
     let mut paths: Vec<&str> = detail.items.iter().map(|i| i.path.as_str()).collect();
     paths.sort();
     paths.dedup();
@@ -490,7 +506,7 @@ fn last_opened_fallback_rows_are_at_most_medium() {
     assert!(detail
         .row
         .reason
-        .starts_with("You usually stop opening screenshots after "));
+        .starts_with("You usually stop opening screenshots in Documents after "));
     // No count from the fallback: unknown, never "never opened".
     assert!(detail.items.iter().all(|i| i.times_opened.is_none()));
     assert!(detail.items.iter().all(|i| i.last_used.is_some()));

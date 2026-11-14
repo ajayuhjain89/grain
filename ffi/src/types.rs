@@ -617,6 +617,11 @@ pub struct DetailItem {
     /// How many times it was opened, for a smart suggestion's item: `Some(0)`
     /// is "never opened"; `None` for the rule packs' items (not known).
     pub times_opened: Option<u32>,
+    /// A smart item's own reason ("You usually stop opening screenshots
+    /// after 20 days. You last opened it 4 months ago."), for the detail or
+    /// inspector; `None` for the rule packs' items. The row's reason
+    /// describes the whole group (final review I4).
+    pub reason: Option<String>,
 }
 
 /// Whether removed content comes back.
