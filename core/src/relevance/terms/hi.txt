@@ -1,0 +1,94 @@
+# Sensitive terms, Hindi, in Devanagari and in Latin script.
+# One per line: category<TAB>strength<TAB>term (see en.txt).
+identity	strong	पासपोर्ट नंबर
+identity	strong	पासपोर्ट संख्या
+identity	strong	passport sankhya
+identity	strong	आधार कार्ड
+identity	strong	आधार संख्या
+identity	strong	aadhaar sankhya
+identity	strong	पहचान पत्र
+identity	strong	pehchan patra
+identity	strong	pahchan patra
+identity	strong	मतदाता पहचान पत्र
+identity	strong	matdata pehchan patra
+identity	strong	जन्म तिथि
+identity	strong	janm tithi
+identity	strong	janam tithi
+identity	strong	जन्म प्रमाण पत्र
+identity	strong	janm praman patra
+identity	strong	ड्राइविंग लाइसेंस
+identity	weak	पासपोर्ट
+identity	weak	आधार
+identity	weak	पहचान
+identity	weak	pehchan
+financial	strong	बैंक स्टेटमेंट
+financial	strong	खाता विवरण
+financial	strong	khata vivaran
+financial	strong	खाता संख्या
+financial	strong	khata sankhya
+financial	strong	वेतन पर्ची
+financial	strong	vetan parchi
+financial	strong	आयकर रिटर्न
+financial	strong	aaykar return
+financial	strong	पासबुक
+financial	strong	passbook
+financial	weak	बैंक
+financial	weak	वेतन
+financial	weak	vetan
+financial	weak	आयकर
+financial	weak	aaykar
+financial	weak	चालान
+financial	weak	challan
+financial	weak	बीमा
+financial	weak	bima
+financial	weak	रसीद
+financial	weak	raseed
+medical	strong	चिकित्सा रिपोर्ट
+medical	strong	chikitsa report
+medical	strong	मेडिकल रिपोर्ट
+medical	strong	पर्चा
+medical	strong	निदान
+medical	strong	nidan
+medical	weak	अस्पताल
+medical	weak	aspatal
+medical	weak	डॉक्टर
+medical	weak	मरीज
+medical	weak	mareez
+medical	weak	चिकित्सा
+medical	weak	chikitsa
+legal	strong	हलफनामा
+legal	strong	halafnama
+legal	strong	वसीयत
+legal	strong	vasiyat
+legal	strong	किरायानामा
+legal	strong	kirayanama
+legal	strong	मुख्तारनामा
+legal	strong	mukhtarnama
+legal	strong	बैनामा
+legal	strong	bainama
+legal	weak	अनुबंध
+legal	weak	anubandh
+legal	weak	समझौता
+legal	weak	samjhauta
+legal	weak	न्यायालय
+legal	weak	nyayalay
+education_work	strong	अंकपत्र
+education_work	strong	ankpatra
+education_work	strong	अंक तालिका
+education_work	strong	ank talika
+education_work	strong	बायोडाटा
+education_work	strong	biodata
+education_work	strong	नियुक्ति पत्र
+education_work	strong	niyukti patra
+education_work	strong	प्रवेश पत्र
+education_work	strong	pravesh patra
+education_work	weak	प्रमाण पत्र
+education_work	weak	praman patra
+education_work	weak	परिणाम
+education_work	weak	parinam
+education_work	weak	विश्वविद्यालय
+credentials	strong	गुप्त कुंजी
+credentials	weak	पासवर्ड
+credentials	weak	पिन
+communication	weak	चैट
+personal_media	weak	परिवार

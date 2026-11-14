@@ -1,0 +1,1064 @@
+//! Is this file sensitive or personal? Decided from what Swift read inside
+//! it, its type and its name (spec §6.3).
+//!
+//! [`text_hits`] turns text (in memory only, never stored) into categories:
+//! checked numbers ([`super::ids`]), format-only IDs and whether one of their
+//! terms is nearby, and strong and weak terms from the term lists
+//! (`terms/*.txt`, every shipped language always, whole words, any case).
+//!
+//! [`judge`] combines a file's features, in this order:
+//!
+//! 1. A data file by type or name (keys, certificates, password vaults and
+//!    exports, wallets, `.env`, databases and backups, mail and chat
+//!    exports) → sensitive.
+//! 2. A checked number in its text → sensitive.
+//! 3. A format-only ID with one of its terms nearby → sensitive; without →
+//!    maybe.
+//! 4. A strong term, or terms of two or more categories → sensitive; one
+//!    weak term → maybe. Rules 2–4 read the text Grain read, the text Vision
+//!    recognised and the file name.
+//! 5. Vision says it is a photo of a document or card → maybe (sensitive
+//!    when rule 2 or 4 holds on its text, which they already caught).
+//! 6. A face → maybe (personal), except in screenshots, screen recordings
+//!    and AI images.
+//! 7. Camera photos and videos (a camera make, or a camera's own name such
+//!    as `IMG_1234`) and voice recordings (every `.m4a`, ruling F10) →
+//!    maybe (personal).
+//! 8. An archive listing with a data file or a sensitive name → sensitive;
+//!    a weak name or personal media → maybe.
+//! 9. Not read yet, unreadable, or missing what its kind needs (an image
+//!    with no Vision result, a document with no text, an archive not
+//!    listed, or one holding documents or pictures Grain didn't open) →
+//!    unknown. A `.dmg` or `.pkg` with a download source is judged from that
+//!    alone (ruling F9).
+//! 10. Otherwise no.
+//!
+//! The reason names the category and how Grain knows, never what matched.
+
+use super::features::{FileFeatures, FileKey, Meta, SensitiveCategory, TextHits, Usage};
+use super::ids::{self, IdKind};
+use super::kind::{kind_of, KindGroup};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub use super::ids::{iban_mod97, luhn, verhoeff};
+
+/// How much text is read: the first 1 MB (spec §6.1).
+pub const TEXT_CAP: usize = 1 << 20;
+/// A format-only ID counts as "next to" a term within this many words.
+const NEAR_WORDS: usize = 20;
+
+/// The verdict on one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sensitivity {
+    /// Read and judged not sensitive.
+    No,
+    /// Could be personal: protected.
+    Maybe(SensitiveCategory),
+    /// Sensitive: protected.
+    Sensitive(SensitiveCategory),
+    /// Grain couldn't tell (not read yet, or unreadable): never suggested.
+    Unknown,
+}
+
+impl Sensitivity {
+    /// Maybe or Sensitive: the file is protected.
+    pub fn protected(self) -> Option<SensitiveCategory> {
+        match self {
+            Sensitivity::Maybe(c) | Sensitivity::Sensitive(c) => Some(c),
+            Sensitivity::No | Sensitivity::Unknown => None,
+        }
+    }
+}
+
+/// The words shown for a category ("Looks like a bank statement" style).
+pub fn category_words(c: SensitiveCategory) -> &'static str {
+    match c {
+        SensitiveCategory::Identity => "Looks like an identity document",
+        SensitiveCategory::Financial => "Looks like a financial record",
+        SensitiveCategory::Medical => "Looks like a medical record",
+        SensitiveCategory::Legal => "Looks like a legal document or contract",
+        SensitiveCategory::EducationWork => "Looks like an education or work record",
+        SensitiveCategory::Credentials => "Looks like a key, password or secret",
+        SensitiveCategory::Communication => "Looks like private messages",
+        SensitiveCategory::PersonalMedia => "Looks like a personal photo, video or recording",
+    }
+}
+
+fn because(c: SensitiveCategory, how: &str) -> String {
+    format!("{} · {how}", category_words(c))
+}
+
+// ---------------------------------------------------------------- words
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || (('\u{0900}'..='\u{097F}').contains(&c) && !matches!(c, '\u{0964}' | '\u{0965}'))
+        || matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+/// The words of `text`, lowercased, with each one's byte offset. An
+/// apostrophe inside a word is dropped ("driver's" → "drivers").
+fn words(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if word_char(c) {
+            if cur.is_empty() {
+                start = i;
+            }
+            cur.extend(c.to_lowercase());
+        } else if matches!(c, '\'' | '\u{2019}')
+            && !cur.is_empty()
+            && chars.peek().is_some_and(|&(_, n)| word_char(n))
+        {
+            // Inside a word: skip it.
+        } else if !cur.is_empty() {
+            out.push((start, std::mem::take(&mut cur)));
+        }
+    }
+    if !cur.is_empty() {
+        out.push((start, cur));
+    }
+    out
+}
+
+fn phrase(s: &str) -> Vec<String> {
+    words(s).into_iter().map(|(_, w)| w).collect()
+}
+
+struct Term {
+    rest: Vec<String>,
+    category: SensitiveCategory,
+    strong: bool,
+}
+
+/// First word → the terms starting with it.
+type TermIndex = HashMap<String, Vec<Term>>;
+
+const TERM_FILES: [(&str, &str); 2] = [
+    ("en.txt", include_str!("terms/en.txt")),
+    ("hi.txt", include_str!("terms/hi.txt")),
+];
+
+fn category_named(s: &str) -> Option<SensitiveCategory> {
+    Some(match s {
+        "identity" => SensitiveCategory::Identity,
+        "financial" => SensitiveCategory::Financial,
+        "medical" => SensitiveCategory::Medical,
+        "legal" => SensitiveCategory::Legal,
+        "education_work" => SensitiveCategory::EducationWork,
+        "credentials" => SensitiveCategory::Credentials,
+        "communication" => SensitiveCategory::Communication,
+        "personal_media" => SensitiveCategory::PersonalMedia,
+        _ => return None,
+    })
+}
+
+/// One line of a term file, or why it is wrong. Blank lines and `#`
+/// comments are `Ok(None)`.
+fn parse_line(line: &str) -> Result<Option<(SensitiveCategory, bool, Vec<String>)>, String> {
+    let line = line.trim_end_matches('\r');
+    if line.trim().is_empty() || line.starts_with('#') {
+        return Ok(None);
+    }
+    let mut parts = line.split('\t');
+    let (Some(cat), Some(strength), Some(term), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!("not category<TAB>strength<TAB>term: {line:?}"));
+    };
+    let category = category_named(cat).ok_or_else(|| format!("unknown category {cat:?}"))?;
+    let strong = match strength {
+        "strong" => true,
+        "weak" => false,
+        _ => return Err(format!("unknown strength {strength:?}")),
+    };
+    let words = phrase(term);
+    if words.is_empty() {
+        return Err(format!("empty term: {line:?}"));
+    }
+    Ok(Some((category, strong, words)))
+}
+
+fn terms() -> &'static TermIndex {
+    static TERMS: OnceLock<TermIndex> = OnceLock::new();
+    TERMS.get_or_init(|| {
+        let mut idx: TermIndex = HashMap::new();
+        for (_, src) in TERM_FILES {
+            // A bad line is skipped here; `term_files_parse` fails on it.
+            for (category, strong, mut words) in
+                src.lines().filter_map(|l| parse_line(l).ok().flatten())
+            {
+                let first = words.remove(0);
+                idx.entry(first).or_default().push(Term {
+                    rest: words,
+                    category,
+                    strong,
+                });
+            }
+        }
+        idx
+    })
+}
+
+/// The near terms of each format-only ID, as words.
+fn near_terms() -> &'static [(IdKind, Vec<Vec<String>>)] {
+    static NEAR: OnceLock<Vec<(IdKind, Vec<Vec<String>>)>> = OnceLock::new();
+    NEAR.get_or_init(|| {
+        IdKind::FORMAT_ONLY
+            .iter()
+            .map(|&k| (k, k.near().iter().map(|t| phrase(t)).collect()))
+            .collect()
+    })
+}
+
+fn matches_at(ws: &[(usize, String)], i: usize, rest: &[String]) -> bool {
+    ws.len() > i + rest.len() && rest.iter().enumerate().all(|(k, w)| ws[i + 1 + k].1 == *w)
+}
+
+fn cap(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// What `text` holds, as categories only (the text itself is not kept).
+/// Only the first [`TEXT_CAP`] bytes are read.
+pub fn text_hits(text: &str) -> TextHits {
+    let text = cap(text, TEXT_CAP);
+    let ws = words(text);
+    let mut hits = TextHits::default();
+    let idx = terms();
+    for i in 0..ws.len() {
+        if let Some(list) = idx.get(&ws[i].1) {
+            for t in list.iter().filter(|t| matches_at(&ws, i, &t.rest)) {
+                if t.strong {
+                    hits.strong_terms.push(t.category);
+                } else {
+                    hits.weak_terms.push(t.category);
+                }
+            }
+        }
+    }
+    // A password export: a first line naming a password column and a user
+    // column (spec §6.3).
+    if let Some(header) = text.lines().find(|l| !l.trim().is_empty()) {
+        let h = phrase(header);
+        let has = |w: &str| h.iter().any(|x| x == w);
+        if (has("password") || has("passwd"))
+            && (has("username") || has("user") || has("login") || has("email"))
+        {
+            hits.strong_terms.push(SensitiveCategory::Credentials);
+        }
+    }
+    let found = ids::scan(text);
+    if !found.is_empty() {
+        // Word positions of each format-only ID's terms.
+        let near: Vec<(IdKind, Vec<usize>)> = near_terms()
+            .iter()
+            .map(|(k, phrases)| {
+                let at = (0..ws.len())
+                    .filter(|&i| {
+                        phrases
+                            .iter()
+                            .any(|p| ws[i].1 == p[0] && matches_at(&ws, i, &p[1..]))
+                    })
+                    .collect();
+                (*k, at)
+            })
+            .collect();
+        for m in found {
+            let c = m.kind.category();
+            if m.kind.validated() {
+                hits.validated.push(c);
+                continue;
+            }
+            let pos = ws.partition_point(|(s, _)| *s < m.at);
+            let close = near
+                .iter()
+                .filter(|(k, _)| *k == m.kind)
+                .flat_map(|(_, at)| at)
+                .any(|&t| t.abs_diff(pos) <= NEAR_WORDS);
+            hits.format_only.push((c, close));
+        }
+    }
+    hits.validated.sort();
+    hits.validated.dedup();
+    hits.format_only.sort();
+    hits.format_only.dedup();
+    hits.strong_terms.sort();
+    hits.strong_terms.dedup();
+    hits.weak_terms.sort();
+    hits.weak_terms.dedup();
+    hits
+}
+
+// ---------------------------------------------------------------- judging
+
+/// A data file by type or name: the category and how to say why.
+fn data_file(name: &str, content_type: &str) -> Option<(SensitiveCategory, &'static str)> {
+    use SensitiveCategory::{Communication, Credentials};
+    let lower = name.to_lowercase();
+    let ext = match lower.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext,
+        _ => "",
+    };
+    let keynote = content_type.starts_with("com.apple.iwork.keynote");
+    let by_type = "its file type";
+    match ext {
+        "key" if !keynote => return Some((Credentials, by_type)),
+        "pem" | "p12" | "pfx" | "p8" | "kdbx" | "kdb" | "1pux" | "1pif" | "agilekeychain"
+        | "opvault" | "keychain" | "keychain-db" | "psafe3" | "ppk" | "jks" | "keystore"
+        | "gpg" | "pgp" | "asc" | "cer" | "crt" | "der" | "mobileprovision" | "ovpn"
+        | "tfstate" | "wallet" | "env" => return Some((Credentials, by_type)),
+        "sql" | "sqlite" | "sqlite3" | "db" | "bak" | "dump" => {
+            return Some((Credentials, "a database or backup"))
+        }
+        "mbox" | "eml" | "emlx" | "pst" | "ost" | "olm" | "msg" | "vcf" => {
+            return Some((Communication, "a mail or contacts export"))
+        }
+        _ => {}
+    }
+    let by_name = "its name";
+    let starts = |p: &str| lower.starts_with(p);
+    if starts("id_")
+        || lower == ".env"
+        || starts(".env.")
+        || matches!(
+            lower.as_str(),
+            "credentials"
+                | "known_hosts"
+                | "authorized_keys"
+                | ".netrc"
+                | ".npmrc"
+                | ".pgpass"
+                | "wallet.dat"
+                | "keystore"
+        )
+        || starts("credentials.")
+        || starts("client_secret")
+        || starts("service-account")
+        || starts("service_account")
+        || starts("utc--")
+        || ((lower.contains("password") || starts("1passwordexport") || starts("bitwarden_export"))
+            && matches!(ext, "csv" | "json" | "txt" | "xlsx" | "numbers" | "xml"))
+    {
+        return Some((Credentials, by_name));
+    }
+    let message_json = lower
+        .strip_prefix("message_")
+        .and_then(|r| r.strip_suffix(".json"))
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    if starts("whatsapp chat")
+        || lower == "_chat.txt"
+        || starts("chatexport")
+        || lower.contains("chat export")
+        || lower.contains("chat_export")
+        || message_json
+    {
+        return Some((Communication, "a chat export"));
+    }
+    None
+}
+
+/// A camera's or phone's own file name: `IMG_1234`, `VID_…`, `PXL_…`,
+/// `DSC01234`, `MVI_…`, `GOPR…`, `DJI_…`.
+fn camera_name(name: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    let digits_after = |p: &str| {
+        up.strip_prefix(p)
+            .is_some_and(|r| r.len() >= 4 && r.as_bytes()[..4].iter().all(u8::is_ascii_digit))
+    };
+    digits_after("IMG_")
+        || digits_after("IMG")
+        || up.starts_with("VID_")
+        || up.starts_with("PXL_")
+        || digits_after("DSC")
+        || digits_after("DSCN")
+        || digits_after("DSC_")
+        || digits_after("MVI_")
+        || up.starts_with("GOPR")
+        || up.starts_with("DJI_")
+}
+
+fn is_image(k: KindGroup) -> bool {
+    matches!(
+        k,
+        KindGroup::Screenshots
+            | KindGroup::AiImages
+            | KindGroup::CameraPhotos
+            | KindGroup::OtherImages
+    )
+}
+
+fn is_voice(name: &str, content_type: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.ends_with(".m4a")
+        || lower.ends_with(".qta")
+        || content_type == "com.apple.m4a-audio"
+        || content_type == "com.apple.quicktime-audio"
+}
+
+/// Rules 2–4 on one set of hits.
+fn from_hits(h: &TextHits, how: &str) -> Option<(Sensitivity, String)> {
+    if let Some(&c) = h.validated.first() {
+        return Some((Sensitivity::Sensitive(c), because(c, how)));
+    }
+    if let Some(&(c, _)) = h.format_only.iter().find(|(_, near)| *near) {
+        return Some((Sensitivity::Sensitive(c), because(c, how)));
+    }
+    if let Some(&c) = h.strong_terms.first() {
+        return Some((Sensitivity::Sensitive(c), because(c, how)));
+    }
+    let mut cats: Vec<SensitiveCategory> = h.weak_terms.clone();
+    cats.sort();
+    cats.dedup();
+    if cats.len() >= 2 {
+        return Some((Sensitivity::Sensitive(cats[0]), because(cats[0], how)));
+    }
+    if let Some(&(c, _)) = h.format_only.first() {
+        return Some((Sensitivity::Maybe(c), because(c, how)));
+    }
+    cats.first()
+        .map(|&c| (Sensitivity::Maybe(c), because(c, how)))
+}
+
+fn merge(into: &mut TextHits, h: &TextHits) {
+    into.validated.extend(&h.validated);
+    into.format_only.extend(&h.format_only);
+    into.strong_terms.extend(&h.strong_terms);
+    into.weak_terms.extend(&h.weak_terms);
+}
+
+/// The kind of a file inside an archive, by its name.
+fn inner_kind(name: &str) -> KindGroup {
+    kind_of(&FileFeatures {
+        key: FileKey {
+            dev: 0,
+            inode: 0,
+            mtime: 0,
+            size: 0,
+        },
+        path: name.to_string(),
+        name: name.to_string(),
+        usage: Usage::default(),
+        meta: Meta::default(),
+        content: None,
+    })
+}
+
+/// What an archive's file list says: a verdict, and whether it holds
+/// files whose contents Grain didn't read (documents, pictures, videos,
+/// other archives).
+fn archive_verdict(names: &[String]) -> (Option<(Sensitivity, String)>, bool) {
+    const HOW: &str = "names inside the archive";
+    let mut maybe = None;
+    let mut unread = false;
+    for full in names {
+        let full = full.trim_end_matches('/');
+        if full.is_empty() || full.starts_with("__MACOSX") {
+            continue;
+        }
+        let name = full.rsplit('/').next().unwrap_or(full);
+        if name.is_empty() || name == ".DS_Store" {
+            continue;
+        }
+        if let Some((c, _)) = data_file(name, "") {
+            return (Some((Sensitivity::Sensitive(c), because(c, HOW))), unread);
+        }
+        // The whole path: folder names say things too.
+        match from_hits(&text_hits(full), HOW) {
+            Some(v @ (Sensitivity::Sensitive(_), _)) => return (Some(v), unread),
+            Some(v) => {
+                maybe.get_or_insert(v);
+            }
+            None => {}
+        }
+        let k = inner_kind(name);
+        if camera_name(name) && (is_image(k) || k == KindGroup::Videos) || is_voice(name, "") {
+            let c = SensitiveCategory::PersonalMedia;
+            maybe.get_or_insert((Sensitivity::Maybe(c), because(c, HOW)));
+        }
+        if is_image(k)
+            || matches!(
+                k,
+                KindGroup::Videos
+                    | KindGroup::ScreenRecordings
+                    | KindGroup::Documents
+                    | KindGroup::Spreadsheets
+                    | KindGroup::Presentations
+                    | KindGroup::Archives
+            )
+        {
+            unread = true;
+        }
+    }
+    (maybe, unread)
+}
+
+/// Whether `f` (of kind `kind`) is sensitive, maybe, unknown or not, and
+/// the reason, naming the category and never the matched text. See the
+/// module docs for the rules.
+pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
+    let mut maybe: Option<(Sensitivity, String)> = None;
+    let mut note = |v: (Sensitivity, String)| -> Option<(Sensitivity, String)> {
+        match v.0 {
+            Sensitivity::Sensitive(_) => Some(v),
+            _ => {
+                maybe.get_or_insert(v);
+                None
+            }
+        }
+    };
+    // 1. Data files.
+    if let Some((c, how)) = data_file(&f.name, &f.meta.content_type) {
+        return (Sensitivity::Sensitive(c), because(c, how));
+    }
+    let content = f.content.as_ref();
+    let text = content.and_then(|c| c.text_hits.as_ref());
+    let vision = content.and_then(|c| c.vision.as_ref());
+    // 2–4 on what was read, what was recognised and the name, then across
+    // them (terms of two categories from two sources).
+    let name_hits = text_hits(&f.name);
+    let mut all = TextHits::default();
+    let sources = [
+        (text, "text read on the Mac"),
+        (vision.map(|v| &v.text_hits), "text recognised on the Mac"),
+        (Some(&name_hits), "its name"),
+    ];
+    for (h, how) in sources {
+        let Some(h) = h else { continue };
+        merge(&mut all, h);
+        if let Some(s) = from_hits(h, how).and_then(&mut note) {
+            return s;
+        }
+    }
+    if let Some(s) = from_hits(&all, "text read on the Mac").and_then(&mut note) {
+        return s;
+    }
+    // 5. A photo of a document or card.
+    if vision.is_some_and(|v| v.document) {
+        let c = SensitiveCategory::Identity;
+        note((
+            Sensitivity::Maybe(c),
+            because(c, "a photo of a document, recognised on the Mac"),
+        ));
+    }
+    let personal = SensitiveCategory::PersonalMedia;
+    // 6. Faces.
+    let face_kind = !matches!(
+        kind,
+        KindGroup::Screenshots | KindGroup::ScreenRecordings | KindGroup::AiImages
+    );
+    if face_kind && vision.is_some_and(|v| v.faces > 0) {
+        note((
+            Sensitivity::Maybe(personal),
+            because(personal, "a face in the picture"),
+        ));
+    }
+    // 7. Camera media and voice recordings.
+    let make = f
+        .meta
+        .camera_make
+        .as_deref()
+        .is_some_and(|m| !m.trim().is_empty());
+    let media = is_image(kind) || matches!(kind, KindGroup::Videos | KindGroup::ScreenRecordings);
+    if kind == KindGroup::CameraPhotos || make || (media && camera_name(&f.name)) {
+        note((
+            Sensitivity::Maybe(personal),
+            because(personal, "made by a camera or phone"),
+        ));
+    }
+    if is_voice(&f.name, &f.meta.content_type) {
+        note((
+            Sensitivity::Maybe(personal),
+            because(personal, "a voice recording"),
+        ));
+    }
+    // 8. Archive listings.
+    let mut unread_inside = false;
+    if let Some(names) = content.and_then(|c| c.archive_names.as_ref()) {
+        let (v, unread) = archive_verdict(names);
+        unread_inside = unread;
+        if let Some(s) = v.and_then(&mut note) {
+            return s;
+        }
+    }
+    if let Some(m) = maybe {
+        return m;
+    }
+    // 9. Unknown. An installer from the web is judged from that (F9).
+    let ext = f.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let downloaded_installer = kind == KindGroup::Installers
+        && matches!(ext.as_deref(), Some("dmg" | "pkg"))
+        && f.usage
+            .where_from
+            .as_deref()
+            .is_some_and(|w| !w.trim().is_empty());
+    if downloaded_installer {
+        return (
+            Sensitivity::No,
+            "An installer downloaded from the web".to_string(),
+        );
+    }
+    let Some(c) = content else {
+        return (
+            Sensitivity::Unknown,
+            "Grain hasn't read what's inside yet".to_string(),
+        );
+    };
+    if !c.readable {
+        return (
+            Sensitivity::Unknown,
+            "Grain couldn't read what's inside".to_string(),
+        );
+    }
+    let missing = match kind {
+        KindGroup::Screenshots
+        | KindGroup::ScreenRecordings
+        | KindGroup::AiImages
+        | KindGroup::CameraPhotos
+        | KindGroup::OtherImages => c.vision.is_none(),
+        KindGroup::Documents => c.text_hits.is_none() && c.vision.is_none(),
+        KindGroup::Spreadsheets | KindGroup::Presentations | KindGroup::Other => {
+            c.text_hits.is_none()
+        }
+        KindGroup::Archives => c.archive_names.is_none() || unread_inside,
+        KindGroup::Videos | KindGroup::Audio | KindGroup::Installers => false,
+    };
+    if missing {
+        return (
+            Sensitivity::Unknown,
+            "Grain hasn't read what's inside yet".to_string(),
+        );
+    }
+    // 10.
+    (Sensitivity::No, "Content checked on this Mac".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relevance::features::{Content, VisionResult};
+    use SensitiveCategory::*;
+
+    fn file(name: &str) -> FileFeatures {
+        FileFeatures {
+            key: FileKey {
+                dev: 1,
+                inode: 1,
+                mtime: 0,
+                size: 1,
+            },
+            path: format!("/Users/me/Downloads/{name}"),
+            name: name.to_string(),
+            usage: Usage::default(),
+            meta: Meta::default(),
+            content: None,
+        }
+    }
+
+    fn read(name: &str, text: &str) -> FileFeatures {
+        let mut f = file(name);
+        f.content = Some(Content {
+            text_hits: Some(text_hits(text)),
+            readable: true,
+            ..Content::default()
+        });
+        f
+    }
+
+    fn seen(name: &str, v: VisionResult) -> FileFeatures {
+        let mut f = file(name);
+        f.content = Some(Content {
+            vision: Some(v),
+            readable: true,
+            ..Content::default()
+        });
+        f
+    }
+
+    fn verdict(f: &FileFeatures) -> Sensitivity {
+        judge(f, kind_of(f)).0
+    }
+
+    /// A valid Aadhaar-shaped number: `base` and its Verhoeff digit.
+    fn aadhaar(base: &str) -> String {
+        let c = (0..10).find(|c| verhoeff(&format!("{base}{c}"))).unwrap();
+        let n = format!("{base}{c}");
+        format!("{} {} {}", &n[..4], &n[4..8], &n[8..])
+    }
+
+    #[test]
+    fn term_files_parse() {
+        for (file, src) in TERM_FILES {
+            let mut n = 0;
+            for (i, line) in src.lines().enumerate() {
+                match parse_line(line) {
+                    Ok(Some(_)) => n += 1,
+                    Ok(None) => {}
+                    Err(e) => panic!("{file}:{}: {e}", i + 1),
+                }
+            }
+            assert!(n > 20, "{file} has only {n} terms");
+        }
+        // Every category has a term.
+        for c in [
+            Identity,
+            Financial,
+            Medical,
+            Legal,
+            EducationWork,
+            Credentials,
+            Communication,
+            PersonalMedia,
+        ] {
+            assert!(terms().values().flatten().any(|t| t.category == c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn validators() {
+        assert!(luhn("79927398713"));
+        assert!(luhn("4111 1111 1111 1111"));
+        assert!(!luhn("79927398710"));
+        assert!(!luhn("4111 1111 1111 1112"));
+        assert!(!luhn("4111x1111"));
+        assert!(iban_mod97("GB82 WEST 1234 5698 7654 32"));
+        assert!(iban_mod97("de89370400440532013000"));
+        assert!(!iban_mod97("GB82 WEST 1234 5698 7654 33"));
+        assert!(!iban_mod97("GB82"));
+        assert!(verhoeff("2363"));
+        assert!(!verhoeff("2364"));
+        assert!(verhoeff(&aadhaar("23456789012")));
+    }
+
+    #[test]
+    fn random_digit_runs_are_not_cards() {
+        // A seeded LCG (no property-test crate): 16-digit runs that fail
+        // Luhn, or pass it with no card network's prefix, are never cards.
+        let mut seed: u64 = 0x5eed;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        for _ in 0..2000 {
+            let mut d: Vec<u8> = (0..16).map(|_| (next() % 10) as u8).collect();
+            let s: String = d.iter().map(|x| char::from(b'0' + x)).collect();
+            if luhn(&s) {
+                // Make it a Luhn-valid number with no network prefix.
+                d[0] = 9;
+                let fixed: String = d.iter().map(|x| char::from(b'0' + x)).collect();
+                let t = text_hits(&format!("order {fixed}"));
+                assert!(t.validated.is_empty(), "{fixed}");
+                continue;
+            }
+            let t = text_hits(&format!("ref {s} total"));
+            assert!(!t.validated.contains(&Financial), "{s}");
+        }
+        // Too long, all the same digit, or a card inside a longer run.
+        for s in [
+            "41111111111111111111111",
+            "0000 0000 0000 0000",
+            "44444444444444444444",
+            "Call +91 98765 43210 now",
+            "Order 123456789012345678901234",
+        ] {
+            assert!(text_hits(s).validated.is_empty(), "{s}");
+        }
+        // A real test card number is.
+        assert_eq!(text_hits("4111 1111 1111 1111").validated, [Financial]);
+    }
+
+    #[test]
+    fn pan_needs_a_term() {
+        let alone = text_hits("Reference ABCPE1234F");
+        assert_eq!(alone.format_only, [(Identity, false)]);
+        let near = text_hits("Your PAN is ABCPE1234F");
+        assert_eq!(near.format_only, [(Identity, true)]);
+        let hindi = text_hits("आयकर विभाग ABCPE1234F");
+        assert!(hindi.format_only.contains(&(Identity, true)));
+        assert_eq!(
+            verdict(&read("a.txt", "Reference ABCPE1234F")),
+            Sensitivity::Maybe(Identity)
+        );
+        assert_eq!(
+            verdict(&read("a.txt", "Your PAN is ABCPE1234F")),
+            Sensitivity::Sensitive(Identity)
+        );
+        // An SSN works the same way.
+        assert_eq!(text_hits("no 123-45-6789").format_only, [(Identity, false)]);
+        assert_eq!(
+            text_hits("SSN: 123-45-6789").format_only,
+            [(Identity, true)]
+        );
+    }
+
+    #[test]
+    fn hindi_terms_match_both_scripts() {
+        for text in ["पासपोर्ट संख्या: K1234567", "Passport Sankhya K1234567"]
+        {
+            assert_eq!(text_hits(text).strong_terms, [Identity], "{text}");
+        }
+        assert_eq!(text_hits("आधार कार्ड").strong_terms, [Identity]);
+        assert_eq!(text_hits("बायोडाटा").strong_terms, [EducationWork]);
+        assert_eq!(text_hits("biodata").strong_terms, [EducationWork]);
+        assert_eq!(text_hits("खाता विवरण").strong_terms, [Financial]);
+        assert_eq!(text_hits("khata vivaran").strong_terms, [Financial]);
+        // English and Hindi are both always on.
+        let both = text_hits("Curriculum Vitae — वसीयत");
+        assert_eq!(both.strong_terms, [Legal, EducationWork]);
+    }
+
+    #[test]
+    fn whole_words_only() {
+        assert!(text_hits("a passportable design").weak_terms.is_empty());
+        assert!(text_hits("passports").weak_terms.is_empty());
+        assert_eq!(text_hits("my PASSPORT.").weak_terms, [Identity]);
+        assert!(text_hits("curriculum vitaes").strong_terms.is_empty());
+        assert_eq!(text_hits("Curriculum\nVitae").strong_terms, [EducationWork]);
+        // An apostrophe stays inside its word.
+        assert_eq!(text_hits("Driver's License").strong_terms, [Identity]);
+    }
+
+    #[test]
+    fn data_files_are_credentials() {
+        for name in [
+            "server.pem",
+            "cert.p12",
+            "me.pfx",
+            "id_ed25519",
+            "id_rsa.pub",
+            "vault.kdbx",
+            "export.1pux",
+            "Old.agilekeychain",
+            "wallet.dat",
+            ".env",
+            ".env.local",
+            "Chrome Passwords.csv",
+            "dump.sql",
+            "signing.key",
+        ] {
+            assert!(
+                matches!(verdict(&file(name)), Sensitivity::Sensitive(Credentials)),
+                "{name}"
+            );
+        }
+        for name in [
+            "WhatsApp Chat with Mum.txt",
+            "_chat.txt",
+            "inbox.mbox",
+            "message_1.json",
+        ] {
+            assert!(
+                matches!(verdict(&file(name)), Sensitivity::Sensitive(Communication)),
+                "{name}"
+            );
+        }
+        // A Keynote file is not a key.
+        let mut deck = read("Talk.key", "slides");
+        deck.meta.content_type = "com.apple.iwork.keynote.key".into();
+        assert_eq!(verdict(&deck), Sensitivity::No);
+        // A CSV with password and username columns, whatever its name.
+        assert_eq!(
+            verdict(&read("export.csv", "name,url,username,password\na,b,c,d\n")),
+            Sensitivity::Sensitive(Credentials)
+        );
+    }
+
+    #[test]
+    fn document_photo_is_maybe_and_with_a_number_sensitive() {
+        let doc = |text: &str| VisionResult {
+            document: true,
+            faces: 0,
+            text_hits: text_hits(text),
+        };
+        let photo = seen("scan.jpeg", doc("hello"));
+        assert_eq!(verdict(&photo), Sensitivity::Maybe(Identity));
+        let card = seen("scan.jpeg", doc(&format!("No {}", aadhaar("23456789012"))));
+        assert_eq!(verdict(&card), Sensitivity::Sensitive(Identity));
+        let strong = seen("scan.jpeg", doc("Account Statement"));
+        assert_eq!(verdict(&strong), Sensitivity::Sensitive(Financial));
+        // Not a document and no hits: clean.
+        let plain = seen("cat.png", VisionResult::default());
+        assert_eq!(verdict(&plain), Sensitivity::No);
+    }
+
+    #[test]
+    fn faces_are_personal_except_screenshots_and_ai() {
+        let face = VisionResult {
+            faces: 1,
+            ..VisionResult::default()
+        };
+        let mut f = seen("party.png", face.clone());
+        assert_eq!(verdict(&f), Sensitivity::Maybe(PersonalMedia));
+        f.meta.is_screen_capture = true;
+        assert_eq!(kind_of(&f), KindGroup::Screenshots);
+        assert_eq!(verdict(&f), Sensitivity::No);
+        let ai = seen("ChatGPT Image Nov 1, 2026.png", face);
+        assert_eq!(kind_of(&ai), KindGroup::AiImages);
+        assert_eq!(verdict(&ai), Sensitivity::No);
+    }
+
+    #[test]
+    fn camera_media_and_voice_memos_are_personal() {
+        let mut photo = seen("beach.heic", VisionResult::default());
+        photo.meta.camera_make = Some("Apple".into());
+        assert_eq!(kind_of(&photo), KindGroup::CameraPhotos);
+        assert_eq!(verdict(&photo), Sensitivity::Maybe(PersonalMedia));
+        let mut video = file("trip.mov");
+        video.content = Some(Content {
+            readable: true,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&video), Sensitivity::No);
+        video.meta.camera_make = Some("Apple".into());
+        assert_eq!(verdict(&video), Sensitivity::Maybe(PersonalMedia));
+        // A camera's own name without metadata.
+        let named = seen("IMG_1234.PNG", VisionResult::default());
+        assert_eq!(verdict(&named), Sensitivity::Maybe(PersonalMedia));
+        // Every .m4a (ruling F10), read or not.
+        let mut memo = file("New Recording 3.m4a");
+        assert_eq!(verdict(&memo), Sensitivity::Maybe(PersonalMedia));
+        memo.meta.content_type = "com.apple.m4a-audio".into();
+        memo.content = Some(Content {
+            readable: true,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&memo), Sensitivity::Maybe(PersonalMedia));
+        let mut song = file("song.mp3");
+        song.content = Some(Content {
+            readable: true,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&song), Sensitivity::No);
+    }
+
+    #[test]
+    fn unreadable_and_encrypted_are_unknown() {
+        // Not read yet.
+        assert_eq!(verdict(&file("report.pdf")), Sensitivity::Unknown);
+        // Encrypted or corrupt.
+        let mut locked = file("report.pdf");
+        locked.content = Some(Content {
+            readable: false,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&locked), Sensitivity::Unknown);
+        // An image with no Vision result (F8).
+        let mut img = file("photo.png");
+        img.content = Some(Content {
+            text_hits: Some(TextHits::default()),
+            readable: true,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&img), Sensitivity::Unknown);
+        // A PDF with neither text nor Vision (F8).
+        let mut pdf = file("scan.pdf");
+        pdf.content = Some(Content {
+            readable: true,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&pdf), Sensitivity::Unknown);
+        // An archive that couldn't be listed, or holds documents.
+        let mut zip = file("stuff.zip");
+        zip.content = Some(Content {
+            readable: true,
+            ..Content::default()
+        });
+        assert_eq!(verdict(&zip), Sensitivity::Unknown);
+        zip.content.as_mut().unwrap().archive_names = Some(vec!["a/notes.pdf".into()]);
+        assert_eq!(verdict(&zip), Sensitivity::Unknown);
+        zip.content.as_mut().unwrap().archive_names = Some(vec![
+            "font/".into(),
+            "font/Inter.ttf".into(),
+            "LICENSE".into(),
+        ]);
+        assert_eq!(verdict(&zip), Sensitivity::No);
+        zip.content.as_mut().unwrap().archive_names = Some(vec!["keys/id_rsa".into()]);
+        assert_eq!(verdict(&zip), Sensitivity::Sensitive(Credentials));
+        zip.content.as_mut().unwrap().archive_names = Some(vec!["Bank Statement 2024/".into()]);
+        assert_eq!(verdict(&zip), Sensitivity::Sensitive(Financial));
+        // A downloaded installer is judged from its source (F9); one with
+        // no source isn't.
+        let mut dmg = file("Tool.dmg");
+        assert_eq!(verdict(&dmg), Sensitivity::Unknown);
+        dmg.usage.where_from = Some("https://example.com/Tool.dmg".into());
+        assert_eq!(verdict(&dmg), Sensitivity::No);
+        // But a sensitive name still wins.
+        let mut named = file("Passport Number.dmg");
+        named.usage.where_from = Some("https://example.com/x.dmg".into());
+        assert_eq!(verdict(&named), Sensitivity::Sensitive(Identity));
+    }
+
+    #[test]
+    fn names_count_but_absence_never_clears() {
+        // A clean read file whose name is sensitive is protected.
+        assert_eq!(
+            verdict(&read("Bank Statement March.pdf", "hello")),
+            Sensitivity::Sensitive(Financial)
+        );
+        assert_eq!(
+            verdict(&read("CV_2024.pdf", "hello")),
+            Sensitivity::Sensitive(EducationWork)
+        );
+        // Weak terms from two categories are sensitive; one is maybe.
+        assert_eq!(
+            verdict(&read("a.txt", "the hospital invoice")),
+            Sensitivity::Sensitive(Financial)
+        );
+        assert_eq!(
+            verdict(&read("a.txt", "an invoice")),
+            Sensitivity::Maybe(Financial)
+        );
+        assert_eq!(verdict(&read("a.txt", "a cat sat")), Sensitivity::No);
+    }
+
+    #[test]
+    fn reason_never_contains_the_matched_text() {
+        let number = aadhaar("23456789012");
+        let secret_words = ["passport number", "K7654321", "account statement"];
+        let text = format!("Passport Number K7654321, account statement, Aadhaar {number}");
+        let f = read("x.pdf", &text);
+        let (v, reason) = judge(&f, kind_of(&f));
+        assert!(v.protected().is_some());
+        let lower = reason.to_lowercase();
+        for w in secret_words {
+            assert!(!lower.contains(&w.to_lowercase()), "{reason}");
+        }
+        assert!(!reason.contains(&number) && !reason.contains(&number.replace(' ', "")));
+        assert!(reason.starts_with("Looks like"), "{reason}");
+        // Every verdict's reason, for a range of files.
+        for f in [
+            file("id_rsa"),
+            read("Bank Statement.pdf", "x"),
+            seen("IMG_1234.PNG", VisionResult::default()),
+            file("report.pdf"),
+        ] {
+            let (_, r) = judge(&f, kind_of(&f));
+            assert!(!r.contains(&f.name), "{r}");
+        }
+        // Text hits hold categories only.
+        let hits = text_hits(&text);
+        let dbg = format!("{hits:?}");
+        assert!(!dbg.contains("K7654321") && !dbg.to_lowercase().contains("passport"));
+    }
+
+    #[test]
+    fn text_is_capped_at_one_megabyte() {
+        let mut text = "a ".repeat(TEXT_CAP / 2);
+        text.push_str("curriculum vitae");
+        assert!(text_hits(&text).strong_terms.is_empty());
+        assert_eq!(cap("ab€", 3), "ab");
+    }
+}

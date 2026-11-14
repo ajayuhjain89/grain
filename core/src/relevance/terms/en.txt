@@ -1,0 +1,135 @@
+# Sensitive terms, English. One per line: category<TAB>strength<TAB>term.
+# Categories: identity, financial, medical, legal, education_work,
+# credentials, communication, personal_media. Strength: strong or weak.
+# Matched as whole words, any case. A strong term, or terms of two
+# categories, makes a text sensitive; one weak term makes it "maybe".
+identity	strong	passport number
+identity	strong	passport no
+identity	strong	date of birth
+identity	strong	driving licence
+identity	strong	driving license
+identity	strong	driver license
+identity	strong	drivers license
+identity	strong	national id
+identity	strong	identity card
+identity	strong	aadhaar number
+identity	strong	aadhaar card
+identity	strong	aadhar card
+identity	strong	voter id
+identity	strong	residence permit
+identity	strong	birth certificate
+identity	strong	social security number
+identity	strong	place of birth
+identity	weak	passport
+identity	weak	aadhaar
+identity	weak	aadhar
+identity	weak	visa
+identity	weak	nationality
+identity	weak	identity
+financial	strong	account statement
+financial	strong	bank statement
+financial	strong	statement of account
+financial	strong	account number
+financial	strong	sort code
+financial	strong	routing number
+financial	strong	ifsc
+financial	strong	iban
+financial	strong	payslip
+financial	strong	pay slip
+financial	strong	salary slip
+financial	strong	tax return
+financial	strong	income tax
+financial	strong	form 16
+financial	strong	form w-2
+financial	strong	form 1099
+financial	strong	credit card statement
+financial	strong	card number
+financial	strong	cvv
+financial	strong	loan agreement
+financial	weak	invoice
+financial	weak	receipt
+financial	weak	balance
+financial	weak	salary
+financial	weak	tax
+financial	weak	bank
+financial	weak	insurance
+financial	weak	policy number
+medical	strong	medical report
+medical	strong	medical record
+medical	strong	lab report
+medical	strong	discharge summary
+medical	strong	prescription
+medical	strong	diagnosis
+medical	strong	patient name
+medical	strong	blood test
+medical	strong	health insurance
+medical	weak	patient
+medical	weak	doctor
+medical	weak	hospital
+medical	weak	clinic
+medical	weak	medical
+medical	weak	vaccination
+legal	strong	non-disclosure agreement
+legal	strong	rental agreement
+legal	strong	lease agreement
+legal	strong	employment agreement
+legal	strong	power of attorney
+legal	strong	last will
+legal	strong	affidavit
+legal	strong	sale deed
+legal	strong	court order
+legal	weak	contract
+legal	weak	agreement
+legal	weak	nda
+legal	weak	signature
+legal	weak	signed
+legal	weak	witness
+education_work	strong	curriculum vitae
+education_work	strong	resume
+education_work	strong	résumé
+education_work	strong	cv
+education_work	strong	offer letter
+education_work	strong	appointment letter
+education_work	strong	relieving letter
+education_work	strong	experience letter
+education_work	strong	transcript
+education_work	strong	mark sheet
+education_work	strong	marksheet
+education_work	strong	grade sheet
+education_work	strong	report card
+education_work	strong	degree certificate
+education_work	strong	admit card
+education_work	strong	employee id
+education_work	weak	certificate
+education_work	weak	results
+education_work	weak	grades
+education_work	weak	employer
+education_work	weak	university
+education_work	weak	cover letter
+credentials	strong	private key
+credentials	strong	secret key
+credentials	strong	api key
+credentials	strong	access key
+credentials	strong	recovery code
+credentials	strong	recovery codes
+credentials	strong	backup codes
+credentials	strong	seed phrase
+credentials	strong	recovery phrase
+credentials	strong	mnemonic
+credentials	strong	begin rsa private key
+credentials	strong	begin openssh private key
+credentials	weak	password
+credentials	weak	passwords
+credentials	weak	passcode
+credentials	weak	pin
+credentials	weak	token
+credentials	weak	secret
+communication	strong	whatsapp chat
+communication	strong	chat export
+communication	strong	messages to this chat
+communication	strong	end-to-end encrypted
+communication	weak	chat
+communication	weak	inbox
+communication	weak	dear
+personal_media	weak	selfie
+personal_media	weak	family
