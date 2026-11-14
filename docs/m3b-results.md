@@ -71,3 +71,18 @@ Details in `.superpowers/sdd/2026-11-13-smart-suggestions/fix-2-report.md`.
 - **Re-check after the fix pass, on the real disk:** the number of smart rows and protected files, the labels of the protected files, the smart detail by hand, and pass 2's time on first launch (store version 3 re-reads every candidate).
 - **Not done (judged out of scope):** the card-shaped region check for document photos (I3); an Undo that cancels a trash's learning instead of applying Put back ×0.7 (I7); Spotlight's use count to tell an early open from an arrival stamp (M3); the reclaim slot held during a utility-QoS build (M9) and the store clone in `apply_pending` (M10), both unmeasured on a Spotlight-on Mac; `.dmg` / `.pkg` judged by their download source alone (M12). Smart rows stay in Junk files' "Gone for good" (M13, spec §6.4 and preflight).
 - **More PDFs are Unknown:** slide decks with more than 6 sparse pages, scanned pages after page 20, and PDFs over 200 pages are never suggested.
+
+## Re-check after the fix pass (2026-11-14, this Mac, Spotlight indexing off → fallback)
+
+App built at the fix-pass head, relaunched, Suggestions opened through accessibility; read-only, nothing trashed.
+
+- **Pass 2 time:** finished about 74 s after launch (store v3 re-read every candidate; "Still reading 172 images" at 20 s).
+- **Smart rows: 3** (was 1), all review, "Fairly sure":
+  - "Downloads you never opened", 91 MB — "You usually stop opening images in Downloads after 9 days. These 36 haven't been opened since they arrived, the newest 2 months ago."
+  - "AI images you made once", 6 MB (2 images) — 180-day default window with the never-opened proof.
+  - "Screenshots you don't go back to", 2 MB (3 screenshots, 29-day window).
+  - Row reasons now describe the group.
+- **Protected: 163 files** (was 58), by category: Identity documents 4, Money and tax 13, Medical 5, Education and work 7, Keys/passwords/secrets (backup and recovery codes, plus some diagrams), Private messages 6, Personal photos and recordings 116 (mostly WhatsApp images — I6), Other personal files 4.
+  - The lecture and course PDFs are no longer "identity documents"; the income-tax papers are under Money and tax; the real ID card image, marksheets, admit card and recovery-code files are protected under the right labels.
+  - Remaining over-protection (safe direction): a CS project about a clinic (ER diagrams, an ICMI paper, a hackathon PDF) under Medical; some ER diagrams under keys/passwords (a "password" field in the diagram); "…RDBMS Recording…pdf" under Personal photos and recordings (its name). Not suggested, so no risk — a follow-up can tighten name and diagram rules.
+- **Not re-checked by hand:** the smart detail view (Times opened / never opened / Quick Look) and `description of` on a row.
