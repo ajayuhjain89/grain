@@ -150,6 +150,8 @@ final class ReclaimModel {
     @ObservationIgnored private var appsTask: Task<Void, Never>?
     /// Waits for the engine's background rebuild (after "Not sensitive").
     @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    /// The page stamp the last `refreshing` page was followed from.
+    @ObservationIgnored private var followed: UInt64?
     @ObservationIgnored private let stampPoll: Duration
     @ObservationIgnored private let rebuildDeadline: Duration
     @ObservationIgnored private var watching = false
@@ -250,6 +252,7 @@ final class ReclaimModel {
             guard current() else { return }
             page = fresh
             error = nil
+            if fresh.refreshing { follow(fresh.stamp) }
         } catch {
             guard current() else { return }
             self.error = "Suggestions couldn't be read."
@@ -292,6 +295,12 @@ final class ReclaimModel {
             protected = nil
             detail = DetailState(detail: fetched, ticked: ticked, frees: frees,
                                  openApps: openApps(fetched.items.filter { ticked.contains($0.key) }))
+            // The engine installed a newer page than the list shows: read
+            // it, so the row says what its detail lists (hand check
+            // 2026-11-15: "These 6", 2 MB, over a detail of 108 files).
+            if let shown = page?.rows.first(where: { $0.id == id }), shown != fetched.row {
+                await reload()
+            }
         } catch {
             guard opening == id else { return }
             report("couldn't open suggestion \(id)", error)
@@ -599,6 +608,16 @@ final class ReclaimModel {
             guard !Task.isCancelled, let self else { return }
             await self.reload()
         }
+    }
+
+    /// A page the engine built over an out-of-date smart layer
+    /// (`SuggestionsPage.refreshing`): read Suggestions again once the
+    /// newer page is in. Once per stamp, so a refresh that never lands
+    /// costs one read after `rebuildDeadline`, not a loop.
+    private func follow(_ stamp: UInt64) {
+        guard stamp != followed else { return }
+        followed = stamp
+        watchRebuild(since: stamp)
     }
 
     private func itemName(_ key: ItemKeyRec) -> String {

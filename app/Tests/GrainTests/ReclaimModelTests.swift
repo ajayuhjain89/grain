@@ -559,6 +559,52 @@ private func suggestionsCalls(_ fake: FakeEngine) -> Int {
     #expect(await waitUntil { suggestionsCalls(fake) > before })
 }
 
+/// The list's row for `id` and the open detail agree: count and size.
+@MainActor
+private func rowMatchesDetail(_ r: Rig, _ id: String) -> Bool {
+    guard let d = r.model.detail?.detail, let row = r.model.page?.rows.first(where: { $0.id == id }) else {
+        return false
+    }
+    let sum = d.items.filter { !$0.needsAdmin }.reduce(UInt64(0)) { $0 + $1.reclaimable }
+    return row == d.row && Int(row.itemCount) == d.items.count && row.reclaimable == sum
+}
+
+@Test @MainActor func openingADetailNewerThanTheListReadsTheListAgain() async {
+    let r = rig()
+    await r.model.reload()
+    #expect(r.model.page?.rows.first { $0.id == FakeReclaim.derivedData }?.itemCount == 3)
+    // The engine installed a newer page the list hasn't read (hand check
+    // 2026-11-15: the row said 6 files, its detail listed 108).
+    r.fake.reclaim.keepFirst(2, of: FakeReclaim.derivedData)
+    await r.model.open(FakeReclaim.derivedData)
+    #expect(r.model.detail?.detail.items.count == 2)
+    guard await waitUntil({ rowMatchesDetail(r, FakeReclaim.derivedData) }) else {
+        Issue.record("the row still disagrees with its detail: \(String(describing: r.model.page?.rows.first))")
+        return
+    }
+}
+
+@Test @MainActor func aPageOnItsWayIsReadOnceTheEngineInstallsIt() async {
+    let r = rig()
+    r.fake.stamp = 3
+    r.fake.reclaim.refreshing = true
+    await r.model.reload()
+    let before = suggestionsCalls(r.fake)
+    // Not in yet: no reload.
+    try? await Task.sleep(for: .milliseconds(250))
+    #expect(suggestionsCalls(r.fake) == before)
+    // The engine installs the newer page: Suggestions is read again, once.
+    r.fake.reclaim.refreshing = false
+    r.fake.reclaim.keepFirst(2, of: FakeReclaim.derivedData)
+    r.fake.bumpStamp()
+    guard await waitUntil({ r.model.page?.rows.first { $0.id == FakeReclaim.derivedData }?.itemCount == 2 }) else {
+        Issue.record("the newer page was never read")
+        return
+    }
+    try? await Task.sleep(for: .milliseconds(250))
+    #expect(suggestionsCalls(r.fake) == before + 1)
+}
+
 @Test @MainActor func aFailedNotSensitiveChangesNothing() async {
     let r = rig()
     await r.model.reload()

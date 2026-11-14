@@ -571,6 +571,14 @@ pub struct SuggestionsPage {
     /// Images in smart groups Grain hasn't judged yet (no Vision result):
     /// "Still reading N images".
     pub pending_images: u32,
+    /// Built over an out-of-date smart layer: the engine is building a
+    /// newer page in the background and `suggestions_stamp` moves once it
+    /// is in. Swift reads Suggestions again then, so a row never lags the
+    /// detail it opens (hand check 2026-11-15).
+    pub refreshing: bool,
+    /// `suggestions_stamp` as it was before this page was read: while
+    /// `refreshing`, Swift waits for the stamp to move past it.
+    pub stamp: u64,
 }
 
 /// What Keep and Not now are set on: an item's path and inode (a command

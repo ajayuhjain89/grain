@@ -836,6 +836,8 @@ fn in_trash(index: &Index, home: &str) -> u64 {
 }
 
 fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
+    // Read first: a page a refresh installs from here on moves it past this.
+    let stamp = shared.reclaim.relevance.page_stamp.load(Ordering::SeqCst);
     with_reclaim(shared, |cx, r| {
         Ok(SuggestionsPage {
             rows: (0..r.suggestions.len()).map(|at| r.row(at)).collect(),
@@ -848,6 +850,8 @@ fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
             junk_ticked: totals_rec(r.junk_ticked),
             protected_count: r.protected_count,
             pending_images: count(r.smart.out.pending_images),
+            refreshing: crate::relevance::refreshing(shared, &r.smart, cx.content.version),
+            stamp,
         })
     })
 }

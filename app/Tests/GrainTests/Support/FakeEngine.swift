@@ -206,8 +206,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var beforeSuggestions: (@Sendable () -> Void)?
     func suggestions() throws -> SuggestionsPage {
         try reclaimCall()
+        let stamp = stamp
         beforeSuggestions?()
-        return reclaim.page()
+        var page = reclaim.page()
+        page.stamp = stamp
+        return page
     }
     func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
     func junkFindings() throws -> [JunkGroup] { try reclaimCall(); return reclaim.junk() }
