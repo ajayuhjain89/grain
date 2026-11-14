@@ -300,6 +300,41 @@ import Testing
         #expect(cleanup.learning == true)
     }
 
+    /// While the snapshot loads (follow-ups, 2026-11-14): each screen at
+    /// every window size shows its loading state, never the plain sheet,
+    /// and the disk card says "Loading…".
+    @Test @MainActor func launchingStatesShowALoadingState() async throws {
+        let expected: [AuditLaunching: String] = [
+            .map: MapPlaceholder.text,
+            .history: "freed since you started using Grain",
+            .suggestions: SuggestionsInspector.loadingText,
+            .junk: SidebarModel.loadingText,
+        ]
+        let scene = try await AuditFixture.scene()
+        #expect(scene.launching.phase == .launching)
+        for (kind, marker) in expected {
+            let names = AuditState.all.filter { $0.surface == .launching(kind) }.map(\.name)
+            #expect(names.count == AuditState.windowSizes.count, "\(kind) at every window size")
+            let state = AuditState(surface: .launching(kind), width: 1280)
+            let audit = UIAudit.shared
+            audit.isEnabled = true
+            audit.screen = state.name
+            audit.clear(screen: state.name)
+            try await scene.setUp(state)
+            let host = OffscreenHost(scene.view(for: state), size: state.size)
+            try await scene.prepare(state) { await host.settle() }
+            await host.settle()
+            let strings = audit.shownStrings(screen: state.name)
+            #expect(strings.contains(marker), "\(state.name) shows \(marker)")
+            #expect(strings.contains(SidebarModel.loadingText), "\(state.name): the disk card says Loading…")
+            #expect(!strings.contains("Not scanned yet"), "\(state.name)")
+            _ = audit.drain(screen: state.name)
+            audit.clear(screen: state.name)
+            host.close()
+            scene.tearDown(state)
+        }
+    }
+
     @Test func auditCoversAtLeast300Views() {
         #expect(AuditState.all.count * 3 >= 300)
         // Every window-wide state at the three window sizes.

@@ -132,6 +132,25 @@ final class SidebarModel {
         return bytes.map { ByteFormat.string($0, binary: app.settings.binary) }
     }
 
+    /// The snapshot is still loading: the disk card says so and the rows'
+    /// values show placeholders.
+    var isLoading: Bool { app.isLoadingSnapshot }
+
+    /// The disk card's line while the snapshot loads.
+    static let loadingText = "Loading…"
+
+    /// Whether `item`'s value is on its way (a grey placeholder where it
+    /// will be): every value while the snapshot loads, and Suggestions' and
+    /// Junk files' until their first page arrives (or fails).
+    func valuePending(for item: SidebarItem) -> Bool {
+        guard value(for: item) == nil else { return false }
+        switch item {
+        case .suggestions, .junk: return isLoading || (app.hasIndex && reclaim.suggestionsState == .loading)
+        case .macOS, .systemData: return isLoading
+        case .disk, .history: return false
+        }
+    }
+
     /// The disk card's title.
     var diskName: String {
         app.disk?.name ?? "Macintosh HD"
@@ -143,6 +162,7 @@ final class SidebarModel {
             guard let fraction = app.scanFraction else { return "Scanning…" }
             return "Scanning · \(Int((fraction * 100).rounded()))%"
         }
+        if isLoading { return Self.loadingText }
         guard let disk = app.disk else { return "Not scanned yet" }
         let binary = app.settings.binary
         return "\(ByteFormat.string(disk.free, binary: binary)) free of \(ByteFormat.string(disk.capacity, binary: binary))"

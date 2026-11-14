@@ -119,6 +119,9 @@ pub(crate) struct RelevanceShared {
 struct RefreshState {
     running: bool,
     again: bool,
+    /// Tests only: background refreshes wait while this is set.
+    #[cfg(feature = "test-hooks")]
+    hold: bool,
 }
 
 impl RelevanceShared {
@@ -552,6 +555,17 @@ pub(crate) fn refresh_now(shared: &Shared) {
     }
 }
 
+/// Whether a page built over `smart` is out of date: a newer layer is due
+/// for `version`, and a background refresh is (now) on its way to install
+/// it and move `page_stamp`.
+pub(crate) fn refreshing(shared: &Shared, smart: &Smart, version: u64) -> bool {
+    if is_current(shared, smart, version) {
+        return false;
+    }
+    kick_refresh(shared);
+    true
+}
+
 /// [`refresh_now`] on a utility-QoS thread of its own; one at a time, and
 /// once more if asked again meanwhile.
 pub(crate) fn kick_refresh(shared: &Shared) {
@@ -571,6 +585,10 @@ pub(crate) fn kick_refresh(shared: &Shared) {
     let worker = Arc::clone(&this);
     let started = spawn_named("grain-relevance", move || {
         grain_core::qos::Qos::utility().apply();
+        #[cfg(feature = "test-hooks")]
+        while lock(&worker.reclaim.relevance.refresh).hold {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         loop {
             let _ = guard_ffi(AssertUnwindSafe(|| {
                 refresh_now(&worker);
@@ -1482,6 +1500,14 @@ impl Engine {
             apply_pending(&self.shared);
             save_store(&self.shared);
             refresh_now(&self.shared);
+            Ok(())
+        }))
+    }
+
+    /// While `hold` is true, background refreshes wait before they start.
+    pub fn debug_hold_refresh(&self, hold: bool) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            lock(&self.shared.reclaim.relevance.refresh).hold = hold;
             Ok(())
         }))
     }

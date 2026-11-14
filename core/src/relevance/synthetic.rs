@@ -296,19 +296,19 @@ fn long_documents_count_terms_only_where_they_mean_something() {
     );
     // A lone weak term: not counted; two different ones of a category close
     // together: counted.
-    let lone = format!("{}\nthe hospital\n{}", body(1200), body(1200));
+    let lone = format!("{}\nthe contract\n{}", body(1200), body(1200));
     assert_eq!(verdict_of("notes.pdf", &lone).0, Sensitivity::No);
-    let cluster = format!("{}\nthe hospital doctor\n{}", body(1200), body(1200));
+    let cluster = format!("{}\nthe contract agreement\n{}", body(1200), body(1200));
     assert_eq!(
         verdict_of("notes.pdf", &cluster).0,
-        Sensitivity::Maybe(Medical)
+        Sensitivity::Maybe(Legal)
     );
     // The same weak term twice is not a cluster.
-    let twice = format!("{}\nthe hospital, the hospital\n{}", body(1200), body(1200));
+    let twice = format!("{}\nthe contract, the contract\n{}", body(1200), body(1200));
     assert_eq!(verdict_of("notes.pdf", &twice).0, Sensitivity::No);
     // The file name keeps the strict rules.
     assert_eq!(
-        verdict_of("Hospital invoice.pdf", &body(2500)).0,
+        verdict_of("Contract invoice.pdf", &body(2500)).0,
         Sensitivity::Sensitive(Other)
     );
     // Checked numbers count anywhere.

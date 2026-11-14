@@ -10,6 +10,8 @@ pub mod features;
 pub mod ids;
 pub mod kind;
 pub mod learn;
+#[cfg(test)]
+mod noise;
 pub mod sensitive;
 pub mod smart;
 #[cfg(test)]

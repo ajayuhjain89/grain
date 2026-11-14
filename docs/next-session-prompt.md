@@ -1,7 +1,7 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-14 — stage 3b BUILT on branch m3b-smart-suggestions, pushed; not merged)
-- main = origin/main = c11964b (milestones 1, 2 and 3a merged).
+STATE (last updated: 2026-11-14 — stage 3b DONE and merged to main (c4e8968))
+- main = origin/main = c4e8968 (milestones 1, 2, 3a and 3b merged).
 - **3b Smart suggestions** on `m3b-smart-suggestions` (from c11964b): Task 0 (Suggestions opens instantly: warm cache, placeholders, keep last page), Tasks 1–13, a Spotlight-off fallback (reads last-opened dates from files; this Mac has indexing off), final opus review (1 Critical, 9 Important) and two fix passes. make lint && make test green at 834c4df; ui-audit 780 views 0 issues; suggestions_ms worst 296/300.
   - Smart suggestions live INSIDE Suggestions (no new screen): smart rows, quiet "N files kept out because they look personal ›" line → "Probably important to you" page; "How Grain decides" in "How suggestions work"; Settings › Cleanup: learning toggle/reset, "Marked not sensitive" + Protect again.
   - User decisions 2026-11-14: no Files to review screen; Spotlight-off fallback; a kind counts after ≥5 real opens; never-opened with 5-file proof stays Fairly sure on the 180-day window; smarter keyword rules in long documents.
@@ -11,9 +11,9 @@ STATE (last updated: 2026-11-14 — stage 3b BUILT on branch m3b-smart-suggestio
 - Grain.app has Full Disk Access. GUI checks via accessibility (System Events AXPress; sidebar = buttons of group 1 of splitter group 1 of group 1 of window 1; read row names with `description of`). Ask the user to stay off the Mac during screen checks. `ls` → /bin/ls; no `timeout` → perl alarm. Spotlight returns nothing inside the sandboxed shell — use dangerouslyDisableSandbox for mdfind/mdls checks. The session's permission system blocks agents reading personal file contents; real-disk content checks run through the Grain app with the user's OK.
 
 NEXT
-1. With the user's OK: the real-disk re-check (≈5 min + background pass 2), update docs/m3b-results.md.
-2. Ask the user whether to merge `m3b-smart-suggestions` into main (never touch main without asking).
-3. Then 3c: brainstorm/spec/plan if not written, new ledger, same build process.
+1. 3b is merged (c4e8968); its real-disk re-check is in docs/m3b-results.md (3 smart rows, 163 protected). Never touch main without asking.
+2. Small follow-ups (ask the user which first): tighten protection noise (a clinic CS project / ER diagrams under Medical and keys; "Recording" in a lecture PDF name); smart detail + row `description of` checked by hand; suggestions() budget margin (296/300 ms, 3a path); launch blank 1.3–2.5 s while the snapshot loads.
+3. Then 3c (duplicates + Settings › Categories): brainstorm/spec/plan if not written, branch from main, new ledger, same build process.
 
 MY STANDING PREFERENCES
 - Use the superpowers:subagent-driven-development approach, but EVERY subagent on model opus.

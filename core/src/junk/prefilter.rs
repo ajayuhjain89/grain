@@ -76,9 +76,16 @@ pub(crate) struct Prefilter<'r> {
     by_name: NameMap<Vec<u32>>,
     by_ext: NameMap<Vec<u32>>,
     pub always: Vec<u32>,
+    /// Bit `n` set when a name of `n` bytes (63: 63 or more) is filed in
+    /// `by_name`: most names' lengths rule out a lookup.
+    name_lens: u64,
     /// The highest specificity of any rule: below a match this specific, no
     /// rule can take anything.
     pub max_spec: usize,
+}
+
+fn len_bit(len: usize) -> u64 {
+    1 << len.min(63)
 }
 
 /// The trie root, for the path `/`.
@@ -120,6 +127,7 @@ impl<'r> Prefilter<'r> {
             by_name: NameMap::default(),
             by_ext: NameMap::default(),
             always: Vec::new(),
+            name_lens: 0,
             max_spec: 0,
         };
         let home = home.trim_end_matches('/');
@@ -239,6 +247,7 @@ impl<'r> Prefilter<'r> {
     /// candidate; the matcher checks whether it must be a folder.
     fn file_under_names<'a>(&mut self, names: impl IntoIterator<Item = &'a str>, rule: u32) {
         for n in names {
+            self.name_lens |= len_bit(n.len());
             let list = self
                 .by_name
                 .entry(n.to_ascii_lowercase().into_bytes())
@@ -305,8 +314,11 @@ impl<'r> Prefilter<'r> {
         self.by_ext.get(lower).map_or(&[], Vec::as_slice)
     }
 
-    pub fn has_names(&self) -> bool {
-        !self.by_name.is_empty()
+    /// Whether a name of `len` bytes could be filed in `by_name`. Exact:
+    /// names are filed and looked up ASCII-lowercased, which keeps their
+    /// length in bytes.
+    pub fn may_have_name(&self, len: usize) -> bool {
+        self.name_lens & len_bit(len) != 0
     }
 
     pub fn has_exts(&self) -> bool {

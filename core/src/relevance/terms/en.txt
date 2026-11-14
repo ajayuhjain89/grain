@@ -12,6 +12,14 @@
 # their context (identity law, signed integers, tokens, pins, mnemonics,
 # "resume execution", font-family, results, university, certificate,
 # balance).
+# Follow-ups (2026-11-14): two more strengths. A "person" term (a
+# patient's name field) and a "record" term (a diagnosis) count, as strong,
+# only together: a record about someone. Alone neither counts. Medical has
+# no weak terms: "clinic", "doctor", "hospital" and "patient" are as common
+# in a project or a paper as in a record.
+# An optional fourth column "soft" marks a term that doesn't count in a
+# schema, a diagram, a paper or a software project's text (sensitive.rs,
+# `technical`): there such words name fields and topics, not records.
 identity	strong	passport number
 identity	strong	passport no
 identity	strong	date of birth
@@ -61,21 +69,28 @@ financial	weak	tax
 financial	weak	bank
 financial	weak	insurance
 financial	weak	policy number
-medical	strong	medical report
-medical	strong	medical record
-medical	strong	lab report
-medical	strong	discharge summary
-medical	strong	prescription
-medical	strong	diagnosis
-medical	strong	patient name
-medical	strong	blood test
-medical	strong	health insurance
-medical	weak	patient
-medical	weak	doctor
-medical	weak	hospital
-medical	weak	clinic
-medical	weak	medical
-medical	weak	vaccination
+medical	strong	medical report	soft
+medical	strong	medical record	soft
+medical	strong	medical certificate	soft
+medical	strong	lab report	soft
+medical	strong	laboratory report	soft
+medical	strong	pathology report	soft
+medical	strong	radiology report	soft
+medical	strong	discharge summary	soft
+medical	strong	prescription	soft
+medical	strong	vaccination certificate	soft
+medical	person	patient name	soft
+medical	person	name of patient	soft
+medical	person	patients name	soft
+medical	person	patient id	soft
+medical	person	uhid	soft
+medical	record	diagnosis	soft
+medical	record	blood test	soft
+medical	record	reference range	soft
+medical	record	biological reference interval	soft
+medical	record	chief complaint	soft
+medical	record	medical history	soft
+medical	record	health insurance	soft
 legal	strong	non-disclosure agreement
 legal	strong	rental agreement
 legal	strong	lease agreement
@@ -109,10 +124,10 @@ education_work	strong	employee id
 education_work	weak	grades
 education_work	weak	employer
 education_work	weak	cover letter
-credentials	strong	private key
-credentials	strong	secret key
-credentials	strong	api key
-credentials	strong	access key
+credentials	strong	private key	soft
+credentials	strong	secret key	soft
+credentials	strong	api key	soft
+credentials	strong	access key	soft
 credentials	strong	recovery code
 credentials	strong	recovery codes
 credentials	strong	backup codes
@@ -121,11 +136,16 @@ credentials	strong	recovery phrase
 credentials	strong	mnemonic phrase
 credentials	strong	begin rsa private key
 credentials	strong	begin openssh private key
-credentials	weak	password
-credentials	weak	passwords
-credentials	weak	passcode
-credentials	weak	pin number
-credentials	weak	atm pin
+credentials	strong	begin private key
+credentials	strong	begin encrypted private key
+credentials	strong	begin ec private key
+credentials	strong	begin dsa private key
+credentials	strong	begin pgp private key block
+credentials	weak	password	soft
+credentials	weak	passwords	soft
+credentials	weak	passcode	soft
+credentials	weak	pin number	soft
+credentials	weak	atm pin	soft
 communication	strong	whatsapp chat
 communication	strong	chat export
 communication	strong	messages to this chat

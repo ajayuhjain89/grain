@@ -380,7 +380,7 @@ extension WindowRenderTests {
                                                       safeTotals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0,
                                                       junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
-                                                      protectedCount: 0, pendingImages: 0),
+                                                      protectedCount: 0, pendingImages: 0, refreshing: false, stamp: 0),
                                 safe: nil, detail: nil)
             let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")
@@ -940,6 +940,15 @@ extension WindowRenderTests {
             // The label is the row's AXDescription; no "Opens it" hint as its
             // AXHelp (final review M1); its id is the row's.
             #expect(row.accessibilityHelp() != "Opens it")
+            // The evidence line's tooltip reaches AXHelp once, never once
+            // per piece of the line (hand check 2026-11-15: "X, X").
+            for shown in r.reclaim.rows {
+                guard let el = elements.first(where: { $0.accessibilityIdentifier() == shown.id }) else { continue }
+                let evidence = SuggestionRowText(row: shown).evidence
+                let help = el.accessibilityHelp() ?? ""
+                #expect(help.components(separatedBy: evidence).count - 1 <= 1, "\(shown.id) AXHelp: \(help)")
+                #expect(!help.hasPrefix(", ") && !help.hasSuffix(", "), "\(shown.id) AXHelp: \(help)")
+            }
             #expect(row.accessibilityIdentifier() == FakeReclaim.derivedData)
             #expect(labels.contains("Move to Trash: Xcode DerivedData"), "the row's action is its own element")
             _ = row.accessibilityPerformPress()
@@ -949,6 +958,67 @@ extension WindowRenderTests {
             }
             try? await Task.sleep(for: .milliseconds(200))
             #expect(r.app.trash?.confirmation == nil, "a press on the row never asks to trash")
+        }
+
+        @Test func aSidebarPressWhileTheSnapshotLoadsSelects() async {
+            let r = ReclaimRig()
+            #expect(r.app.isLoadingSnapshot, "nothing launched: still loading")
+            let sidebar = SidebarModel(app: r.app, reclaim: r.reclaim)
+            let host = OffscreenHost(SidebarView(model: sidebar).frame(height: 700),
+                                     size: CGSize(width: 228, height: 700))
+            defer {
+                host.close()
+                setAppAccessibility(false)
+            }
+            let elements = await settledAccessibility(host)
+            guard let row = elements.first(where: { $0.accessibilityLabel() == "Suggestions" }) else {
+                Issue.record("no Suggestions row: \(elements.compactMap { $0.accessibilityLabel() })")
+                return
+            }
+            _ = row.accessibilityPerformPress()
+            guard await reclaimWait({ sidebar.selection == .suggestions }) else {
+                Issue.record("the press was ignored while loading")
+                return
+            }
+            #expect(DetailContent.of(phase: r.app.phase, screen: sidebar.screen) == .screen(.suggestions))
+        }
+
+        @Test func aSidebarPressInTheWindowWhileTheSnapshotLoadsShowsTheSection() async {
+            let fake = FakeEngine()
+            let gate = DispatchSemaphore(value: 0)
+            fake.loadSnapshotHandler = {
+                _ = gate.wait(timeout: .now() + 20)
+                return nil
+            }
+            let app = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
+                               probe: FullDiskAccess(), settings: .scratch())
+            let host = OffscreenHost(MainWindow(model: app), size: CGSize(width: 1280, height: 800))
+            defer {
+                gate.signal()
+                host.close()
+                setAppAccessibility(false)
+            }
+            guard await reclaimWait({ fake.calls.contains { $0.method == "loadSnapshot" } }) else {
+                Issue.record("the load never started")
+                return
+            }
+            let elements = await settledAccessibility(host)
+            #expect(app.isLoadingSnapshot)
+            guard let row = elements.first(where: { $0.accessibilityLabel() == "Suggestions" }) else {
+                Issue.record("no Suggestions row: \(elements.compactMap { $0.accessibilityLabel() })")
+                return
+            }
+            _ = row.accessibilityPerformPress()
+            var shown = false
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline, !shown {
+                await host.settle(.milliseconds(100))
+                shown = accessibilityElements(host.host).contains {
+                    $0.accessibilityLabel() == SuggestionsList.loadingText
+                }
+            }
+            #expect(shown, "the press during the load didn't show Suggestions' loading state")
+            #expect(app.isLoadingSnapshot, "still loading")
         }
 
         @Test func everyTickBoxInTheDetailHasAName() async {

@@ -899,3 +899,101 @@ fn smart_layer_is_computed_off_the_suggestions_path() {
     assert_eq!(e.debug_smart_computes().unwrap(), computes + 1);
     assert_eq!(w.items(SMART_SHOTS).len(), 19);
 }
+
+/// The row as the list shows it and the detail it opens agree: the reason's
+/// count, the row's count and size against the detail's items and their
+/// sum (hand check 2026-11-15: "These 6", 2 MB, over a detail of 108).
+fn assert_row_matches_detail(w: &World, rule: &str) -> grain_ffi::SuggestionRow {
+    let page = w.engine.suggestions().unwrap();
+    let row = page
+        .rows
+        .iter()
+        .find(|r| r.id.starts_with(&format!("{rule}:")))
+        .cloned()
+        .expect("the smart row");
+    let detail = w.engine.suggestion_detail(row.id.clone()).unwrap();
+    assert_eq!(detail.row, row, "the detail's row is the list's row");
+    assert_eq!(row.item_count as usize, detail.items.len(), "{row:?}");
+    let sum: u64 = detail.items.iter().map(|i| i.reclaimable).sum();
+    assert_eq!(row.reclaimable, sum, "{row:?}");
+    let on_disk: u64 = detail.items.iter().map(|i| i.on_disk).sum();
+    assert_eq!(row.on_disk, on_disk, "{row:?}");
+    let n = detail.items.len();
+    assert!(
+        row.reason.contains(&format!("These {n} ")),
+        "the reason counts the detail's {n}: {}",
+        row.reason
+    );
+    // Review: nothing ticked, yet the row shows the whole group (D4).
+    assert!(detail.items.iter().all(|i| !i.ticked_by_default));
+    row
+}
+
+#[test]
+fn a_smart_row_and_its_detail_count_the_same_files() {
+    let mut specs = history();
+    for i in 0..100 {
+        specs.push(shot(
+            &format!("Documents/Screenshot old{i:03}.png"),
+            opened(300, &[200 + i % 50]),
+            Some(clean_image()),
+        ));
+    }
+    let w = World::new(&specs, &[]);
+    let e = &w.engine;
+    e.relevance_scope("~/Desktop".into(), vec!["~/Downloads".into()])
+        .unwrap();
+    let recs: Vec<FileUsageRec> = specs.iter().map(|s| w.rec(s)).collect();
+    e.put_usage(recs).unwrap();
+    e.end_usage_pass().unwrap();
+    // Pass 2 in batches, as the app reads them: the row and its detail
+    // agree after every batch, and grow together.
+    let mut seen = Vec::new();
+    for batch in specs.chunks(30) {
+        for s in batch {
+            e.put_content(w.key(&s.rel), s.content.clone().unwrap())
+                .unwrap();
+        }
+        e.needs_content(50).unwrap();
+        let row = assert_row_matches_detail(&w, SMART_SHOTS);
+        seen.push(row.item_count);
+    }
+    assert!(e.debug_wait_relevance().unwrap());
+    let row = assert_row_matches_detail(&w, SMART_SHOTS);
+    assert_eq!(row.item_count, 120, "{seen:?}");
+    assert!(seen.windows(2).all(|p| p[0] <= p[1]), "{seen:?}");
+}
+
+#[test]
+fn a_page_built_on_an_out_of_date_layer_says_a_newer_one_is_coming() {
+    let mut specs = history();
+    specs.push(shot(
+        "Documents/Screenshot s1.png",
+        opened(200, &[150]),
+        Some(statement_image()),
+    ));
+    let w = World::new(&specs, &[]);
+    w.ingest(&specs);
+    let e = &w.engine;
+    assert!(e.debug_wait_relevance().unwrap());
+    assert!(!e.suggestions().unwrap().refreshing, "up to date");
+    let before = assert_row_matches_detail(&w, SMART_SHOTS);
+    // "Not sensitive" rebuilds in the background; held, the page served
+    // meanwhile is the old one and says so.
+    e.debug_hold_refresh(true).unwrap();
+    let s0 = e.suggestions_stamp().unwrap();
+    let p = e.protected_page("financial".into(), 0, 50).unwrap()[0].clone();
+    e.mark_not_sensitive(p.key.clone()).unwrap();
+    let page = e.suggestions().unwrap();
+    assert!(page.refreshing, "a newer page is on its way");
+    assert_eq!(page.stamp, s0, "the stamp it was read at");
+    assert_eq!(assert_row_matches_detail(&w, SMART_SHOTS), before);
+    e.debug_hold_refresh(false).unwrap();
+    assert!(e.debug_wait_relevance().unwrap());
+    assert!(e.suggestions_stamp().unwrap() > s0);
+    let page = e.suggestions().unwrap();
+    assert!(!page.refreshing);
+    assert!(page.stamp > s0);
+    let after = assert_row_matches_detail(&w, SMART_SHOTS);
+    assert_eq!(after.item_count, before.item_count + 1);
+}

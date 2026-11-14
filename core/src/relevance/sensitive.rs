@@ -21,8 +21,9 @@
 //!    document or card → maybe, labelled by its text or else generically
 //!    (final review I3). On a rendered PDF page, a screenshot or a slide it
 //!    says nothing.
-//! 6. A face → maybe (personal), except in screenshots, screen recordings
-//!    and AI images.
+//! 6. A face → maybe (personal), except in screenshots, screen recordings,
+//!    AI images and a document's rendered pages (follow-ups 2026-11-14: a
+//!    lecture recording saved as a PDF).
 //! 7. Camera photos and videos (a camera make, or a camera's own name such
 //!    as `IMG_1234`), media saved from a messaging app (WhatsApp, Signal,
 //!    Telegram names and folder: final review I6) and voice recordings
@@ -43,6 +44,16 @@
 //! [`CLUSTER_WORDS`] words). Checked numbers, format-only IDs, short texts
 //! and file names keep the strict rules. A "title" term ("Resume", "CV")
 //! counts only on a title line near the start, or in the file name.
+//!
+//! **Schemas, diagrams, papers and projects** (follow-ups, 2026-11-14):
+//! in a text that reads as one ([`technical`]), "soft" terms (medical words,
+//! "password", "api key") and any term written inside an identifier
+//! (`date_of_birth`) don't count; a diagram's file name softens what was
+//! read in it the same way. Checked numbers, recovery codes, private-key
+//! blocks, a delimited password-export header and a secret written into a
+//! config ([`secret_assignment`]) always count. Medical terms need a record:
+//! a record title ("discharge summary", "prescription"), or a patient field
+//! beside a diagnosis-like term ("person" + "record" strengths).
 //!
 //! **The label** follows the evidence, never the enum's order (final review
 //! I2): the category with the most strong terms, else a checked number's,
@@ -176,6 +187,12 @@ enum Strength {
     Title,
     /// Alone it makes a text "maybe".
     Weak,
+    /// Whose record it is (a patient's name field): strong beside a
+    /// [`Strength::Record`] term of its category, else nothing.
+    Person,
+    /// What the record says (a diagnosis): strong beside a
+    /// [`Strength::Person`] term of its category, else nothing.
+    Record,
 }
 
 struct Term {
@@ -184,6 +201,9 @@ struct Term {
     strength: Strength,
     /// Tells two terms apart (a cluster needs two different ones).
     id: usize,
+    /// Doesn't count in a [`technical`] text (a schema, a diagram, a paper,
+    /// a software project).
+    soft: bool,
 }
 
 /// First word → the terms starting with it.
@@ -208,31 +228,48 @@ fn category_named(s: &str) -> Option<SensitiveCategory> {
     })
 }
 
+/// One parsed term line: its category, strength, words and whether it is
+/// soft.
+type TermLine = (SensitiveCategory, Strength, Vec<String>, bool);
+
 /// One line of a term file, or why it is wrong. Blank lines and `#`
 /// comments are `Ok(None)`.
-fn parse_line(line: &str) -> Result<Option<(SensitiveCategory, Strength, Vec<String>)>, String> {
+fn parse_line(line: &str) -> Result<Option<TermLine>, String> {
     let line = line.trim_end_matches('\r');
     if line.trim().is_empty() || line.starts_with('#') {
         return Ok(None);
     }
     let mut parts = line.split('\t');
-    let (Some(cat), Some(strength), Some(term), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(format!("not category<TAB>strength<TAB>term: {line:?}"));
+    let (Some(cat), Some(strength), Some(term), flag, None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return Err(format!(
+            "not category<TAB>strength<TAB>term[<TAB>soft]: {line:?}"
+        ));
+    };
+    let soft = match flag {
+        None => false,
+        Some("soft") => true,
+        Some(f) => return Err(format!("unknown flag {f:?}")),
     };
     let category = category_named(cat).ok_or_else(|| format!("unknown category {cat:?}"))?;
     let strength = match strength {
         "strong" => Strength::Strong,
         "title" => Strength::Title,
         "weak" => Strength::Weak,
+        "person" => Strength::Person,
+        "record" => Strength::Record,
         _ => return Err(format!("unknown strength {strength:?}")),
     };
     let words = phrase(term);
     if words.is_empty() {
         return Err(format!("empty term: {line:?}"));
     }
-    Ok(Some((category, strength, words)))
+    Ok(Some((category, strength, words, soft)))
 }
 
 fn terms() -> &'static TermIndex {
@@ -242,7 +279,7 @@ fn terms() -> &'static TermIndex {
         let mut id = 0;
         for (_, src) in TERM_FILES {
             // A bad line is skipped here; `term_files_parse` fails on it.
-            for (category, strength, mut words) in
+            for (category, strength, mut words, soft) in
                 src.lines().filter_map(|l| parse_line(l).ok().flatten())
             {
                 let first = words.remove(0);
@@ -251,6 +288,7 @@ fn terms() -> &'static TermIndex {
                     category,
                     strength,
                     id,
+                    soft,
                 });
                 id += 1;
             }
@@ -314,6 +352,161 @@ fn title_line(text: &str, at: usize) -> bool {
         })
 }
 
+/// Words that say a text describes software or data rather than a person:
+/// a schema (column types, keys), a diagram (ER, UML, flowcharts) or a
+/// software project (stack, API, repository).
+const TECH_WORDS: [&str; 44] = [
+    "varchar",
+    "nvarchar",
+    "varchar2",
+    "int",
+    "integer",
+    "bigint",
+    "smallint",
+    "tinyint",
+    "boolean",
+    "bool",
+    "datetime",
+    "timestamp",
+    "uuid",
+    "pk",
+    "fk",
+    "primary key",
+    "foreign key",
+    "not null",
+    "auto increment",
+    "autoincrement",
+    "erd",
+    "er diagram",
+    "uml",
+    "entity",
+    "entities",
+    "attribute",
+    "attributes",
+    "cardinality",
+    "schema",
+    "class diagram",
+    "use case",
+    "sequence diagram",
+    "flowchart",
+    "dfd",
+    "api",
+    "backend",
+    "frontend",
+    "database",
+    "github",
+    "hackathon",
+    "tech stack",
+    "prototype",
+    "architecture",
+    "deployment",
+];
+
+/// A paper's markers: an abstract, and one of these.
+const PAPER_WORDS: [&str; 8] = [
+    "references",
+    "keywords",
+    "et al",
+    "doi",
+    "proceedings",
+    "index terms",
+    "arxiv",
+    "bibliography",
+];
+
+/// Identifier-like tokens: `user_id`, `patient_id` (letters joined by
+/// underscores), and UML multiplicities (`1..*`, `0..*`).
+fn identifiers(text: &str) -> usize {
+    let mut seen: Vec<&str> = Vec::new();
+    for tok in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '*'))) {
+        let tok = tok.trim_matches('.');
+        let snake = tok.contains('_')
+            && tok.split('_').filter(|p| !p.is_empty()).count() >= 2
+            && tok
+                .split('_')
+                .all(|p| p.bytes().all(|b| b.is_ascii_alphanumeric()))
+            && tok.bytes().any(|b| b.is_ascii_alphabetic());
+        let multiplicity = matches!(
+            tok,
+            "1..*" | "0..*" | "1..n" | "0..n" | "*..*" | "0..1" | "1..1"
+        );
+        if (snake || multiplicity) && !seen.contains(&tok) {
+            seen.push(tok);
+        }
+    }
+    seen.len()
+}
+
+fn has_phrase(ws: &[(usize, String)], p: &[String]) -> bool {
+    (0..ws.len()).any(|i| ws[i].1 == p[0] && matches_at(ws, i, &p[1..]))
+}
+
+/// Whether `text` reads as a schema, a diagram, a paper or a software
+/// project's text (follow-ups, 2026-11-14): three distinct
+/// [`TECH_WORDS`], three identifiers ([`identifiers`]), or an abstract with
+/// a paper's marker. A record about a person (a lab report, a statement)
+/// has none of these.
+fn technical(text: &str, ws: &[(usize, String)]) -> bool {
+    static TECH: OnceLock<Vec<Vec<String>>> = OnceLock::new();
+    static PAPER: OnceLock<Vec<Vec<String>>> = OnceLock::new();
+    let tech = TECH.get_or_init(|| TECH_WORDS.iter().map(|t| phrase(t)).collect());
+    let paper = PAPER.get_or_init(|| PAPER_WORDS.iter().map(|t| phrase(t)).collect());
+    let words = tech.iter().filter(|p| has_phrase(ws, p)).take(3).count();
+    words >= 3
+        || identifiers(text) >= 3
+        || (ws.iter().any(|(_, w)| w == "abstract") && paper.iter().any(|p| has_phrase(ws, p)))
+}
+
+/// Whether the words `first..=last` of `text` are part of an identifier
+/// (`date_of_birth`, `password_hash`): joined to a neighbour by `_`.
+fn in_identifier(text: &str, ws: &[(usize, String)], first: usize, last: usize) -> bool {
+    let start = ws[first].0;
+    let end = word_end(text, ws[last].0);
+    let inner = (first..last).any(|i| text[word_end(text, ws[i].0)..ws[i + 1].0].contains('_'));
+    inner || text[..start].ends_with('_') || text[end..].starts_with('_')
+}
+
+/// The byte offset just past the word starting at `start`.
+fn word_end(text: &str, start: usize) -> usize {
+    text[start..]
+        .char_indices()
+        .find(|&(_, c)| !word_char(c))
+        .map_or(text.len(), |(i, _)| start + i)
+}
+
+/// A secret written into a config: a name holding `key`, `secret`, `token`
+/// or `password`, then `=` or `:`, then a value that looks generated (12+
+/// characters of letters and digits, both present, no spaces).
+fn secret_assignment(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some(at) = line.find(['=', ':']) else {
+            return false;
+        };
+        let name = line[..at]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_ascii_lowercase();
+        let named = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            && ["key", "secret", "token", "password", "passwd", "pwd"]
+                .iter()
+                .any(|w| name.contains(w));
+        let value = line[at + 1..]
+            .trim()
+            .trim_end_matches([',', ';'])
+            .trim_matches(|c| c == '"' || c == '\'');
+        named
+            && value.len() >= 12
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'/' | b'=' | b'.')
+            })
+            && value.bytes().any(|b| b.is_ascii_digit())
+            && value.bytes().any(|b| b.is_ascii_alphabetic())
+    })
+}
+
 /// [`text_hits`], or a file name's hits (`name`: a name is a title, so a
 /// title term always counts in it).
 fn hits_in(text: &str, name: bool) -> TextHits {
@@ -321,17 +514,29 @@ fn hits_in(text: &str, name: bool) -> TextHits {
     let ws = words(text);
     let mut hits = TextHits::default();
     let idx = terms();
+    // In a schema, a diagram, a paper or a project (never a name), soft
+    // terms and terms inside identifiers name fields, not records.
+    let tech = !name && technical(text, &ws);
     // Every term found: (word position, category, strength, term id).
     let mut found_terms: Vec<(usize, SensitiveCategory, Strength, usize)> = Vec::new();
     for i in 0..ws.len() {
         if let Some(list) = idx.get(&ws[i].1) {
             for t in list.iter().filter(|t| matches_at(&ws, i, &t.rest)) {
+                if tech && (t.soft || in_identifier(text, &ws, i, i + t.rest.len())) {
+                    continue;
+                }
                 found_terms.push((i, t.category, t.strength, t.id));
             }
         }
     }
     let long = ws.len() > LONG_WORDS;
     let uses = |id: usize| found_terms.iter().filter(|t| t.3 == id).count();
+    // A person term and a record term of one category, close enough.
+    let paired = |pos: usize, category: SensitiveCategory, want: Strength| {
+        found_terms.iter().any(|&(p, c, s, _)| {
+            s == want && c == category && (!long || p.abs_diff(pos) <= CLUSTER_WORDS)
+        })
+    };
     for &(pos, category, strength, id) in &found_terms {
         let counts = match strength {
             Strength::Title => name || (pos < TITLE_ONLY_WORDS && title_line(text, ws[pos].0)),
@@ -347,6 +552,8 @@ fn hits_in(text: &str, name: bool) -> TextHits {
                             && p.abs_diff(pos) <= CLUSTER_WORDS
                     })
             }
+            Strength::Person => paired(pos, category, Strength::Record),
+            Strength::Record => paired(pos, category, Strength::Person),
         };
         if !counts {
             continue;
@@ -361,15 +568,22 @@ fn hits_in(text: &str, name: bool) -> TextHits {
         }
     }
     // A password export: a first line naming a password column and a user
-    // column (spec §6.3).
+    // column (spec §6.3). In a technical text only a delimited header (a
+    // CSV's), never a diagram's field list.
     if let Some(header) = text.lines().find(|l| !l.trim().is_empty()) {
         let h = phrase(header);
         let has = |w: &str| h.iter().any(|x| x == w);
+        let delimited = header.contains([',', ';', '\t']);
         if (has("password") || has("passwd"))
             && (has("username") || has("user") || has("login") || has("email"))
+            && (delimited || !tech)
         {
             hits.strong_terms.push(SensitiveCategory::Credentials);
         }
+    }
+    // A secret written into a config, whatever else the text is.
+    if !name && secret_assignment(text) {
+        hits.strong_terms.push(SensitiveCategory::Credentials);
     }
     let found = ids::scan(text);
     if !found.is_empty() {
@@ -794,7 +1008,18 @@ pub fn judging_stamp() -> u64 {
 }
 
 /// The judging rules' version (see [`judging_stamp`]).
-const JUDGING_RULES: u32 = 1;
+const JUDGING_RULES: u32 = 2;
+
+/// A diagram's or schema's file name (`clinic-system-erd.png`,
+/// `er-diagram-clinic.png`, `class diagram.png`).
+fn diagram_name(name: &str) -> bool {
+    phrase(name).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "erd" | "uml" | "diagram" | "diagrams" | "schema" | "flowchart" | "dfd" | "wireframe"
+        )
+    })
+}
 
 /// Whether `f` (of kind `kind`) is sensitive, maybe, unknown or not, and
 /// the reason, naming the category and never the matched text. See the
@@ -815,15 +1040,34 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
         return (Sensitivity::Sensitive(c), because(c, how));
     }
     let content = f.content.as_ref();
-    let text = content.and_then(|c| c.text_hits.as_ref());
     let vision = content.and_then(|c| c.vision.as_ref());
+    // A diagram by its name: what was read in it names fields, so its
+    // medical words and weak secret words ("password") don't count.
+    let diagram = diagram_name(&f.name);
+    let soften = |h: &TextHits| -> TextHits {
+        if !diagram {
+            return h.clone();
+        }
+        let mut h = h.clone();
+        h.strong_terms.retain(|&c| c != SensitiveCategory::Medical);
+        h.weak_terms.retain(|&c| {
+            !matches!(
+                c,
+                SensitiveCategory::Medical | SensitiveCategory::Credentials
+            )
+        });
+        h
+    };
+    let text_soft = content.and_then(|c| c.text_hits.as_ref()).map(soften);
+    let vision_soft = vision.map(|v| soften(&v.text_hits));
+    let text = text_soft.as_ref();
     // 2–4 on what was read, what was recognised and the name, then across
     // them (terms of two categories from two sources).
     let name_hits = hits_in(&f.name, true);
     let mut all = TextHits::default();
     let sources = [
         (text, "text read on the Mac"),
-        (vision.map(|v| &v.text_hits), "text recognised on the Mac"),
+        (vision_soft.as_ref(), "text recognised on the Mac"),
         (Some(&name_hits), "its name"),
     ];
     for (h, how) in sources {
@@ -856,10 +1100,17 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
         ));
     }
     let personal = SensitiveCategory::PersonalMedia;
-    // 6. Faces.
+    // 6. Faces. Not in screenshots, recordings, AI images, or a document's
+    // rendered pages (a lecture's video frames saved as a PDF): there a face
+    // is on a page, and the page's text says what it is.
     let face_kind = !matches!(
         kind,
-        KindGroup::Screenshots | KindGroup::ScreenRecordings | KindGroup::AiImages
+        KindGroup::Screenshots
+            | KindGroup::ScreenRecordings
+            | KindGroup::AiImages
+            | KindGroup::Documents
+            | KindGroup::Presentations
+            | KindGroup::Spreadsheets
     );
     if face_kind && vision.is_some_and(|v| v.faces > 0) {
         note((
@@ -1449,11 +1700,11 @@ mod tests {
         // Weak terms from two categories are sensitive, labelled with no
         // one category when neither is clear; one is maybe.
         assert_eq!(
-            verdict(&read("a.txt", "the hospital invoice")),
+            verdict(&read("a.txt", "the contract invoice")),
             Sensitivity::Sensitive(Other)
         );
         assert_eq!(
-            verdict(&read("a.txt", "the hospital invoice and receipt")),
+            verdict(&read("a.txt", "the contract invoice and receipt")),
             Sensitivity::Sensitive(Financial)
         );
         assert_eq!(

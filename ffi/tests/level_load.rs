@@ -314,6 +314,10 @@ fn suggestions_budget() {
             }
         }
         samples.push(ms);
+        eprintln!(
+            "suggestions_page_digest {:016x}",
+            page_digest(&engine, &page)
+        );
         // Cached: the second call is a lookup.
         let (_, again) = timed(|| engine.suggestions().unwrap());
         eprintln!("suggestions_ms cached {again:.1}");
@@ -347,6 +351,36 @@ fn suggestions_budget() {
         worst <= SUGGESTIONS_BUDGET_MS,
         "suggestions() took {worst:.0} ms > {SUGGESTIONS_BUDGET_MS} ms"
     );
+}
+
+/// A digest of everything the Suggestions page and Junk files show: the
+/// page, every row's detail (items, evidence) and the Junk files groups,
+/// without the load's generation (it counts loads) and the purgeable
+/// space (macOS's live number, read at each load). A speed-up must leave
+/// it unchanged: compare before and after on the same snapshot
+/// (`GRAIN_DIGEST_DUMP=<dir>` also writes the pages there to diff).
+fn page_digest(engine: &Engine, page: &grain_ffi::SuggestionsPage) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut text = format!("{page:#?}\n");
+    for row in &page.rows {
+        text += &format!("{:#?}\n", engine.suggestion_detail(row.id.clone()).unwrap());
+    }
+    text += &format!("{:#?}\n", engine.junk_findings().unwrap());
+    let text: String = text
+        .lines()
+        .filter(|l| {
+            let l = l.trim_start();
+            !l.starts_with("generation:") && !l.starts_with("purgeable:")
+        })
+        .flat_map(|l| [l, "\n"])
+        .collect();
+    if let Ok(dir) = std::env::var("GRAIN_DIGEST_DUMP") {
+        let n = std::fs::read_dir(&dir).map_or(0, |d| d.count());
+        std::fs::write(format!("{dir}/page-{n}.txt"), &text).unwrap();
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 fn median(samples: &[f64]) -> f64 {

@@ -84,6 +84,22 @@ final class FakeReclaim: @unchecked Sendable {
 
     var rules: [Rule] { lock.withLock { _rules } }
 
+    /// Pages say a newer one is on its way (`SuggestionsPage.refreshing`).
+    var refreshing: Bool {
+        get { lock.withLock { _refreshing } }
+        set { lock.withLock { _refreshing = newValue } }
+    }
+    private var _refreshing = false
+
+    /// Rule `id` now lists only its first `n` items, as a page the engine
+    /// installed in the background would.
+    func keepFirst(_ n: Int, of id: String) {
+        lock.withLock {
+            guard let at = _rules.firstIndex(where: { $0.id == id }) else { return }
+            _rules[at].items = Array(_rules[at].items.prefix(n))
+        }
+    }
+
     /// The rules with kept and not-now items left out; a rule left with
     /// no items isn't listed.
     private func visible() -> [Rule] {
@@ -122,7 +138,8 @@ final class FakeReclaim: @unchecked Sendable {
         return SuggestionsPage(rows: rules.map(Self.row), totals: Self.sums(all), safeTotals: Self.sums(safe),
                                safeCount: UInt32(safe.filter { !$0.needsAdmin }.count), purgeable: 4 * Self.gb,
                                inTrash: 6_200_000_000, needsAdmin: admin,
-                               junkTicked: Self.sums(junkTicked), protectedCount: 0, pendingImages: 0)
+                               junkTicked: Self.sums(junkTicked), protectedCount: 0, pendingImages: 0,
+                               refreshing: refreshing, stamp: 0)
     }
 
     func detail(_ id: String) throws -> SuggestionDetail {

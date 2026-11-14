@@ -156,7 +156,8 @@ enum AuditReclaim {
                                safeCount: empty ? 0 : 6, purgeable: empty ? 0 : 4 * gb,
                                inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
                                junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
-                               protectedCount: smart ? 312 : 0, pendingImages: smart ? 788 : 0)
+                               protectedCount: smart ? 312 : 0, pendingImages: smart ? 788 : 0,
+                               refreshing: false, stamp: 0)
     }
 
     /// "Probably important to you": two categories, the first with more

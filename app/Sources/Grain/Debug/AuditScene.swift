@@ -66,6 +66,24 @@ enum AuditSurface: Hashable, Sendable {
     case junk(AuditJunk)
     /// Your Mac › System Data or macOS.
     case yourMac(AuditYourMac)
+    /// A screen while the snapshot loads (follow-ups, 2026-11-14).
+    case launching(AuditLaunching)
+}
+
+/// The screens audited while the snapshot loads: the map's and history's
+/// placeholders, Suggestions' and Junk files' placeholder rows, and the
+/// sidebar's "Loading…" and value placeholders beside each.
+enum AuditLaunching: String, CaseIterable, Sendable {
+    case map, suggestions, junk, history
+
+    var item: SidebarItem {
+        switch self {
+        case .map: .disk
+        case .suggestions: .suggestions
+        case .junk: .junk
+        case .history: .history
+        }
+    }
 }
 
 /// One state of the UI audit: a surface at a window width.
@@ -105,6 +123,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
         surfaces += AuditJunk.allCases.map(AuditSurface.junk)
         surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
+        surfaces += AuditLaunching.allCases.map(AuditSurface.launching)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -138,6 +157,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
         case let .junk(kind): return "junk-\(kind.rawValue)\(w)"
         case let .yourMac(kind): return "\(kind.rawValue)\(w)"
+        case let .launching(kind): return "launching-\(kind.rawValue)\(w)"
         }
     }
 
@@ -194,6 +214,9 @@ final class AuditScene {
     let disk: DiskInfo
     /// The app with no snapshot: onboarding.
     let onboarding: AppModel
+    /// The app before its snapshot has loaded: never launched, so it stays
+    /// `.launching`.
+    let launching: AppModel
 
     /// The inspector states' models, made by `prepare`.
     private var inspector: InspectorModel?
@@ -220,6 +243,8 @@ final class AuditScene {
         self.engine = engine
         self.disk = disk
         self.onboarding = onboarding
+        launching = AppModel(launchArgs: LaunchArgs([:], release: false), engine: nil, probe: NoAccess(),
+                             settings: app.settings)
         sidebar = SidebarModel(app: app)
     }
 
@@ -299,6 +324,21 @@ final class AuditScene {
             AuditReclaim.prepareJunk(model, kind)
             return AnyView(AuditWindow(sidebar: sidebar) {
                 JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
+            })
+        case let .launching(kind):
+            let sidebar = SidebarModel(app: launching)
+            sidebar.selection = kind.item
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                switch DetailContent.of(phase: self.launching.phase, screen: sidebar.screen) {
+                case let .loading(screen):
+                    LaunchPlaceholder(screen: screen, windowWidth: width)
+                case .screen(.suggestions):
+                    SuggestionsScreen(reclaim: sidebar.reclaim, windowWidth: width)
+                case .screen(.junk):
+                    JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
+                default:
+                    EmptyView()
+                }
             })
         case let .yourMac(kind):
             let reclaim = ReclaimModel(app: app)

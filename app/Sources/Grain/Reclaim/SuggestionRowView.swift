@@ -139,6 +139,9 @@ struct SuggestionRowView: View {
                     }
                     .font(.system(size: 11))
                     .lineLimit(1)
+                    // One element, so its tooltip reaches the row's AXHelp
+                    // once, not once per Text (hand check 2026-11-15).
+                    .accessibilityElement(children: .combine)
                     .help(text.evidence)
                     .padding(.top, 1)
                 }

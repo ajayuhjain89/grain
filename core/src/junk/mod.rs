@@ -176,7 +176,9 @@ struct Pass<'p, 'r, 'c> {
     cx: &'p Context<'c>,
     home: &'p str,
     installed: &'p InstalledSet,
-    excluded: &'p HashSet<NodeId>,
+    /// The excluded nodes, sorted: a binary search is cheaper than hashing
+    /// every node of the tree.
+    excluded: Vec<NodeId>,
     memo: Memo,
     /// The current node's display path.
     path: Vec<u8>,
@@ -223,7 +225,11 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
             cx,
             home,
             installed,
-            excluded,
+            excluded: {
+                let mut v: Vec<NodeId> = excluded.iter().copied().collect();
+                v.sort_unstable();
+                v
+            },
             memo: Memo::default(),
             path: Vec::new(),
             active: Vec::new(),
@@ -240,7 +246,7 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
     fn run(mut self) -> Vec<Match> {
         let index = self.cx.index;
         let root = index.root();
-        if self.excluded.contains(&root) {
+        if self.is_excluded(root) {
             return Vec::new();
         }
         // The root's own path may already be inside folders rules are filed
@@ -281,23 +287,33 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
                     floor,
                     depth,
                 } => {
-                    if self.excluded.contains(&id) {
+                    if self.is_excluded(id) {
                         continue;
                     }
                     let (path_len, active_len) = (self.path.len(), self.active.len());
                     let name = index.name(id);
-                    push_component(&mut self.path, name);
                     let here = trie.and_then(|t| self.pf.step(t, name));
                     if let Some(t) = here {
                         self.active.extend_from_slice(self.pf.filed_at(t));
                     }
-                    let floor = self.visit(id, depth, floor);
-                    stack.push(Step::Exit {
-                        path_len,
-                        active_len,
-                    });
-                    if floor < max_spec && index.node(id).is_dir() {
+                    // The path is built only where it is read: by this
+                    // node's candidate rules, or by its children. Most nodes
+                    // are files no rule could match.
+                    let is_dir = index.node(id).is_dir();
+                    let any = self.collect_candidates(name, depth, floor);
+                    if any || is_dir {
+                        push_component(&mut self.path, name);
+                    }
+                    let floor = if any { self.judge(id, floor) } else { floor };
+                    if floor < max_spec && is_dir {
+                        stack.push(Step::Exit {
+                            path_len,
+                            active_len,
+                        });
                         self.push_children(&mut stack, id, here, floor, depth + 1);
+                    } else {
+                        self.path.truncate(path_len);
+                        self.active.truncate(active_len);
                     }
                 }
             }
@@ -323,13 +339,26 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
         }
     }
 
+    fn is_excluded(&self, id: NodeId) -> bool {
+        !self.excluded.is_empty() && self.excluded.binary_search(&id).is_ok()
+    }
+
     /// Check node `id` (at `depth` path components, its path in
     /// `self.path`) against its candidate rules more specific than `floor`.
     /// Returns the floor for its children.
     fn visit(&mut self, id: NodeId, depth: usize, floor: i64) -> i64 {
-        let index = self.cx.index;
-        let node = index.node(id);
-        let name = index.name(id);
+        let name = self.cx.index.name(id);
+        if self.collect_candidates(name, depth, floor) {
+            self.judge(id, floor)
+        } else {
+            floor
+        }
+    }
+
+    /// Fill `self.candidates` with the rules that could match a node named
+    /// `name` at `depth` path components (the rules filed on its path in
+    /// `self.active`), more specific than `floor`. Whether there are any.
+    fn collect_candidates(&mut self, name: &[u8], depth: usize, floor: i64) -> bool {
         self.stamp += 1;
         self.candidates.clear();
         let pf = self.pf;
@@ -346,7 +375,7 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
                 add(r);
             }
         }
-        if pf.has_names() {
+        if pf.may_have_name(name.len()) {
             self.lower.clear();
             self.lower.extend(name.iter().map(u8::to_ascii_lowercase));
             pf.by_name(&self.lower).iter().for_each(|&r| add(r));
@@ -359,9 +388,15 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
             }
         }
         pf.always.iter().for_each(|&r| add(r));
-        if self.candidates.is_empty() || !eligible(node, &self.path, &self.protection) {
-            return floor;
-        }
+        !self.candidates.is_empty()
+    }
+
+    /// Check node `id` (its path in `self.path`) against `self.candidates`.
+    /// Returns the floor for its children.
+    fn judge(&mut self, id: NodeId, floor: i64) -> i64 {
+        let index = self.cx.index;
+        let node = index.node(id);
+        let name = index.name(id);
         // Load order, so the first loaded wins a tie.
         self.candidates.sort_unstable();
         let n = NodeRef {
@@ -380,6 +415,11 @@ impl<'p, 'r, 'c> Pass<'p, 'r, 'c> {
             if let Some(ev) = check(c, self.cx, self.home, apps, &mut self.memo, &n) {
                 best = Some((c.spec, r, ev));
             }
+        }
+        // Eligibility last: it reads the whole path, and most candidates
+        // miss anyway. A node that isn't eligible matches nothing.
+        if best.is_some() && !eligible(node, &self.path, &self.protection) {
+            return floor;
         }
         match best {
             Some((spec, rule, evidence)) => {

@@ -173,3 +173,24 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
         #expect(rep.pixelsWide >= 228)
     }
 }
+
+@Test @MainActor func selectingASectionWhileTheSnapshotLoadsShowsItsLoadingState() {
+    let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: FakeEngine()),
+                         probe: FullDiskAccess(), settings: .scratch())
+    let sidebar = SidebarModel(app: model)
+    #expect(sidebar.isLoading)
+    #expect(DetailContent.of(phase: model.phase, screen: sidebar.screen) == .loading(.map))
+    // Each section, picked during the load, shows at once: its own loading
+    // state (placeholder rows, "Measuring…"), or history's placeholder.
+    let expected: [SidebarItem: DetailContent] = [
+        .suggestions: .screen(.suggestions), .junk: .screen(.junk), .macOS: .screen(.macOS),
+        .systemData: .screen(.systemData), .history: .loading(.history), .disk: .loading(.map),
+    ]
+    for (item, content) in expected {
+        sidebar.selection = item
+        #expect(DetailContent.of(phase: model.phase, screen: sidebar.screen) == content, "\(item)")
+    }
+    sidebar.selection = .suggestions
+    #expect(sidebar.valuePending(for: .suggestions), "its value is on its way")
+    #expect(sidebar.reclaim.suggestionsState == .loading)
+}
