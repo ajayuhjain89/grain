@@ -20,6 +20,13 @@
 //! candidate is at most Medium, and on a fallback window it is Low (never
 //! suggested).
 //!
+//! **An arrival stamp is not an open** (ruling, Task 12): browsers and
+//! `screencapture` write the last-opened date when the file is created. A
+//! last-opened date within [`ARRIVAL_STAMP`] (120 s) of the date added
+//! records no open: the file is never opened (its proof applies), it adds
+//! nothing to windows, recording or anyone's proof, and its reason says it
+//! arrived N ago, not opened since.
+//!
 //! **Impossible dates are missing, and spoil the file** (ruling F2): a date
 //! before [`PLAUSIBLE_USE`], in the future, or a use more than a day before
 //! the file was added (a file moved into place keeps its old uses). Such a
@@ -47,6 +54,10 @@ pub const OFTEN: u32 = 3;
 /// Spotlight keeps one used date per day (at the day's start), so a use on
 /// the day a file was added can read up to a day earlier than the add.
 const SLACK: i64 = DAY;
+/// Browsers and `screencapture` stamp a file's last-opened date when it is
+/// created: a last-opened date this close to the date added is the
+/// arrival, not an open (ruling, Task 12).
+pub const ARRIVAL_STAMP: i64 = 120;
 
 /// A kind group in a folder: what a window is learned for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -84,6 +95,10 @@ pub struct Candidate {
     /// The usage came from the last-opened fallback (Spotlight off), not
     /// from Spotlight: at most Medium.
     pub fallback: bool,
+    /// Its only last-opened date is the stamp from its arrival: never
+    /// opened, and the reason says it arrived rather than "was never
+    /// reopened".
+    pub arrived: bool,
 }
 
 /// A file's usage with impossible dates taken out.
@@ -100,6 +115,9 @@ struct Clean {
     count_without_dates: bool,
     /// Some date was impossible: trust none of them.
     spoiled: bool,
+    /// The last-opened date is the arrival stamp ([`ARRIVAL_STAMP`]): no
+    /// open is recorded.
+    arrival_stamp: bool,
 }
 
 fn clean(u: &Usage, now: i64) -> Clean {
@@ -124,6 +142,17 @@ fn clean(u: &Usage, now: i64) -> Clean {
         }
     }
     c.used_days = days.len() as u32;
+    // A last-opened date within ARRIVAL_STAMP of the date added is the
+    // stamp written when the file arrived. When it is also the newest use,
+    // every recorded use is that arrival (a Spotlight used date on the
+    // arrival day is the same event): no open is recorded.
+    if let (Some(a), Some(l), Some(newest)) = (c.added, u.last_used, c.last_use) {
+        if (l - a).abs() <= ARRIVAL_STAMP && newest <= a + ARRIVAL_STAMP {
+            c.arrival_stamp = true;
+            c.last_use = None;
+            c.used_days = 0;
+        }
+    }
     let count = u.use_count.unwrap_or(0);
     c.opens = count.max(c.used_days);
     c.count_without_dates = count > 0 && c.last_use.is_none();
@@ -375,9 +404,14 @@ pub fn habit(kind: KindGroup, w: Window) -> String {
 }
 
 /// The reason a candidate is shown, quoting the group's window.
-fn reason(kind: KindGroup, w: Window, never_opened: bool, idle: i64) -> String {
+fn reason(kind: KindGroup, w: Window, never_opened: bool, arrived: bool, idle: i64) -> String {
     let habit = habit(kind, w);
-    if never_opened {
+    if arrived {
+        format!(
+            "{habit} This one arrived {} ago, not opened since.",
+            age_words(idle)
+        )
+    } else if never_opened {
         format!(
             "{habit} This one is {} old and was never reopened.",
             age_words(idle)
@@ -461,9 +495,10 @@ pub fn candidates(
             idle,
             never_opened,
             confidence,
-            reason: reason(kind, w, never_opened, idle),
+            reason: reason(kind, w, never_opened, c.arrival_stamp, idle),
             group,
             fallback: from_disk,
+            arrived: c.arrival_stamp,
         });
     }
     out
@@ -965,6 +1000,74 @@ mod tests {
         }
     }
 
+    /// `f` with its last-opened date `secs` after it was added (a browser
+    /// or `screencapture` stamps it at arrival).
+    fn stamped(mut f: FileFeatures, secs: i64) -> FileFeatures {
+        let added = f.usage.date_added.unwrap();
+        f.usage.last_used = Some(added + secs);
+        f.usage.used_dates.clear();
+        f.usage.use_count = None;
+        f
+    }
+
+    #[test]
+    fn a_last_opened_stamp_at_arrival_is_not_an_open() {
+        for fallback in [true, false] {
+            let disk = |f: FileFeatures| {
+                let mut f = f;
+                f.usage.fallback = fallback;
+                f
+            };
+            let base: Vec<FileFeatures> = history(20, |_| 10).into_iter().map(disk).collect();
+            // Stamped 30 s after it arrived 380 days ago, never opened since.
+            let arrived = disk(stamped(shot("Documents/Screenshot n.png", 380, &[]), 30));
+            // Without proof it is no candidate: the stamp is no open, so the
+            // never-opened rule applies.
+            let mut files = base.clone();
+            files.push(arrived.clone());
+            let (_, c) = run(&files);
+            assert!(
+                find(&c, &arrived).is_none(),
+                "no proof, fallback {fallback}"
+            );
+            // Stamps on other files are no proof either.
+            for i in 0..6 {
+                files.push(disk(stamped(
+                    shot(&format!("Documents/Screenshot s{i}.png"), 105, &[]),
+                    -60,
+                )));
+            }
+            let (b, c) = run(&files);
+            assert!(find(&c, &arrived).is_none(), "stamps prove nothing");
+            assert_eq!(b.window(&docs()).days, 10, "stamps shape no window");
+            // With 5 real opens after it arrived, it is a never-opened file.
+            for i in 0..5 {
+                files.push(disk(shot(
+                    &format!("Documents/Screenshot l{i}.png"),
+                    105,
+                    &[100],
+                )));
+            }
+            let (_, c) = run(&files);
+            let hit = find(&c, &arrived).expect("proof makes it a candidate");
+            assert!(hit.never_opened);
+            assert_eq!(hit.confidence, Confidence::Medium);
+            assert_eq!(hit.idle, days(380), "idle counts from arrival");
+            assert_eq!(
+                hit.reason,
+                "You usually stop opening screenshots after 10 days. This one arrived 1 year ago, not opened since."
+            );
+            assert!(!hit.reason.contains("You last opened"));
+            // 121 s after arrival is an open.
+            let opened = disk(stamped(shot("Documents/Screenshot o.png", 380, &[]), 121));
+            files.push(opened.clone());
+            let (_, c) = run(&files);
+            let hit = find(&c, &opened).expect("an open at 121 s");
+            assert!(!hit.never_opened);
+            assert!(hit.reason.contains("You last opened it"));
+        }
+    }
+
     #[test]
     fn reason_quotes_the_window() {
         let mut files = history(20, |_| 6);
@@ -995,6 +1098,7 @@ mod tests {
                 days: 180,
                 fallback: true,
             },
+            false,
             false,
             days(400),
         );
