@@ -85,6 +85,9 @@ struct MainWindow: View {
         .task {
             // Suggestions and the rest follow every index from the first.
             sidebar.reclaim.start()
+            // Smart suggestions' passes, after each snapshot load or scan;
+            // never over a fixture, in the UI audit, a smoke or perf launch.
+            if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
             await model.launch()
             #if DEBUG
             if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }

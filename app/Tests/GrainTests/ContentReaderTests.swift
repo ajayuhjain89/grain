@@ -299,13 +299,21 @@ private func writeMovie(_ path: String, make: String) async throws {
         written += chunk.count
     }
     try h.close()
-    let fake = FakeEngine()
-    let reader = ContentReader(engine: EngineClient(engine: fake), vision: FakeVision())
+    // The reading itself (timed here, off the utility queues, which the
+    // parallel suite's Vision tests can starve): only the first 1 MB.
     let start = ContinuousClock.now
-    let rec = await reader.read(request(path, .other))
+    guard case .text(let text) = ContentReader.extract(url: URL(fileURLWithPath: path), ext: "txt", kind: .other,
+                                                         vision: FakeVision()) else {
+        Issue.record("not read as text")
+        return
+    }
     let took = ContinuousClock.now - start
-    #expect(rec.readable)
     #expect(took < .seconds(1), "\(took)")
+    #expect(text.utf8.count <= ContentReader.textCap)
+    // Through the engine: the capped text is what it gets.
+    let fake = FakeEngine()
+    let rec = await ContentReader(engine: EngineClient(engine: fake), vision: FakeVision()).read(request(path, .other))
+    #expect(rec.readable)
     let sent = try #require(fake.texts.first)
     #expect(sent.utf8.count <= ContentReader.textCap)
     #expect(sent.utf8.count > ContentReader.textCap - 64)
