@@ -2,8 +2,11 @@
 //! launches (spec §6.1).
 //!
 //! Stored at `<support dir>/relevance.v1.bin`: the magic `GRLV`, a format
-//! version (`u16`, little endian), then the features encoded with `bincode`
-//! and compressed with `zstd` (the snapshot's encoding). The file is written
+//! version (`u16`, little endian), the judging stamp (`u64`, little endian:
+//! `sensitive::judging_stamp`, the term lists and rules the content was
+//! judged under; when it differs, what was read inside files is dropped and
+//! read again), then the features encoded with `bincode` and compressed
+//! with `zstd` (the snapshot's encoding). The file is written
 //! to a temp file with mode `0o600` and renamed into place, so a crash leaves
 //! either the old file or the new one.
 //!
@@ -29,9 +32,11 @@ use std::path::{Path, PathBuf};
 /// The store's file name in the support folder.
 pub const FILE: &str = "relevance.v1.bin";
 const MAGIC: &[u8; 4] = b"GRLV";
-/// 2: `Usage::fallback` (2026-11-14). An older store is dropped quietly
-/// and rebuilt by the next pass.
-const VERSION: u16 = 2;
+/// 2: `Usage::fallback` (2026-11-14). 3: `Content::archive` replaces the
+/// names inside a zip, `Content::partial`, term counts, and the judging
+/// stamp in the header (final review fix pass, 2026-11-14). An older store
+/// is dropped quietly and rebuilt by the next pass.
+const VERSION: u16 = 3;
 const ZSTD_LEVEL: i32 = 3;
 /// The file mode: only this user reads it.
 const MODE: u32 = 0o600;
@@ -136,13 +141,30 @@ pub struct VisionResult {
     pub text_hits: TextHits,
 }
 
+/// What the names inside a `.zip` say, worked out when they arrive
+/// (`sensitive::archive_summary`). The names themselves are never kept
+/// (final review I9: they are content read from the file).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveSummary {
+    /// A name says it is protected: sensitive (`true`) or maybe, and the
+    /// category.
+    pub verdict: Option<(bool, SensitiveCategory)>,
+    /// It holds files whose contents Grain didn't read (documents,
+    /// pictures, videos, archives, text-like files).
+    pub unread_inside: bool,
+}
+
 /// What pass 2 read from inside a file. `None` fields were not read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Content {
     pub text_hits: Option<TextHits>,
     pub vision: Option<VisionResult>,
-    /// The file names inside a `.zip` (names only, never contents).
-    pub archive_names: Option<Vec<String>>,
+    /// What a `.zip`'s file list says (never the names).
+    pub archive: Option<ArchiveSummary>,
+    /// Only part of what the file needs was read (a PDF with more scanned
+    /// pages than Vision reads: final review C1). Unless what was read
+    /// protects it, such a file is unknown, never "not sensitive".
+    pub partial: bool,
     /// False when the file couldn't be read (encrypted, corrupt, a format
     /// Grain can't open): such a file is never suggested.
     pub readable: bool,
@@ -213,7 +235,7 @@ impl FeatureStore {
         if older_version(&bytes) {
             return (store, None);
         }
-        let Some(payload) = decode(&bytes) else {
+        let Some((stamp, payload)) = decode(&bytes) else {
             let bad = dir.join(format!("{FILE}.bad"));
             let moved = std::fs::rename(&path, &bad).is_ok();
             let notice = if moved {
@@ -227,7 +249,13 @@ impl FeatureStore {
             };
             return (store, Some(notice));
         };
-        for f in payload.files {
+        // Read under other term lists or judging rules: what was found
+        // inside the files is read again (final review M7); usage stays.
+        let fresh = stamp == super::sensitive::judging_stamp();
+        for mut f in payload.files {
+            if !fresh {
+                f.content = None;
+            }
             store.put(f);
         }
         (store, None)
@@ -343,6 +371,7 @@ impl FeatureStore {
         let mut out = Vec::with_capacity(body.len() / 4 + 8);
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&super::sensitive::judging_stamp().to_le_bytes());
         out.extend(zstd::encode_all(body.as_slice(), ZSTD_LEVEL)?);
         Ok(out)
     }
@@ -357,19 +386,20 @@ fn older_version(bytes: &[u8]) -> bool {
         .is_some_and(|v| u16::from_le_bytes(*v) < VERSION)
 }
 
-/// The payload of a store file, or `None` when it isn't one of ours in this
-/// version, or is damaged.
-fn decode(bytes: &[u8]) -> Option<Payload> {
+/// The judging stamp and payload of a store file, or `None` when it isn't
+/// one of ours in this version, or is damaged.
+fn decode(bytes: &[u8]) -> Option<(u64, Payload)> {
     let rest = bytes.strip_prefix(MAGIC.as_slice())?;
-    let (version, body) = rest.split_first_chunk::<2>()?;
+    let (version, rest) = rest.split_first_chunk::<2>()?;
     if u16::from_le_bytes(*version) != VERSION {
         return None;
     }
+    let (stamp, body) = rest.split_first_chunk::<8>()?;
     let raw = zstd::decode_all(body).ok()?;
     let payload: Payload = bincode::deserialize(&raw).ok()?;
     // Trailing bytes mean the file isn't what it says it is.
     let used = bincode::serialized_size(&payload).ok()?;
-    (used == raw.len() as u64).then_some(payload)
+    (used == raw.len() as u64).then_some((u64::from_le_bytes(*stamp), payload))
 }
 
 #[cfg(test)]
@@ -423,7 +453,11 @@ mod tests {
                     faces: 2,
                     text_hits: hits(),
                 }),
-                archive_names: Some(vec!["a.txt".into()]),
+                archive: Some(ArchiveSummary {
+                    verdict: Some((false, SensitiveCategory::PersonalMedia)),
+                    unread_inside: true,
+                }),
+                partial: true,
                 readable: true,
                 camera_make: Some("Apple".into()),
                 ai_source: true,
@@ -558,15 +592,37 @@ mod tests {
 
     #[test]
     fn an_older_version_starts_empty_quietly() {
-        // Version 1 had no `Usage::fallback`: not damaged, just old. The
-        // next pass rebuilds it, so no notice and nothing moved aside.
+        // Version 1 had no `Usage::fallback`, version 2 kept zip member
+        // names: not damaged, just old. The next pass rebuilds it, so no
+        // notice and nothing moved aside.
+        for v in [1u16, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let old = [MAGIC.as_slice(), &v.to_le_bytes(), b"anything"].concat();
+            std::fs::write(dir.path().join(FILE), &old).unwrap();
+            let (s, notice) = FeatureStore::load(dir.path());
+            assert!(s.is_empty());
+            assert!(notice.is_none());
+            assert!(!dir.path().join(format!("{FILE}.bad")).exists());
+        }
+    }
+
+    #[test]
+    fn another_judging_stamp_drops_what_was_read_and_keeps_usage() {
         let dir = tempfile::tempdir().unwrap();
-        let old = [MAGIC.as_slice(), &1u16.to_le_bytes(), b"anything"].concat();
-        std::fs::write(dir.path().join(FILE), &old).unwrap();
-        let (s, notice) = FeatureStore::load(dir.path());
-        assert!(s.is_empty());
+        let mut s = FeatureStore::empty(dir.path());
+        s.put(full(1));
+        s.save().unwrap();
+        // The same store saved under other term lists or rules.
+        let path = dir.path().join(FILE);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[6] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        let (back, notice) = FeatureStore::load(dir.path());
         assert!(notice.is_none());
-        assert!(!dir.path().join(format!("{FILE}.bad")).exists());
+        let got = back.get(&full(1).key).unwrap();
+        assert_eq!(got.content, None);
+        assert_eq!(got.usage, full(1).usage);
+        assert_eq!(got.meta, full(1).meta);
     }
 
     #[test]
@@ -603,7 +659,8 @@ mod tests {
                 faces: 0,
                 text_hits: from_text,
             }),
-            archive_names: None,
+            archive: None,
+            partial: false,
             readable: true,
             camera_make: None,
             ai_source: false,
@@ -611,7 +668,7 @@ mod tests {
         s.put(f.clone());
         s.save().unwrap();
         let raw = std::fs::read(dir.path().join(FILE)).unwrap();
-        let decoded = zstd::decode_all(&raw[6..]).unwrap();
+        let decoded = zstd::decode_all(&raw[14..]).unwrap();
         for bytes in [&raw, &decoded] {
             assert!(!bytes.windows(PHRASE.len()).any(|w| w == PHRASE.as_bytes()));
         }

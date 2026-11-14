@@ -52,7 +52,9 @@
 //!
 //! The reason names the category and how Grain knows, never what matched.
 
-use super::features::{FileFeatures, FileKey, Meta, SensitiveCategory, TextHits, Usage};
+use super::features::{
+    ArchiveSummary, FileFeatures, FileKey, Meta, SensitiveCategory, TextHits, Usage,
+};
 use super::ids::{self, IdKind};
 use super::kind::{kind_of, KindGroup};
 use std::collections::HashMap;
@@ -669,7 +671,7 @@ fn inner_kind(name: &str) -> KindGroup {
 /// files whose contents Grain didn't read (documents, pictures, videos,
 /// other archives).
 fn archive_verdict(names: &[String]) -> (Option<(Sensitivity, String)>, bool) {
-    const HOW: &str = "names inside the archive";
+    const HOW: &str = ARCHIVE_HOW;
     let mut maybe = None;
     let mut unread = false;
     for full in names {
@@ -698,7 +700,41 @@ fn archive_verdict(names: &[String]) -> (Option<(Sensitivity, String)>, bool) {
             let c = SensitiveCategory::PersonalMedia;
             maybe.get_or_insert((Sensitivity::Maybe(c), because(c, HOW)));
         }
+        // Text-like files (configs, scripts, data) can hold secrets Grain
+        // didn't read (final review M6).
+        let text_like = matches!(
+            name.rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .as_deref(),
+            Some(
+                "json"
+                    | "yaml"
+                    | "yml"
+                    | "toml"
+                    | "ini"
+                    | "cfg"
+                    | "conf"
+                    | "xml"
+                    | "plist"
+                    | "properties"
+                    | "txt"
+                    | "csv"
+                    | "tsv"
+                    | "md"
+                    | "log"
+                    | "py"
+                    | "js"
+                    | "ts"
+                    | "rb"
+                    | "sh"
+                    | "zsh"
+                    | "ps1"
+                    | "php"
+                    | "sql"
+            )
+        );
         if is_image(k)
+            || text_like
             || matches!(
                 k,
                 KindGroup::Videos
@@ -714,6 +750,51 @@ fn archive_verdict(names: &[String]) -> (Option<(Sensitivity, String)>, bool) {
     }
     (maybe, unread)
 }
+
+const ARCHIVE_HOW: &str = "names inside the archive";
+
+/// What a `.zip`'s file names say, kept instead of the names (final review
+/// I9): a protected verdict and its category, and whether it holds files
+/// whose contents Grain didn't read.
+pub fn archive_summary(names: &[String]) -> ArchiveSummary {
+    let (v, unread_inside) = archive_verdict(names);
+    let verdict = v.and_then(|(s, _)| match s {
+        Sensitivity::Sensitive(c) => Some((true, c)),
+        Sensitivity::Maybe(c) => Some((false, c)),
+        Sensitivity::No | Sensitivity::Unknown => None,
+    });
+    ArchiveSummary {
+        verdict,
+        unread_inside,
+    }
+}
+
+/// A stamp of the term lists and judging rules: stored content judged
+/// under another stamp is read again (final review M7). Bump
+/// [`JUDGING_RULES`] when a change to the code (not the term files) would
+/// judge stored hits differently.
+pub fn judging_stamp() -> u64 {
+    static STAMP: OnceLock<u64> = OnceLock::new();
+    *STAMP.get_or_init(|| {
+        // FNV-1a: stable across builds and platforms.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        eat(&JUDGING_RULES.to_le_bytes());
+        for (name, src) in TERM_FILES {
+            eat(name.as_bytes());
+            eat(src.as_bytes());
+        }
+        h
+    })
+}
+
+/// The judging rules' version (see [`judging_stamp`]).
+const JUDGING_RULES: u32 = 1;
 
 /// Whether `f` (of kind `kind`) is sensitive, maybe, unknown or not, and
 /// the reason, naming the category and never the matched text. See the
@@ -812,13 +893,20 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
             because(personal, "a voice recording"),
         ));
     }
-    // 8. Archive listings.
+    // 8. Archive listings (what the names said when they arrived).
     let mut unread_inside = false;
-    if let Some(names) = content.and_then(|c| c.archive_names.as_ref()) {
-        let (v, unread) = archive_verdict(names);
-        unread_inside = unread;
-        if let Some(s) = v.and_then(&mut note) {
-            return s;
+    if let Some(a) = content.and_then(|c| c.archive) {
+        unread_inside = a.unread_inside;
+        if let Some((sensitive, c)) = a.verdict {
+            let how = because(c, ARCHIVE_HOW);
+            let v = if sensitive {
+                Sensitivity::Sensitive(c)
+            } else {
+                Sensitivity::Maybe(c)
+            };
+            if let Some(s) = note((v, how)) {
+                return s;
+            }
         }
     }
     if let Some(m) = maybe {
@@ -859,13 +947,21 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
         KindGroup::Spreadsheets | KindGroup::Presentations | KindGroup::Other => {
             c.text_hits.is_none()
         }
-        KindGroup::Archives => c.archive_names.is_none() || unread_inside,
+        KindGroup::Archives => c.archive.is_none() || unread_inside,
         KindGroup::Videos | KindGroup::Audio | KindGroup::Installers => false,
     };
     if missing {
         return (
             Sensitivity::Unknown,
             "Grain hasn't read what's inside yet".to_string(),
+        );
+    }
+    // Only part of it was read, and that part said nothing (final review
+    // C1): never "not sensitive".
+    if c.partial {
+        return (
+            Sensitivity::Unknown,
+            "Grain could read only part of it".to_string(),
         );
     }
     // 10.
@@ -1286,17 +1382,18 @@ mod tests {
             ..Content::default()
         });
         assert_eq!(verdict(&zip), Sensitivity::Unknown);
-        zip.content.as_mut().unwrap().archive_names = Some(vec!["a/notes.pdf".into()]);
+        zip.content.as_mut().unwrap().archive = Some(archive_summary(&["a/notes.pdf".into()]));
         assert_eq!(verdict(&zip), Sensitivity::Unknown);
-        zip.content.as_mut().unwrap().archive_names = Some(vec![
+        zip.content.as_mut().unwrap().archive = Some(archive_summary(&[
             "font/".into(),
             "font/Inter.ttf".into(),
             "LICENSE".into(),
-        ]);
+        ]));
         assert_eq!(verdict(&zip), Sensitivity::No);
-        zip.content.as_mut().unwrap().archive_names = Some(vec!["keys/id_rsa".into()]);
+        zip.content.as_mut().unwrap().archive = Some(archive_summary(&["keys/id_rsa".into()]));
         assert_eq!(verdict(&zip), Sensitivity::Sensitive(Credentials));
-        zip.content.as_mut().unwrap().archive_names = Some(vec!["Bank Statement 2024/".into()]);
+        zip.content.as_mut().unwrap().archive =
+            Some(archive_summary(&["Bank Statement 2024/".into()]));
         assert_eq!(verdict(&zip), Sensitivity::Sensitive(Financial));
         // A downloaded installer is judged from its source (F9); one with
         // no source isn't.
@@ -1308,6 +1405,34 @@ mod tests {
         let mut named = file("Passport Number.dmg");
         named.usage.where_from = Some("https://example.com/x.dmg".into());
         assert_eq!(verdict(&named), Sensitivity::Sensitive(Identity));
+    }
+
+    #[test]
+    fn a_partial_read_is_unknown_unless_it_protects() {
+        // A PDF with more scanned pages than Vision reads (final review C1).
+        let mut pdf = read("scan.pdf", "Scanned with CamScanner");
+        pdf.content.as_mut().unwrap().partial = true;
+        assert_eq!(verdict(&pdf), Sensitivity::Unknown);
+        let mut statement = read("scan.pdf", "Bank Statement");
+        statement.content.as_mut().unwrap().partial = true;
+        assert_eq!(verdict(&statement), Sensitivity::Sensitive(Financial));
+    }
+
+    #[test]
+    fn archives_keep_a_summary_never_the_names() {
+        let s = archive_summary(&["keys/id_rsa".into(), "notes.txt".into()]);
+        assert_eq!(s.verdict, Some((true, Credentials)));
+        let s = archive_summary(&["WhatsApp Image 2023-01-01 at 10.00.00.jpeg".into()]);
+        assert_eq!(s.verdict, Some((false, PersonalMedia)));
+        assert!(s.unread_inside);
+        // Config and script files can hold secrets: unread (M6).
+        for name in ["config.json", "settings.yaml", "deploy.sh", "app.py"] {
+            let s = archive_summary(&[name.into()]);
+            assert_eq!(s.verdict, None, "{name}");
+            assert!(s.unread_inside, "{name}");
+        }
+        let fonts = archive_summary(&["font/Inter.ttf".into(), "LICENSE".into()]);
+        assert_eq!(fonts, ArchiveSummary::default());
     }
 
     #[test]

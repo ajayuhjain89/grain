@@ -1020,18 +1020,25 @@ pub struct VisionRec {
     pub text_hits: TextHitsRec,
 }
 
-/// What pass 2 read from inside a file. `None` fields were not read: a PDF
-/// with no text layer sends `text_hits: None` (not empty hits) until Vision
-/// has read its first page.
+/// What pass 2 read from inside a file. `None` fields were not read. A PDF
+/// sends the hits of its text layer as `text_hits` (`None` when no page has
+/// text) and the hits of the text Vision recognised on its scanned pages as
+/// `vision` (`document` is always false for a rendered page).
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContentRec {
     pub text_hits: Option<TextHitsRec>,
     pub vision: Option<VisionRec>,
-    /// A `.zip`'s file names (names only).
+    /// A `.zip`'s file names (names only). The engine keeps only what they
+    /// say, never the names.
     pub archive_names: Option<Vec<String>>,
     /// False when the file couldn't be read (encrypted, corrupt, a format
     /// Grain can't open): never suggested.
     pub readable: bool,
+    /// Only part of what the file needs was read: a PDF with more scanned
+    /// pages than Vision reads (final review C1). Unless what was read
+    /// protects it, the file is unknown (never suggested) and isn't asked
+    /// for again until it changes.
+    pub partial: bool,
     /// The camera make ImageIO read (EXIF / QuickTime).
     pub camera_make: Option<String>,
     /// ImageIO found AI provenance (IPTC `DigitalSourceType`, C2PA).

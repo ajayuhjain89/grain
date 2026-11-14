@@ -795,7 +795,10 @@ fn read_content(c: ContentRec) -> Read {
             faces: v.faces,
             text_hits: hits(v.text_hits),
         }),
-        archive_names: c.archive_names,
+        // Only what the names say is kept, never the names (final review
+        // I9).
+        archive: c.archive_names.as_deref().map(sensitive::archive_summary),
+        partial: c.partial,
         readable: c.readable,
         camera_make: c.camera_make,
         ai_source: c.ai_source,

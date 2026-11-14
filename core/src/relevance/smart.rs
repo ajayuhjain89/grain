@@ -211,11 +211,12 @@ fn is_image(k: KindGroup) -> bool {
 }
 
 /// An Unknown file worth reading in pass 2: never read, or read without
-/// what its kind needs. A file that couldn't be read, or an archive already
-/// listed, isn't asked for again until it changes.
+/// what its kind needs. A file that couldn't be read, an archive already
+/// listed, or a file read as far as Grain reads (`partial`) isn't asked for
+/// again until it changes.
 fn worth_reading(f: &FileFeatures, kind: KindGroup) -> bool {
     let Some(c) = &f.content else { return true };
-    if !c.readable || c.archive_names.is_some() {
+    if !c.readable || c.archive.is_some() || c.partial {
         return false;
     }
     match kind {

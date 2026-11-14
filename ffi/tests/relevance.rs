@@ -355,6 +355,42 @@ fn text_hits_finds_a_luhn_card_and_keeps_no_text() {
 }
 
 #[test]
+fn zip_member_names_are_never_stored() {
+    // Final review I9: only what the names say is kept.
+    let specs = vec![shot("Downloads/backup.zip", opened(100, &[90]), None)];
+    let w = World::new(&specs, &[]);
+    let e = &w.engine;
+    w.ingest(&specs);
+    e.put_content(
+        w.key("Downloads/backup.zip"),
+        ContentRec {
+            archive_names: Some(vec![
+                "Trip/Passport_scan_ZEBRA77.jpg".into(),
+                "Trip/notes-QUOKKA11.txt".into(),
+            ]),
+            readable: true,
+            ..ContentRec::default()
+        },
+    )
+    .unwrap();
+    e.debug_flush_relevance().unwrap();
+    let raw = std::fs::read(w.data_path.join("relevance.v1.bin")).unwrap();
+    // Magic, version, judging stamp, then the zstd body.
+    let body = zstd::decode_all(&raw[14..]).unwrap();
+    for bytes in [&raw, &body] {
+        for needle in [&b"ZEBRA77"[..], b"QUOKKA11", b"Passport_scan", b"Trip/"] {
+            assert!(
+                !bytes.windows(needle.len()).any(|x| x == needle),
+                "{:?} in the store",
+                String::from_utf8_lossy(needle)
+            );
+        }
+    }
+    // The check can see strings: the zip's own path is in the body.
+    assert!(body.windows(b"backup.zip".len()).any(|x| x == b"backup.zip"));
+}
+
+#[test]
 fn smart_rows_join_suggestions_and_totals_once() {
     let mut specs = history();
     for i in 0..3 {
