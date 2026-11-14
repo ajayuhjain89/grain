@@ -5,5 +5,6 @@
 //! them. Nothing here stores extracted text: features are dates, counts,
 //! flags and categories only (spec §6.1, §6.6).
 
+pub mod baseline;
 pub mod features;
 pub mod kind;
