@@ -5,7 +5,8 @@ import SwiftUI
 
 /// Settings › Cleanup (spec §5, design §19): the rules by pack, each with
 /// a switch, what it finds and why it finds nothing; the kept items with
-/// Un-keep; the items put off with Not now, with Show again; the user
+/// Un-keep; the files marked "Not sensitive", with "Protect again"; the
+/// items put off with Not now, with Show again; the user
 /// rules folder; and the overrides notice.
 @MainActor
 @Observable
@@ -161,6 +162,57 @@ final class CleanupSettingsModel {
         app.rulesChanged()
     }
 
+    /// "Protect again": a file marked "Not sensitive" is kept out again
+    /// (final review I5). The engine rebuilds Suggestions in the
+    /// background; Suggestions is read again now and once that rebuild is
+    /// in (`suggestionsStamp` moved, or after `rebuildDeadline`).
+    func protectAgain(_ item: NotSensitiveItem) async {
+        guard let engine = app.engine else { return }
+        busy = true
+        defer { busy = false }
+        let before = try? await engine.suggestionsStamp()
+        do {
+            try await engine.unmarkNotSensitive(key: item.key)
+        } catch {
+            report("couldn't protect \(item.key.path) again", error)
+            app.toasts.show(Toast("Couldn't protect \(item.name) again. Nothing was changed.", kind: .info,
+                                  host: .settings))
+            return
+        }
+        await load()
+        app.rulesChanged()
+        followRebuild(since: before)
+    }
+
+    /// How often the engine's page stamp is read while a rebuild is
+    /// pending, and how long before Suggestions is read anyway.
+    @ObservationIgnored var stampPoll: Duration = .milliseconds(50)
+    @ObservationIgnored var rebuildDeadline: Duration = .seconds(10)
+    @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+
+    /// Suggestions follows once the engine installs the rebuilt page: a
+    /// suspension with a deadline, never a wait on the main thread.
+    private func followRebuild(since stamp: UInt64?) {
+        rebuildTask?.cancel()
+        guard let engine = app.engine else { return }
+        let poll = stampPoll
+        let deadline = ContinuousClock.now + rebuildDeadline
+        rebuildTask = Task { [weak self] in
+            if let stamp {
+                while ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: poll)
+                    guard !Task.isCancelled else { return }
+                    if let now = try? await engine.suggestionsStamp(), now != stamp { break }
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.app.rulesChanged()
+        }
+    }
+
+    /// The line under a marked file whose mark no longer applies.
+    static let notSensitiveStale = "No longer applies: the file changed or moved, so Grain judges it again"
+
     /// Show again: an item put off with Not now may be suggested at once
     /// (user decision D3).
     func showAgain(_ item: NotNowItem) async {
@@ -227,7 +279,10 @@ struct CleanupSettings: View {
     static let learnTitle = "Learn from my choices"
     static let learnText = "What you move to the Trash, keep or put back changes what Grain suggests next."
     static let resetTitle = "Reset what Grain learned"
-    static let resetAsk = "Grain forgets what your choices taught it. Kept items and hidden items stay as they are."
+    static let resetAsk = "Grain forgets what your choices taught it. Kept items, hidden items and files marked "
+        + "not sensitive stay as they are."
+    static let notSensitiveHeading = "Marked not sensitive"
+    static let protectAgain = "Protect again"
 
     var body: some View {
         ScrollView {
@@ -306,6 +361,17 @@ struct CleanupSettings: View {
                             ForEach(Array(kept.enumerated()), id: \.element.key) { i, item in
                                 if i > 0 { SettingsDivider() }
                                 keptRow(item)
+                            }
+                        }
+                    }
+                }
+                if let marked = model.page?.notSensitive, !marked.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        SettingsHeading(Self.notSensitiveHeading)
+                        SettingsGroup {
+                            ForEach(Array(marked.enumerated()), id: \.element.key) { i, item in
+                                if i > 0 { SettingsDivider() }
+                                notSensitiveRow(item)
                             }
                         }
                     }
@@ -451,6 +517,38 @@ struct CleanupSettings: View {
                 .disabled(model.busy)
                 .help("Grain may suggest it again now")
                 .accessibilityLabel("Show \(item.name) again")
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+    }
+
+    private func notSensitiveRow(_ item: NotSensitiveItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).auditText(allowsTruncation: true)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(item.key.path).auditText(allowsTruncation: true)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(item.key.path)
+                if !item.current {
+                    Text(CleanupSettingsModel.notSensitiveStale).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            Button { Task { await model.protectAgain(item) } } label: { Text(Self.protectAgain).auditText() }
+                .controlSize(.small)
+                .disabled(model.busy)
+                .help("Keep it out of suggestions again, as it looks personal")
+                .accessibilityLabel("Protect \(item.name) again")
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 14)

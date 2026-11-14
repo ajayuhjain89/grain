@@ -133,6 +133,9 @@ final class ReclaimModel {
     /// "Probably important to you", while it is open in place (ruling
     /// F43). Never open together with `detail`.
     private(set) var protected: ProtectedState?
+    /// The file "Not sensitive" was pressed on, while its confirmation
+    /// asks (final review I5): nothing is changed until it is answered.
+    private(set) var askingNotSensitive: ProtectedItem?
     /// What "Clean N safe items" moves now, read again after every reload.
     private(set) var safe: SafeClean?
     /// Why Suggestions couldn't be read, shown inline.
@@ -444,6 +447,7 @@ final class ReclaimModel {
     /// Back to the list.
     func closeProtected() {
         protected = nil
+        askingNotSensitive = nil
     }
 
     /// The categories again, each with as many files as were shown (at
@@ -495,8 +499,28 @@ final class ReclaimModel {
         }
     }
 
+    /// "Not sensitive" pressed: the confirmation asks first (final review
+    /// I5), since this is the one way a file that looks personal can be
+    /// suggested.
+    func askNotSensitive(_ item: ProtectedItem) {
+        askingNotSensitive = item
+    }
+
+    /// The confirmation's Cancel (or Esc): nothing changes.
+    func cancelNotSensitive() {
+        askingNotSensitive = nil
+    }
+
+    /// The confirmation's "Not sensitive": the mark is applied.
+    func confirmNotSensitive() async {
+        guard let item = askingNotSensitive else { return }
+        askingNotSensitive = nil
+        await notSensitive(item)
+    }
+
     /// "Not sensitive" on a file of the list: out of the list at once,
-    /// and Suggestions follows once the engine has rebuilt.
+    /// and Suggestions follows once the engine has rebuilt. The toast's
+    /// Undo protects it again (`protectAgain`).
     func notSensitive(_ item: ProtectedItem) async {
         guard await markNotSensitive(item.key) else { return }
         if var p = protected {
@@ -508,7 +532,28 @@ final class ReclaimModel {
             protected = p
         }
         app.toasts.show(Toast("\(item.name) is no longer kept out · Grain may suggest it if you stop using it",
-                              kind: .check))
+                              kind: .check, undo: { [weak self] in
+                                  Task { await self?.protectAgain(item.key) }
+                              }))
+    }
+
+    /// Undo of "Not sensitive" (and Settings › Cleanup's "Protect again"):
+    /// the file is kept out again. The engine rebuilds in the background;
+    /// Suggestions and the open list are read again once it is in. False
+    /// when nothing was changed.
+    @discardableResult
+    func protectAgain(_ key: ItemKeyRec) async -> Bool {
+        guard let engine else { return false }
+        let before = try? await engine.suggestionsStamp()
+        do {
+            try await engine.unmarkNotSensitive(key: key)
+        } catch {
+            report("couldn't protect \(key.path) again", error)
+            app.toasts.info("Couldn't protect \(itemName(key)) again. Settings › Cleanup lists it.")
+            return false
+        }
+        watchRebuild(since: before)
+        return true
     }
 
     /// "Not sensitive" on a file of "Probably important to you" (ruling
@@ -699,12 +744,13 @@ extension ReclaimModel {
     /// The UI audit's suggestions, without an engine that has them (the
     /// audit fixture's files match few rules).
     func auditSeed(page: SuggestionsPage?, safe: SafeClean?, detail: DetailState?,
-                   protected: ProtectedState? = nil) {
+                   protected: ProtectedState? = nil, askingNotSensitive: ProtectedItem? = nil) {
         reloads += 1
         self.page = page
         self.safe = safe
         self.detail = detail
         self.protected = protected
+        self.askingNotSensitive = askingNotSensitive
         error = nil
     }
 

@@ -39,7 +39,8 @@ struct SuggestionsInspector: View {
         ("What counts as personal",
          "Grain reads text and images on this Mac to spot IDs, money and tax papers, medical and legal documents, "
             + "CVs and results, passwords, private messages and personal photos. Those are never suggested, and "
-            + "when Grain isn't sure, it keeps the file out. Nothing leaves your Mac."),
+            + "when Grain isn't sure, it keeps the file out. It reads the first 20 pages of a long document, and "
+            + "keeps a scan out when it can't read every scanned page. Nothing leaves your Mac."),
         ("Learning from your choices",
          "What you move to the Trash, keep or put back changes what Grain suggests next, and old choices fade "
             + "over a few months. Turn it off or reset it in Settings › Cleanup."),

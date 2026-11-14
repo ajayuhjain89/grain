@@ -47,6 +47,9 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     /// "Probably important to you" opened in place: categories, reasons,
     /// "Not sensitive", "Show more".
     case protectedList
+    /// "Not sensitive" pressed in that list: its confirmation (final
+    /// review I5).
+    case notSensitiveAsk
     /// A smart group's detail: "Times opened", "never opened".
     case smartDetail
 
@@ -259,17 +262,22 @@ enum AuditReclaim {
                                frees: TotalsRec(onDisk: 3 * gb, reclaimable: 3 * gb, shared: 0), openApps: [])
         case .smartDetail:
             let docs = "/Users/me/Documents"
-            func shot(_ name: String, _ node: UInt32, _ mb: Double, daysAgo: Int64?, opened: UInt32?) -> DetailItem {
+            func shot(_ name: String, _ node: UInt32, _ mb: Double, daysAgo: Int64?, opened: UInt32?,
+                      _ reason: String?) -> DetailItem {
                 var it = item("\(docs)/\(name)", node: node, mb / 1000, daysAgo: daysAgo, ticked: false)
                 it.timesOpened = opened
+                it.reason = reason
                 return it
             }
+            let habit = "You usually stop opening screenshots after 6 days."
             let items = [
-                shot("Screenshot 2026-07-02 at 14.03.51.png", 101, 4.2, daysAgo: nil, opened: 0),
-                shot("Screenshot 2026-06-18 at 10.22.07.png", 102, 3.8, daysAgo: 131, opened: 1),
+                shot("Screenshot 2026-07-02 at 14.03.51.png", 101, 4.2, daysAgo: nil, opened: 0,
+                     "\(habit) This one arrived 4 months ago, not opened since."),
+                shot("Screenshot 2026-06-18 at 10.22.07.png", 102, 3.8, daysAgo: 131, opened: 1,
+                     "\(habit) You last opened it 4 months ago."),
                 shot("Screenshot 2026-05-30 at 21.47.13 – long name kept by the screenshot tool.png", 103, 5.1,
-                     daysAgo: 160, opened: 2),
-                shot("Screenshot 2026-04-11 at 08.15.40.png", 104, 2.9, daysAgo: 200, opened: nil),
+                     daysAgo: 160, opened: 2, "\(habit) You last opened it 5 months ago."),
+                shot("Screenshot 2026-04-11 at 08.15.40.png", 104, 2.9, daysAgo: 200, opened: nil, nil),
             ]
             let d = SuggestionDetail(row: smartRows[0], items: items,
                                      evidence: [EvidenceRec(claim: "You usually stop opening screenshots after 6 days.",
@@ -469,8 +477,15 @@ enum AuditReclaim {
             NotNowItem(key: ItemKeyRec(path: "/Users/me/Developer/old-site/node_modules", inode: 83),
                        name: "node_modules", until: now + 29 * 86_400),
         ]
+        let notSensitive = [
+            NotSensitiveItem(key: ItemKeyRec(path: "/Users/me/Documents/Screenshot 2026-03-14 at 09.41.22.png",
+                                             inode: 910),
+                             name: "Screenshot 2026-03-14 at 09.41.22.png", current: true),
+            NotSensitiveItem(key: ItemKeyRec(path: "/Users/me/Downloads/Form16_FY2025-26_PartB_signed.pdf", inode: 911),
+                             name: "Form16_FY2025-26_PartB_signed.pdf", current: false),
+        ]
         model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept,
-                                  notNow: notNow, notSensitive: []),
+                                  notNow: notNow, notSensitive: notSensitive),
                         notice: nil, learning: true)
         return model
     }
@@ -482,9 +497,11 @@ enum AuditReclaim {
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
         guard kind != .loading else { return }
         let shown: AuditSuggestions = kind.showsCommandSheet ? .detailCommand : kind
-        let smart = [.smart, .spotlightOff, .protectedList, .smartDetail].contains(kind)
+        let smart = [.smart, .spotlightOff, .protectedList, .notSensitiveAsk, .smartDetail].contains(kind)
+        let list = [.protectedList, .notSensitiveAsk].contains(kind) ? protectedState() : nil
         reclaim.auditSeed(page: page(empty: kind == .empty, smart: smart), safe: kind == .empty ? nil : safe(),
-                          detail: detail(shown), protected: kind == .protectedList ? protectedState() : nil)
+                          detail: detail(shown), protected: list,
+                          askingNotSensitive: kind == .notSensitiveAsk ? list?.categories.first?.items.first : nil)
     }
 
     /// Pass 1's outcome for `kind`: Spotlight off with the last-opened

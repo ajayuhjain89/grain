@@ -29,6 +29,36 @@ enum DetailText {
     static func isSmart(_ d: SuggestionDetail) -> Bool { d.ruleId.hasPrefix("smart.") }
 
     static let neverOpened = "never opened"
+    /// "never opened"'s hover text: what Grain can and can't tell (final
+    /// review M3). Browsers stamp a download as opened when it arrives.
+    static let neverOpenedHelp = "No open recorded since it arrived. An open in its first 2 minutes can't be told "
+        + "apart from the download itself."
+
+    /// A smart item's own words, under its path: its sentence without the
+    /// habit every item of the group shares (`sharedHabit`, which the row's
+    /// reason in the inspector already says). None for a 3a item.
+    static func reason(_ item: DetailItem, dropping habit: String? = nil) -> String? {
+        guard var r = item.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }
+        if let habit, r.hasPrefix(habit), r.count > habit.count {
+            r = r.dropFirst(habit.count).trimmingCharacters(in: .whitespaces)
+        }
+        return r
+    }
+
+    /// The first sentence of a reason, with its full stop: "You usually
+    /// stop opening screenshots after 6 days."
+    static func firstSentence(_ reason: String) -> String? {
+        guard let end = reason.range(of: ". ") else { return nil }
+        return String(reason[..<reason.index(after: end.lowerBound)])
+    }
+
+    /// The first sentence every item's reason starts with, when there are
+    /// two items or more and they all share it.
+    static func sharedHabit(_ items: [DetailItem]) -> String? {
+        let reasons = items.compactMap(\.reason)
+        guard reasons.count >= 2, let first = firstSentence(reasons[0]) else { return nil }
+        return reasons.allSatisfy { $0.hasPrefix(first + " ") } ? first : nil
+    }
 
     /// "Last used" for an item: "never opened" for a smart item opened 0
     /// times, else its date (or "unknown").
@@ -132,8 +162,9 @@ struct SuggestionDetailView: View {
                     .padding(.top, 4)
                     tableHeader
                         .padding(.top, 12)
+                    let habit = smart ? DetailText.sharedHabit(detail.items) : nil
                     ForEach(detail.items, id: \.key) { item in
-                        itemRow(item)
+                        itemRow(item, habit: habit)
                     }
                 }
                 .padding(EdgeInsets(top: 16, leading: 44, bottom: 20, trailing: 44))
@@ -198,7 +229,7 @@ struct SuggestionDetailView: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 
-    private func itemRow(_ item: DetailItem) -> some View {
+    private func itemRow(_ item: DetailItem, habit: String?) -> some View {
         let ticked = state.ticked.contains(item.key)
         let ink = ticked || detail.allOrNothing ? Tokens.ink : Tokens.ink3
         return HStack(spacing: 10) {
@@ -228,12 +259,22 @@ struct SuggestionDetailView: View {
                     .lineLimit(1)
                     .truncationMode(.head)
                     .help(path)
+                // A smart item's own words ("This one is 4 months old and
+                // was never reopened."); the row's reason describes the
+                // whole group (final review I4).
+                if let reason = DetailText.reason(item, dropping: habit) {
+                    Text(reason).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             let used = DetailText.lastUsed(item)
             Text(used).auditText()
                 .foregroundStyle(item.lastUsed == nil ? Tokens.ink3 : ink)
                 .frame(width: Self.lastUsedWidth, alignment: .leading)
+                .help(item.timesOpened == 0 ? DetailText.neverOpenedHelp : "")
             if smart {
                 Text(DetailText.timesOpened(item.timesOpened)).auditText()
                     .monospacedDigit()

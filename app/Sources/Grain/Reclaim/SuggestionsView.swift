@@ -67,6 +67,15 @@ struct SuggestionsScreen: View {
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: app.trash?.confirmation)
         .overlay {
+            if let item = reclaim.askingNotSensitive {
+                NotSensitiveSheet(item: item) { yes in
+                    if yes { Task { await reclaim.confirmNotSensitive() } } else { reclaim.cancelNotSensitive() }
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: reclaim.askingNotSensitive?.key)
+        .overlay {
             if let sheet = model.commandSheet {
                 CommandSheet(model: sheet, binary: app.settings.binary) { model.closeCommand() }
                     .id(sheet.id)

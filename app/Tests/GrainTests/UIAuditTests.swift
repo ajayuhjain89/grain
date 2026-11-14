@@ -272,6 +272,7 @@ import Testing
             .smart: "312 files kept out because they look personal",
             .spotlightOff: SpotlightNote.how,
             .protectedList: ProtectedText.title,
+            .notSensitiveAsk: ProtectedText.askText,
             .smartDetail: "Times opened",
         ]
         let scene = try await AuditFixture.scene()

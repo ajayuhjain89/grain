@@ -937,6 +937,10 @@ extension WindowRenderTests {
                 return
             }
             #expect(row.accessibilityRole() == .button)
+            // The label is the row's AXDescription; no "Opens it" hint as its
+            // AXHelp (final review M1); its id is the row's.
+            #expect(row.accessibilityHelp() != "Opens it")
+            #expect(row.accessibilityIdentifier() == FakeReclaim.derivedData)
             #expect(labels.contains("Move to Trash: Xcode DerivedData"), "the row's action is its own element")
             _ = row.accessibilityPerformPress()
             guard await reclaimWait({ r.reclaim.detail?.detail.row.id == FakeReclaim.derivedData }) else {
@@ -1043,6 +1047,9 @@ struct AXNode {
 
     func accessibilityLabel() -> String? { object.accessibilityLabel?() }
     func accessibilityRole() -> NSAccessibility.Role? { object.accessibilityRole?() }
+    /// AXHelp: a hint lands here and hides the children's tooltips.
+    func accessibilityHelp() -> String? { object.accessibilityHelp?() }
+    func accessibilityIdentifier() -> String? { object.accessibilityIdentifier?() }
     @discardableResult
     func accessibilityPerformPress() -> Bool { object.accessibilityPerformPress?() ?? false }
     var children: [Any] { (object.accessibilityChildren?() ?? nil) ?? [] }
@@ -1200,6 +1207,70 @@ extension WindowRenderTests.ReclaimRenderTests {
         #expect(Set(r.reclaim.protected?.categories[0].items.map(\.key) ?? []).count == 120)
     }
 
+    @Test @MainActor func notSensitiveAsksFirst() async {
+        let r = smartRig(protected: AuditReclaim.protectedState())
+        guard let item = r.reclaim.protected?.categories.first(where: { $0.id == "financial" })?.items.first else {
+            Issue.record("no protected file")
+            return
+        }
+        // The press only asks: nothing is marked yet.
+        r.reclaim.askNotSensitive(item)
+        #expect(r.reclaim.askingNotSensitive == item)
+        #expect(r.fake.notSensitive.isEmpty)
+        let (asking, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                             size: CGSize(width: 1052, height: 800), name: "protected-not-sensitive-ask")
+        #expect(asking.contains(ProtectedText.askTitle(item.name)))
+        #expect(asking.contains(ProtectedText.askText))
+        #expect(asking.contains("Cancel"))
+        // Esc cancels the question, not the page; ⌘[ does nothing meanwhile.
+        #expect(!r.model.perform(.back))
+        #expect(r.model.trashKeyContext().confirming)
+        #expect(r.model.perform(.escape))
+        #expect(r.reclaim.askingNotSensitive == nil)
+        #expect(r.reclaim.protected != nil)
+        #expect(r.fake.notSensitive.isEmpty, "Cancel marks nothing")
+        // Confirmed: marked, and the toast offers Undo, which protects it
+        // again.
+        r.reclaim.askNotSensitive(item)
+        await r.reclaim.confirmNotSensitive()
+        #expect(r.reclaim.askingNotSensitive == nil)
+        #expect(r.fake.notSensitive == [item.key])
+        #expect(r.app.toasts.current?.undo != nil)
+        r.app.toasts.undo()
+        #expect(await reclaimWait { r.fake.unmarked == [item.key] })
+        // A failed undo says where to go.
+        r.fake.unmarkNotSensitiveHandler = { _ in throw FfiError.NotFound(path: "gone") }
+        #expect(await r.reclaim.protectAgain(item.key) == false)
+        #expect(r.app.toasts.current?.text.contains("Settings › Cleanup") == true)
+    }
+
+    @Test @MainActor func smartRowsAndTheProtectedLineAreReadable() async {
+        let r = smartRig()
+        let host = OffscreenHost(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                 size: CGSize(width: 1052, height: 1600))
+        defer {
+            host.close()
+            setAppAccessibility(false)
+        }
+        let labels = await settledAccessibility(host).compactMap { $0.accessibilityLabel() }
+        #expect(labels.contains { $0.hasPrefix("Screenshots you don't go back to, ") }, "\(labels)")
+        #expect(labels.contains("312 files kept out because they look personal"), "\(labels)")
+        // The open list reads each file as one element, and its button.
+        let p = smartRig(protected: AuditReclaim.protectedState())
+        let page = OffscreenHost(SuggestionsScreen(reclaim: p.reclaim, windowWidth: 1280, model: p.model),
+                                 size: CGSize(width: 1052, height: 900))
+        defer { page.close() }
+        let files = await settledAccessibility(page).compactMap { $0.accessibilityLabel() }
+        #expect(files.contains { $0.hasPrefix("Form16_FY2025-26_PartB_signed.pdf, ~/Downloads/") && $0.contains("tax") },
+                "\(files)")
+        #expect(files.contains("Not sensitive: Form16_FY2025-26_PartB_signed.pdf"), "\(files)")
+    }
+
+    @Test @MainActor func otherCategoryHasAName() {
+        #expect(ProtectedText.category("other") == "Other personal files")
+        #expect(ProtectedText.category("identity") == "Identity documents")
+    }
+
     @Test @MainActor func notSensitiveCallsTheEngine() async {
         let r = smartRig(protected: AuditReclaim.protectedState())
         r.fake.markNotSensitiveHandler = { [fake = r.fake] _ in fake.bumpStamp() }
@@ -1268,6 +1339,13 @@ extension WindowRenderTests.ReclaimRenderTests {
                                               size: CGSize(width: 1052, height: 700), name: "suggestion-detail-smart")
         #expect(strings.contains("Times opened"))
         #expect(strings.contains("never opened"))
+        // Each item's own words, without the habit they all share (the
+        // row's reason, in the inspector, says it).
+        #expect(DetailText.sharedHabit(smart.detail.items) == "You usually stop opening screenshots after 6 days.")
+        #expect(strings.contains("This one arrived 4 months ago, not opened since."))
+        #expect(strings.contains("You last opened it 4 months ago."))
+        #expect(!strings.contains("You usually stop opening screenshots after 6 days. This one arrived 4 months ago, "
+                + "not opened since."))
         #expect(strings.contains("unknown"), "the fallback counts no opens")
         #expect(strings.contains("2"))
         // Space previews the hovered file, else the first.
@@ -1282,5 +1360,23 @@ extension WindowRenderTests.ReclaimRenderTests {
         let (pack, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
                                            size: CGSize(width: 1052, height: 700), name: "suggestion-detail-pack")
         #expect(!pack.contains("Times opened"))
+    }
+
+    @Test func itemReasonsKeepTheirOwnWords() {
+        func item(_ reason: String?) -> DetailItem {
+            var it = AuditReclaim.detail(.smartDetail)!.detail.items[0]
+            it.reason = reason
+            return it
+        }
+        let a = item("You usually stop opening screenshots after 6 days. You last opened it 1 year ago.")
+        let b = item("You usually stop opening screenshots after 6 days. This one is 4 months old and was never reopened.")
+        let other = item("You usually stop opening videos after 9 days. You last opened it 2 years ago.")
+        #expect(DetailText.sharedHabit([a, b]) == "You usually stop opening screenshots after 6 days.")
+        #expect(DetailText.sharedHabit([a, other]) == nil, "no habit shared: each says all of it")
+        #expect(DetailText.sharedHabit([a]) == nil, "one item keeps its whole sentence")
+        #expect(DetailText.reason(a, dropping: DetailText.sharedHabit([a, b])) == "You last opened it 1 year ago.")
+        #expect(DetailText.reason(a) == a.reason)
+        #expect(DetailText.reason(item(nil)) == nil)
+        #expect(DetailText.reason(item("  ")) == nil)
     }
 }

@@ -208,7 +208,8 @@ final class SuggestionsModel {
         let key = NSApp.keyWindow
         return TrashKey.Context(mainWindowIsKey: hostWindow != nil && key === hostWindow && key?.attachedSheet == nil,
                                 editingText: key?.firstResponder is NSText, searchOpen: false,
-                                confirming: app.trash?.confirmation != nil || commandSheet != nil)
+                                confirming: app.trash?.confirmation != nil || commandSheet != nil
+                                    || reclaim.askingNotSensitive != nil)
     }
 
     /// ⌘[ and Esc: Esc first closes the confirmation (or stops its
@@ -228,11 +229,15 @@ final class SuggestionsModel {
                 trash.answer(false)
                 return true
             }
+            if reclaim.askingNotSensitive != nil {
+                reclaim.cancelNotSensitive()
+                return true
+            }
             guard showsPage else { return false }
             back()
             return true
         case .back:
-            guard showsPage, commandSheet == nil else { return false }
+            guard showsPage, commandSheet == nil, reclaim.askingNotSensitive == nil else { return false }
             back()
             return true
         case .trash:

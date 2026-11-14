@@ -20,6 +20,11 @@ enum ProtectedText {
     static let notSensitiveHelp = "Grain may suggest this file if you stop using it. Only this file, never similar ones."
     static let showMore = "Show more"
 
+    /// The confirmation before "Not sensitive" is applied (final review
+    /// I5): "Mark passport.pdf as not sensitive?"
+    static func askTitle(_ name: String) -> String { "Mark \(name) as not sensitive?" }
+    static let askText = "Grain will be able to suggest this file. You can protect it again in Settings › Cleanup."
+
     /// A category's name for its heading (the engine's stable ids, spec
     /// §6.3).
     static func category(_ id: String) -> String {
@@ -32,6 +37,7 @@ enum ProtectedText {
         case "credentials": "Passwords and keys"
         case "communication": "Private messages"
         case "personal_media": "Personal photos and recordings"
+        case "other": "Other personal files"
         default: id.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
@@ -164,7 +170,10 @@ struct ProtectedListView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button { Task { await model.reclaim.notSensitive(item) } } label: {
+            // VoiceOver reads the file as one element: name, place, reason.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(item.name), \(item.path). \(item.reason)")
+            Button { model.reclaim.askNotSensitive(item) } label: {
                 Text(ProtectedText.notSensitive).auditText().foregroundStyle(Tokens.accent)
             }
             .buttonStyle(.plain)
@@ -180,5 +189,76 @@ struct ProtectedListView: View {
             if inside { model.hoveredPath = item.path } else if model.hoveredPath == item.path { model.hoveredPath = nil }
         }
         .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+    }
+}
+
+/// The confirmation before "Not sensitive" (final review I5), over a veil
+/// like the trash's (`ConfirmSheet`): the file's name, what changes, where
+/// to undo it, Cancel (focused, Esc) and "Not sensitive". Return never
+/// applies it.
+struct NotSensitiveSheet: View {
+    let item: ProtectedItem
+    let answer: (Bool) -> Void
+    @FocusState private var cancelFocused: Bool
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.24)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { answer(false) }
+                .accessibilityHidden(true)
+            card
+                .padding(.top, 150)
+        }
+    }
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "lock.open")
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 22))
+                .foregroundStyle(Tokens.ink2)
+                .frame(width: 52, height: 52)
+                .background(Tokens.hover, in: Circle())
+                .padding(.bottom, 14)
+            Text(ProtectedText.askTitle(item.name)).auditText()
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(ProtectedText.askText).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 8)
+            HStack(spacing: 10) {
+                Button { answer(false) } label: {
+                    Text("Cancel").auditText().frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+                .keyboardShortcut(.cancelAction)
+                .focused($cancelFocused)
+                Button { answer(true) } label: {
+                    Text(ProtectedText.notSensitive).auditText().frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+                .buttonStyle(.borderedProminent)
+                .accessibilityLabel("Not sensitive: \(item.name)")
+            }
+            .padding(.top, 20)
+        }
+        .padding(24)
+        .frame(width: 420)
+        .background(Tokens.pop.opacity(0.94), in: RoundedRectangle(cornerRadius: 16))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Tokens.line2, lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.3), radius: 40, y: 30)
+        .onAppear { cancelFocused = true }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
     }
 }

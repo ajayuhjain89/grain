@@ -211,7 +211,14 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     }
     func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
     func junkFindings() throws -> [JunkGroup] { try reclaimCall(); return reclaim.junk() }
-    func rules() throws -> RulesPage { try reclaimCall(); return reclaim.rulesPage() }
+    func rules() throws -> RulesPage {
+        try reclaimCall()
+        var page = reclaim.rulesPage()
+        page.notSensitive = lock.withLock { _marked }.map {
+            NotSensitiveItem(key: $0, name: URL(filePath: $0.path).lastPathComponent, current: true)
+        }
+        return page
+    }
     func setRuleEnabled(id: String, on: Bool) throws {
         try reclaimCall()
         lock.withLock { _ruleSwitches.append((id, on)) }
@@ -362,15 +369,26 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     }
     func markNotSensitive(key: ItemKeyRec) throws {
         recordQueue()
-        lock.withLock { _notSensitive.append(key) }
+        lock.withLock {
+            _notSensitive.append(key)
+            if !_marked.contains(key) { _marked.append(key) }
+        }
         try markNotSensitiveHandler?(key)
     }
+    /// The files marked "Not sensitive" now (Settings › Cleanup lists them).
+    private var _marked: [ItemKeyRec] = []
+    /// Runs after the unmark is recorded (a test throws or bumps the stamp).
+    var unmarkNotSensitiveHandler: ((ItemKeyRec) throws -> Void)?
     /// Every `unmarkNotSensitive` key, in order.
     var unmarked: [ItemKeyRec] { lock.withLock { _unmarked } }
     private var _unmarked: [ItemKeyRec] = []
     func unmarkNotSensitive(key: ItemKeyRec) throws {
         recordQueue()
-        lock.withLock { _unmarked.append(key) }
+        try unmarkNotSensitiveHandler?(key)
+        lock.withLock {
+            _unmarked.append(key)
+            _marked.removeAll { $0 == key }
+        }
     }
     func setLearning(on: Bool) throws {
         recordQueue()
