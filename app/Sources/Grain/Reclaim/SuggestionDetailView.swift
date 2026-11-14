@@ -24,6 +24,25 @@ enum DetailText {
         }
     }
 
+    /// A smart rule (stage 3b): its files come from the user's own usage,
+    /// and its table has "Times opened".
+    static func isSmart(_ d: SuggestionDetail) -> Bool { d.ruleId.hasPrefix("smart.") }
+
+    static let neverOpened = "never opened"
+
+    /// "Last used" for an item: "never opened" for a smart item opened 0
+    /// times, else its date (or "unknown").
+    static func lastUsed(_ item: DetailItem, now: Date = Date()) -> String {
+        item.timesOpened == 0 ? neverOpened : lastUsed(item.lastUsed, now: now)
+    }
+
+    /// "Times opened": the count, "unknown" when nothing counted the opens
+    /// (the last-opened fallback, a 3a item), never a guess.
+    static func timesOpened(_ n: UInt32?) -> String {
+        guard let n else { return "unknown" }
+        return n == 0 ? "0" : n.formatted()
+    }
+
     /// "Fairly sure · 2 of 3 signals": the reliable evidence of all of it.
     static func confidenceLine(_ d: SuggestionDetail) -> String {
         let reliable = d.evidence.filter(\.reliable).count
@@ -155,6 +174,8 @@ struct SuggestionDetailView: View {
     // MARK: - the table
 
     private static let lastUsedWidth: CGFloat = 104
+    private static let timesWidth: CGFloat = 88
+    private var smart: Bool { DetailText.isSmart(detail) }
     private static let freesWidth: CGFloat = 76
     private static let linksWidth: CGFloat = 112
 
@@ -165,6 +186,9 @@ struct SuggestionDetailView: View {
                 .frame(width: 18)
             Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
             Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
+            if smart {
+                Text("Times opened").auditText().frame(width: Self.timesWidth, alignment: .trailing)
+            }
             Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
             Color.clear.frame(width: Self.linksWidth, height: 1)
         }
@@ -206,10 +230,16 @@ struct SuggestionDetailView: View {
                     .help(path)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            let used = DetailText.lastUsed(item.lastUsed)
+            let used = DetailText.lastUsed(item)
             Text(used).auditText()
                 .foregroundStyle(item.lastUsed == nil ? Tokens.ink3 : ink)
                 .frame(width: Self.lastUsedWidth, alignment: .leading)
+            if smart {
+                Text(DetailText.timesOpened(item.timesOpened)).auditText()
+                    .monospacedDigit()
+                    .foregroundStyle(item.timesOpened == nil ? Tokens.ink3 : ink)
+                    .frame(width: Self.timesWidth, alignment: .trailing)
+            }
             Text(ByteFormat.string(item.reclaimable, binary: binary)).auditText()
                 .monospacedDigit()
                 .foregroundStyle(ink)
@@ -231,6 +261,10 @@ struct SuggestionDetailView: View {
         }
         .font(.system(size: 12))
         .padding(.vertical, 7)
+        .onHover { inside in
+            // Space previews the file under the pointer.
+            if inside { model.hoveredPath = item.path } else if model.hoveredPath == item.path { model.hoveredPath = nil }
+        }
         .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 

@@ -31,6 +31,34 @@ struct DetailState: Equatable {
     var tickedItems: [DetailItem] { detail.items.filter { ticked.contains($0.key) } }
 }
 
+/// "Probably important to you" opened in place from Suggestions (spec
+/// §6.5): the files Grain would have suggested but kept out because they
+/// look personal, by category, 50 at a time per category.
+struct ProtectedState: Equatable {
+    struct Category: Equatable, Identifiable {
+        /// The engine's stable id (`identity`, `financial`, …).
+        var id: String
+        /// Every file of the category, loaded or not.
+        var count: Int
+        /// The files read so far, in the engine's order.
+        var items: [ProtectedItem]
+        /// "Show more" is reading the next page.
+        var loadingMore = false
+
+        /// Files not read yet: "Show more" reads the next 50.
+        var hasMore: Bool { items.count < count }
+    }
+
+    var categories: [Category] = []
+    /// The categories have been read once (before that: placeholders).
+    var loaded = false
+
+    /// Every file shown, in the page's order (Quick Look browses these).
+    var items: [ProtectedItem] { categories.flatMap(\.items) }
+    /// Every file kept out, loaded or not.
+    var total: Int { categories.reduce(0) { $0 + $1.count } }
+}
+
 /// What "Clean N safe items" trashes: the safe rows' items that can be
 /// moved to the Trash now. It leaves out items that need an administrator,
 /// items of open apps (`openApps` names them) and command items (they run
@@ -102,6 +130,9 @@ final class ReclaimModel {
     private(set) var macos: [SystemDataItem] = []
     /// The open suggestion, if any.
     private(set) var detail: DetailState?
+    /// "Probably important to you", while it is open in place (ruling
+    /// F43). Never open together with `detail`.
+    private(set) var protected: ProtectedState?
     /// What "Clean N safe items" moves now, read again after every reload.
     private(set) var safe: SafeClean?
     /// Why Suggestions couldn't be read, shown inline.
@@ -239,6 +270,7 @@ final class ReclaimModel {
             safe = fresh
         }
         if let id = detail?.detail.row.id { await refreshDetail(id) }
+        if protected != nil { await refreshProtected() }
     }
 
     // MARK: - the detail
@@ -254,6 +286,7 @@ final class ReclaimModel {
             let frees = await Self.frees(of: fetched.items.filter { ticked.contains($0.key) }, engine: engine)
             guard opening == id else { return }
             freesTask?.cancel()
+            protected = nil
             detail = DetailState(detail: fetched, ticked: ticked, frees: frees,
                                  openApps: openApps(fetched.items.filter { ticked.contains($0.key) }))
         } catch {
@@ -394,6 +427,89 @@ final class ReclaimModel {
     }
 
     // MARK: - Smart suggestions (stage 3b)
+
+    /// Files per category per page (spec §6.5).
+    static let protectedPageSize: UInt32 = 50
+
+    /// Open "Probably important to you" in place: at once, with
+    /// placeholders until the categories and their first 50 files arrive.
+    func openProtected() async {
+        opening = nil
+        freesTask?.cancel()
+        detail = nil
+        protected = ProtectedState()
+        await refreshProtected()
+    }
+
+    /// Back to the list.
+    func closeProtected() {
+        protected = nil
+    }
+
+    /// The categories again, each with as many files as were shown (at
+    /// least its first page). A read that fails keeps what showed.
+    private func refreshProtected() async {
+        guard let engine, let old = protected else { return }
+        do {
+            let fresh = try await engine.protectedFiles()
+            var categories: [ProtectedState.Category] = []
+            for c in fresh {
+                let shown = old.categories.first { $0.id == c.category }?.items.count ?? 0
+                let want = max(Int(Self.protectedPageSize), shown)
+                var items: [ProtectedItem] = []
+                while items.count < min(want, Int(c.count)) {
+                    let page = try await engine.protectedPage(category: c.category, offset: UInt32(items.count),
+                                                              limit: Self.protectedPageSize)
+                    if page.isEmpty { break }
+                    items += page
+                }
+                categories.append(ProtectedState.Category(id: c.category, count: Int(c.count), items: items))
+            }
+            guard protected != nil else { return }
+            protected = ProtectedState(categories: categories, loaded: true)
+        } catch {
+            report("couldn't read the protected list", error)
+            guard protected != nil else { return }
+            protected?.loaded = true
+        }
+    }
+
+    /// "Show more": the category's next 50 files.
+    func moreProtected(_ category: String) async {
+        guard let engine, let i = protected?.categories.firstIndex(where: { $0.id == category }),
+              let c = protected?.categories[i], c.hasMore, !c.loadingMore else { return }
+        protected?.categories[i].loadingMore = true
+        let page = try? await engine.protectedPage(category: category, offset: UInt32(c.items.count),
+                                                   limit: Self.protectedPageSize)
+        guard let j = protected?.categories.firstIndex(where: { $0.id == category }) else { return }
+        protected?.categories[j].loadingMore = false
+        guard let page else {
+            app.toasts.info("Couldn't read more files. Try again in a moment.")
+            return
+        }
+        let known = Set(protected?.categories[j].items.map(\.key) ?? [])
+        protected?.categories[j].items += page.filter { !known.contains($0.key) }
+        // The engine has fewer than it said: the count follows.
+        if page.count < Int(Self.protectedPageSize), let n = protected?.categories[j].items.count {
+            protected?.categories[j].count = n
+        }
+    }
+
+    /// "Not sensitive" on a file of the list: out of the list at once,
+    /// and Suggestions follows once the engine has rebuilt.
+    func notSensitive(_ item: ProtectedItem) async {
+        guard await markNotSensitive(item.key) else { return }
+        if var p = protected {
+            for i in p.categories.indices where p.categories[i].items.contains(where: { $0.key == item.key }) {
+                p.categories[i].items.removeAll { $0.key == item.key }
+                p.categories[i].count = max(p.categories[i].count - 1, p.categories[i].items.count)
+            }
+            p.categories.removeAll { $0.count == 0 }
+            protected = p
+        }
+        app.toasts.show(Toast("\(item.name) is no longer kept out · Grain may suggest it if you stop using it",
+                              kind: .check))
+    }
 
     /// "Not sensitive" on a file of "Probably important to you" (ruling
     /// F22): it leaves that list at once, and the engine rebuilds
@@ -582,11 +698,13 @@ final class ReclaimModel {
 extension ReclaimModel {
     /// The UI audit's suggestions, without an engine that has them (the
     /// audit fixture's files match few rules).
-    func auditSeed(page: SuggestionsPage?, safe: SafeClean?, detail: DetailState?) {
+    func auditSeed(page: SuggestionsPage?, safe: SafeClean?, detail: DetailState?,
+                   protected: ProtectedState? = nil) {
         reloads += 1
         self.page = page
         self.safe = safe
         self.detail = detail
+        self.protected = protected
         error = nil
     }
 

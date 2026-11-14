@@ -141,6 +141,36 @@ extension WindowRenderTests {
             #expect(opened.map { FileManager.default.fileExists(atPath: $0.path) } == true)
         }
 
+        @Test func learningToggleAndResetCallTheEngine() async {
+            let r = ReclaimRig()
+            let model = CleanupSettingsModel(app: r.app)
+            await model.load()
+            #expect(model.learning == true, "read from the engine")
+            let strings = await page(model, name: "cleanup-learning")
+            #expect(strings.contains(CleanupSettings.learnTitle))
+            #expect(strings.contains(CleanupSettings.resetTitle))
+            let rules = r.app.rulesVersion
+            await model.setLearning(false)
+            #expect(r.fake.learning == false)
+            #expect(model.learning == false)
+            #expect(r.app.rulesVersion > rules, "Suggestions follows")
+            await model.setLearning(true)
+            #expect(r.fake.learning == true)
+            // Reset asks first: without the confirmation nothing happens.
+            await model.resetLearning()
+            #expect(r.fake.learningResets == 0)
+            model.askReset()
+            let asking = await page(model, name: "cleanup-learning-reset")
+            #expect(asking.contains(CleanupSettings.resetAsk))
+            model.cancelReset()
+            await model.resetLearning()
+            #expect(r.fake.learningResets == 0, "Cancel resets nothing")
+            model.askReset()
+            await model.resetLearning()
+            #expect(r.fake.learningResets == 1)
+            #expect(!model.confirmingReset)
+        }
+
         @Test func theRuleLinkOpensSettingsAtCleanup() {
             let settings = SettingsStore.scratch()
             #expect(settings.tab == .general)

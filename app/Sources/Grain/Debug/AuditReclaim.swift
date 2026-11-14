@@ -38,6 +38,17 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     /// "Clean N safe items" moving, Stop pressed: "Stopping after this
     /// item…".
     case trashStopping
+    /// Smart groups as ordinary rows beside the packs, "Still reading N
+    /// images", the quiet protected line at the end, and "How suggestions
+    /// work" open on "How Grain decides" (stage 3b).
+    case smart
+    /// Spotlight off: the last-opened fallback's quiet note.
+    case spotlightOff
+    /// "Probably important to you" opened in place: categories, reasons,
+    /// "Not sensitive", "Show more".
+    case protectedList
+    /// A smart group's detail: "Times opened", "never opened".
+    case smartDetail
 
     /// Whether the state shows the command detail under a command sheet.
     var showsCommandSheet: Bool {
@@ -107,8 +118,28 @@ enum AuditReclaim {
             "Spotlight", .review, .low, 0.4, items: 1, couldntTell: true),
     ]
 
-    static func page(empty: Bool) -> SuggestionsPage {
-        let shown = empty ? [] : rows
+    /// Smart groups (stage 3b) as the engine words them on the last-opened
+    /// fallback ("Fairly sure", never "Sure").
+    static let smartRows: [SuggestionRow] = [
+        row("smart.screenshots:screenshots", "Screenshots you don't go back to",
+            "You usually stop opening screenshots after 6 days. This one is 4 months old and was never reopened.",
+            "You usually stop opening screenshots after 6 days.", "Last-opened date", .review, .medium, 1.9,
+            items: 412),
+        row("smart.ai_images:ai_images", "AI images you made once",
+            "You usually stop opening AI images after 3 days. You last opened it 5 months ago.",
+            "You usually stop opening AI images after 3 days.", "Last-opened date", .review, .medium, 2.1, items: 96),
+        row("smart.downloads_unopened:downloads_unopened", "Downloads you never opened",
+            "You usually stop opening PDFs and documents after 12 days. This one arrived 7 months ago, not opened "
+                + "since.", "You usually stop opening PDFs and documents after 12 days.", "Last-opened date",
+            .review, .medium, 0.8, items: 37),
+    ]
+
+    static func page(empty: Bool, smart: Bool = false) -> SuggestionsPage {
+        var shown = empty ? [] : rows
+        if smart {
+            // Ranked like any review row: by what it frees.
+            shown.insert(contentsOf: smartRows, at: 4)
+        }
         // "Couldn't tell" rows are never in a total.
         let counted = shown.filter { !$0.couldntTell }
         let reclaimable = counted.reduce(UInt64(0)) { $0 + $1.reclaimable }
@@ -122,7 +153,36 @@ enum AuditReclaim {
                                safeCount: empty ? 0 : 6, purgeable: empty ? 0 : 4 * gb,
                                inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
                                junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
-                               protectedCount: 0, pendingImages: 0)
+                               protectedCount: smart ? 312 : 0, pendingImages: smart ? 788 : 0)
+    }
+
+    /// "Probably important to you": two categories, the first with more
+    /// than a page, with the real disk's long names and paths.
+    static func protectedState() -> ProtectedState {
+        func file(_ path: String, _ inode: UInt64, _ reason: String) -> ProtectedItem {
+            ProtectedItem(key: ItemKeyRec(path: path, inode: inode), name: URL(filePath: path).lastPathComponent,
+                          path: path.replacingOccurrences(of: "/Users/me", with: "~"), reason: reason)
+        }
+        let docs = "/Users/me/Documents"
+        let downloads = "/Users/me/Downloads"
+        let identity = (0..<3).map { i in
+            file("\(downloads)/Passport scan \(i + 1) – renewal application 2026 (front and back).pdf", 900 + UInt64(i),
+                 "Looks like an identity document · text recognised on the Mac")
+        }
+        let financial = [
+            file("\(docs)/Screenshot 2026-03-14 at 09.41.22.png", 910,
+                 "Looks like a bank statement · text recognised on the Mac"),
+            file("\(downloads)/Form16_FY2025-26_PartB_signed.pdf", 911, "Looks like a tax document · text read on the Mac"),
+        ]
+        let education = [
+            file("\(downloads)/Curriculum Vitae – final version for the graduate programme application.docx", 920,
+                 "Looks like a CV · text read on the Mac"),
+        ]
+        return ProtectedState(categories: [
+            ProtectedState.Category(id: "identity", count: 52, items: identity),
+            ProtectedState.Category(id: "financial", count: 2, items: financial),
+            ProtectedState.Category(id: "education_work", count: 1, items: education),
+        ], loaded: true)
     }
 
     static func safe() -> SafeClean {
@@ -197,6 +257,32 @@ enum AuditReclaim {
                                      ruleId: "docker.unused_images", ruleTitle: "Docker", allOrNothing: false)
             return DetailState(detail: d, ticked: Set([items[0].key, items[1].key]),
                                frees: TotalsRec(onDisk: 3 * gb, reclaimable: 3 * gb, shared: 0), openApps: [])
+        case .smartDetail:
+            let docs = "/Users/me/Documents"
+            func shot(_ name: String, _ node: UInt32, _ mb: Double, daysAgo: Int64?, opened: UInt32?) -> DetailItem {
+                var it = item("\(docs)/\(name)", node: node, mb / 1000, daysAgo: daysAgo, ticked: false)
+                it.timesOpened = opened
+                return it
+            }
+            let items = [
+                shot("Screenshot 2026-07-02 at 14.03.51.png", 101, 4.2, daysAgo: nil, opened: 0),
+                shot("Screenshot 2026-06-18 at 10.22.07.png", 102, 3.8, daysAgo: 131, opened: 1),
+                shot("Screenshot 2026-05-30 at 21.47.13 – long name kept by the screenshot tool.png", 103, 5.1,
+                     daysAgo: 160, opened: 2),
+                shot("Screenshot 2026-04-11 at 08.15.40.png", 104, 2.9, daysAgo: 200, opened: nil),
+            ]
+            let d = SuggestionDetail(row: smartRows[0], items: items,
+                                     evidence: [EvidenceRec(claim: "You usually stop opening screenshots after 6 days.",
+                                                            source: "Last-opened date", reliable: true),
+                                                EvidenceRec(claim: "No personal content found · read on the Mac",
+                                                            source: "Content", reliable: true)],
+                                     consequence: "These screenshots are gone unless you have another copy.",
+                                     comesBack: .no,
+                                     stays: "Anything you renamed, tagged, filed or keep opening, and anything that "
+                                         + "looks personal", action: .trash, ruleId: "smart.screenshots",
+                                     ruleTitle: "Screenshots you don't go back to", allOrNothing: false)
+            return DetailState(detail: d, ticked: [], frees: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                               openApps: [])
         case .detailNothingTicked:
             guard let d = detail(.detailTrash) else { return nil }
             return DetailState(detail: d.detail, ticked: [], frees: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
@@ -256,7 +342,8 @@ enum AuditReclaim {
             ]),
             JunkGroup(tier: .goneForGood, rules: [
                 junkRule("smart.installers_used", "Installers you already used",
-                         "Disk images and installer packages in your downloads folder that you already opened.",
+                         "Disk images and installer packages in your downloads folder that you already opened, or "
+                            + "never opened while you open other downloads there.",
                          stays: "Anything you renamed, tagged, filed or keep opening, and anything that looks personal",
                          [item("/Users/me/Downloads/Xcode_26.dmg", node: 91, 4.1, daysAgo: 90, ticked: false)]),
                 junkRule("apps.unused:/Applications/MATLAB_R2026b.app", "MATLAB_R2026b",
@@ -384,7 +471,7 @@ enum AuditReclaim {
         ]
         model.auditSeed(RulesPage(rules: rules, loadErrors: ["mine.toml:3: unknown key `globs`"], kept: kept,
                                   notNow: notNow),
-                        notice: nil)
+                        notice: nil, learning: true)
         return model
     }
 
@@ -395,8 +482,17 @@ enum AuditReclaim {
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
         guard kind != .loading else { return }
         let shown: AuditSuggestions = kind.showsCommandSheet ? .detailCommand : kind
-        reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(),
-                          detail: detail(shown))
+        let smart = [.smart, .spotlightOff, .protectedList, .smartDetail].contains(kind)
+        reclaim.auditSeed(page: page(empty: kind == .empty, smart: smart), safe: kind == .empty ? nil : safe(),
+                          detail: detail(shown), protected: kind == .protectedList ? protectedState() : nil)
+    }
+
+    /// Pass 1's outcome for `kind`: Spotlight off with the last-opened
+    /// fallback in the Spotlight-off state.
+    static func relevance(_ app: AppModel, _ reclaim: ReclaimModel, _ kind: AuditSuggestions) -> RelevanceScheduler {
+        let scheduler = RelevanceScheduler(app: app, reclaim: reclaim)
+        scheduler.auditSeed(spotlightOff: kind == .spotlightOff, fallback: kind == .spotlightOff)
+        return scheduler
     }
 
     /// The command sheet of `kind`, over the command detail, without

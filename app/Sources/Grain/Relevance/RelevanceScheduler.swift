@@ -245,6 +245,14 @@ final class RelevanceScheduler {
         }
     }
 
+    #if DEBUG
+    /// Pass 1's outcome without running it (the UI audit, render tests).
+    func auditSeed(spotlightOff: Bool, fallback: Bool) {
+        self.spotlightOff = spotlightOff
+        self.fallback = fallback
+    }
+    #endif
+
     private func currentReader(_ engine: any EngineAPI) -> any ContentReading {
         if let reader { return reader }
         let made = makeReader(engine)
