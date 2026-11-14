@@ -69,6 +69,9 @@ pub struct Candidate {
     pub group: GroupKey,
     /// Time unused ÷ the past-window threshold (≥ 1).
     pub ratio: f64,
+    /// Seconds unused: since the last use, or since it was added when never
+    /// opened.
+    pub idle: i64,
     pub never_opened: bool,
     pub confidence: Confidence,
     pub reason: String,
@@ -419,6 +422,7 @@ pub fn candidates(
         out.push(Candidate {
             key: f.key,
             ratio: idle as f64 / past as f64,
+            idle,
             never_opened,
             confidence,
             reason: reason(kind, w, never_opened, idle),
