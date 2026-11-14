@@ -1,0 +1,68 @@
+pack = "Smart suggestions"
+
+# Smart groups (stage 3b): the user's own files they have stopped using,
+# judged from their own usage (Spotlight's used dates against their usual
+# window) and never sensitive or personal. Grain picks the files in code
+# (`relevance::smart`); `match = { smart = ... }` only names the group. Only
+# built-in packs may use it, and a smart rule is always review, gone for
+# good, to the Trash.
+
+[[rule]]
+id = "smart.screenshots"
+title = "Screenshots you don't go back to"
+safety = "review"
+explanation = "Screenshots you haven't opened again for much longer than you usually go back to screenshots."
+consequence = "These screenshots are gone unless you have another copy."
+comes_back = "no"
+evidence = ["spotlight"]
+stays = "Anything you renamed, tagged, filed or keep opening, and anything that looks personal"
+action = "trash"
+match = { smart = "screenshots" }
+
+[[rule]]
+id = "smart.downloads_unopened"
+title = "Downloads you never opened"
+safety = "review"
+explanation = "Files in your downloads folder you never opened, though you open other downloads there."
+consequence = "These files are gone unless you download them again or have another copy."
+comes_back = "no"
+evidence = ["spotlight"]
+stays = "Anything you renamed, tagged, filed or keep opening, and anything that looks personal"
+action = "trash"
+match = { smart = "downloads_unopened" }
+
+[[rule]]
+id = "smart.ai_images"
+title = "AI images you made once"
+safety = "review"
+explanation = "Images made with AI tools that you haven't opened again for much longer than you usually go back to them."
+consequence = "These images are gone unless you have another copy."
+comes_back = "no"
+evidence = ["spotlight"]
+stays = "Anything you renamed, tagged, filed or keep opening, and anything that looks personal"
+action = "trash"
+match = { smart = "ai_images" }
+
+[[rule]]
+id = "smart.videos_unwatched"
+title = "Videos you haven't watched in a year"
+safety = "review"
+explanation = "Videos you haven't opened for over a year, much longer than you usually go back to them."
+consequence = "These videos are gone unless you have another copy."
+comes_back = "no"
+evidence = ["spotlight"]
+stays = "Anything you renamed, tagged, filed or keep opening, and anything that looks personal"
+action = "trash"
+match = { smart = "videos_unwatched" }
+
+[[rule]]
+id = "smart.installers_used"
+title = "Installers you already used"
+safety = "review"
+explanation = "Disk images and installer packages in your downloads folder that you already opened, or never opened while you open other downloads there."
+consequence = "To install one of these again you need to download it, and an old version may no longer be offered."
+comes_back = "no"
+evidence = ["spotlight"]
+stays = "Anything you renamed, tagged, filed or keep opening, and anything that looks personal"
+action = "trash"
+match = { smart = "installers_used" }

@@ -13,6 +13,11 @@ import Dispatch
 ///   which can wait up to 10 s on `docker` or `xcrun`, so they never hold
 ///   up the map. Keep / Not now and `totals` stay on `interactive`: they
 ///   are quick and a tick box answers at once.
+/// - `relevance` (utility): Smart suggestions' ingest, pass 1's usage
+///   batches and pass 2's content (ruling F37). The protected list runs on
+///   `reclaim` beside Suggestions, and "Not sensitive", the learning
+///   switches and `suggestionsStamp` on `interactive`, so a UI call never
+///   waits behind a 2,000-file batch.
 final class EngineClient: EngineAPI {
     /// The engine (the UniFFI `Engine`, or a fake in tests). Its methods
     /// are thread-safe; it is only reached through the queues below and
@@ -22,6 +27,7 @@ final class EngineClient: EngineAPI {
     private let searchQueue = DispatchQueue(label: "dev.grain.engine.search", qos: .userInitiated)
     private let refreshQueue = DispatchQueue(label: "dev.grain.engine.refresh", qos: .utility)
     private let reclaimQueue = DispatchQueue(label: "dev.grain.engine.reclaim", qos: .userInitiated)
+    private let relevanceQueue = DispatchQueue(label: "dev.grain.engine.relevance", qos: .utility)
 
     init(engine: any EngineProtocol) {
         self.engine = engine
@@ -225,5 +231,67 @@ final class EngineClient: EngineAPI {
 
     func macosItems() async throws -> [SystemDataItem] {
         try await reclaim { try $0.macosItems() }
+    }
+
+    // MARK: - relevance
+
+    private func relevance<T>(_ body: @escaping @Sendable (any EngineProtocol) throws -> T) async throws -> T {
+        try await run(on: relevanceQueue, body)
+    }
+
+    func relevanceScope(screenshotDir: String, downloadDirs: [String]) async throws -> RelevanceScope {
+        try await relevance { try $0.relevanceScope(screenshotDir: screenshotDir, downloadDirs: downloadDirs) }
+    }
+
+    func putUsage(batch: [FileUsageRec]) async throws {
+        try await relevance { try $0.putUsage(batch: batch) }
+    }
+
+    func endUsagePass() async throws {
+        try await relevance { try $0.endUsagePass() }
+    }
+
+    func needsContent(limit: UInt32) async throws -> [ContentRequest] {
+        try await relevance { try $0.needsContent(limit: limit) }
+    }
+
+    func textHits(text: String) async throws -> TextHitsRec {
+        try await relevance { try $0.textHits(text: text) }
+    }
+
+    func putContent(key: FileKeyRec, content: ContentRec) async throws {
+        try await relevance { try $0.putContent(key: key, content: content) }
+    }
+
+    func protectedFiles() async throws -> [ProtectedCategory] {
+        try await reclaim { try $0.protectedFiles() }
+    }
+
+    func protectedPage(category: String, offset: UInt32, limit: UInt32) async throws -> [ProtectedItem] {
+        try await reclaim { try $0.protectedPage(category: category, offset: offset, limit: limit) }
+    }
+
+    func markNotSensitive(key: ItemKeyRec) async throws {
+        try await call { try $0.markNotSensitive(key: key) }
+    }
+
+    func unmarkNotSensitive(key: ItemKeyRec) async throws {
+        try await call { try $0.unmarkNotSensitive(key: key) }
+    }
+
+    func setLearning(on: Bool) async throws {
+        try await call { try $0.setLearning(on: on) }
+    }
+
+    func learningEnabled() async throws -> Bool {
+        try await call { try $0.learningEnabled() }
+    }
+
+    func resetLearning() async throws {
+        try await call { try $0.resetLearning() }
+    }
+
+    func suggestionsStamp() async throws -> UInt64 {
+        try await call { try $0.suggestionsStamp() }
     }
 }

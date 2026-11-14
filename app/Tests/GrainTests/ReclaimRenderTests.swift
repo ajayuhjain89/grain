@@ -379,7 +379,8 @@ extension WindowRenderTests {
             r.reclaim.auditSeed(page: SuggestionsPage(rows: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeTotals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0,
-                                                      junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)),
+                                                      junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                                                      protectedCount: 0, pendingImages: 0),
                                 safe: nil, detail: nil)
             let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")
@@ -708,7 +709,7 @@ extension WindowRenderTests {
                 DetailItem(key: ItemKeyRec(path: path, inode: UInt64(node)), node: NodeRef(generation: 1, id: node),
                            commandItem: nil, name: URL(filePath: path).lastPathComponent, path: path, lastUsed: nil,
                            reclaimable: gb, onDisk: gb, ownerBundleId: nil, ownerName: nil, needsAdmin: false,
-                           tickedByDefault: ticked, canKeep: true)
+                           tickedByDefault: ticked, canKeep: true, timesOpened: nil, reason: nil)
             }
             let leftovers = [item("\(lib)/Application Support/com.old.App", 1, ticked: false),
                              item("\(lib)/Containers/com.old.App", 2, ticked: false)]
@@ -936,6 +937,10 @@ extension WindowRenderTests {
                 return
             }
             #expect(row.accessibilityRole() == .button)
+            // The label is the row's AXDescription; no "Opens it" hint as its
+            // AXHelp (final review M1); its id is the row's.
+            #expect(row.accessibilityHelp() != "Opens it")
+            #expect(row.accessibilityIdentifier() == FakeReclaim.derivedData)
             #expect(labels.contains("Move to Trash: Xcode DerivedData"), "the row's action is its own element")
             _ = row.accessibilityPerformPress()
             guard await reclaimWait({ r.reclaim.detail?.detail.row.id == FakeReclaim.derivedData }) else {
@@ -1042,6 +1047,9 @@ struct AXNode {
 
     func accessibilityLabel() -> String? { object.accessibilityLabel?() }
     func accessibilityRole() -> NSAccessibility.Role? { object.accessibilityRole?() }
+    /// AXHelp: a hint lands here and hides the children's tooltips.
+    func accessibilityHelp() -> String? { object.accessibilityHelp?() }
+    func accessibilityIdentifier() -> String? { object.accessibilityIdentifier?() }
     @discardableResult
     func accessibilityPerformPress() -> Bool { object.accessibilityPerformPress?() ?? false }
     var children: [Any] { (object.accessibilityChildren?() ?? nil) ?? [] }
@@ -1098,5 +1106,277 @@ private struct OutputLauncher: ProcessLauncher {
              output: @escaping @Sendable (String) -> Void) async -> Int32 {
         for line in lines { output(line) }
         return 0
+    }
+}
+
+// MARK: - Smart suggestions (stage 3b, Task 12)
+
+extension WindowRenderTests.ReclaimRenderTests {
+    /// The rig with the audit's smart page (312 kept out, 788 images to read).
+    @MainActor private func smartRig(protected: ProtectedState? = nil, detail: DetailState? = nil) -> ReclaimRig {
+        let r = ReclaimRig()
+        r.reclaim.auditSeed(page: AuditReclaim.page(empty: false, smart: true), safe: nil, detail: detail,
+                            protected: protected)
+        return r
+    }
+
+    @Test @MainActor func suggestionsEndsWithTheProtectedLine() async {
+        #expect(SuggestionsList.protectedLine(0) == nil)
+        #expect(SuggestionsList.protectedLine(1) == "1 file kept out because it looks personal")
+        #expect(SuggestionsList.protectedLine(312) == "312 files kept out because they look personal")
+        let r = smartRig()
+        // Smart groups are ordinary rows, ranked with the packs.
+        #expect(r.reclaim.rows.contains { $0.title == "Screenshots you don't go back to" })
+        let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                              size: CGSize(width: 1052, height: 1600), name: "suggestions-smart")
+        #expect(strings.contains("Screenshots you don't go back to"))
+        #expect(strings.contains("AI images you made once"))
+        #expect(strings.contains("312 files kept out because they look personal"))
+        #expect(strings.contains(SuggestionsList.adminNote(r.reclaim.adminOnlyRows) ?? "-"))
+        // The line opens the page in place; ⌘[ and Esc go back.
+        r.fake.protectedFilesHandler = { [ProtectedCategory(category: "identity", count: 1)] }
+        r.fake.protectedPageHandler = { _, _, _ in
+            [ProtectedItem(key: ItemKeyRec(path: "/Users/me/Downloads/passport.pdf", inode: 9), name: "passport.pdf",
+                           path: "~/Downloads/passport.pdf", reason: "Looks like an identity document")]
+        }
+        await r.model.openProtected()
+        #expect(r.reclaim.protected?.loaded == true)
+        #expect(r.reclaim.protected?.categories.first?.items.first?.name == "passport.pdf")
+        let (page, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                           size: CGSize(width: 1052, height: 800), name: "protected-open")
+        #expect(page.contains(ProtectedText.title))
+        #expect(page.contains("Suggestions"), "the breadcrumb back")
+        #expect(page.contains("Biggest wins"), "the inspector stays Suggestions'")
+        #expect(r.model.perform(.back))
+        #expect(r.reclaim.protected == nil)
+        await r.model.openProtected()
+        #expect(r.model.perform(.escape))
+        #expect(r.reclaim.protected == nil)
+        #expect(!r.model.perform(.escape), "nothing left to close")
+    }
+
+    @Test @MainActor func protectedCategoriesPageFifty() async {
+        let r = smartRig()
+        func file(_ category: String, _ i: Int) -> ProtectedItem {
+            ProtectedItem(key: ItemKeyRec(path: "/Users/me/Documents/\(category)-\(i).pdf", inode: UInt64(1000 + i)),
+                          name: "\(category)-\(i).pdf", path: "~/Documents/\(category)-\(i).pdf",
+                          reason: "Looks like an identity document · text read on the Mac")
+        }
+        let all = ["identity": (0..<120).map { file("identity", $0) }, "financial": (0..<3).map { file("financial", $0) }]
+        let asked = Locked<[(String, UInt32, UInt32)]>([])
+        r.fake.protectedFilesHandler = {
+            [ProtectedCategory(category: "identity", count: 120), ProtectedCategory(category: "financial", count: 3)]
+        }
+        r.fake.protectedPageHandler = { category, offset, limit in
+            asked.mutate { $0.append((category, offset, limit)) }
+            let items = all[category] ?? []
+            let start = min(Int(offset), items.count)
+            return Array(items[start..<min(start + Int(limit), items.count)])
+        }
+        await r.model.openProtected()
+        guard let p = r.reclaim.protected else {
+            Issue.record("the page didn't open")
+            return
+        }
+        #expect(p.categories.map(\.id) == ["identity", "financial"])
+        #expect(p.categories[0].items.count == 50)
+        #expect(p.categories[0].hasMore)
+        #expect(p.categories[1].items.count == 3)
+        #expect(!p.categories[1].hasMore)
+        #expect(asked.value.allSatisfy { $0.2 == 50 }, "every page asks for 50")
+        // Drawn with the first category cut to 3 files, so "Show more" is on
+        // screen (the list is lazy).
+        var shown = p
+        shown.categories[0].items = Array(p.categories[0].items.prefix(3))
+        #expect(ProtectedText.more(p.categories[0]) == "Show more · 70 left")
+        let (strings, _) = await shownStrings(ProtectedListView(model: r.model, state: shown)
+            .frame(width: 760, height: 900).background(Tokens.sheet), size: CGSize(width: 760, height: 900),
+            name: "protected-fifty")
+        #expect(strings.contains("Identity documents"))
+        #expect(strings.contains("120"))
+        #expect(strings.contains("Show more · 117 left"))
+        #expect(strings.contains("Not sensitive"))
+        #expect(strings.contains("Looks like an identity document · text read on the Mac"))
+        await r.reclaim.moreProtected("identity")
+        #expect(r.reclaim.protected?.categories[0].items.count == 100)
+        #expect(asked.value.last?.1 == 50, "the next page starts after the first")
+        await r.reclaim.moreProtected("identity")
+        #expect(r.reclaim.protected?.categories[0].items.count == 120)
+        #expect(r.reclaim.protected?.categories[0].hasMore == false)
+        // No file twice.
+        #expect(Set(r.reclaim.protected?.categories[0].items.map(\.key) ?? []).count == 120)
+    }
+
+    @Test @MainActor func notSensitiveAsksFirst() async {
+        let r = smartRig(protected: AuditReclaim.protectedState())
+        guard let item = r.reclaim.protected?.categories.first(where: { $0.id == "financial" })?.items.first else {
+            Issue.record("no protected file")
+            return
+        }
+        // The press only asks: nothing is marked yet.
+        r.reclaim.askNotSensitive(item)
+        #expect(r.reclaim.askingNotSensitive == item)
+        #expect(r.fake.notSensitive.isEmpty)
+        let (asking, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                             size: CGSize(width: 1052, height: 800), name: "protected-not-sensitive-ask")
+        #expect(asking.contains(ProtectedText.askTitle(item.name)))
+        #expect(asking.contains(ProtectedText.askText))
+        #expect(asking.contains("Cancel"))
+        // Esc cancels the question, not the page; ⌘[ does nothing meanwhile.
+        #expect(!r.model.perform(.back))
+        #expect(r.model.trashKeyContext().confirming)
+        #expect(r.model.perform(.escape))
+        #expect(r.reclaim.askingNotSensitive == nil)
+        #expect(r.reclaim.protected != nil)
+        #expect(r.fake.notSensitive.isEmpty, "Cancel marks nothing")
+        // Confirmed: marked, and the toast offers Undo, which protects it
+        // again.
+        r.reclaim.askNotSensitive(item)
+        await r.reclaim.confirmNotSensitive()
+        #expect(r.reclaim.askingNotSensitive == nil)
+        #expect(r.fake.notSensitive == [item.key])
+        #expect(r.app.toasts.current?.undo != nil)
+        r.app.toasts.undo()
+        #expect(await reclaimWait { r.fake.unmarked == [item.key] })
+        // A failed undo says where to go.
+        r.fake.unmarkNotSensitiveHandler = { _ in throw FfiError.NotFound(path: "gone") }
+        #expect(await r.reclaim.protectAgain(item.key) == false)
+        #expect(r.app.toasts.current?.text.contains("Settings › Cleanup") == true)
+    }
+
+    @Test @MainActor func smartRowsAndTheProtectedLineAreReadable() async {
+        let r = smartRig()
+        let host = OffscreenHost(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                 size: CGSize(width: 1052, height: 1600))
+        defer {
+            host.close()
+            setAppAccessibility(false)
+        }
+        let labels = await settledAccessibility(host).compactMap { $0.accessibilityLabel() }
+        #expect(labels.contains { $0.hasPrefix("Screenshots you don't go back to, ") }, "\(labels)")
+        #expect(labels.contains("312 files kept out because they look personal"), "\(labels)")
+        // The open list reads each file as one element, and its button.
+        let p = smartRig(protected: AuditReclaim.protectedState())
+        let page = OffscreenHost(SuggestionsScreen(reclaim: p.reclaim, windowWidth: 1280, model: p.model),
+                                 size: CGSize(width: 1052, height: 900))
+        defer { page.close() }
+        let files = await settledAccessibility(page).compactMap { $0.accessibilityLabel() }
+        #expect(files.contains { $0.hasPrefix("Form16_FY2025-26_PartB_signed.pdf, ~/Downloads/") && $0.contains("tax") },
+                "\(files)")
+        #expect(files.contains("Not sensitive: Form16_FY2025-26_PartB_signed.pdf"), "\(files)")
+    }
+
+    @Test @MainActor func otherCategoryHasAName() {
+        #expect(ProtectedText.category("other") == "Other personal files")
+        #expect(ProtectedText.category("identity") == "Identity documents")
+    }
+
+    @Test @MainActor func notSensitiveCallsTheEngine() async {
+        let r = smartRig(protected: AuditReclaim.protectedState())
+        r.fake.markNotSensitiveHandler = { [fake = r.fake] _ in fake.bumpStamp() }
+        guard let item = r.reclaim.protected?.categories.first(where: { $0.id == "financial" })?.items.first else {
+            Issue.record("no protected file")
+            return
+        }
+        let before = r.fake.calls.filter { $0.method == "suggestions" }.count
+        await r.reclaim.notSensitive(item)
+        #expect(r.fake.notSensitive == [item.key])
+        // Out of the list at once, the count follows.
+        let financial = r.reclaim.protected?.categories.first { $0.id == "financial" }
+        #expect(financial?.count == 1)
+        #expect(financial?.items.contains { $0.key == item.key } == false)
+        // Suggestions is read again once the engine's rebuild is in.
+        #expect(await reclaimWait { r.fake.calls.filter { $0.method == "suggestions" }.count > before })
+        // A failed mark changes nothing.
+        r.fake.markNotSensitiveHandler = { _ in throw FfiError.NotFound(path: "gone") }
+        let education = r.reclaim.protected?.categories.first { $0.id == "education_work" }?.items.first
+        if let education {
+            await r.reclaim.notSensitive(education)
+            #expect(r.reclaim.protected?.categories.first { $0.id == "education_work" }?.items.count == 1)
+        }
+    }
+
+    @Test @MainActor func spotlightOffShowsTheNote() async {
+        let r = smartRig()
+        let relevance = RelevanceScheduler(app: r.app, reclaim: r.reclaim)
+        relevance.auditSeed(spotlightOff: true, fallback: true)
+        r.model.howStartsOpen = true
+        r.model.aboutStartsOpen = true
+        let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, relevance: relevance,
+                                                                windowWidth: 1280, model: r.model),
+                                              size: CGSize(width: 1052, height: 1800), name: "suggestions-spotlight-off")
+        #expect(strings.contains(SpotlightNote.text(fallback: true)))
+        #expect(SpotlightNote.text(fallback: true).contains("Fairly sure"))
+        #expect(strings.contains(SpotlightNote.showHow))
+        #expect(strings.contains(SpotlightNote.how))
+        #expect(strings.contains("Still reading 788 images"))
+        // "How Grain decides" folds into "How suggestions work".
+        #expect(strings.contains(SuggestionsInspector.decidesTitle))
+        for section in SuggestionsInspector.decides { #expect(strings.contains(section.title)) }
+        // Spotlight on: no note.
+        relevance.auditSeed(spotlightOff: false, fallback: false)
+        let (on, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, relevance: relevance,
+                                                           windowWidth: 1280, model: r.model),
+                                         size: CGSize(width: 1052, height: 1800), name: "suggestions-spotlight-on")
+        #expect(!on.contains(SpotlightNote.text(fallback: true)))
+        #expect(!on.contains(SpotlightNote.showHow))
+        #expect(SuggestionsList.readingLine(0) == nil)
+        #expect(SuggestionsList.readingLine(1) == "Still reading 1 image")
+    }
+
+    @Test @MainActor func detailShowsTimesOpenedAndNeverOpened() async {
+        #expect(DetailText.timesOpened(nil) == "unknown")
+        #expect(DetailText.timesOpened(0) == "0")
+        #expect(DetailText.timesOpened(2) == "2")
+        guard let smart = AuditReclaim.detail(.smartDetail) else {
+            Issue.record("no smart detail")
+            return
+        }
+        #expect(DetailText.isSmart(smart.detail))
+        #expect(DetailText.lastUsed(smart.detail.items[0]) == "never opened")
+        let r = smartRig(detail: smart)
+        let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                              size: CGSize(width: 1052, height: 700), name: "suggestion-detail-smart")
+        #expect(strings.contains("Times opened"))
+        #expect(strings.contains("never opened"))
+        // Each item's own words, without the habit they all share (the
+        // row's reason, in the inspector, says it).
+        #expect(DetailText.sharedHabit(smart.detail.items) == "You usually stop opening screenshots after 6 days.")
+        #expect(strings.contains("This one arrived 4 months ago, not opened since."))
+        #expect(strings.contains("You last opened it 4 months ago."))
+        #expect(!strings.contains("You usually stop opening screenshots after 6 days. This one arrived 4 months ago, "
+                + "not opened since."))
+        #expect(strings.contains("unknown"), "the fallback counts no opens")
+        #expect(strings.contains("2"))
+        // Space previews the hovered file, else the first.
+        var files = r.model.previewFiles()
+        #expect(files.urls.count == 4)
+        #expect(files.current == 0)
+        r.model.hoveredPath = smart.detail.items[2].path
+        files = r.model.previewFiles()
+        #expect(files.urls[files.current].path == smart.detail.items[2].path)
+        // A 3a rule's detail has no "Times opened".
+        await r.reclaim.open(FakeReclaim.derivedData)
+        let (pack, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                           size: CGSize(width: 1052, height: 700), name: "suggestion-detail-pack")
+        #expect(!pack.contains("Times opened"))
+    }
+
+    @Test func itemReasonsKeepTheirOwnWords() {
+        func item(_ reason: String?) -> DetailItem {
+            var it = AuditReclaim.detail(.smartDetail)!.detail.items[0]
+            it.reason = reason
+            return it
+        }
+        let a = item("You usually stop opening screenshots after 6 days. You last opened it 1 year ago.")
+        let b = item("You usually stop opening screenshots after 6 days. This one is 4 months old and was never reopened.")
+        let other = item("You usually stop opening videos after 9 days. You last opened it 2 years ago.")
+        #expect(DetailText.sharedHabit([a, b]) == "You usually stop opening screenshots after 6 days.")
+        #expect(DetailText.sharedHabit([a, other]) == nil, "no habit shared: each says all of it")
+        #expect(DetailText.sharedHabit([a]) == nil, "one item keeps its whole sentence")
+        #expect(DetailText.reason(a, dropping: DetailText.sharedHabit([a, b])) == "You last opened it 1 year ago.")
+        #expect(DetailText.reason(a) == a.reason)
+        #expect(DetailText.reason(item(nil)) == nil)
+        #expect(DetailText.reason(item("  ")) == nil)
     }
 }

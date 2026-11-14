@@ -57,7 +57,7 @@ struct MainWindow: View {
                 case .map:
                     MapArea(model: model, windowWidth: width)
                 case .suggestions:
-                    SuggestionsScreen(reclaim: sidebar.reclaim, windowWidth: width) { node in
+                    SuggestionsScreen(reclaim: sidebar.reclaim, relevance: sidebar.relevance, windowWidth: width) { node in
                         // Clicking an item's name flies to it in the map.
                         model.requestFly(to: node)
                         sidebar.selection = .disk
@@ -85,6 +85,9 @@ struct MainWindow: View {
         .task {
             // Suggestions and the rest follow every index from the first.
             sidebar.reclaim.start()
+            // Smart suggestions' passes, after each snapshot load or scan;
+            // never over a fixture, in the UI audit, a smoke or perf launch.
+            if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
             await model.launch()
             #if DEBUG
             if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }

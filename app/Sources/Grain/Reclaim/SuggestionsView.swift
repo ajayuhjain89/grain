@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 @preconcurrency import GrainFFI
 
@@ -8,6 +9,9 @@ import SwiftUI
 /// toasts show over it.
 struct SuggestionsScreen: View {
     let reclaim: ReclaimModel
+    /// Pass 1's state: the Spotlight-off note (ruling F44). `nil` where no
+    /// passes run (previews).
+    var relevance: RelevanceScheduler?
     var windowWidth: CGFloat = 1280
     /// Fly to an item in the map (the window switches to the map first).
     var fly: (NodeRef) -> Void = { _ in }
@@ -18,9 +22,10 @@ struct SuggestionsScreen: View {
     @State private var overlayShown = false
     @Environment(\.openSettings) private var openSettings
 
-    init(reclaim: ReclaimModel, windowWidth: CGFloat = 1280, model: SuggestionsModel? = nil,
-         fly: @escaping (NodeRef) -> Void = { _ in }) {
+    init(reclaim: ReclaimModel, relevance: RelevanceScheduler? = nil, windowWidth: CGFloat = 1280,
+         model: SuggestionsModel? = nil, fly: @escaping (NodeRef) -> Void = { _ in }) {
         self.reclaim = reclaim
+        self.relevance = relevance
         self.windowWidth = windowWidth
         self.fly = fly
         _model = State(initialValue: model ?? SuggestionsModel(reclaim: reclaim))
@@ -53,6 +58,7 @@ struct SuggestionsScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Tokens.sheet)
         .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: reclaim.detail?.detail.row.id)
+        .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: reclaim.protected != nil)
         .overlay {
             if let trash = app.trash, let ask = trash.confirmation {
                 ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
@@ -60,6 +66,15 @@ struct SuggestionsScreen: View {
             }
         }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: app.trash?.confirmation)
+        .overlay {
+            if let item = reclaim.askingNotSensitive {
+                NotSensitiveSheet(item: item) { yes in
+                    if yes { Task { await reclaim.confirmNotSensitive() } } else { reclaim.cancelNotSensitive() }
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: reclaim.askingNotSensitive?.key)
         .overlay {
             if let sheet = model.commandSheet {
                 CommandSheet(model: sheet, binary: app.settings.binary) { model.closeCommand() }
@@ -70,6 +85,9 @@ struct SuggestionsScreen: View {
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: model.commandSheet?.id)
         .toasts(app.toasts)
         .background(WindowKeyMonitor(onWindow: { [model] in model.hostWindow = $0 }) { model.handleKey($0) })
+        // Quick Look's controller in the window's responder chain (Space in
+        // the detail and the protected list).
+        .background(QuickLookHost(controller: model.quickLook))
         .onAppear {
             commandsOwner = app.commands.attach({ action in
                 if action == .inspector { overlayShown.toggle() } else { model.perform(action) }
@@ -82,8 +100,11 @@ struct SuggestionsScreen: View {
         if let state = reclaim.detail {
             SuggestionDetailView(model: model, state: state, fly: fly)
                 .transition(.asymmetric(insertion: .offset(x: 24).combined(with: .opacity), removal: .opacity))
+        } else if let state = reclaim.protected {
+            ProtectedListView(model: model, state: state)
+                .transition(.asymmetric(insertion: .offset(x: 24).combined(with: .opacity), removal: .opacity))
         } else {
-            SuggestionsList(model: model)
+            SuggestionsList(model: model, relevance: relevance)
                 .transition(.opacity)
         }
     }
@@ -97,7 +118,8 @@ struct SuggestionsScreen: View {
                 })
                     .id(state.detail.row.id)
             } else {
-                SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary)
+                SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary,
+                                     loading: reclaim.suggestionsState == .loading, aboutOpen: model.aboutStartsOpen)
             }
         }
     }
@@ -108,8 +130,20 @@ struct SuggestionsScreen: View {
 /// administrator could clean as a quiet note, or the empty state.
 struct SuggestionsList: View {
     let model: SuggestionsModel
+    /// Whether pass 1 found Spotlight off (its note).
+    var relevance: RelevanceScheduler?
 
     static let emptyText = "All caught up. Grain will suggest more as things change."
+    /// What VoiceOver reads for the placeholder rows before the first page.
+    static let loadingText = "Finding suggestions…"
+
+    /// Changes whenever the rows shown (or the state) do: rows arriving,
+    /// leaving or replacing the placeholders animate (`Motion.Rows`).
+    static func signature(_ reclaim: ReclaimModel) -> [String] {
+        [String(describing: reclaim.suggestionsState)]
+            + reclaim.rows.map { "\($0.id):\($0.reclaimable)" }
+            + reclaim.couldntTellRows.map(\.id)
+    }
     /// The line of apps Spotlight has no date for (user decision, I3).
     static let couldntTellTitle = "Couldn't tell"
     static let couldntTellText = "Spotlight has no date for these apps, so Grain can't say whether you use them. "
@@ -132,17 +166,25 @@ struct SuggestionsList: View {
                         .padding(.vertical, 12)
                 }
                 let rows = reclaim.rows
-                if reclaim.page != nil, rows.isEmpty {
+                switch reclaim.suggestionsState {
+                case .loading:
+                    PlaceholderRows(style: .suggestion, label: Self.loadingText)
+                        .transition(.opacity)
+                case .empty:
                     Text(Self.emptyText).auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 18)
+                        .transition(.opacity)
+                case .failed, .ready:
+                    EmptyView()
                 }
                 ForEach(rows, id: \.id) { row in
                     SuggestionRowView(row: row, binary: binary,
                                       open: { Task { await model.open(row) } },
                                       act: { Task { await model.open(row, act: row.safety == .safe) } })
                         .id(row.id)
+                        .transition(Motion.Rows.transition)
                 }
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
@@ -172,11 +214,37 @@ struct SuggestionsList: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 14)
                 }
+                if let reading = Self.readingLine(reclaim.page?.pendingImages ?? 0) {
+                    Text(reading).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                        .padding(.top, 10)
+                }
+                if let relevance, relevance.spotlightOff {
+                    SpotlightNote(fallback: relevance.fallback, open: model.howStartsOpen)
+                        .padding(.top, 10)
+                }
+                if let line = Self.protectedLine(reclaim.page?.protectedCount ?? 0) {
+                    Button { Task { await model.openProtected() } } label: {
+                        HStack(spacing: 4) {
+                            Text(line).auditText()
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundStyle(Tokens.ink3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .help("See the files Grain kept out of suggestions")
+                    .accessibilityLabel(line)
+                    .padding(.top, 10)
+                }
             }
             .scrollTargetLayout()
             .frame(maxWidth: 860, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.Rows.animation, value: Self.signature(reclaim))
         }
         .scrollPosition(id: $model.listAnchor, anchor: .top)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in model.listOffset = y }
@@ -200,9 +268,27 @@ struct SuggestionsList: View {
                 .fixedSize()
             }
         } else if reclaim.error == nil {
-            Text("Finding suggestions…").auditText()
-                .font(.system(size: 13))
-                .foregroundStyle(Tokens.ink2)
+            PlaceholderHeader()
+        }
+    }
+
+    /// "312 files kept out because they look personal" (spec §6.5): the
+    /// quiet line that opens "Probably important to you"; none at 0.
+    static func protectedLine(_ count: UInt32) -> String? {
+        switch count {
+        case 0: nil
+        case 1: "1 file kept out because it looks personal"
+        default: "\(Int(count).formatted()) files kept out because they look personal"
+        }
+    }
+
+    /// "Still reading 788 images" (spec §8): images in smart groups not
+    /// judged yet; none at 0.
+    static func readingLine(_ count: UInt32) -> String? {
+        switch count {
+        case 0: nil
+        case 1: "Still reading 1 image"
+        default: "Still reading \(Int(count).formatted()) images"
         }
     }
 
@@ -213,5 +299,69 @@ struct SuggestionsList: View {
         let names = SafeClean.list(rows.map(\.title))
         return "\(names) \(rows.count == 1 ? "needs" : "need") an administrator · Comes with the admin helper "
             + "(milestone 4)"
+    }
+}
+
+/// The quiet note when pass 1 found Spotlight off (spec §6.1, §8): what
+/// Grain goes by instead, and how to turn Spotlight on behind "Show how".
+struct SpotlightNote: View {
+    /// The last-opened fallback found dates (else: nothing to go by).
+    var fallback: Bool
+    @State private var showing: Bool
+
+    init(fallback: Bool, open: Bool = false) {
+        self.fallback = fallback
+        _showing = State(initialValue: open)
+    }
+
+    static func text(fallback: Bool) -> String {
+        if fallback {
+            return "Spotlight isn't indexing this Mac, so Grain is going by the last-opened dates your files keep "
+                + "themselves. Suggestions from them go no higher than \u{201C}Fairly sure\u{201D}. Turning Spotlight "
+                + "on gives better ones."
+        }
+        return "Spotlight isn't indexing this Mac, so Grain can't tell which of your files you've stopped using. "
+            + "Turning Spotlight on lets it suggest them."
+    }
+
+    static let showHow = "Show how"
+    static let how = "In System Settings \u{203A} Spotlight, open Spotlight Privacy and remove your home folder or "
+        + "disk if it is listed. If indexing was turned off in Terminal, turn it on again with: "
+        + "sudo mdutil -i on /System/Volumes/Data"
+    static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Spotlight-Settings.extension")!
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(Self.text(fallback: fallback)).auditText()
+                .foregroundStyle(Tokens.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+            Button { showing.toggle() } label: {
+                HStack(spacing: 3) {
+                    Text(Self.showHow).auditText()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(showing ? 90 : 0))
+                }
+                .foregroundStyle(Tokens.accent)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showing ? "expanded" : "collapsed")
+            if showing {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(Self.how).auditText()
+                        .foregroundStyle(Tokens.ink2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { NSWorkspace.shared.open(Self.settingsURL) } label: {
+                        Text("Open Spotlight settings").auditText()
+                    }
+                    .controlSize(.small)
+                }
+                .transition(.opacity)
+            }
+        }
+        .font(.system(size: 12))
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: showing)
     }
 }

@@ -108,6 +108,16 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
     #expect(Set(SidebarItem.allCases.map(\.place)).count == SidebarItem.allCases.count)
 }
 
+/// Smart suggestions are part of Suggestions (user, 2026-11-14): no "Files
+/// to review" item, and "Probably important to you" lives inside it.
+@Test @MainActor func sidebarHasNoNewItem() {
+    #expect(SidebarItem.allCases.count == 6)
+    let titles = SidebarItem.allCases.map(\.title)
+    #expect(!titles.contains("Files to review"))
+    #expect(!titles.contains("Probably important to you"))
+    #expect(SidebarModel.sections.first { $0.title == "Free up space" }?.items == [.suggestions, .junk])
+}
+
 @Test @MainActor func suggestionsRowShowsReclaimable() async {
     let fake = FakeEngine()
     let model = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),

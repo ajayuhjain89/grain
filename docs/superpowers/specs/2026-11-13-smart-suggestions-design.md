@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-13
 - **Status:** Ready for user approval (self-review, builder check and both user questions done)
-- **Builds on:** the product spec [`2026-10-30-grain-storage-manager-design.md`](2026-10-30-grain-storage-manager-design.md) (its `relevance` module and "Files to review", until now milestone 5) and the 3a spec [`2026-11-09-m3a-system-reclaim-design.md`](2026-11-09-m3a-system-reclaim-design.md) (Suggestions, evidence, confidence, Keep / Not now, the detail view). Where this document and the product spec differ on relevance, this document wins.
+- **Builds on:** the product spec [`2026-10-30-grain-storage-manager-design.md`](2026-10-30-grain-storage-manager-design.md) (its `relevance` module and "Files to review", until now milestone 5 — in 3b these live inside Suggestions, §11) and the 3a spec [`2026-11-09-m3a-system-reclaim-design.md`](2026-11-09-m3a-system-reclaim-design.md) (Suggestions, evidence, confidence, Keep / Not now, the detail view). Where this document and the product spec differ on relevance, this document wins.
 
 ## 1. Intent
 
@@ -60,7 +60,7 @@ The user picked **A**.
 ## 5. Where it fits
 
 - **3a** finishes as planned (rule packs, Suggestions, detail view, Junk files, System Data).
-- **3b (this spec): Smart suggestions.** Includes "Files to review" with the protected "Probably important to you" group. Screenshots and AI images become smart groups here, not a fixed pack.
+- **3b (this spec): Smart suggestions.** Not a new feature or screen: it makes the 3a Suggestions smarter. Smart groups are ordinary Suggestions rows, and the protected "Probably important to you" list is a quiet line at the end of Suggestions (§6.5, §11). Screenshots and AI images become smart groups here, not a fixed pack.
 - **3c:** Duplicates and Settings › Categories (previously "3b").
 - **Milestone 5** keeps Organize, `backup` / Time Machine exclusions and external disks; its relevance work moves here.
 
@@ -74,6 +74,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 |---|---|
 | Last used, use count, **used dates** (the per-day history) | Spotlight `kMDItemLastUsedDate`, `kMDItemUseCount`, `kMDItemUsedDates` through one bulk `MDQuery` over the scope (not one call per file) |
 | Date added, download source | `kMDItemDateAdded`, `kMDItemWhereFroms` |
+| Spotlight off (fallback, 2026-11-14) | last opened: the file's `com.apple.lastuseddate#PS`; date added: its birth time (or its arrival in the folder, if later); no use count, no used dates (see below) |
 | Kind | `kMDItemContentTypeTree`, plus `kMDItemIsScreenCapture` for screenshots and screen recordings |
 | User intent | `kMDItemUserTags`; renamed from its default name (default patterns: `Screenshot …`, `Screen Recording …`, `IMG_####`, `ChatGPT Image …`, `DALL·E …`, `Gemini_Generated_Image_…`, the download URL's file name); **filed**: placed in a folder the user created. Not filing: the standard folders and their roots, the screenshot folder (from `com.apple.screencapture location`, `~/Documents` on this Mac), and the browsers' download folders, since files land there by themselves |
 | AI-generated image | name patterns above, and image metadata from ImageIO: IPTC `DigitalSourceType` = `trainedAlgorithmicMedia` and C2PA manifests when present |
@@ -84,7 +85,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 
 - **Two passes, and only candidates are read.** Pass 1, for every file in scope: the Spotlight bulk query and cheap metadata (seconds). Rust builds baselines and picks **candidates**, files past their window (§6.2). Pass 2, **only for candidates**: text, archive listing and Vision, newest-first, at utility QoS, paused while on battery below 20 % and while a scan runs. Files that aren't candidates are never read, which keeps Vision work to a few thousand files, not every image on the Mac. Results stream in, and suggestions update as they arrive.
 - **Feature store:** Rust owns it. Swift extracts and hands batches over FFI, and Rust persists them in one versioned file in Grain's support folder, keyed by `(dev, inode, mtime, size)`. It holds **features only** (dates, counts, flags, categories, pattern hits), never extracted text, and has file mode 0600. A changed file is re-read; a deleted file is dropped.
-- **Spotlight off or the folder not indexed:** no usage signals, so no smart suggestions for those files (anti-goal 3). The Files to review screen says why and how to turn Spotlight on.
+- **Spotlight off or the folder not indexed:** Suggestions says so in a quiet note, and how to turn Spotlight on. When the bulk query fails or finds nothing (indexing off), pass 1 **falls back** to what each in-scope file carries itself, without the index (user decision, 2026-11-14): its **last-opened date** (`com.apple.lastuseddate#PS`, the attribute Launch Services writes when a file is opened and Spotlight imports as `kMDItemLastUsedDate`) and its **creation (birth) time as date added** (the later of birth and the date it was added to its folder, so a file moved in counts from its arrival); the download source, screenshot flag and Finder tags from their `com.apple.metadata:` attributes; the kind from the extension. There is **no use count and no per-day history**. Records are marked as fallback and go through the same ingest. A file with neither date is unknown, never a candidate (anti-goal 3). Not `MDItemCopyAttribute`: with indexing off it reports a never-opened file's creation date as its last use (measured on this Mac). Folders Spotlight leaves out while it is on still get no usage.
 
 ### 6.2 Baselines: "your usual window" (Rust, `relevance::baseline`)
 
@@ -92,24 +93,29 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 - From the user's own files with used dates, Grain learns each group's **reuse window**: how long after being added a file of that group is typically still being opened (the 90th percentile of "last use − date added" among files that were reopened at least once).
 - A file is **past its window** when it hasn't been used for `max(2 × window, 14 days)` and is older than that since it was added.
 - **Never opened** since it was added counts as past its window once `max(2 × window, 14 days)` has passed, but only with **proof that use is recorded there**. Proof: in the same folder and kind group, at least 5 other files have a used date later than this file's date-added. macOS can't say when indexing was on, so this proxy stands in for it (user decision, 2026-11-13). Without proof, a never-opened file is not a candidate.
-- **Too little history** (fewer than 20 reopened files in a group; folder level falls back to kind level, then to all files): a conservative default window of 180 days, and confidence drops one level.
-- **Kind groups that don't record use.** If fewer than 10 % of a kind group's files across the scope have any used date, that group isn't suggested at all. It evidently doesn't go through Launch Services on this Mac.
+- **Too little history** (fewer than 20 reopened files in a group; folder level falls back to kind level, then to all files): a conservative default window of 180 days, and confidence drops one level. **Exception (user decision D1, 2026-11-14):** a never-opened file with its 5-file proof from the **same kind and folder** stays **medium** on the 180-day window; without that proof it is not a candidate.
+- **Kind groups that don't record use (user decision D1, 2026-11-14).** A kind group is suggested only once **at least 5 real opens of that kind are recorded** in scope (5 files with a recorded open; a last-opened stamp written when the file arrived is not an open). This replaces the earlier "10 % of the kind's files have a used date", which shut out exactly the people the feature is for (those who rarely reopen screenshots or AI images). Still usage-based: never age alone.
 - **Confidence** (3a's three levels): **high** = used dates present, a baseline from 20+ files, and content read and judged not sensitive; **medium** = a fallback window, or never opened with proof; **low** = anything weaker, and **low is never suggested** by this stage.
-- Reasons quote the baseline: "You usually stop opening screenshots after 6 days. This one is 4 months old and was never reopened."
+- **Last-opened fallback (Spotlight off, §6.1):** the same rules, windows and proof, learned from the last-opened dates; but such evidence is **at most medium** (no per-day history), a last-opened date on a fallback window drops it to **low** (never suggested), the never-opened rule still needs its 5-file proof (and with it stays medium, D1), and dates before 2001, in the future, or a use before the file was added are missing as above. The detail shows "times opened" as unknown, and the evidence source is "Last-opened date".
+- Reasons quote the baseline. A row's reason describes its whole group, never one file (final review I4): "You usually stop opening screenshots in Documents after 6 days. These 14 haven't been opened in that time." Each item's own words ("This one is 4 months old and was never reopened.") are in the detail.
 
 ### 6.3 Sensitivity (Rust decides from Swift features, `relevance::sensitive`)
 
-**The rule:** a file judged `sensitive` or `maybe` is **protected**. It is never in Suggestions, Junk files, a Clean action or any reclaim total. It appears only in **"Probably important to you"** on Files to review, with the reason ("Looks like an identity document · text recognised on the Mac").
+**The rule:** a file judged `sensitive` or `maybe` is **protected**. It is never in Suggestions, Junk files, a Clean action or any reclaim total. It appears only in **"Probably important to you"** (the quiet line at the end of Suggestions), with the reason ("Looks like an identity document · text recognised on the Mac").
 
 **Categories:** identity; financial (cards, bank, tax, invoices, payslips); medical; legal and contracts; education and work (CVs, results, transcripts, offer letters, certificates); credentials and secrets; private communication (chat and mail exports); personal photos.
 
 **Signals and how they combine:**
 - **Validated numbers** in the text: card numbers that pass Luhn, IBANs that pass mod-97, and national IDs with a check digit (e.g. India Aadhaar, Verhoeff), from a locale table. One validated hit → `sensitive`. **Format-only IDs** with no check digit (e.g. US SSN, UK NI, India PAN) count only next to a matching term ("SSN", "PAN", "income tax") → `sensitive`; a format match alone → `maybe`.
-- **Term lists** per category, **all shipped languages always** (starting with English and Hindi, in Latin and Devanagari script), since documents aren't always in the Mac's language. Matched as whole words. Terms from two or more categories, or one strong term (e.g. "passport number", "account statement", "curriculum vitae") → `sensitive`; one weak term → `maybe`.
-- **Vision:** a photo of a document or card → `maybe`; with a validated number or strong term in its recognised text → `sensitive`. **An image with a person's face** → `maybe` (personal), unless it's a screenshot or an AI-generated image.
-- **Archives:** a `.zip` whose file list contains sensitive names or data-file types → `sensitive`; an archive that can't be listed → `unknown`.
+- **Validated numbers count only as whole, standalone numbers** (final review I1): a card, Aadhaar or IBAN grouped as it is written, with one separator, not part of a longer run, a decimal, a time, a date or a phone number, and not in a table of numbers.
+- **Term lists** per category, **all shipped languages always** (starting with English and Hindi, in Latin and Devanagari script), since documents aren't always in the Mac's language. Matched as whole words. Terms from two or more categories, or one strong term (e.g. "passport number", "account statement", "curriculum vitae") → `sensitive`; one weak term → `maybe`. Words common in study material are left out or need their context ("identity", "signed", "token", "pin", "mnemonic"); "resume" and "CV" count only as a title or in the file name.
+- **Long documents (user decision D2, 2026-11-14).** In a text of more than about 2,000 words, a **weak term counts only in a cluster** (another, different weak term of its category within 30 words) or in the file name, and a **strong term counts only in the title area** (the first 300 words) **or when repeated** (3 times or more). Validated numbers, format-only IDs beside their term, short documents, images and file names keep the strict rules above, so IDs, cards, statements, payslips and letters stay protected. This is the one change that loosens protection; the user chose it so long study material with a stray term can be suggested.
+- **The label** is the category with the most evidence (most strong terms, then a validated number's, then a format-only ID's beside its term), never a fixed order: an income tax return beside a PAN is financial. When no category is clear (weak terms of two categories), the label is "Looks like it holds personal details".
+- **Vision:** a **photo** (a camera photo, or a JPEG or HEIC image) of a document or card → `maybe`, labelled by its recognised text or else generically; with a validated number or strong term in its recognised text → `sensitive`. On a rendered PDF page, a screenshot or a slide, "a document" says nothing and only the text counts (final review I3). **An image with a person's face** → `maybe` (personal), unless it's a screenshot or an AI-generated image.
+- **Scanned PDF pages** (final review C1): a PDF page with under 200 characters of text is read with Vision, up to 6 pages per file; a scanned page left unread makes the file `unknown` unless what was read protects it.
+- **Archives:** a `.zip` whose file list contains sensitive names or data-file types → `sensitive`; an archive that can't be listed, or that holds documents, pictures or text-like files Grain didn't open → `unknown`. Only what the names say is kept, never the names (final review I9).
 - **Data files by type and name:** private keys and certificates (`.pem`, `.key`, `.p12`, `.pfx`, `id_*`), password vaults and exports (`.kdbx`, `.1pux`, `.agilekeychain`, CSVs with `password` and `username` columns), wallet files, `.env` and config files with secret-looking keys, database and backup exports, chat exports → `sensitive`.
-- **Personal media:** camera photos and camera videos (make/model in their metadata) are `maybe` by default, so smart suggestions never offer personal photos or videos. Voice recordings (`.m4a` from Voice Memos or with no music tags) are `maybe` too. Exact duplicates are 3c's business.
+- **Personal media:** camera photos and camera videos (make/model in their metadata) are `maybe` by default, so smart suggestions never offer personal photos or videos. So are photos, videos and voice notes saved from messaging apps, which strip that metadata (WhatsApp, Signal and Telegram names, and Telegram's download folder; final review I6). Voice recordings (`.m4a` from Voice Memos or with no music tags) are `maybe` too. Exact duplicates are 3c's business.
 - **User intent** (tagged, renamed, filed, or reopened 3+ times) → never suggested by this stage, whatever else is true. It is shown in "Probably important to you" only when also `maybe` or `sensitive`.
 - **Unknown** (unreadable format, no text yet, no Vision result yet, archive not listable) → **not suggested**, for every kind. A Spotlight term check that finds nothing is not enough to call a document "not sensitive" when Grain couldn't read it. Absence of evidence never makes a file "not sensitive".
 - **What can be suggested:** a candidate whose content was read and judged `no`. In practice: screenshots and screen recordings with no sensitive text, AI images, readable downloads with no sensitive content, music and other media without personal metadata, and listable archives with clean contents.
@@ -129,7 +135,9 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 
 - **Suggestions:** smart groups appear as rows next to the 3a packs, for example "Screenshots you don't go back to", "Downloads you never opened", "AI images you made once", "Videos you haven't watched in a year", "Installers you already used". (The last two replace 3a packs; see §6.7.) Each row uses the 3a row (evidence line, confidence dots, `review` tag, size). A group appears only with at least one item and is ranked like any review suggestion.
 - **Detail view (3a):** per file: name, path, last opened (or "never opened"), times opened, frees, Keep · Not now, and a Quick Look preview. The inspector's "Why Grain suggests this" quotes the baseline and evidence; "Stays" says "Anything you renamed, tagged, filed or keep opening, and anything that looks personal".
-- **Files to review** (new sidebar item under Free up space): every smart group in full, plus the protected **"Probably important to you"** group and a short "How Grain decides" note.
+- **No new sidebar item or screen** (user, 2026-11-14): smart suggestions are part of Suggestions. Two extras live inside it:
+  - **"Probably important to you"**: a quiet line at the end of the Suggestions list ("312 files kept out because they look personal ›", like 3a's admin-only note), which opens its own detail page in place, the way a suggestion row does.
+  - **"How Grain decides"**: folded into the inspector's existing "How suggestions work" panel (your usual window, what counts as personal, learning from your choices; one short paragraph each).
   - "Probably important to you" lists only **candidates that were protected**: files Grain would otherwise have suggested. That keeps it bounded (camera photos that aren't candidates never enter it).
   - It's grouped by category with counts. Each category shows its first 50 files, and more page in on demand. Each file has its reason and "Not sensitive".
 - No notifications or prompts about personal files.
@@ -153,13 +161,13 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 
 - **Swift:** `RelevanceCollector` (Spotlight bulk query, ImageIO, PDFKit, Vision, cache) feeding features to the engine through new FFI calls (`set_relevance_features(batch)`, streamed).
 - **Rust:** `relevance` with `baseline`, `sensitive`, `learn`, and a `smart` producer that emits 3a-shaped `Finding`s and `Evidence`, so `suggest`, `totals`, overrides and the detail view work unchanged.
-- **FFI:** `files_to_review()`, `mark_not_sensitive(key)`, `reset_learning()`, `set_learning(on)`; suggestions and detail gain the smart groups automatically.
+- **FFI:** `protected_files()` (the "Probably important to you" list), `mark_not_sensitive(key)`, `reset_learning()`, `set_learning(on)`; suggestions and detail gain the smart groups automatically.
 
 ## 8. Errors
 
 | Case | Behaviour |
 |---|---|
-| Spotlight off / folder not indexed | No smart suggestions there; Files to review explains how to turn it on |
+| Spotlight off / folder not indexed | Indexing off: the last-opened fallback (§6.1), suggestions at most medium; a quiet note in Suggestions explains how to turn Spotlight on. A folder left out while Spotlight is on: no smart suggestions there |
 | Vision not finished | Documents and images not yet judged aren't suggested; a progress line says "Still reading N images" |
 | Cache unreadable | Moved aside, rebuilt in the background; a one-time notice |
 | File changed since judged | Re-read before it is shown; Move to Trash re-verifies (3a) |
@@ -174,7 +182,8 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 - **Learning:** bounded weights; a run of Keeps removes a group from suggestions; Put back lowers it more than Keep; reset restores the start.
 - **Privacy:** the cache file contains no extracted text (grep test on a fixture with a known phrase).
 - **Perf:** with features cached, smart scoring adds ≤ 100 ms to `suggestions()` on the real snapshot; the first Spotlight bulk query over this Mac's home finishes within 30 s; Vision runs at utility QoS without slowing the map.
-- **Real-disk acceptance (with the user's OK):** on this Mac, screenshots in `~/Documents` and AI images (about 2 GB on 2026-11-13) appear as smart groups with baseline reasons; a CV, a result and an ID scan, if present, appear only in "Probably important to you".
+- **Real-disk acceptance (with the user's OK):** on this Mac, screenshots in `~/Documents` and AI images (about 2 GB on 2026-11-13) appear as smart groups with baseline reasons; a CV, a result and an ID scan, if present, appear only in "Probably important to you". This Mac has Spotlight indexing off on the Data volume, so the acceptance runs on the **last-opened fallback** (§6.1): the groups appear at medium confidence, never high, and the Spotlight note shows.
+- **Fallback:** unit tests with injected sources (no real Spotlight); engine tests for the medium cap, the fallback-window drop and the proof; a read-only real-disk test (`GRAIN_REAL_DISK=1`) that the fallback finds last-opened dates in `~/Downloads`, and that a fallback pass over this Mac's scope (about 9.1k files) finishes in well under 30 s.
 
 ## 10. Open with the user
 
@@ -184,6 +193,11 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 ## 11. Calls made in review (2026-11-13)
 
 Only candidates are read in pass 2; whole projects and notes vaults are excluded; screenshot and download folders aren't "filing"; Grain reads text itself for PDF, Word-type and plain formats; unreadable means not suggested; faces, camera videos and voice recordings are personal; all term languages always; format-only IDs need a term; kind groups that don't record use are skipped; low confidence is never suggested; the learning numbers; Rust owns the feature store; "Probably important" is bounded and paged; iCloud consequence line; 3a's age-only packs replaced.
+
+- **2026-11-14 (user): last-opened fallback when Spotlight indexing is off.** This Mac has indexing disabled on the Data volume, so the bulk query finds nothing. Rather than no smart suggestions, pass 1 reads each in-scope file's own last-opened date and its creation time as date added (§6.1); no use counts or per-day history, so confidence is capped at medium (§6.2); the never-opened proof still applies; acceptance on this Mac uses the fallback (§9).
+- **2026-11-14 (user, D1): looser usage rules.** A kind group counts once at least 5 real opens of that kind are recorded (replacing the 10 % rule), and a never-opened file with its 5-file proof from the same kind and folder stays medium ("Fairly sure") on the 180-day default window (§6.2). Still usage-based, never age alone.
+- **2026-11-14 (user, D2): smarter keywords in long documents.** In documents over about 2,000 words, weak terms count only in clusters or in the file name, and strong terms only in the title area or when repeated. Validated numbers, short documents, images and file names keep the strict rules (§6.3).
+- **2026-11-14 (user): no "Files to review" screen.** Smart suggestions build on Suggestions; they are not a separate feature. The protected list is a quiet line at the end of Suggestions that opens in place; "How Grain decides" joins "How suggestions work". The plan's Task 12 changed to match.
 
 ## 12. Left to the builder
 

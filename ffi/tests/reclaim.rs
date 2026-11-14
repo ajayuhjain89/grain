@@ -184,6 +184,52 @@ fn suggestions_are_computed_once_per_content_version() {
     assert_eq!(w.engine.debug_suggest_builds().unwrap(), 3);
 }
 
+/// Wait (at most 30 s) until the load's prefetch finished: tools listed,
+/// usage read and, unless turned off, the suggestions built.
+fn wait_prefetched(engine: &Engine) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !engine.debug_prefetched().unwrap() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the prefetch never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn suggestions_are_warm_after_load() {
+    let w = World::new(|f| {
+        idle_project(f, "proj", 2 * MB);
+        f.file("Docs/report.pdf", 90_000);
+    });
+    wait_prefetched(&w.engine);
+    // The prefetch ran the junk pass and built the page on its own.
+    assert_eq!(w.engine.debug_reclaim_passes().unwrap(), 1);
+    assert_eq!(w.engine.debug_suggest_builds().unwrap(), 1);
+    let page = w.engine.suggestions().unwrap();
+    assert!(!page.rows.is_empty(), "{page:?}");
+    assert_eq!(
+        w.engine.debug_reclaim_passes().unwrap(),
+        1,
+        "the first suggestions() after the prefetch ran no junk pass"
+    );
+    assert_eq!(w.engine.debug_suggest_builds().unwrap(), 1, "nor a build");
+}
+
+#[test]
+fn warming_can_be_turned_off_for_the_cold_budget() {
+    let w = World::with(
+        |f| idle_project(f, "proj", 2 * MB),
+        |_, _| {},
+        |e, _| e.debug_set_warm(false).unwrap(),
+    );
+    wait_prefetched(&w.engine);
+    assert_eq!(w.engine.debug_reclaim_passes().unwrap(), 0);
+    w.engine.suggestions().unwrap();
+    assert_eq!(w.engine.debug_reclaim_passes().unwrap(), 1);
+}
+
 #[test]
 fn detail_items_tick_into_plan_trash() {
     let w = World::new(|f| {

@@ -71,9 +71,72 @@ final class SuggestionsModel {
         await trashTicked()
     }
 
-    /// Back to the list, where it was.
+    /// Back to the list, where it was: from a suggestion's detail or from
+    /// "Probably important to you".
     func back() {
+        quickLook.close()
+        hoveredPath = nil
+        if reclaim.protected != nil { reclaim.closeProtected() }
         reclaim.close()
+    }
+
+    /// The detail or "Probably important to you" shows in place of the
+    /// list.
+    var showsPage: Bool { reclaim.detail != nil || reclaim.protected != nil }
+
+    /// Open "Probably important to you" in place (the quiet line at the
+    /// end of the list).
+    func openProtected() async {
+        hoveredPath = nil
+        await reclaim.openProtected()
+    }
+
+    // MARK: - Quick Look
+
+    /// Quick Look on Space (the map's controller, reused): the detail's
+    /// files, or the protected list's.
+    @ObservationIgnored let quickLook = QuickLookController()
+    /// "How suggestions work" starts open (the UI audit reads it).
+    @ObservationIgnored var aboutStartsOpen = false
+    /// The Spotlight note's "Show how" starts open (the UI audit reads it).
+    @ObservationIgnored var howStartsOpen = false
+    /// The file under the pointer in the page shown: Space previews it.
+    @ObservationIgnored var hoveredPath: String?
+
+    /// The files Space previews, in the page's order, and the one it opens
+    /// on: the hovered file, else the first ticked, else the first.
+    func previewFiles() -> (urls: [URL], current: Int) {
+        var paths: [String] = []
+        var preferred: String?
+        if let d = reclaim.detail {
+            let files = d.detail.items.filter { $0.node != nil && !$0.path.isEmpty }
+            paths = files.map(\.path)
+            preferred = files.first { d.ticked.contains($0.key) }?.path
+        } else if let p = reclaim.protected {
+            paths = p.items.map(\.path).filter { !$0.isEmpty }
+        }
+        guard !paths.isEmpty else { return ([], 0) }
+        let current = hoveredPath.flatMap { paths.firstIndex(of: $0) }
+            ?? preferred.flatMap { paths.firstIndex(of: $0) } ?? 0
+        let window = QuickLookController.window(count: paths.count, around: current)
+        let urls = paths[window].map { URL(filePath: Self.expanded($0)) }
+        return (urls, current - window.lowerBound)
+    }
+
+    /// A display path ("~/Downloads/a.dmg") as a file path.
+    static func expanded(_ path: String) -> String {
+        guard path.hasPrefix("~") else { return path }
+        return NSHomeDirectory() + path.dropFirst()
+    }
+
+    /// Space: Quick Look on the page's files (none in the list itself).
+    @discardableResult
+    func toggleQuickLook() -> Bool {
+        guard showsPage, commandSheet == nil, app.trash?.confirmation == nil else { return false }
+        let files = previewFiles()
+        guard !files.urls.isEmpty || quickLook.isOpen else { return false }
+        quickLook.toggle(items: files.urls, current: files.current)
+        return true
     }
 
     /// "Clean N safe items": what can be moved now, asked with "Frees",
@@ -145,7 +208,8 @@ final class SuggestionsModel {
         let key = NSApp.keyWindow
         return TrashKey.Context(mainWindowIsKey: hostWindow != nil && key === hostWindow && key?.attachedSheet == nil,
                                 editingText: key?.firstResponder is NSText, searchOpen: false,
-                                confirming: app.trash?.confirmation != nil || commandSheet != nil)
+                                confirming: app.trash?.confirmation != nil || commandSheet != nil
+                                    || reclaim.askingNotSensitive != nil)
     }
 
     /// ⌘[ and Esc: Esc first closes the confirmation (or stops its
@@ -165,11 +229,15 @@ final class SuggestionsModel {
                 trash.answer(false)
                 return true
             }
-            guard reclaim.detail != nil else { return false }
+            if reclaim.askingNotSensitive != nil {
+                reclaim.cancelNotSensitive()
+                return true
+            }
+            guard showsPage else { return false }
             back()
             return true
         case .back:
-            guard reclaim.detail != nil, commandSheet == nil else { return false }
+            guard showsPage, commandSheet == nil, reclaim.askingNotSensitive == nil else { return false }
             back()
             return true
         case .trash:
@@ -184,15 +252,17 @@ final class SuggestionsModel {
         }
     }
 
-    /// A key the window's monitor saw (`KeyRoute.window`): Esc, outside
-    /// text fields. Returns whether it was used.
+    /// A key the window's monitor saw (`KeyRoute.window`): Esc, and Space
+    /// for Quick Look in a page, outside text fields. Returns whether it
+    /// was used.
     func handleKey(_ event: NSEvent) -> Bool {
         let modified = !event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         let editing = event.window?.firstResponder is NSText
-        guard KeyRoute.window(KeyRoute.key(event), modified: modified, editingText: editing) == .escape else {
-            return false
+        switch KeyRoute.window(KeyRoute.key(event), modified: modified, editingText: editing) {
+        case .escape: return perform(.escape)
+        case .quickLook: return toggleQuickLook()
+        default: return false
         }
-        return perform(.escape)
     }
 }
 

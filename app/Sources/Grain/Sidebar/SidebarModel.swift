@@ -82,11 +82,16 @@ final class SidebarModel {
     /// Suggestions, Junk files, System Data and macOS: the sections' values
     /// and their screens.
     @ObservationIgnored let reclaim: ReclaimModel
+    /// Smart suggestions' background passes (ruling F42): made here beside
+    /// `reclaim`, started only by the app (`GrainApp`), never by tests.
+    @ObservationIgnored let relevance: RelevanceScheduler
     @ObservationIgnored private let now: () -> Date
 
     init(app: AppModel, reclaim: ReclaimModel? = nil, now: @escaping () -> Date = Date.init) {
         self.app = app
-        self.reclaim = reclaim ?? ReclaimModel(app: app)
+        let reclaim = reclaim ?? ReclaimModel(app: app)
+        self.reclaim = reclaim
+        relevance = RelevanceScheduler(app: app, reclaim: reclaim)
         self.now = now
     }
 

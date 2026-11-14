@@ -31,6 +31,34 @@ struct DetailState: Equatable {
     var tickedItems: [DetailItem] { detail.items.filter { ticked.contains($0.key) } }
 }
 
+/// "Probably important to you" opened in place from Suggestions (spec
+/// §6.5): the files Grain would have suggested but kept out because they
+/// look personal, by category, 50 at a time per category.
+struct ProtectedState: Equatable {
+    struct Category: Equatable, Identifiable {
+        /// The engine's stable id (`identity`, `financial`, …).
+        var id: String
+        /// Every file of the category, loaded or not.
+        var count: Int
+        /// The files read so far, in the engine's order.
+        var items: [ProtectedItem]
+        /// "Show more" is reading the next page.
+        var loadingMore = false
+
+        /// Files not read yet: "Show more" reads the next 50.
+        var hasMore: Bool { items.count < count }
+    }
+
+    var categories: [Category] = []
+    /// The categories have been read once (before that: placeholders).
+    var loaded = false
+
+    /// Every file shown, in the page's order (Quick Look browses these).
+    var items: [ProtectedItem] { categories.flatMap(\.items) }
+    /// Every file kept out, loaded or not.
+    var total: Int { categories.reduce(0) { $0 + $1.count } }
+}
+
 /// What "Clean N safe items" trashes: the safe rows' items that can be
 /// moved to the Trash now. It leaves out items that need an administrator,
 /// items of open apps (`openApps` names them) and command items (they run
@@ -77,11 +105,20 @@ struct SafeClean: Equatable {
     }
 }
 
+/// Where a reclaim list is: before its first page (`loading`, placeholder
+/// rows), unreadable with nothing to show (`failed`), read and empty
+/// (`empty`), or with rows (`ready`). A reload never goes back to
+/// `loading`: the last page stays until the new one replaces it.
+enum ListState: Equatable { case loading, failed, empty, ready }
+
 /// Suggestions, Junk files, System Data and macOS, over the engine
 /// (spec §5): what the sidebar's "Free up space" and "Your Mac" sections
 /// and their screens show. It reads everything again whenever the index
 /// changes (`AppModel.contentVersion`: a scan, a trash, a Put back), once
-/// `start()` has been called.
+/// `start()` has been called: the app calls it at launch, so the pages are
+/// read as soon as an index loads, before any of the screens opens. While
+/// a reload runs, every page shows the last one it had (stale while it
+/// revalidates); each is replaced only when its new one arrives.
 @MainActor
 @Observable
 final class ReclaimModel {
@@ -93,6 +130,12 @@ final class ReclaimModel {
     private(set) var macos: [SystemDataItem] = []
     /// The open suggestion, if any.
     private(set) var detail: DetailState?
+    /// "Probably important to you", while it is open in place (ruling
+    /// F43). Never open together with `detail`.
+    private(set) var protected: ProtectedState?
+    /// The file "Not sensitive" was pressed on, while its confirmation
+    /// asks (final review I5): nothing is changed until it is answered.
+    private(set) var askingNotSensitive: ProtectedItem?
     /// What "Clean N safe items" moves now, read again after every reload.
     private(set) var safe: SafeClean?
     /// Why Suggestions couldn't be read, shown inline.
@@ -105,14 +148,21 @@ final class ReclaimModel {
     @ObservationIgnored private var opening: String?
     @ObservationIgnored private var freesTask: Task<Void, Never>?
     @ObservationIgnored private var appsTask: Task<Void, Never>?
+    /// Waits for the engine's background rebuild (after "Not sensitive").
+    @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    @ObservationIgnored private let stampPoll: Duration
+    @ObservationIgnored private let rebuildDeadline: Duration
     @ObservationIgnored private var watching = false
     /// The running apps' paths the engine last heard, sorted.
     @ObservationIgnored private var sentApps: [String]?
 
-    init(app: AppModel, runningApps: any RunningApps = SystemRunningApps(), debounce: Duration = .milliseconds(50)) {
+    init(app: AppModel, runningApps: any RunningApps = SystemRunningApps(), debounce: Duration = .milliseconds(50),
+         stampPoll: Duration = .milliseconds(50), rebuildDeadline: Duration = .seconds(10)) {
         self.app = app
         self.runningApps = runningApps
         self.debounce = debounce
+        self.stampPoll = stampPoll
+        self.rebuildDeadline = rebuildDeadline
         // Made now, so a launch or quit right after init isn't missed.
         let changes = runningApps.changes()
         appsTask = Task { [weak self] in
@@ -126,6 +176,7 @@ final class ReclaimModel {
     isolated deinit {
         appsTask?.cancel()
         freesTask?.cancel()
+        rebuildTask?.cancel()
     }
 
     private var engine: (any EngineAPI)? { app.engine }
@@ -140,6 +191,25 @@ final class ReclaimModel {
     /// used. Their own line below the rows; never ticked, never in "Clean
     /// N safe items" or a total.
     var couldntTellRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable > 0 && $0.couldntTell } ?? [] }
+
+    /// Suggestions: placeholders until the first page, then its rows (or
+    /// the empty state); the last page stays through every reload.
+    var suggestionsState: ListState {
+        guard page != nil else { return error == nil ? .loading : .failed }
+        return rows.isEmpty ? .empty : .ready
+    }
+
+    /// Junk files: placeholders until it is read once.
+    var junkState: ListState {
+        guard junkLoaded else { return .loading }
+        return junk.contains { !$0.rules.isEmpty } ? .ready : .empty
+    }
+
+    /// System Data: placeholders until it is measured once.
+    var systemState: ListState {
+        guard let systemData else { return .loading }
+        return systemData.items.isEmpty ? .empty : .ready
+    }
 
     /// Rows whose every item needs an administrator ("Slim GarageBand" at
     /// Zero KB): left out of `rows`, for a quiet note of their own.
@@ -203,6 +273,7 @@ final class ReclaimModel {
             safe = fresh
         }
         if let id = detail?.detail.row.id { await refreshDetail(id) }
+        if protected != nil { await refreshProtected() }
     }
 
     // MARK: - the detail
@@ -218,6 +289,7 @@ final class ReclaimModel {
             let frees = await Self.frees(of: fetched.items.filter { ticked.contains($0.key) }, engine: engine)
             guard opening == id else { return }
             freesTask?.cancel()
+            protected = nil
             detail = DetailState(detail: fetched, ticked: ticked, frees: frees,
                                  openApps: openApps(fetched.items.filter { ticked.contains($0.key) }))
         } catch {
@@ -355,6 +427,178 @@ final class ReclaimModel {
             return
         }
         await reload()
+    }
+
+    // MARK: - Smart suggestions (stage 3b)
+
+    /// Files per category per page (spec §6.5).
+    static let protectedPageSize: UInt32 = 50
+
+    /// Open "Probably important to you" in place: at once, with
+    /// placeholders until the categories and their first 50 files arrive.
+    func openProtected() async {
+        opening = nil
+        freesTask?.cancel()
+        detail = nil
+        protected = ProtectedState()
+        await refreshProtected()
+    }
+
+    /// Back to the list.
+    func closeProtected() {
+        protected = nil
+        askingNotSensitive = nil
+    }
+
+    /// The categories again, each with as many files as were shown (at
+    /// least its first page). A read that fails keeps what showed.
+    private func refreshProtected() async {
+        guard let engine, let old = protected else { return }
+        do {
+            let fresh = try await engine.protectedFiles()
+            var categories: [ProtectedState.Category] = []
+            for c in fresh {
+                let shown = old.categories.first { $0.id == c.category }?.items.count ?? 0
+                let want = max(Int(Self.protectedPageSize), shown)
+                var items: [ProtectedItem] = []
+                while items.count < min(want, Int(c.count)) {
+                    let page = try await engine.protectedPage(category: c.category, offset: UInt32(items.count),
+                                                              limit: Self.protectedPageSize)
+                    if page.isEmpty { break }
+                    items += page
+                }
+                categories.append(ProtectedState.Category(id: c.category, count: Int(c.count), items: items))
+            }
+            guard protected != nil else { return }
+            protected = ProtectedState(categories: categories, loaded: true)
+        } catch {
+            report("couldn't read the protected list", error)
+            guard protected != nil else { return }
+            protected?.loaded = true
+        }
+    }
+
+    /// "Show more": the category's next 50 files.
+    func moreProtected(_ category: String) async {
+        guard let engine, let i = protected?.categories.firstIndex(where: { $0.id == category }),
+              let c = protected?.categories[i], c.hasMore, !c.loadingMore else { return }
+        protected?.categories[i].loadingMore = true
+        let page = try? await engine.protectedPage(category: category, offset: UInt32(c.items.count),
+                                                   limit: Self.protectedPageSize)
+        guard let j = protected?.categories.firstIndex(where: { $0.id == category }) else { return }
+        protected?.categories[j].loadingMore = false
+        guard let page else {
+            app.toasts.info("Couldn't read more files. Try again in a moment.")
+            return
+        }
+        let known = Set(protected?.categories[j].items.map(\.key) ?? [])
+        protected?.categories[j].items += page.filter { !known.contains($0.key) }
+        // The engine has fewer than it said: the count follows.
+        if page.count < Int(Self.protectedPageSize), let n = protected?.categories[j].items.count {
+            protected?.categories[j].count = n
+        }
+    }
+
+    /// "Not sensitive" pressed: the confirmation asks first (final review
+    /// I5), since this is the one way a file that looks personal can be
+    /// suggested.
+    func askNotSensitive(_ item: ProtectedItem) {
+        askingNotSensitive = item
+    }
+
+    /// The confirmation's Cancel (or Esc): nothing changes.
+    func cancelNotSensitive() {
+        askingNotSensitive = nil
+    }
+
+    /// The confirmation's "Not sensitive": the mark is applied.
+    func confirmNotSensitive() async {
+        guard let item = askingNotSensitive else { return }
+        askingNotSensitive = nil
+        await notSensitive(item)
+    }
+
+    /// "Not sensitive" on a file of the list: out of the list at once,
+    /// and Suggestions follows once the engine has rebuilt. The toast's
+    /// Undo protects it again (`protectAgain`).
+    func notSensitive(_ item: ProtectedItem) async {
+        guard await markNotSensitive(item.key) else { return }
+        if var p = protected {
+            for i in p.categories.indices where p.categories[i].items.contains(where: { $0.key == item.key }) {
+                p.categories[i].items.removeAll { $0.key == item.key }
+                p.categories[i].count = max(p.categories[i].count - 1, p.categories[i].items.count)
+            }
+            p.categories.removeAll { $0.count == 0 }
+            protected = p
+        }
+        app.toasts.show(Toast("\(item.name) is no longer kept out · Grain may suggest it if you stop using it",
+                              kind: .check, undo: { [weak self] in
+                                  Task { await self?.protectAgain(item.key) }
+                              }))
+    }
+
+    /// Undo of "Not sensitive" (and Settings › Cleanup's "Protect again"):
+    /// the file is kept out again. The engine rebuilds in the background;
+    /// Suggestions and the open list are read again once it is in. False
+    /// when nothing was changed.
+    @discardableResult
+    func protectAgain(_ key: ItemKeyRec) async -> Bool {
+        guard let engine else { return false }
+        let before = try? await engine.suggestionsStamp()
+        do {
+            try await engine.unmarkNotSensitive(key: key)
+        } catch {
+            report("couldn't protect \(key.path) again", error)
+            app.toasts.info("Couldn't protect \(itemName(key)) again. Settings › Cleanup lists it.")
+            return false
+        }
+        watchRebuild(since: before)
+        return true
+    }
+
+    /// "Not sensitive" on a file of "Probably important to you" (ruling
+    /// F22): it leaves that list at once, and the engine rebuilds
+    /// Suggestions in the background; the page is read again when that
+    /// rebuild is in (`watchRebuild`). False when nothing was changed.
+    @discardableResult
+    func markNotSensitive(_ key: ItemKeyRec) async -> Bool {
+        guard let engine else { return false }
+        // Read before the mark, so a rebuild that finishes at once is seen.
+        let before = try? await engine.suggestionsStamp()
+        do {
+            try await engine.markNotSensitive(key: key)
+        } catch {
+            report("couldn't mark \(key.path) not sensitive", error)
+            app.toasts.info("Couldn't change \(itemName(key)). Nothing was changed.")
+            return false
+        }
+        watchRebuild(since: before)
+        return true
+    }
+
+    /// Reload once the engine installs a page in the background, that is
+    /// once `suggestionsStamp` moves past `stamp` (read before the call that
+    /// started the rebuild): no timed guess. The stamp is a quick read on
+    /// the interactive queue, asked every `stampPoll`; after
+    /// `rebuildDeadline` the page is read once anyway. A newer watch
+    /// replaces this one. Nothing here runs on, or holds up, the main
+    /// thread's drawing: the waits are suspensions.
+    func watchRebuild(since stamp: UInt64?) {
+        rebuildTask?.cancel()
+        guard let engine else { return }
+        let poll = stampPoll
+        let deadline = ContinuousClock.now + rebuildDeadline
+        rebuildTask = Task { [weak self] in
+            if let stamp {
+                while ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: poll)
+                    guard !Task.isCancelled else { return }
+                    if let now = try? await engine.suggestionsStamp(), now != stamp { break }
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.reload()
+        }
     }
 
     private func itemName(_ key: ItemKeyRec) -> String {
@@ -499,11 +743,14 @@ final class ReclaimModel {
 extension ReclaimModel {
     /// The UI audit's suggestions, without an engine that has them (the
     /// audit fixture's files match few rules).
-    func auditSeed(page: SuggestionsPage?, safe: SafeClean?, detail: DetailState?) {
+    func auditSeed(page: SuggestionsPage?, safe: SafeClean?, detail: DetailState?,
+                   protected: ProtectedState? = nil, askingNotSensitive: ProtectedItem? = nil) {
         reloads += 1
         self.page = page
         self.safe = safe
         self.detail = detail
+        self.protected = protected
+        self.askingNotSensitive = askingNotSensitive
         error = nil
     }
 

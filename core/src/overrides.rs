@@ -5,8 +5,14 @@
 //!
 //! ```json
 //! {"v":1,"keep":[{"path":"…","inode":1,"at":0}],
-//!  "not_now":[{"path":"…","inode":1,"until":0}],"rules_off":["xcode.derived_data"]}
+//!  "not_now":[{"path":"…","inode":1,"until":0}],"rules_off":["xcode.derived_data"],
+//!  "not_sensitive":[{"path":"…","inode":1,"mtime":0,"size":0}]}
 //! ```
+//!
+//! "Not sensitive" (spec §6.3, ruling F22) takes one file out of the smart
+//! suggestions' protection. It is keyed by path + inode and the mtime and
+//! size the file had when it was marked: a file edited since is judged
+//! again, and has to be marked again.
 //!
 //! An item is keyed by path + inode ([`ItemKey`]), so a folder deleted and
 //! recreated at a kept path is a new item and is suggested again. The other
@@ -69,6 +75,14 @@ struct NotNowEntry {
 }
 
 #[derive(Serialize, Deserialize)]
+struct NotSensitiveEntry {
+    path: String,
+    inode: u64,
+    mtime: i64,
+    size: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 struct FileFormat {
     v: u32,
     #[serde(default)]
@@ -77,6 +91,8 @@ struct FileFormat {
     not_now: Vec<NotNowEntry>,
     #[serde(default)]
     rules_off: Vec<String>,
+    #[serde(default)]
+    not_sensitive: Vec<NotSensitiveEntry>,
 }
 
 /// The user's overrides. They win over every rule.
@@ -86,6 +102,8 @@ pub struct Overrides {
     keep: HashMap<ItemKey, i64>,
     not_now: HashMap<ItemKey, i64>,
     rules_off: BTreeSet<String>,
+    /// Files marked "Not sensitive": key → (mtime, size) when marked.
+    not_sensitive: HashMap<ItemKey, (i64, u64)>,
 }
 
 impl Overrides {
@@ -98,6 +116,7 @@ impl Overrides {
             keep: HashMap::new(),
             not_now: HashMap::new(),
             rules_off: BTreeSet::new(),
+            not_sensitive: HashMap::new(),
         }
     }
 
@@ -112,6 +131,7 @@ impl Overrides {
             keep: HashMap::new(),
             not_now: HashMap::new(),
             rules_off: BTreeSet::new(),
+            not_sensitive: HashMap::new(),
         };
         let path = dir.join(FILE);
         let bytes = match std::fs::read(&path) {
@@ -161,6 +181,15 @@ impl Overrides {
             );
         }
         o.rules_off = f.rules_off.into_iter().collect();
+        for n in f.not_sensitive {
+            o.not_sensitive.insert(
+                ItemKey {
+                    path: n.path,
+                    inode: n.inode,
+                },
+                (n.mtime, n.size),
+            );
+        }
         (o, None)
     }
 
@@ -201,6 +230,35 @@ impl Overrides {
                 .is_some_and(|&until| self.clock.now() < until)
     }
 
+    /// Mark a protected file "Not sensitive" as it is now (`mtime`, `size`).
+    pub fn mark_not_sensitive(&mut self, key: &ItemKey, mtime: i64, size: u64) {
+        self.not_sensitive.insert(key.clone(), (mtime, size));
+    }
+
+    /// Protect the file again.
+    pub fn unmark_not_sensitive(&mut self, key: &ItemKey) {
+        self.not_sensitive.remove(key);
+    }
+
+    /// The file was marked "Not sensitive" and hasn't changed since.
+    pub fn is_not_sensitive(&self, key: &ItemKey, mtime: i64, size: u64) -> bool {
+        self.not_sensitive.get(key) == Some(&(mtime, size))
+    }
+
+    /// Only the "Not sensitive" marks of `self`, over [`Overrides::empty`]:
+    /// every rule on, nothing kept. For judging files once for every
+    /// override state (the FFI's cached smart layer); never saved.
+    pub fn only_not_sensitive(&self) -> Overrides {
+        let mut o = Overrides::empty(Arc::clone(&self.clock));
+        o.not_sensitive = self.not_sensitive.clone();
+        o
+    }
+
+    /// How many files are marked "Not sensitive" (a cache key for callers).
+    pub fn not_sensitive_len(&self) -> usize {
+        self.not_sensitive.len()
+    }
+
     /// The rule is on (rules are on unless turned off).
     pub fn rule_on(&self, id: &str) -> bool {
         !self.rules_off.contains(id)
@@ -221,6 +279,19 @@ impl Overrides {
             .iter()
             .filter(|(_, &until)| now < until)
             .map(|(k, &until)| (k.clone(), until))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Every file marked "Not sensitive", with the mtime and size of the
+    /// version marked, sorted by path (Settings › Cleanup's "Protect
+    /// again": final review I5).
+    pub fn not_sensitive_items(&self) -> Vec<(ItemKey, i64, u64)> {
+        let mut v: Vec<_> = self
+            .not_sensitive
+            .iter()
+            .map(|(k, &(mtime, size))| (k.clone(), mtime, size))
             .collect();
         v.sort();
         v
@@ -258,11 +329,23 @@ impl Overrides {
             })
             .collect();
         not_now.sort_by(|a, b| (&a.path, a.inode).cmp(&(&b.path, b.inode)));
+        let mut not_sensitive: Vec<NotSensitiveEntry> = self
+            .not_sensitive
+            .iter()
+            .map(|(k, &(mtime, size))| NotSensitiveEntry {
+                path: k.path.clone(),
+                inode: k.inode,
+                mtime,
+                size,
+            })
+            .collect();
+        not_sensitive.sort_by(|a, b| (&a.path, a.inode).cmp(&(&b.path, b.inode)));
         let f = FileFormat {
             v: VERSION,
             keep,
             not_now,
             rules_off: self.rules_off.iter().cloned().collect(),
+            not_sensitive,
         };
         let path = self.dir.join(FILE);
         let tmp = self.dir.join(format!("{FILE}.tmp"));
@@ -271,7 +354,22 @@ impl Overrides {
             source: std::io::Error::other(e),
         })?;
         std::fs::create_dir_all(&self.dir).map_err(|e| io_error(&self.dir, e))?;
-        std::fs::write(&tmp, bytes).map_err(|e| io_error(&tmp, e))?;
+        // It names the files marked "Not sensitive": only this user reads
+        // it (final review M11).
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| io_error(&tmp, e))?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .and_then(|()| file.write_all(&bytes))
+                .map_err(|e| io_error(&tmp, e))?;
+        }
         std::fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))
     }
 }
@@ -380,6 +478,54 @@ mod tests {
         o2.save().unwrap();
         let (o3, _) = Overrides::load(d.path(), c);
         assert!(o3.rule_on("xcode.derived_data"));
+    }
+
+    #[test]
+    fn only_not_sensitive_keeps_the_marks_and_nothing_else() {
+        let (_d, _c, mut o) = setup(0);
+        let k = key("/Users/me/Downloads/notes.pdf", 9);
+        o.mark_not_sensitive(&k, 100, 2000);
+        o.keep(&key("/k", 3));
+        o.set_rule("smart.screenshots", false);
+        let n = o.only_not_sensitive();
+        assert!(n.is_not_sensitive(&k, 100, 2000));
+        assert!(!n.is_hidden(&key("/k", 3)));
+        assert!(n.rule_on("smart.screenshots"));
+    }
+
+    #[test]
+    fn not_sensitive_is_per_version_and_round_trips() {
+        let (d, c, mut o) = setup(0);
+        let k = key("/Users/me/Downloads/notes.pdf", 9);
+        assert!(!o.is_not_sensitive(&k, 100, 2000));
+        o.mark_not_sensitive(&k, 100, 2000);
+        assert!(o.is_not_sensitive(&k, 100, 2000));
+        // Edited since: protected again.
+        assert!(!o.is_not_sensitive(&k, 101, 2000));
+        assert!(!o.is_not_sensitive(&k, 100, 2001));
+        // Another inode at the path is another file.
+        assert!(!o.is_not_sensitive(&key("/Users/me/Downloads/notes.pdf", 10), 100, 2000));
+        o.save().unwrap();
+        // It names files: only this user reads it (M11).
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(d.path().join("overrides.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let (mut o2, notice) = Overrides::load(d.path(), c);
+        assert!(notice.is_none());
+        assert!(o2.is_not_sensitive(&k, 100, 2000));
+        assert_eq!(o2.not_sensitive_len(), 1);
+        assert_eq!(o2.not_sensitive_items(), [(k.clone(), 100, 2000)]);
+        o2.unmark_not_sensitive(&k);
+        assert!(!o2.is_not_sensitive(&k, 100, 2000));
+        assert!(o2.not_sensitive_items().is_empty());
+        // An older file without the list still loads.
+        std::fs::write(d.path().join("overrides.json"), r#"{"v":1,"keep":[]}"#).unwrap();
+        let (o3, notice) = Overrides::load(d.path(), Arc::new(SystemClock));
+        assert!(notice.is_none());
+        assert_eq!(o3.not_sensitive_len(), 0);
     }
 
     #[test]

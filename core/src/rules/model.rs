@@ -104,6 +104,52 @@ pub enum Matcher {
     /// root (`node_modules` next to `package.json`, not `src/build`). Only
     /// [`ProjectPart::Dependencies`] and [`ProjectPart::BuildOutput`].
     ProjectPart(ProjectPart),
+    /// A smart suggestion group (`relevance::smart`): files picked from the
+    /// user's own usage, not by a pattern. Rule evaluation never matches it;
+    /// only built-in packs may use it, alone, on a review rule whose
+    /// content doesn't come back and goes to the Trash.
+    Smart(SmartGroup),
+}
+
+/// A smart suggestion group (spec §6.5): which of the user's files a smart
+/// rule lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SmartGroup {
+    /// "Screenshots you don't go back to".
+    Screenshots,
+    /// "Downloads you never opened".
+    DownloadsUnopened,
+    /// "AI images you made once".
+    AiImages,
+    /// "Videos you haven't watched in a year".
+    VideosUnwatched,
+    /// "Installers you already used".
+    InstallersUsed,
+}
+
+impl SmartGroup {
+    pub const ALL: [SmartGroup; 5] = [
+        SmartGroup::Screenshots,
+        SmartGroup::DownloadsUnopened,
+        SmartGroup::AiImages,
+        SmartGroup::VideosUnwatched,
+        SmartGroup::InstallersUsed,
+    ];
+
+    /// The name a pack uses (`match = { smart = "screenshots" }`).
+    pub fn name(self) -> &'static str {
+        match self {
+            SmartGroup::Screenshots => "screenshots",
+            SmartGroup::DownloadsUnopened => "downloads_unopened",
+            SmartGroup::AiImages => "ai_images",
+            SmartGroup::VideosUnwatched => "videos_unwatched",
+            SmartGroup::InstallersUsed => "installers_used",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<SmartGroup> {
+        SmartGroup::ALL.into_iter().find(|g| g.name() == s)
+    }
 }
 
 /// A version manager whose old versions a rule can find
@@ -132,6 +178,19 @@ impl Toolchain {
 }
 
 impl Rule {
+    /// The smart group this rule lists, when it is a smart rule.
+    pub fn smart_group(&self) -> Option<SmartGroup> {
+        self.matchers.iter().find_map(|m| match m {
+            Matcher::Smart(g) => Some(*g),
+            _ => None,
+        })
+    }
+
+    /// A smart rule: its items come from `relevance::smart`.
+    pub fn is_smart(&self) -> bool {
+        self.smart_group().is_some()
+    }
+
     /// How specific the rule is, for "specific beats broad" (spec §3.3): the
     /// highest [`glob_specificity`] of its `path_glob`s, 0 without one.
     /// Evaluation scores each glob on its own: a node takes the specificity

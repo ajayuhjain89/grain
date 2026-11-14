@@ -27,6 +27,8 @@ nix = { workspace = true, features = ["fs"] }
 [dev-dependencies]
 grain-core = { path = "../core", features = ["testkit"] }
 tempfile = { workspace = true }
+# The privacy tests read the feature store's decoded body.
+zstd = { workspace = true }
 
 # The test files call the `test-hooks` exports (level_load sits with them), so
 # they build only with it:
@@ -51,4 +53,9 @@ required-features = ["test-hooks"]
 [[test]]
 name = "reclaim"
 path = "tests/reclaim.rs"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "relevance"
+path = "tests/relevance.rs"
 required-features = ["test-hooks"]

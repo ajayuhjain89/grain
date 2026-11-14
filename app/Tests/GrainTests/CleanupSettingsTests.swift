@@ -105,6 +105,43 @@ extension WindowRenderTests {
             #expect(!none.contains("Show again"))
         }
 
+        @Test func notSensitiveFilesListAndProtectAgain() async {
+            let r = ReclaimRig()
+            guard await started(r) else {
+                Issue.record("suggestions never loaded")
+                return
+            }
+            let key = ItemKeyRec(path: "/Users/me/Downloads/passport.pdf", inode: 9)
+            #expect(await r.reclaim.markNotSensitive(key))
+            let model = CleanupSettingsModel(app: r.app)
+            model.rebuildDeadline = .seconds(5)
+            await model.load()
+            #expect(model.page?.notSensitive.map(\.key) == [key])
+            let strings = await page(model, name: "cleanup-not-sensitive")
+            #expect(strings.contains(CleanupSettings.notSensitiveHeading))
+            #expect(strings.contains("passport.pdf"))
+            #expect(strings.contains(CleanupSettings.protectAgain))
+            #expect(!strings.contains(CleanupSettingsModel.notSensitiveStale), "the mark still applies")
+            // "Protect again" unmarks it; Suggestions is read again once the
+            // engine's rebuild is in (the stamp moves).
+            r.fake.unmarkNotSensitiveHandler = { [fake = r.fake] _ in fake.bumpStamp() }
+            let rules = r.app.rulesVersion
+            await model.protectAgain(model.page!.notSensitive[0])
+            #expect(r.fake.unmarked == [key])
+            #expect(model.page?.notSensitive.isEmpty == true)
+            #expect(await reclaimWait { r.app.rulesVersion >= rules + 2 }, "now, and after the rebuild")
+            let none = await page(model, name: "cleanup-not-sensitive-none")
+            #expect(!none.contains(CleanupSettings.protectAgain))
+            // Reset what Grain learned says it leaves the marks alone.
+            #expect(CleanupSettings.resetAsk.contains("not sensitive"))
+            // A failed unmark changes nothing.
+            #expect(await r.reclaim.markNotSensitive(key))
+            await model.load()
+            r.fake.unmarkNotSensitiveHandler = { _ in throw FfiError.NotFound(path: "gone") }
+            await model.protectAgain(model.page!.notSensitive[0])
+            #expect(model.page?.notSensitive.count == 1)
+        }
+
         @Test func backLineSaysTheDay() {
             let item = NotNowItem(key: FakeReclaim.matlabKey, name: "MATLAB_R2024a.app", until: 1_796_000_000)
             var utc = Calendar(identifier: .gregorian)
@@ -139,6 +176,36 @@ extension WindowRenderTests {
             CleanupSettingsModel(app: app).openRulesFolder { opened = $0 }
             #expect(opened?.lastPathComponent == "rules")
             #expect(opened.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+        }
+
+        @Test func learningToggleAndResetCallTheEngine() async {
+            let r = ReclaimRig()
+            let model = CleanupSettingsModel(app: r.app)
+            await model.load()
+            #expect(model.learning == true, "read from the engine")
+            let strings = await page(model, name: "cleanup-learning")
+            #expect(strings.contains(CleanupSettings.learnTitle))
+            #expect(strings.contains(CleanupSettings.resetTitle))
+            let rules = r.app.rulesVersion
+            await model.setLearning(false)
+            #expect(r.fake.learning == false)
+            #expect(model.learning == false)
+            #expect(r.app.rulesVersion > rules, "Suggestions follows")
+            await model.setLearning(true)
+            #expect(r.fake.learning == true)
+            // Reset asks first: without the confirmation nothing happens.
+            await model.resetLearning()
+            #expect(r.fake.learningResets == 0)
+            model.askReset()
+            let asking = await page(model, name: "cleanup-learning-reset")
+            #expect(asking.contains(CleanupSettings.resetAsk))
+            model.cancelReset()
+            await model.resetLearning()
+            #expect(r.fake.learningResets == 0, "Cancel resets nothing")
+            model.askReset()
+            await model.resetLearning()
+            #expect(r.fake.learningResets == 1)
+            #expect(!model.confirmingReset)
         }
 
         @Test func theRuleLinkOpensSettingsAtCleanup() {

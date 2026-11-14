@@ -24,6 +24,55 @@ enum DetailText {
         }
     }
 
+    /// A smart rule (stage 3b): its files come from the user's own usage,
+    /// and its table has "Times opened".
+    static func isSmart(_ d: SuggestionDetail) -> Bool { d.ruleId.hasPrefix("smart.") }
+
+    static let neverOpened = "never opened"
+    /// "never opened"'s hover text: what Grain can and can't tell (final
+    /// review M3). Browsers stamp a download as opened when it arrives.
+    static let neverOpenedHelp = "No open recorded since it arrived. An open in its first 2 minutes can't be told "
+        + "apart from the download itself."
+
+    /// A smart item's own words, under its path: its sentence without the
+    /// habit every item of the group shares (`sharedHabit`, which the row's
+    /// reason in the inspector already says). None for a 3a item.
+    static func reason(_ item: DetailItem, dropping habit: String? = nil) -> String? {
+        guard var r = item.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }
+        if let habit, r.hasPrefix(habit), r.count > habit.count {
+            r = r.dropFirst(habit.count).trimmingCharacters(in: .whitespaces)
+        }
+        return r
+    }
+
+    /// The first sentence of a reason, with its full stop: "You usually
+    /// stop opening screenshots after 6 days."
+    static func firstSentence(_ reason: String) -> String? {
+        guard let end = reason.range(of: ". ") else { return nil }
+        return String(reason[..<reason.index(after: end.lowerBound)])
+    }
+
+    /// The first sentence every item's reason starts with, when there are
+    /// two items or more and they all share it.
+    static func sharedHabit(_ items: [DetailItem]) -> String? {
+        let reasons = items.compactMap(\.reason)
+        guard reasons.count >= 2, let first = firstSentence(reasons[0]) else { return nil }
+        return reasons.allSatisfy { $0.hasPrefix(first + " ") } ? first : nil
+    }
+
+    /// "Last used" for an item: "never opened" for a smart item opened 0
+    /// times, else its date (or "unknown").
+    static func lastUsed(_ item: DetailItem, now: Date = Date()) -> String {
+        item.timesOpened == 0 ? neverOpened : lastUsed(item.lastUsed, now: now)
+    }
+
+    /// "Times opened": the count, "unknown" when nothing counted the opens
+    /// (the last-opened fallback, a 3a item), never a guess.
+    static func timesOpened(_ n: UInt32?) -> String {
+        guard let n else { return "unknown" }
+        return n == 0 ? "0" : n.formatted()
+    }
+
     /// "Fairly sure · 2 of 3 signals": the reliable evidence of all of it.
     static func confidenceLine(_ d: SuggestionDetail) -> String {
         let reliable = d.evidence.filter(\.reliable).count
@@ -94,7 +143,9 @@ struct SuggestionDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                // Lazy: a suggestion can list hundreds of items; only the
+                // rows on screen are built.
+                LazyVStack(alignment: .leading, spacing: 0) {
                     breadcrumb
                     Text(detail.row.title).auditText()
                         .font(.system(size: 17, weight: .semibold))
@@ -109,8 +160,12 @@ struct SuggestionDetailView: View {
                             .foregroundStyle(Tokens.ink3)
                     }
                     .padding(.top, 4)
-                    table
+                    tableHeader
                         .padding(.top, 12)
+                    let habit = smart ? DetailText.sharedHabit(detail.items) : nil
+                    ForEach(detail.items, id: \.key) { item in
+                        itemRow(item, habit: habit)
+                    }
                 }
                 .padding(EdgeInsets(top: 16, leading: 44, bottom: 20, trailing: 44))
                 .frame(maxWidth: 860 + 88, alignment: .leading)
@@ -150,30 +205,31 @@ struct SuggestionDetailView: View {
     // MARK: - the table
 
     private static let lastUsedWidth: CGFloat = 104
+    private static let timesWidth: CGFloat = 88
+    private var smart: Bool { DetailText.isSmart(detail) }
     private static let freesWidth: CGFloat = 76
     private static let linksWidth: CGFloat = 112
 
-    private var table: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                tickAllBox
-                    .frame(width: 18)
-                Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
-                Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
-                Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
-                Color.clear.frame(width: Self.linksWidth, height: 1)
+    /// The table's column titles; its rows follow in the lazy stack.
+    private var tableHeader: some View {
+        HStack(spacing: 10) {
+            tickAllBox
+                .frame(width: 18)
+            Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
+            Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
+            if smart {
+                Text("Times opened").auditText().frame(width: Self.timesWidth, alignment: .trailing)
             }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Tokens.ink3)
-            .padding(.vertical, 6)
-            .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
-            ForEach(detail.items, id: \.key) { item in
-                itemRow(item)
-            }
+            Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
+            Color.clear.frame(width: Self.linksWidth, height: 1)
         }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(Tokens.ink3)
+        .padding(.vertical, 6)
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 
-    private func itemRow(_ item: DetailItem) -> some View {
+    private func itemRow(_ item: DetailItem, habit: String?) -> some View {
         let ticked = state.ticked.contains(item.key)
         let ink = ticked || detail.allOrNothing ? Tokens.ink : Tokens.ink3
         return HStack(spacing: 10) {
@@ -203,12 +259,28 @@ struct SuggestionDetailView: View {
                     .lineLimit(1)
                     .truncationMode(.head)
                     .help(path)
+                // A smart item's own words ("This one is 4 months old and
+                // was never reopened."); the row's reason describes the
+                // whole group (final review I4).
+                if let reason = DetailText.reason(item, dropping: habit) {
+                    Text(reason).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            let used = DetailText.lastUsed(item.lastUsed)
+            let used = DetailText.lastUsed(item)
             Text(used).auditText()
                 .foregroundStyle(item.lastUsed == nil ? Tokens.ink3 : ink)
                 .frame(width: Self.lastUsedWidth, alignment: .leading)
+                .help(item.timesOpened == 0 ? DetailText.neverOpenedHelp : "")
+            if smart {
+                Text(DetailText.timesOpened(item.timesOpened)).auditText()
+                    .monospacedDigit()
+                    .foregroundStyle(item.timesOpened == nil ? Tokens.ink3 : ink)
+                    .frame(width: Self.timesWidth, alignment: .trailing)
+            }
             Text(ByteFormat.string(item.reclaimable, binary: binary)).auditText()
                 .monospacedDigit()
                 .foregroundStyle(ink)
@@ -230,6 +302,10 @@ struct SuggestionDetailView: View {
         }
         .font(.system(size: 12))
         .padding(.vertical, 7)
+        .onHover { inside in
+            // Space previews the file under the pointer.
+            if inside { model.hoveredPath = item.path } else if model.hoveredPath == item.path { model.hoveredPath = nil }
+        }
         .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 

@@ -90,8 +90,11 @@ struct SuggestionRowView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // On macOS the label is the button's AXDescription (System
+            // Events `description`). No hint: it would become AXHelp and
+            // replace the children's tooltips (final review M1).
             .accessibilityLabel(text.accessibilityLabel)
-            .accessibilityHint("Opens it")
+            .accessibilityIdentifier(row.id)
             Button(action: act) {
                 Text(text.actionTitle).auditText()
                     .frame(minWidth: 92)

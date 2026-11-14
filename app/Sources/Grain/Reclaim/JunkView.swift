@@ -382,6 +382,7 @@ struct JunkList: View {
                         tierHeader(group.tier)
                         ForEach(group.rules, id: \.id) { rule in
                             JunkRuleRow(model: model, rule: rule, binary: binary)
+                                .transition(Motion.Rows.transition)
                         }
                     }
                 }
@@ -396,14 +397,17 @@ struct JunkList: View {
             .frame(maxWidth: 860, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.Rows.animation,
+                       value: [String(describing: reclaim.junkState)] + JunkScreen.signature(reclaim.junk))
         }
     }
 
     @ViewBuilder private var empty: some View {
-        if !reclaim.junkLoaded, reclaim.junk.isEmpty {
-            Text("Finding junk…").auditText()
-                .font(.system(size: 13))
-                .foregroundStyle(Tokens.ink2)
+        if reclaim.junkState == .loading {
+            PlaceholderHeader()
+                .padding(.bottom, 10)
+            PlaceholderRows(style: .junk, label: JunkInspector.loadingText)
+                .transition(.opacity)
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "sparkles")
@@ -540,8 +544,11 @@ struct JunkRuleRow: View {
                             .foregroundStyle(Tokens.ink3)
                             .padding(.bottom, 4)
                     }
-                    ForEach(rule.items, id: \.key) { item in
-                        JunkItemRow(model: model, rule: rule, item: item, binary: binary)
+                    // Lazy: a rule can list hundreds of items.
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(rule.items, id: \.key) { item in
+                            JunkItemRow(model: model, rule: rule, item: item, binary: binary)
+                        }
                     }
                 }
                 .padding(.leading, 26)

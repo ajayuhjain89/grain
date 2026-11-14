@@ -279,9 +279,12 @@ final class AuditScene {
             let reclaim = ReclaimModel(app: app)
             AuditReclaim.seed(reclaim, kind)
             let model = SuggestionsModel(reclaim: reclaim)
+            model.aboutStartsOpen = kind == .smart
+            model.howStartsOpen = kind == .spotlightOff
             AuditReclaim.seedCommand(model, kind)
+            let relevance = AuditReclaim.relevance(app, reclaim, kind)
             return AnyView(AuditWindow(sidebar: sidebar) {
-                SuggestionsScreen(reclaim: reclaim, windowWidth: width, model: model)
+                SuggestionsScreen(reclaim: reclaim, relevance: relevance, windowWidth: width, model: model)
                     .overlay {
                         if kind == .confirm || kind == .trashStopping {
                             ConfirmSheet(confirmation: AuditReclaim.confirmation(),
@@ -299,10 +302,10 @@ final class AuditScene {
             })
         case let .yourMac(kind):
             let reclaim = ReclaimModel(app: app)
-            AuditReclaim.seedYourMac(reclaim)
+            if kind != .systemDataLoading { AuditReclaim.seedYourMac(reclaim) }
             return AnyView(AuditWindow(sidebar: sidebar) {
                 switch kind {
-                case .systemData: SystemDataScreen(reclaim: reclaim, windowWidth: width)
+                case .systemData, .systemDataLoading: SystemDataScreen(reclaim: reclaim, windowWidth: width)
                 case .macOS: MacOSScreen(reclaim: reclaim, windowWidth: width)
                 }
             })
@@ -361,7 +364,7 @@ final class AuditScene {
             sidebar.selection = .suggestions
         case .junk:
             sidebar.selection = .junk
-        case .yourMac(.systemData):
+        case .yourMac(.systemData), .yourMac(.systemDataLoading):
             sidebar.selection = .systemData
         case .yourMac(.macOS):
             sidebar.selection = .macOS

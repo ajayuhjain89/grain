@@ -264,6 +264,42 @@ import Testing
         #expect(TextClipProbe.words("~/Library/Caches") == ["Caches", "Library/", "~/"])
     }
 
+    /// Stage 3b's states (ruling F45): cases of `AuditSuggestions` at every
+    /// window size, each showing what it is there for; Settings › Cleanup
+    /// with the learning controls.
+    @Test @MainActor func smartStatesShowTheirContent() async throws {
+        let expected: [AuditSuggestions: String] = [
+            .smart: "312 files kept out because they look personal",
+            .spotlightOff: SpotlightNote.how,
+            .protectedList: ProtectedText.title,
+            .notSensitiveAsk: ProtectedText.askText,
+            .smartDetail: "Times opened",
+        ]
+        let scene = try await AuditFixture.scene()
+        for (kind, marker) in expected {
+            let names = AuditState.all.filter { $0.surface == .suggestions(kind) }.map(\.name)
+            #expect(names.count == AuditState.windowSizes.count, "\(kind) at every window size")
+            let state = AuditState(surface: .suggestions(kind), width: 1280)
+            let audit = UIAudit.shared
+            audit.isEnabled = true
+            audit.screen = state.name
+            audit.clear(screen: state.name)
+            try await scene.setUp(state)
+            let host = OffscreenHost(scene.view(for: state), size: CGSize(width: 1280, height: 1600))
+            try await scene.prepare(state) { await host.settle() }
+            await host.settle()
+            let strings = audit.shownStrings(screen: state.name)
+            #expect(strings.contains(marker), "\(state.name) shows \(marker)")
+            _ = audit.drain(screen: state.name)
+            audit.clear(screen: state.name)
+            host.close()
+            scene.tearDown(state)
+        }
+        #expect(AuditState.all.contains { $0.surface == .settings(.cleanup) })
+        let cleanup = AuditReclaim.cleanup(scene.app)
+        #expect(cleanup.learning == true)
+    }
+
     @Test func auditCoversAtLeast300Views() {
         #expect(AuditState.all.count * 3 >= 300)
         // Every window-wide state at the three window sizes.
@@ -388,4 +424,22 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { try real.recordCommand(rec: rec) }
     func systemData() throws -> SystemDataPage { try real.systemData() }
     func macosItems() throws -> [SystemDataItem] { try real.macosItems() }
+    func relevanceScope(screenshotDir: String, downloadDirs: [String]) throws -> RelevanceScope {
+        try real.relevanceScope(screenshotDir: screenshotDir, downloadDirs: downloadDirs)
+    }
+    func putUsage(batch: [FileUsageRec]) throws { try real.putUsage(batch: batch) }
+    func endUsagePass() throws { try real.endUsagePass() }
+    func needsContent(limit: UInt32) throws -> [ContentRequest] { try real.needsContent(limit: limit) }
+    func textHits(text: String) throws -> TextHitsRec { try real.textHits(text: text) }
+    func putContent(key: FileKeyRec, content: ContentRec) throws { try real.putContent(key: key, content: content) }
+    func protectedFiles() throws -> [ProtectedCategory] { try real.protectedFiles() }
+    func protectedPage(category: String, offset: UInt32, limit: UInt32) throws -> [ProtectedItem] {
+        try real.protectedPage(category: category, offset: offset, limit: limit)
+    }
+    func markNotSensitive(key: ItemKeyRec) throws { try real.markNotSensitive(key: key) }
+    func unmarkNotSensitive(key: ItemKeyRec) throws { try real.unmarkNotSensitive(key: key) }
+    func setLearning(on: Bool) throws { try real.setLearning(on: on) }
+    func learningEnabled() throws -> Bool { try real.learningEnabled() }
+    func resetLearning() throws { try real.resetLearning() }
+    func suggestionsStamp() throws -> UInt64 { try real.suggestionsStamp() }
 }

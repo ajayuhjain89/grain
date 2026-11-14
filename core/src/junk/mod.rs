@@ -25,6 +25,9 @@
 //! of the findings, though they still claim their bytes, so a broader rule
 //! doesn't offer them again as part of a folder.
 //!
+//! Smart rules (`match = { smart = ... }`) find nothing here: their items
+//! come from the user's own usage (`relevance::smart`).
+//!
 //! Command rules (`action = { command = ... }`) find nothing here: their items
 //! come from the tool they run ([`evaluate_commands`]). App rules (those with
 //! `unused_days`) find nothing here either: they are evaluated over the
@@ -58,7 +61,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub rule_id: String,
-    /// In node id order.
+    /// In the producer's order: node id order from [`evaluate`], score
+    /// order from `relevance::smart` (ruling F21). Nothing relies on it.
     pub items: Vec<FindingItem>,
 }
 
@@ -106,6 +110,7 @@ pub fn evaluate(rules: &RuleSet, cx: &Context, overrides: &Overrides) -> Vec<Fin
             overrides.rule_on(&r.id)
                 && r.action == RuleAction::Trash
                 && apps::app_rule_days(r).is_none()
+                && !r.is_smart()
         })
         .collect();
     if running.is_empty() {
@@ -423,6 +428,8 @@ fn check(
             Matcher::ToolchainNotDefault(t) => {
                 matchers::toolchain_not_default(home, cx.toolchain_defaults, *t, n)
             }
+            // Smart groups come from `relevance::smart`, never from here.
+            Matcher::Smart(_) => Hit::Miss,
         };
         match hit {
             Hit::Miss => return None,
