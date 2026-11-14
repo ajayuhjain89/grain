@@ -263,9 +263,11 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 /// The suggestions budget (spec §7): the first `suggestions()` after a
 /// load, once the scan's derived data is ready (the name index built, the
 /// tools listed and Spotlight asked, on threads of their own; the junk pass
-/// is part of the timed call), within 300 ms on this
-/// Mac's snapshot. Read-only: the copy's own data dir has no overrides, and
-/// the tools only list.
+/// is part of the timed call: the load's warm-up is turned off here), within
+/// 300 ms on this Mac's snapshot. Then, warm-up on as in the app: how long
+/// after the load the prefetch has the page ready (`suggestions_warm_ms`),
+/// and the first `suggestions()` after it, a lookup. Read-only: the copy's
+/// own data dir has no overrides, and the tools only list.
 #[test]
 #[ignore = "release timing on this Mac's snapshot: GRAIN_REAL_DISK=1 make perf"]
 fn suggestions_budget() {
@@ -283,6 +285,7 @@ fn suggestions_budget() {
         ..Default::default()
     })
     .unwrap();
+    engine.debug_set_warm(false).unwrap();
     let mut samples = Vec::new();
     for load in 0..3 {
         let info = engine.load_snapshot().unwrap().expect("a snapshot");
@@ -320,6 +323,26 @@ fn suggestions_budget() {
         "suggestions_ms worst {worst:.0} over {} loads",
         samples.len()
     );
+    // Warm-up on, as the app runs: the page is ready shortly after the
+    // load, and the first call is a lookup.
+    engine.debug_set_warm(true).unwrap();
+    for load in 0..3 {
+        let loaded = Instant::now();
+        let (_, load_ms) = timed(|| engine.load_snapshot().unwrap().expect("a snapshot"));
+        wait_for("the warm-up", || engine.debug_prefetched().unwrap());
+        let warm_ms = loaded.elapsed().as_secs_f64() * 1e3;
+        let passes = engine.debug_reclaim_passes().unwrap();
+        let (_, first) = timed(|| engine.suggestions().unwrap());
+        eprintln!(
+            "suggestions_warm_ms {warm_ms:.0} after the load started (load {load_ms:.0} ms), \
+             first suggestions() then {first:.1} ms"
+        );
+        assert_eq!(
+            engine.debug_reclaim_passes().unwrap(),
+            passes,
+            "a junk pass after the warm-up (load {load})"
+        );
+    }
     assert!(
         worst <= SUGGESTIONS_BUDGET_MS,
         "suggestions() took {worst:.0} ms > {SUGGESTIONS_BUDGET_MS} ms"

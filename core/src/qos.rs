@@ -39,6 +39,15 @@ impl Qos {
         Qos()
     }
 
+    /// The class for work the user may soon wait on (`.utility`): warming
+    /// Suggestions after a load.
+    pub fn utility() -> Qos {
+        #[cfg(target_vendor = "apple")]
+        return Qos(libc::qos_class_t::QOS_CLASS_UTILITY);
+        #[cfg(not(target_vendor = "apple"))]
+        Qos()
+    }
+
     /// Run the calling thread at this class (unspecified: left as it is).
     /// False when the system refused it.
     pub fn apply(self) -> bool {
@@ -75,6 +84,13 @@ mod tests {
             // A new thread doesn't inherit it; applying it does.
             assert_ne!(plain, initiated);
             assert_eq!(applied, initiated);
+            let low = std::thread::spawn(|| {
+                assert!(Qos::utility().apply());
+                current()
+            })
+            .join()
+            .unwrap();
+            assert_eq!(low, Qos::utility());
         })
         .join()
         .unwrap();

@@ -14,7 +14,9 @@
 //! - Command findings ([`Commands`]): what `docker` and `xcrun` list, once
 //!   per generation (and again after a command run). Listing runs on a
 //!   thread of its own as soon as a generation is installed ([`prefetch`]),
-//!   never under a lock of the content.
+//!   never under a lock of the content. Meanwhile, at utility QoS, the
+//!   prefetch reads usage, runs the junk pass and builds the suggestions
+//!   (the two layers below), so Suggestions opens on a warm cache.
 //! - [`Base`], per content version: the installed apps (App lens), usage
 //!   (Spotlight, git) and the junk pass over the index. It is evaluated with
 //!   every rule on and nothing kept, so turning a rule off or keeping an item
@@ -64,7 +66,7 @@ use grain_core::usage::{self, spotlight::MdItemSource, SpotlightSource, Usage};
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 /// The rule whose suggestions are one per app.
@@ -108,6 +110,9 @@ pub(crate) struct ReclaimShared {
     /// Junk passes and suggestion builds so far (the tests count them).
     pub(crate) passes: AtomicU64,
     pub(crate) builds: AtomicU64,
+    /// Whether [`prefetch`] also builds the suggestions (the cold
+    /// `suggestions_budget` turns it off).
+    pub(crate) warm: AtomicBool,
     /// Test hook: the home for rules (`~`), the App lens and the Trash.
     #[cfg(feature = "test-hooks")]
     pub(crate) home_override: Mutex<Option<String>>,
@@ -144,6 +149,7 @@ impl ReclaimShared {
             running: Mutex::new(Vec::new()),
             passes: AtomicU64::new(0),
             builds: AtomicU64::new(0),
+            warm: AtomicBool::new(true),
             #[cfg(feature = "test-hooks")]
             home_override: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
@@ -233,28 +239,84 @@ pub(crate) fn commands(shared: &Shared, generation: u64) -> Arc<Commands> {
     listed
 }
 
-/// For a newly installed generation, on a thread of its own: list the
-/// command rules' tools and read usage (Spotlight, git) for its apps and
-/// projects, so Suggestions waits for neither (both ask other processes or
-/// the disk, not the index). The junk pass itself waits for the first call.
+/// For a newly installed generation: list the command rules' tools on a
+/// thread of its own, and meanwhile, at utility QoS, read usage
+/// (Spotlight, git) for its apps and projects, run the junk pass and build
+/// the suggestions, so the first `suggestions()` (and Junk files, System
+/// Data) is a lookup. Usage is read without the content locked; the junk
+/// pass runs while the tools list, holding the content's read lock and
+/// `Loaded::reclaim_base` (as an on-demand one would); the build joins the
+/// listing with nothing locked, then locks in the documented order.
+/// Utility, not background, QoS: on this Mac's snapshot background puts the
+/// ~240 ms pass on the efficiency cores at ~1.1 s, holding the content's
+/// read lock that much longer; utility takes ~450 ms.
 pub(crate) fn prefetch(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
+    let (listed, listing) = std::sync::mpsc::channel::<Arc<Commands>>();
+    {
+        let shared = Arc::clone(shared);
+        let loaded = Arc::clone(loaded);
+        // Not started, `listing` sees a dropped sender and the warm-up
+        // lists itself.
+        let _ = spawn_named("grain-reclaim", move || {
+            let _ = guard_ffi(AssertUnwindSafe(|| {
+                let generation = loaded.generation;
+                if shared.loaded().map(|l| l.generation) == Some(generation) {
+                    let _ = listed.send(commands(&shared, generation));
+                }
+                Ok(())
+            }));
+        });
+    }
     let shared = Arc::clone(shared);
     let loaded = Arc::clone(loaded);
-    let _ = spawn_named("grain-reclaim", move || {
+    let warmer = Arc::clone(&shared);
+    let generation = loaded.generation;
+    let started = spawn_named("grain-reclaim-warm", move || {
+        grain_core::qos::Qos::utility().apply();
         let _ = guard_ffi(AssertUnwindSafe(|| {
-            let generation = loaded.generation;
-            if shared.loaded().map(|l| l.generation) == Some(generation) {
-                commands(&shared, generation);
-                let (bundles, projects) = {
-                    let content = read(&loaded.content);
-                    usage_paths(&shared, &loaded, &content)
-                };
-                usage_for(&shared, generation, &bundles, &projects);
-            }
-            *lock(&shared.reclaim.prefetched) = generation;
+            warm(&shared, &loaded, &listing);
             Ok(())
         }));
+        // Done (or given up) either way: nothing waits on a prefetch that
+        // panicked.
+        *lock(&shared.reclaim.prefetched) = generation;
     });
+    if started.is_err() {
+        // No thread: the first call does it all, as before the prefetch.
+        *lock(&warmer.reclaim.prefetched) = generation;
+    }
+}
+
+/// [`prefetch`]'s background part: usage, then (unless the tests turned it
+/// off) the base and the suggestions of the content as it is now.
+fn warm(shared: &Shared, loaded: &Loaded, listing: &std::sync::mpsc::Receiver<Arc<Commands>>) {
+    let generation = loaded.generation;
+    let current = || shared.loaded().map(|l| l.generation) == Some(generation);
+    if !current() {
+        return;
+    }
+    let (bundles, projects) = {
+        let content = read(&loaded.content);
+        usage_paths(shared, loaded, &content)
+    };
+    usage_for(shared, generation, &bundles, &projects);
+    let on = shared.reclaim.warm.load(Ordering::Relaxed);
+    if on && current() {
+        // The junk pass while the tools still list.
+        let content = read(&loaded.content);
+        base_in(shared, loaded, &content);
+    }
+    // The listing, never with the content locked; a listing thread that
+    // never started or panicked leaves this call to list.
+    let commands = match listing.recv() {
+        Ok(c) => c,
+        Err(_) if current() => commands(shared, generation),
+        Err(_) => return,
+    };
+    if on && current() {
+        let content = read(&loaded.content);
+        reclaim_in(shared, loaded, &content, commands);
+    }
 }
 
 /// The installed apps of `content` (the App lens, against the reclaim
@@ -1482,12 +1544,21 @@ impl Engine {
         }))
     }
 
-    /// Whether [`prefetch`] (tools listed, usage read) finished for the
-    /// current generation.
+    /// Whether [`prefetch`] (tools listed, usage read, suggestions built
+    /// unless `debug_set_warm(false)`) finished for the current generation.
     pub fn debug_prefetched(&self) -> Result<bool, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             let generation = self.shared.loaded().map_or(0, |l| l.generation);
             Ok(generation != 0 && *lock(&self.shared.reclaim.prefetched) == generation)
+        }))
+    }
+
+    /// Whether [`prefetch`] builds the suggestions after a load (on by
+    /// default). Call before the load.
+    pub fn debug_set_warm(&self, on: bool) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            self.shared.reclaim.warm.store(on, Ordering::Relaxed);
+            Ok(())
         }))
     }
 
