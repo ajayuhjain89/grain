@@ -279,9 +279,12 @@ final class AuditScene {
             let reclaim = ReclaimModel(app: app)
             AuditReclaim.seed(reclaim, kind)
             let model = SuggestionsModel(reclaim: reclaim)
+            model.aboutStartsOpen = kind == .smart
+            model.howStartsOpen = kind == .spotlightOff
             AuditReclaim.seedCommand(model, kind)
+            let relevance = AuditReclaim.relevance(app, reclaim, kind)
             return AnyView(AuditWindow(sidebar: sidebar) {
-                SuggestionsScreen(reclaim: reclaim, windowWidth: width, model: model)
+                SuggestionsScreen(reclaim: reclaim, relevance: relevance, windowWidth: width, model: model)
                     .overlay {
                         if kind == .confirm || kind == .trashStopping {
                             ConfirmSheet(confirmation: AuditReclaim.confirmation(),

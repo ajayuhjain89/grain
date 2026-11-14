@@ -264,6 +264,41 @@ import Testing
         #expect(TextClipProbe.words("~/Library/Caches") == ["Caches", "Library/", "~/"])
     }
 
+    /// Stage 3b's states (ruling F45): cases of `AuditSuggestions` at every
+    /// window size, each showing what it is there for; Settings › Cleanup
+    /// with the learning controls.
+    @Test @MainActor func smartStatesShowTheirContent() async throws {
+        let expected: [AuditSuggestions: String] = [
+            .smart: "312 files kept out because they look personal",
+            .spotlightOff: SpotlightNote.how,
+            .protectedList: ProtectedText.title,
+            .smartDetail: "Times opened",
+        ]
+        let scene = try await AuditFixture.scene()
+        for (kind, marker) in expected {
+            let names = AuditState.all.filter { $0.surface == .suggestions(kind) }.map(\.name)
+            #expect(names.count == AuditState.windowSizes.count, "\(kind) at every window size")
+            let state = AuditState(surface: .suggestions(kind), width: 1280)
+            let audit = UIAudit.shared
+            audit.isEnabled = true
+            audit.screen = state.name
+            audit.clear(screen: state.name)
+            try await scene.setUp(state)
+            let host = OffscreenHost(scene.view(for: state), size: CGSize(width: 1280, height: 1600))
+            try await scene.prepare(state) { await host.settle() }
+            await host.settle()
+            let strings = audit.shownStrings(screen: state.name)
+            #expect(strings.contains(marker), "\(state.name) shows \(marker)")
+            _ = audit.drain(screen: state.name)
+            audit.clear(screen: state.name)
+            host.close()
+            scene.tearDown(state)
+        }
+        #expect(AuditState.all.contains { $0.surface == .settings(.cleanup) })
+        let cleanup = AuditReclaim.cleanup(scene.app)
+        #expect(cleanup.learning == true)
+    }
+
     @Test func auditCoversAtLeast300Views() {
         #expect(AuditState.all.count * 3 >= 300)
         // Every window-wide state at the three window sizes.
