@@ -255,13 +255,15 @@ struct SystemDataList: View {
     let model: SystemDataModel
 
     static let label = "What macOS Storage calls “System Data”"
+    /// What VoiceOver reads for the placeholder rows before the first page.
+    static let loadingText = "Measuring System Data…"
 
     private var binary: Bool { model.reclaim.app.settings.binary }
     private func format(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if let page = model.page {
                     header(page)
                         .padding(.bottom, 6)
@@ -270,6 +272,7 @@ struct SystemDataList: View {
                         ForEach(entry.items, id: \.rowID) { item in
                             SystemItemRow(item: item, binary: binary, trashing: model.trashing,
                                           trash: { await model.trash(item) }, show: { model.show(item) })
+                                .transition(Motion.Rows.transition)
                         }
                     }
                     if page.unattributed > 0 {
@@ -281,14 +284,16 @@ struct SystemDataList: View {
                             .padding(.top, 14)
                     }
                 } else {
-                    Text("Measuring System Data…").auditText()
-                        .font(.system(size: 13))
-                        .foregroundStyle(Tokens.ink2)
+                    PlaceholderHeader()
+                        .padding(.bottom, 6)
+                    PlaceholderRows(style: .system, label: Self.loadingText)
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.Rows.animation, value: model.page == nil)
         }
     }
 

@@ -77,11 +77,20 @@ struct SafeClean: Equatable {
     }
 }
 
+/// Where a reclaim list is: before its first page (`loading`, placeholder
+/// rows), unreadable with nothing to show (`failed`), read and empty
+/// (`empty`), or with rows (`ready`). A reload never goes back to
+/// `loading`: the last page stays until the new one replaces it.
+enum ListState: Equatable { case loading, failed, empty, ready }
+
 /// Suggestions, Junk files, System Data and macOS, over the engine
 /// (spec §5): what the sidebar's "Free up space" and "Your Mac" sections
 /// and their screens show. It reads everything again whenever the index
 /// changes (`AppModel.contentVersion`: a scan, a trash, a Put back), once
-/// `start()` has been called.
+/// `start()` has been called: the app calls it at launch, so the pages are
+/// read as soon as an index loads, before any of the screens opens. While
+/// a reload runs, every page shows the last one it had (stale while it
+/// revalidates); each is replaced only when its new one arrives.
 @MainActor
 @Observable
 final class ReclaimModel {
@@ -140,6 +149,25 @@ final class ReclaimModel {
     /// used. Their own line below the rows; never ticked, never in "Clean
     /// N safe items" or a total.
     var couldntTellRows: [SuggestionRow] { page?.rows.filter { $0.reclaimable > 0 && $0.couldntTell } ?? [] }
+
+    /// Suggestions: placeholders until the first page, then its rows (or
+    /// the empty state); the last page stays through every reload.
+    var suggestionsState: ListState {
+        guard page != nil else { return error == nil ? .loading : .failed }
+        return rows.isEmpty ? .empty : .ready
+    }
+
+    /// Junk files: placeholders until it is read once.
+    var junkState: ListState {
+        guard junkLoaded else { return .loading }
+        return junk.contains { !$0.rules.isEmpty } ? .ready : .empty
+    }
+
+    /// System Data: placeholders until it is measured once.
+    var systemState: ListState {
+        guard let systemData else { return .loading }
+        return systemData.items.isEmpty ? .empty : .ready
+    }
 
     /// Rows whose every item needs an administrator ("Slim GarageBand" at
     /// Zero KB): left out of `rows`, for a quiet note of their own.

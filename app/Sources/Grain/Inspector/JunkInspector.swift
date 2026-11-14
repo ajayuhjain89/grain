@@ -40,18 +40,36 @@ struct JunkInspector: View {
         return out
     }
 
+    static let loadingText = "Finding junk…"
+    static let emptyText = "No junk right now."
+
+    /// The line instead of the donut: while Junk files is read for the
+    /// first time, or when there really is none; `nil` when there is.
+    static func status(loading: Bool, empty: Bool) -> String? {
+        if loading { return loadingText }
+        return empty ? emptyText : nil
+    }
+
     var body: some View {
         let shares = Self.shares(model)
+        let loading = model.reclaim.junkState == .loading
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Junk files").auditText()
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Tokens.ink3)
-                if shares.isEmpty {
-                    Text("No junk right now.").auditText()
+                if let status = Self.status(loading: loading, empty: shares.isEmpty) {
+                    Text(status).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 8)
+                    if loading {
+                        Circle()
+                            .stroke(Tokens.hover, lineWidth: Ring.Style.donut.lineWidth)
+                            .frame(width: Ring.Style.donut.frame, height: Ring.Style.donut.frame)
+                            .padding(.top, 18)
+                            .accessibilityHidden(true)
+                    }
                 } else {
                     donut(shares)
                     InspectorHeading("By rule")
@@ -62,6 +80,7 @@ struct JunkInspector: View {
             }
             .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.Rows.animation, value: loading)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Inspector")

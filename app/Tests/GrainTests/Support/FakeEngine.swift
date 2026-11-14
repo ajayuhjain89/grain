@@ -201,7 +201,14 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         if let reclaimError { throw reclaimError }
     }
 
-    func suggestions() throws -> SuggestionsPage { try reclaimCall(); return reclaim.page() }
+    /// Runs in `suggestions()` before it answers, off the main thread: a
+    /// test holds the answer back with it (always with a deadline).
+    var beforeSuggestions: (@Sendable () -> Void)?
+    func suggestions() throws -> SuggestionsPage {
+        try reclaimCall()
+        beforeSuggestions?()
+        return reclaim.page()
+    }
     func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
     func junkFindings() throws -> [JunkGroup] { try reclaimCall(); return reclaim.junk() }
     func rules() throws -> RulesPage { try reclaimCall(); return reclaim.rulesPage() }

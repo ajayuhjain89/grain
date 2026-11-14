@@ -9,6 +9,19 @@ import SwiftUI
 struct SuggestionsInspector: View {
     let rows: [SuggestionRow]
     var binary = false
+    /// Before the first page: a grey ring and "Finding suggestions…",
+    /// never "Nothing to suggest right now".
+    var loading = false
+
+    static let loadingText = "Finding suggestions…"
+    static let emptyText = "Nothing to suggest right now."
+
+    /// The line under the heading instead of the donuts: while loading, or
+    /// when the page really is empty; `nil` when there are rows.
+    static func status(loading: Bool, rows: [SuggestionRow]) -> String? {
+        if loading { return loadingText }
+        return rows.isEmpty ? emptyText : nil
+    }
 
     static let howItWorks = "Suggestions come from rules for rebuildable data, things you haven’t used in months, "
         + "and leftovers from apps and devices you no longer have. Each rule can be turned off in Settings › "
@@ -79,21 +92,33 @@ struct SuggestionsInspector: View {
                 Text("Suggestions").auditText()
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Tokens.ink3)
-                if rows.isEmpty {
-                    Text("Nothing to suggest right now.").auditText()
+                if let status = Self.status(loading: loading, rows: rows) {
+                    Text(status).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 8)
+                    if loading {
+                        Circle()
+                            .stroke(Tokens.hover, lineWidth: Ring.Style.donut.lineWidth)
+                            .frame(width: Ring.Style.donut.frame, height: Ring.Style.donut.frame)
+                            .padding(.top, 18)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
                 } else {
-                    donut
-                    InspectorHeading("Biggest wins")
-                    winsDonut
+                    Group {
+                        donut
+                        InspectorHeading("Biggest wins")
+                        winsDonut
+                    }
+                    .transition(.opacity)
                 }
                 InspectorAbout(title: "How suggestions work", text: Self.howItWorks)
                     .padding(.top, 30)
             }
             .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.Rows.animation, value: loading)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Inspector")

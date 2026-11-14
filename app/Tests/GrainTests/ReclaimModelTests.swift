@@ -385,3 +385,143 @@ private func summary() -> ScanSummary {
     #expect(r.model.detail?.detail.items.count == 1)
     #expect(r.app.toasts.current?.text.hasPrefix("Couldn't change") == true)
 }
+
+// MARK: - loading and stale-while-revalidate (Task 0)
+
+/// Holds the fake's `suggestions()` until released, at most 10 s.
+private final class SuggestionsGate: @unchecked Sendable {
+    let entered = Locked(false)
+    private let release = DispatchSemaphore(value: 0)
+
+    func hold() {
+        entered.mutate { $0 = true }
+        _ = release.wait(timeout: .now() + 10)
+    }
+
+    func open() { release.signal() }
+}
+
+@Test @MainActor func aReloadKeepsTheLastPageUntilTheNewOneArrives() async {
+    let r = rig()
+    await r.model.reload()
+    guard let old = r.model.page else {
+        Issue.record("the first reload read no page")
+        return
+    }
+    #expect(r.model.suggestionsState == .ready)
+    let rowsBefore = r.model.rows.map(\.id)
+    // The next page lacks Xcode's rule, and is held back while read.
+    try? r.fake.reclaim.setEnabled("xcode.derived_data", on: false)
+    let gate = SuggestionsGate()
+    r.fake.beforeSuggestions = { gate.hold() }
+    let done = Locked(false)
+    Task {
+        await r.model.reload()
+        done.mutate { $0 = true }
+    }
+    guard await waitUntil({ gate.entered.value }) else {
+        gate.open()
+        Issue.record("the reload never asked for suggestions")
+        return
+    }
+    // While it is read: the last page, never a blank list or placeholders.
+    #expect(r.model.page == old)
+    #expect(r.model.rows.map(\.id) == rowsBefore)
+    #expect(r.model.suggestionsState == .ready)
+    #expect(SuggestionsInspector.status(loading: r.model.suggestionsState == .loading, rows: r.model.rows) == nil)
+    gate.open()
+    guard await waitUntil({ done.value }) else {
+        Issue.record("the reload never finished")
+        return
+    }
+    #expect(r.model.page != old)
+    #expect(!r.model.rows.contains { $0.id == FakeReclaim.derivedData })
+    #expect(r.model.suggestionsState == .ready)
+}
+
+@Test @MainActor func aFailedReloadKeepsTheLastPage() async {
+    let r = rig()
+    await r.model.reload()
+    let old = r.model.page
+    #expect(old != nil)
+    r.fake.reclaimError = FfiError.Invalid(message: "scripted")
+    await r.model.reload()
+    #expect(r.model.page == old)
+    #expect(r.model.error != nil)
+    #expect(r.model.suggestionsState == .ready)
+    #expect(r.model.junkState == .ready)
+    #expect(r.model.systemState == .ready)
+}
+
+@Test @MainActor func theFirstLoadIsLoadingNeverEmpty() async {
+    let r = rig()
+    // Before any page: placeholders, and the inspector says so.
+    #expect(r.model.suggestionsState == .loading)
+    #expect(r.model.junkState == .loading)
+    #expect(r.model.systemState == .loading)
+    #expect(SuggestionsInspector.status(loading: true, rows: r.model.rows) == "Finding suggestions…")
+    #expect(JunkInspector.status(loading: true, empty: true) == "Finding junk…")
+    let gate = SuggestionsGate()
+    r.fake.beforeSuggestions = { gate.hold() }
+    let done = Locked(false)
+    Task {
+        await r.model.reload()
+        done.mutate { $0 = true }
+    }
+    guard await waitUntil({ gate.entered.value }) else {
+        gate.open()
+        Issue.record("the reload never asked for suggestions")
+        return
+    }
+    // Still reading: loading, not "Nothing to suggest right now".
+    #expect(r.model.suggestionsState == .loading)
+    #expect(SuggestionsInspector.status(loading: r.model.suggestionsState == .loading, rows: r.model.rows)
+        == SuggestionsInspector.loadingText)
+    gate.open()
+    guard await waitUntil({ done.value }) else {
+        Issue.record("the reload never finished")
+        return
+    }
+    #expect(r.model.suggestionsState == .ready)
+    #expect(r.model.junkState == .ready)
+    #expect(r.model.systemState == .ready)
+    #expect(SuggestionsInspector.status(loading: false, rows: r.model.rows) == nil)
+}
+
+@Test @MainActor func onlyARealEmptyPageSaysNothingToSuggest() async {
+    let r = rig()
+    for rule in ["xcode.derived_data", "caches.apps", "docker.unused_images", "docker.build_cache", "apps.unused",
+                 "apps.extras"] {
+        try? r.fake.reclaim.setEnabled(rule, on: false)
+    }
+    await r.model.reload()
+    #expect(r.model.page != nil)
+    #expect(r.model.suggestionsState == .empty)
+    #expect(SuggestionsInspector.status(loading: false, rows: r.model.rows) == "Nothing to suggest right now.")
+    #expect(JunkInspector.status(loading: false, empty: true) == "No junk right now.")
+}
+
+@Test @MainActor func aFirstLoadThatFailsIsNotLoadingForever() async {
+    let r = rig()
+    r.fake.reclaimError = FfiError.Invalid(message: "scripted")
+    await r.model.reload()
+    #expect(r.model.page == nil)
+    #expect(r.model.suggestionsState == .failed)
+}
+
+@Test @MainActor func startReadsThePagesAsSoonAsAnIndexLoads() async {
+    // The app starts the model at launch: an index loading reads every
+    // page, before any of the screens opens.
+    let r = rig()
+    r.fake.loadSnapshotHandler = {
+        LoadInfo(generation: 1, nodes: 1000, ageSecs: 60, disk: summary().disk)
+    }
+    r.model.start()
+    #expect(r.model.suggestionsState == .loading)
+    await r.app.launch()
+    guard await waitUntil({ r.model.suggestionsState == .ready && r.model.systemState == .ready }) else {
+        Issue.record("the pages weren't read after the load: \(r.model.suggestionsState)")
+        return
+    }
+    #expect(r.model.junkState == .ready)
+}

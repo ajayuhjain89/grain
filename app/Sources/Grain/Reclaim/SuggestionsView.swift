@@ -97,7 +97,8 @@ struct SuggestionsScreen: View {
                 })
                     .id(state.detail.row.id)
             } else {
-                SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary)
+                SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary,
+                                     loading: reclaim.suggestionsState == .loading)
             }
         }
     }
@@ -110,6 +111,16 @@ struct SuggestionsList: View {
     let model: SuggestionsModel
 
     static let emptyText = "All caught up. Grain will suggest more as things change."
+    /// What VoiceOver reads for the placeholder rows before the first page.
+    static let loadingText = "Finding suggestions…"
+
+    /// Changes whenever the rows shown (or the state) do: rows arriving,
+    /// leaving or replacing the placeholders animate (`Motion.Rows`).
+    static func signature(_ reclaim: ReclaimModel) -> [String] {
+        [String(describing: reclaim.suggestionsState)]
+            + reclaim.rows.map { "\($0.id):\($0.reclaimable)" }
+            + reclaim.couldntTellRows.map(\.id)
+    }
     /// The line of apps Spotlight has no date for (user decision, I3).
     static let couldntTellTitle = "Couldn't tell"
     static let couldntTellText = "Spotlight has no date for these apps, so Grain can't say whether you use them. "
@@ -132,17 +143,25 @@ struct SuggestionsList: View {
                         .padding(.vertical, 12)
                 }
                 let rows = reclaim.rows
-                if reclaim.page != nil, rows.isEmpty {
+                switch reclaim.suggestionsState {
+                case .loading:
+                    PlaceholderRows(style: .suggestion, label: Self.loadingText)
+                        .transition(.opacity)
+                case .empty:
                     Text(Self.emptyText).auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 18)
+                        .transition(.opacity)
+                case .failed, .ready:
+                    EmptyView()
                 }
                 ForEach(rows, id: \.id) { row in
                     SuggestionRowView(row: row, binary: binary,
                                       open: { Task { await model.open(row) } },
                                       act: { Task { await model.open(row, act: row.safety == .safe) } })
                         .id(row.id)
+                        .transition(Motion.Rows.transition)
                 }
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
@@ -177,6 +196,7 @@ struct SuggestionsList: View {
             .frame(maxWidth: 860, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(Motion.Rows.animation, value: Self.signature(reclaim))
         }
         .scrollPosition(id: $model.listAnchor, anchor: .top)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in model.listOffset = y }
@@ -200,9 +220,7 @@ struct SuggestionsList: View {
                 .fixedSize()
             }
         } else if reclaim.error == nil {
-            Text("Finding suggestions…").auditText()
-                .font(.system(size: 13))
-                .foregroundStyle(Tokens.ink2)
+            PlaceholderHeader()
         }
     }
 

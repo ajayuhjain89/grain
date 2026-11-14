@@ -94,7 +94,9 @@ struct SuggestionDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                // Lazy: a suggestion can list hundreds of items; only the
+                // rows on screen are built.
+                LazyVStack(alignment: .leading, spacing: 0) {
                     breadcrumb
                     Text(detail.row.title).auditText()
                         .font(.system(size: 17, weight: .semibold))
@@ -109,8 +111,11 @@ struct SuggestionDetailView: View {
                             .foregroundStyle(Tokens.ink3)
                     }
                     .padding(.top, 4)
-                    table
+                    tableHeader
                         .padding(.top, 12)
+                    ForEach(detail.items, id: \.key) { item in
+                        itemRow(item)
+                    }
                 }
                 .padding(EdgeInsets(top: 16, leading: 44, bottom: 20, trailing: 44))
                 .frame(maxWidth: 860 + 88, alignment: .leading)
@@ -153,24 +158,20 @@ struct SuggestionDetailView: View {
     private static let freesWidth: CGFloat = 76
     private static let linksWidth: CGFloat = 112
 
-    private var table: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                tickAllBox
-                    .frame(width: 18)
-                Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
-                Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
-                Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
-                Color.clear.frame(width: Self.linksWidth, height: 1)
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Tokens.ink3)
-            .padding(.vertical, 6)
-            .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
-            ForEach(detail.items, id: \.key) { item in
-                itemRow(item)
-            }
+    /// The table's column titles; its rows follow in the lazy stack.
+    private var tableHeader: some View {
+        HStack(spacing: 10) {
+            tickAllBox
+                .frame(width: 18)
+            Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
+            Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
+            Text("Frees").auditText().frame(width: Self.freesWidth, alignment: .trailing)
+            Color.clear.frame(width: Self.linksWidth, height: 1)
         }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(Tokens.ink3)
+        .padding(.vertical, 6)
+        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 
     private func itemRow(_ item: DetailItem) -> some View {

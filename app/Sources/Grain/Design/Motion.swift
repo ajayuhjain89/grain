@@ -58,6 +58,22 @@ enum Motion {
         static let progressFade: TimeInterval = 0.5
     }
 
+    /// Reclaim lists (Suggestions, Junk files, System Data): rows arriving,
+    /// leaving or replacing the placeholders fade in 220 ms and rise 6 pt;
+    /// under Reduce Motion, the 150 ms crossfade alone.
+    enum Rows {
+        static let duration: TimeInterval = 0.22
+        static let rise: CGFloat = 6
+
+        @MainActor static var animation: Animation {
+            Motion.reduceMotion ? Motion.reduced : .easeOut(duration: duration)
+        }
+
+        @MainActor static var transition: AnyTransition {
+            Motion.reduceMotion ? .opacity : .opacity.combined(with: .offset(y: rise))
+        }
+    }
+
     /// Search fly-to: the zoom per level.
     static let flyStep: TimeInterval = 0.22
 

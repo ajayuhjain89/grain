@@ -8,6 +8,9 @@ enum AuditSuggestions: String, CaseIterable, Sendable {
     case list
     /// Nothing to suggest.
     case empty
+    /// Before the first page: placeholder rows, the inspector's "Finding
+    /// suggestions…" and its grey ring.
+    case loading
     /// "Clean N safe items" asking, with "Frees", "Stays" and what was left
     /// out.
     case confirm
@@ -50,6 +53,8 @@ enum AuditJunk: String, CaseIterable, Sendable {
     case expanded
     /// No junk left.
     case empty
+    /// Before Junk files is read once: placeholder rows, "Finding junk…".
+    case loading
 }
 
 /// A Your Mac screen the UI audit shows.
@@ -57,6 +62,8 @@ enum AuditYourMac: String, CaseIterable, Sendable {
     /// System Data: the four groups, every action, the unattributed line,
     /// the container in the inspector.
     case systemData = "system-data"
+    /// System Data before it is measured: placeholder rows, "Measuring…".
+    case systemDataLoading = "system-data-loading"
     /// macOS: the sealed parts, Details only.
     case macOS = "macos"
 }
@@ -261,6 +268,7 @@ enum AuditReclaim {
     }
 
     static func seedJunk(_ reclaim: ReclaimModel, _ kind: AuditJunk) {
+        guard kind != .loading else { return }
         reclaim.auditSeedJunk(kind == .empty ? [] : junkGroups(), page: page(empty: kind == .empty))
     }
 
@@ -382,6 +390,7 @@ enum AuditReclaim {
     }
 
     static func seed(_ reclaim: ReclaimModel, _ kind: AuditSuggestions) {
+        guard kind != .loading else { return }
         let shown: AuditSuggestions = kind.showsCommandSheet ? .detailCommand : kind
         reclaim.auditSeed(page: page(empty: kind == .empty), safe: kind == .empty ? nil : safe(),
                           detail: detail(shown))
