@@ -277,81 +277,205 @@ pub(crate) fn scan(text: &str) -> Vec<IdMatch> {
     out
 }
 
+/// One number as written: digit runs joined by one separator throughout.
+struct Group {
+    start: usize,
+    end: usize,
+    /// The length of each run.
+    lens: Vec<usize>,
+    digits: Vec<u8>,
+    /// The line it is on.
+    line: usize,
+    /// One separator throughout (space or hyphen), or none (one run).
+    clean_seps: bool,
+}
+
 /// Runs of digits joined by single spaces or hyphens ("4111 1111 1111
-/// 1111", "123-45-6789"), checked as cards, Aadhaar numbers and SSNs on run
-/// boundaries.
+/// 1111", "123-45-6789"), checked as cards, Aadhaar numbers and SSNs.
+///
+/// Final review I1: only a **whole, standalone** group counts, never a slice
+/// of one (a random slice passes a check digit one time in ten, and a line
+/// of numbers has dozens of slices):
+///
+/// - The group is the whole number: not glued to a letter, not part of a
+///   decimal, a version, a time or a fraction (`3.2048 …`, `1/2048`), not
+///   after a `+` (a phone number), with one separator throughout.
+/// - Its runs have the number's own grouping: a card `4-4-4-4`, `4-6-5`,
+///   `4-6-4`, `4-4-4-4-3` or one run of 13–19 digits; an Aadhaar `4-4-4` or
+///   one run of 12 (not `91` and a mobile number); an SSN `3-2-4`.
+/// - It isn't in a table: its line holds no two other numbers of 4 or more
+///   digits, and the lines next to it aren't rows of numbers (no letters
+///   and three or more numbers) or hold a number grouped the same way.
 fn digit_groups(b: &[u8], out: &mut Vec<IdMatch>) {
+    let groups = all_groups(b);
+    let lines = lines_of(b);
+    for (gi, g) in groups.iter().enumerate() {
+        if !g.clean_seps {
+            continue;
+        }
+        let Some(g) = standalone(b, g) else { continue };
+        let g = &g;
+        let card = matches!(
+            g.lens.as_slice(),
+            [4, 4, 4, 4] | [4, 6, 5] | [4, 6, 4] | [4, 4, 4, 4, 3]
+        ) || (g.lens.len() == 1 && (13..=19).contains(&g.lens[0]));
+        let aadhaar = matches!(g.lens.as_slice(), [4, 4, 4])
+            || (g.lens == [12] && !(g.digits[..2] == [9, 1] && g.digits[2] >= 6));
+        let ssn = g.lens == [3, 2, 4];
+        let mut kinds = Vec::new();
+        if card && card_shape(&g.digits) && luhn_digits(&g.digits) {
+            kinds.push(IdKind::Card);
+        }
+        if aadhaar && g.digits[0] >= 2 && verhoeff_digits(&g.digits) {
+            kinds.push(IdKind::Aadhaar);
+        }
+        if ssn && ssn_ok(&g.digits) {
+            kinds.push(IdKind::UsSsn);
+        }
+        if kinds.is_empty() || in_table(&groups, gi, g, &lines, b) {
+            continue;
+        }
+        out.extend(kinds.into_iter().map(|kind| IdMatch { kind, at: g.start }));
+    }
+}
+
+/// Every digit group in `b`, in order.
+fn all_groups(b: &[u8]) -> Vec<Group> {
+    let mut groups = Vec::new();
+    let mut line = 0;
     let mut i = 0;
     while i < b.len() {
-        if !b[i].is_ascii_digit() || (i > 0 && b[i - 1].is_ascii_digit()) {
+        if b[i] == b'\n' {
+            line += 1;
+        }
+        if !b[i].is_ascii_digit() {
             i += 1;
             continue;
         }
-        // runs: (start, end, separator before it)
-        let mut runs: Vec<(usize, usize, u8)> = Vec::new();
+        let start = i;
+        let mut lens = Vec::new();
+        let mut digits = Vec::new();
+        let mut seps = Vec::new();
         let mut j = i;
-        let mut sep = 0u8;
         loop {
-            let start = j;
+            let s = j;
             while j < b.len() && b[j].is_ascii_digit() {
+                digits.push(b[j] - b'0');
                 j += 1;
             }
-            runs.push((start, j, sep));
+            lens.push(j - s);
             if j + 1 < b.len() && matches!(b[j], b' ' | b'-') && b[j + 1].is_ascii_digit() {
-                sep = b[j];
+                seps.push(b[j]);
                 j += 1;
             } else {
                 break;
             }
         }
-        check_runs(b, &runs, out);
+        groups.push(Group {
+            start,
+            end: j,
+            clean_seps: seps.windows(2).all(|w| w[0] == w[1]),
+            lens,
+            digits,
+            line,
+        });
         i = j;
     }
+    groups
 }
 
-fn check_runs(b: &[u8], runs: &[(usize, usize, u8)], out: &mut Vec<IdMatch>) {
-    let digits = |from: usize, to: usize| -> Vec<u8> {
-        runs[from..=to]
-            .iter()
-            .flat_map(|&(s, e, _)| b[s..e].iter().map(|x| x - b'0'))
-            .collect()
-    };
-    for i in 0..runs.len() {
-        let mut total = 0;
-        for j in i..runs.len() {
-            total += runs[j].1 - runs[j].0;
-            if total > 19 {
-                break;
+/// The group as a number on its own, or `None` when it is part of a word or
+/// a phone number. A first or last run glued to a decimal, a version, a
+/// time or a date (`3.2048 …`, `… 1111 01/25`) belongs to that, so it is
+/// left out of the group.
+fn standalone(b: &[u8], g: &Group) -> Option<Group> {
+    let joins = |c: u8| matches!(c, b'.' | b',' | b'/' | b':');
+    let (mut lens, mut digits, mut start, mut end) =
+        (g.lens.clone(), g.digits.clone(), g.start, g.end);
+    if start > 0 {
+        let p = b[start - 1];
+        if p.is_ascii_alphabetic() || p == b'+' || p == b'_' {
+            return None;
+        }
+        if joins(p) && start > 1 && b[start - 2].is_ascii_digit() {
+            if lens.len() < 2 {
+                return None;
             }
-            let at = runs[i].0;
-            let lens: Vec<usize> = runs[i..=j].iter().map(|r| r.1 - r.0).collect();
-            // One separator throughout ("4111 1111-1111" is not a number).
-            let seps_same = runs[i + 1..=j].windows(2).all(|w| w[0].2 == w[1].2);
-            if !seps_same {
-                continue;
-            }
-            let d = digits(i, j);
-            if card_shape(&d) && luhn_digits(&d) {
-                out.push(IdMatch {
-                    kind: IdKind::Card,
-                    at,
-                });
-            }
-            let aadhaar_shape = lens == [12] || lens == [4, 4, 4];
-            if aadhaar_shape && d[0] >= 2 && verhoeff_digits(&d) {
-                out.push(IdMatch {
-                    kind: IdKind::Aadhaar,
-                    at,
-                });
-            }
-            if lens == [3, 2, 4] && ssn_ok(&d) {
-                out.push(IdMatch {
-                    kind: IdKind::UsSsn,
-                    at,
-                });
-            }
+            let first = lens.remove(0);
+            digits.drain(..first);
+            start += first + 1;
         }
     }
+    if let Some(&n) = b.get(end) {
+        if n.is_ascii_alphabetic() || n == b'_' {
+            return None;
+        }
+        if joins(n) && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            if lens.len() < 2 {
+                return None;
+            }
+            let last = lens.pop().unwrap_or(0);
+            digits.truncate(digits.len() - last);
+            end -= last + 1;
+        }
+    }
+    (!lens.is_empty()).then_some(Group {
+        start,
+        end,
+        lens,
+        digits,
+        line: g.line,
+        clean_seps: g.clean_seps,
+    })
+}
+
+/// Each line's byte range.
+fn lines_of(b: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut s = 0;
+    for (i, &c) in b.iter().enumerate() {
+        if c == b'\n' {
+            out.push((s, i));
+            s = i + 1;
+        }
+    }
+    out.push((s, b.len()));
+    out
+}
+
+/// The group at `gi` sits in a table of numbers (see [`digit_groups`]).
+fn in_table(groups: &[Group], gi: usize, g: &Group, lines: &[(usize, usize)], b: &[u8]) -> bool {
+    let others_on_line = groups
+        .iter()
+        .enumerate()
+        .filter(|&(k, o)| k != gi && o.line == g.line && o.digits.len() >= 4)
+        .count();
+    if others_on_line >= 2 {
+        return true;
+    }
+    // The nearest non-blank line above and below.
+    let blank = |l: usize| {
+        let (s, e) = lines[l];
+        b[s..e].iter().all(u8::is_ascii_whitespace)
+    };
+    let above = (0..g.line).rev().find(|&l| !blank(l));
+    let below = (g.line + 1..lines.len()).find(|&l| !blank(l));
+    for l in [above, below].into_iter().flatten() {
+        let (s, e) = lines[l];
+        let text = String::from_utf8_lossy(&b[s..e]);
+        let on_line: Vec<&Group> = groups.iter().filter(|o| o.line == l).collect();
+        if !text.chars().any(char::is_alphabetic) && on_line.len() >= 3 {
+            return true;
+        }
+        // The same grouping again, with other digits: a column.
+        if on_line
+            .iter()
+            .any(|o| o.lens == g.lens && o.digits != g.digits)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The SSA's rules: no area 000, 666 or 9xx; no group 00; no serial 0000.
@@ -410,7 +534,15 @@ fn alnum_ids(b: &[u8], out: &mut Vec<IdMatch>) {
                     at: s,
                 });
             }
-            if iban_candidate(&joined) {
+            // The whole group (final review I1): the next word, if it
+            // carries on the grouping, makes it longer than this.
+            let carries_on = words.get(k + n + 1).is_some_and(|&(s3, e3)| {
+                s3 == end + 1
+                    && b[end] == b' '
+                    && e3 - s3 <= 4
+                    && b[s3..e3].iter().all(u8::is_ascii_digit)
+            });
+            if iban_candidate(&joined) && !carries_on {
                 let text = String::from_utf8_lossy(&joined);
                 if iban_mod97(&text) {
                     out.push(IdMatch {
@@ -502,5 +634,134 @@ mod tests {
         if let Some(c) = (0..10).find(|c| verhoeff(&format!("{low}{c}"))) {
             assert!(!kinds(&format!("{low}{c}")).contains(&IdKind::Aadhaar));
         }
+    }
+
+    /// A seeded LCG: no property-test crate.
+    fn lcg(seed: u64) -> impl FnMut() -> u32 {
+        let mut s = seed;
+        move || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 33) as u32
+        }
+    }
+
+    /// `base` and the check digit that makes `valid` pass.
+    fn with_check(base: &str, valid: fn(&str) -> bool) -> String {
+        let c = (0..10).find(|c| valid(&format!("{base}{c}"))).unwrap();
+        format!("{base}{c}")
+    }
+
+    fn spaced4(d: &str) -> String {
+        d.as_bytes()
+            .chunks(4)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn rows_of_four_digit_numbers_are_not_ids() {
+        // Final review I1: 1,000 lines of eight 4-digit numbers gave a false
+        // Aadhaar in 425 and a false card in 228.
+        let mut next = lcg(0x1d5);
+        let mut hits = 0;
+        for _ in 0..1000 {
+            let line: Vec<String> = (0..8).map(|_| format!("{:04}", next() % 10_000)).collect();
+            if !scan(&line.join(" ")).is_empty() {
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 0);
+        // A table: rows of three or four 4-digit numbers, one per line.
+        for cols in [3, 4] {
+            let mut next = lcg(0x7ab + cols as u64);
+            let rows: Vec<String> = (0..400)
+                .map(|_| {
+                    (0..cols)
+                        .map(|_| format!("{:04}", 2000 + next() % 8000))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            let found = scan(&rows.join("\n"));
+            assert!(found.is_empty(), "{cols} columns: {found:?}");
+            // With labels on each row too.
+            let labelled: Vec<String> = rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| format!("Row {i}: {r}"))
+                .collect();
+            let found = scan(&labelled.join("\n"));
+            assert!(found.is_empty(), "{cols} labelled columns: {found:?}");
+        }
+        assert!(kinds("Powers: 2048 4096 8192 1024 3072 6144 12288").is_empty());
+    }
+
+    #[test]
+    fn timestamps_decimals_and_phone_numbers_are_not_ids() {
+        let mut next = lcg(0x71e);
+        for _ in 0..2000 {
+            let ms = 1_600_000_000_000u64 + u64::from(next()) * 97;
+            let secs = 1_600_000_000u64 + u64::from(next() % 100_000_000);
+            let phone = 6_000_000_000u64 + u64::from(next()) % 4_000_000_000;
+            for text in [
+                format!("at {ms} ms"),
+                format!("t={secs}"),
+                format!("2026-11-14 10:{:02}:{:02}", next() % 60, next() % 60),
+                format!("20261114 {:06}", next() % 1_000_000),
+                format!("Call +91 {phone}"),
+                format!("Call 91{phone}"),
+                format!("Call +91{phone}"),
+                format!(
+                    "pi 3.{:04} {:04} {:04}",
+                    next() % 10_000,
+                    next() % 10_000,
+                    next() % 10_000
+                ),
+                format!(
+                    "v1.{:04}.{:04}.{:04}",
+                    next() % 10_000,
+                    next() % 10_000,
+                    next() % 10_000
+                ),
+            ] {
+                let found: Vec<IdKind> =
+                    kinds(&text).into_iter().filter(|k| k.validated()).collect();
+                assert!(found.is_empty(), "{text}: {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn real_numbers_alone_or_labelled_still_count() {
+        let aadhaar = spaced4(&with_check("23456789012", verhoeff));
+        let card = "4111 1111 1111 1111";
+        for text in [
+            format!("Aadhaar No.: {aadhaar}"),
+            format!("{aadhaar}\nमेरा आधार, मेरी पहचान"),
+            format!("Name: A Kumar\nDOB: 01/01/1990\n{aadhaar}\nVID : 9123 4567 8901 2345"),
+            format!("{}", aadhaar.replace(' ', "")),
+            format!("{}", aadhaar.replace(' ', "-")),
+        ] {
+            assert!(kinds(&text).contains(&IdKind::Aadhaar), "{text}");
+        }
+        for text in [
+            format!("Card Number: {card}"),
+            format!("{card} 01/25 $500.00"),
+            card.replace(' ', "-"),
+            card.replace(' ', ""),
+            "Amex 3782 822463 10005".to_string(),
+        ] {
+            assert!(kinds(&text).contains(&IdKind::Card), "{text}");
+        }
+        assert!(kinds("IBAN: GB82 WEST 1234 5698 7654 32\nSort code").contains(&IdKind::Iban));
+        // A slice of a longer run is not one: whole groups only.
+        assert!(!kinds(&format!("{card} 1111")).contains(&IdKind::Card));
+        assert!(!kinds(&format!("1 {aadhaar}")).contains(&IdKind::Aadhaar));
+        assert!(!kinds("IBAN GB82 WEST 1234 5698 7654 32 1234").contains(&IdKind::Iban));
+        // Mixed separators are not one number.
+        assert!(!kinds("4111 1111-1111 1111").contains(&IdKind::Card));
     }
 }
