@@ -563,6 +563,14 @@ pub struct SuggestionsPage {
     /// that need an administrator left out, command items included. The
     /// sidebar's Junk value (user decision D6).
     pub junk_ticked: TotalsRec,
+    /// Files smart suggestions (and the rule packs) kept out because they
+    /// look personal: the "N files kept out because they look personal ›"
+    /// line ("Probably important to you", `Engine::protected_files`). Kept
+    /// and Not now files, and files marked "Not sensitive", left out.
+    pub protected_count: u32,
+    /// Images in smart groups Grain hasn't judged yet (no Vision result):
+    /// "Still reading N images".
+    pub pending_images: u32,
 }
 
 /// What Keep and Not now are set on: an item's path and inode (a command
@@ -606,6 +614,9 @@ pub struct DetailItem {
     /// Keep and Not now are offered: false for an all-or-nothing command's
     /// items (the command removes them anyway).
     pub can_keep: bool,
+    /// How many times it was opened, for a smart suggestion's item: `Some(0)`
+    /// is "never opened"; `None` for the rule packs' items (not known).
+    pub times_opened: Option<u32>,
 }
 
 /// Whether removed content comes back.
@@ -863,4 +874,181 @@ pub struct SystemDataPage {
     /// an administrator), largest first.
     pub items: Vec<SystemDataItem>,
     pub container: ContainerRec,
+}
+
+// --------------------------------------------------------------- relevance
+
+/// What pass 1 (the Spotlight bulk query) looks at: `paths` are the folders
+/// to query (home's own visible folders, `~/Library` left out), and nothing
+/// at or below an `excluded` folder (code projects, notes vaults) is a user
+/// file. Every path as Finder shows it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct RelevanceScope {
+    pub home: String,
+    pub paths: Vec<String>,
+    pub excluded: Vec<String>,
+}
+
+/// One version of one file (`lstat`): a changed mtime or size is a new key.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileKeyRec {
+    pub dev: u64,
+    pub inode: u64,
+    /// Modification time, Unix seconds.
+    pub mtime: i64,
+    /// Logical size in bytes.
+    pub size: u64,
+}
+
+/// Spotlight's usage signals, as Spotlight gave them (Unix seconds). `None`
+/// and empty mean "Spotlight doesn't say", never "unused".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct UsageRec {
+    /// `kMDItemLastUsedDate`.
+    pub last_used: Option<i64>,
+    /// `kMDItemUseCount`.
+    pub use_count: Option<u32>,
+    /// `kMDItemUsedDates`.
+    pub used_dates: Vec<i64>,
+    /// `kMDItemDateAdded`.
+    pub date_added: Option<i64>,
+    /// The first of `kMDItemWhereFroms`.
+    pub where_from: Option<String>,
+}
+
+/// Cheap metadata from pass 1.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct MetaRec {
+    /// `kMDItemContentType` ("" when unknown).
+    pub content_type: String,
+    /// `kMDItemIsScreenCapture`.
+    pub is_screen_capture: bool,
+    /// `kMDItemUserTags`.
+    pub tags: Vec<String>,
+    /// The camera make, when Spotlight has one.
+    pub camera_make: Option<String>,
+    /// Made by an AI model (name pattern or metadata).
+    pub ai_source: bool,
+    /// An iCloud placeholder that isn't downloaded (`SF_DATALESS`).
+    pub dataless: bool,
+    /// In an iCloud-synced folder.
+    pub icloud: bool,
+}
+
+/// One file of pass 1: its key, where it is (the path Spotlight gave, real
+/// or as Finder shows it) and what Spotlight says.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct FileUsageRec {
+    pub key: FileKeyRec,
+    pub path: String,
+    pub name: String,
+    pub usage: UsageRec,
+    pub meta: MetaRec,
+}
+
+/// A file's kind group (spec §6.2).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KindRec {
+    Screenshots,
+    ScreenRecordings,
+    AiImages,
+    CameraPhotos,
+    OtherImages,
+    Videos,
+    Documents,
+    Spreadsheets,
+    Presentations,
+    Archives,
+    Installers,
+    Audio,
+    Other,
+}
+
+/// A file pass 2 should read: a candidate Grain can't judge yet.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ContentRequest {
+    pub key: FileKeyRec,
+    pub path: String,
+    pub kind: KindRec,
+}
+
+/// What can make a file sensitive or personal (spec §6.3).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CategoryRec {
+    Identity,
+    Financial,
+    Medical,
+    Legal,
+    EducationWork,
+    Credentials,
+    Communication,
+    PersonalMedia,
+}
+
+/// A number with the right format but no checksum, and whether a term of
+/// its category was near it.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatHitRec {
+    pub category: CategoryRec,
+    pub near_term: bool,
+}
+
+/// Which categories a text hit, and how: categories only, never the text,
+/// the words or the numbers that matched.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct TextHitsRec {
+    pub validated: Vec<CategoryRec>,
+    pub format_only: Vec<FormatHitRec>,
+    pub strong_terms: Vec<CategoryRec>,
+    pub weak_terms: Vec<CategoryRec>,
+}
+
+/// What Vision found in an image (or a scanned PDF's first page).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct VisionRec {
+    /// A photo of a document or card.
+    pub document: bool,
+    pub faces: u32,
+    /// `Engine::text_hits` over the recognised text.
+    pub text_hits: TextHitsRec,
+}
+
+/// What pass 2 read from inside a file. `None` fields were not read: a PDF
+/// with no text layer sends `text_hits: None` (not empty hits) until Vision
+/// has read its first page.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContentRec {
+    pub text_hits: Option<TextHitsRec>,
+    pub vision: Option<VisionRec>,
+    /// A `.zip`'s file names (names only).
+    pub archive_names: Option<Vec<String>>,
+    /// False when the file couldn't be read (encrypted, corrupt, a format
+    /// Grain can't open): never suggested.
+    pub readable: bool,
+    /// The camera make ImageIO read (EXIF / QuickTime).
+    pub camera_make: Option<String>,
+    /// ImageIO found AI provenance (IPTC `DigitalSourceType`, C2PA).
+    pub ai_source: bool,
+}
+
+/// A category of "Probably important to you" and how many files it holds.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedCategory {
+    /// A stable id: `identity`, `financial`, `medical`, `legal`,
+    /// `education_work`, `credentials`, `communication`, `personal_media`.
+    pub category: String,
+    pub count: u32,
+}
+
+/// A file kept out because it looks personal.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ProtectedItem {
+    /// For `mark_not_sensitive` (and Keep / Not now).
+    pub key: ItemKeyRec,
+    pub name: String,
+    /// As Finder shows it.
+    pub path: String,
+    /// The category and how Grain knows ("Looks like a financial record ·
+    /// text read on the Mac"), never what matched.
+    pub reason: String,
 }

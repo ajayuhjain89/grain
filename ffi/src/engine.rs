@@ -116,6 +116,10 @@ pub(crate) struct Loaded {
     pub(crate) reclaim_base: Mutex<Option<Arc<crate::reclaim::Base>>>,
     /// The suggestions over that, per content version and overrides.
     pub(crate) reclaim: Mutex<Option<Arc<crate::reclaim::Reclaim>>>,
+    /// The smart layer (see `crate::relevance`); kept across content
+    /// versions, so a build after a trash uses the last one while a new one
+    /// is computed.
+    pub(crate) smart: Mutex<Option<Arc<crate::relevance::Smart>>>,
 }
 
 /// The views waiting to be prefetched, and whether a thread works on them.
@@ -581,6 +585,7 @@ impl Shared {
             prefetch: Mutex::new(PrefetchQueue::default()),
             reclaim_base: Mutex::new(None),
             reclaim: Mutex::new(None),
+            smart: Mutex::new(None),
         });
         *state = Some(Arc::clone(&loaded));
         loaded
@@ -795,7 +800,7 @@ impl Engine {
                 &config.support_dir(),
                 config_tool_path.as_deref(),
             );
-            Ok(Arc::new(Engine {
+            let engine = Arc::new(Engine {
                 shared: Arc::new(Shared {
                     config,
                     state: RwLock::new(None),
@@ -811,7 +816,14 @@ impl Engine {
                     hold_search: AtomicBool::new(false),
                     reclaim,
                 }),
-            }))
+            });
+            let _ = engine
+                .shared
+                .reclaim
+                .relevance
+                .this
+                .set(Arc::downgrade(&engine.shared));
+            Ok(engine)
         })
     }
 

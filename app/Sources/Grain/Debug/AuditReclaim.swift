@@ -121,7 +121,8 @@ enum AuditReclaim {
                                safeTotals: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
                                safeCount: empty ? 0 : 6, purgeable: empty ? 0 : 4 * gb,
                                inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
-                               junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR))
+                               junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
+                               protectedCount: 0, pendingImages: 0)
     }
 
     static func safe() -> SafeClean {
@@ -149,7 +150,8 @@ enum AuditReclaim {
                           name: command ?? URL(filePath: path).lastPathComponent, path: command == nil ? path : "",
                           lastUsed: daysAgo.map { now - $0 * 86_400 }, reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64(reclaimable * Double(gb)), ownerBundleId: owner?.0, ownerName: owner?.1,
-                          needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin, canKeep: canKeep)
+                          needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin, canKeep: canKeep,
+                          timesOpened: nil)
     }
 
     static func detail(_ kind: AuditSuggestions) -> DetailState? {

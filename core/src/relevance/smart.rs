@@ -116,6 +116,10 @@ pub struct SmartOutput {
     pub groups: HashMap<NodeId, GroupKey>,
     /// Items in an iCloud-synced folder.
     pub icloud: HashSet<NodeId>,
+    /// Each item's score ([`score`]) with the learned multiplier it was
+    /// evaluated with, so a caller that evaluated with neutral learning can
+    /// apply the real multiplier later (`score` is linear in it).
+    pub scores: HashMap<NodeId, f64>,
 }
 
 /// The items of `findings` whose rules are on: what 3a owns.
@@ -359,6 +363,7 @@ pub fn evaluate(i: &SmartInput) -> SmartOutput {
                     },
                 );
                 out.reasons.insert(node, c.reason.clone());
+                out.scores.insert(node, s);
                 out.groups.insert(node, c.group.clone());
                 if f.meta.icloud {
                     out.icloud.insert(node);

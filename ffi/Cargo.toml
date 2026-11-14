@@ -52,3 +52,8 @@ required-features = ["test-hooks"]
 name = "reclaim"
 path = "tests/reclaim.rs"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "relevance"
+path = "tests/relevance.rs"
+required-features = ["test-hooks"]

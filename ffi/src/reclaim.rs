@@ -30,6 +30,11 @@
 //! A trash or a folder refresh (`trash::after_change`) clears the two
 //! per-version layers under the content's write lock.
 //!
+//! Smart suggestions add a fourth layer beside [`Base`], `Loaded::smart`
+//! (see `crate::relevance`): computed off the UI path, and only applied
+//! (learning, overrides) by the [`Reclaim`] build, which is also keyed by
+//! the smart layer it used.
+//!
 //! **Needs an administrator.** An item whose folder the user can't write
 //! (`access(parent, W_OK) != 0`) can't be moved to the Trash: it is listed
 //! with `needs_admin`, and left out of every total (rows, the header, Junk
@@ -37,13 +42,16 @@
 //!
 //! Lock order: [`ReclaimShared::commands`] (never while the content is
 //! locked); then the content's read lock; then `Loaded::reclaim`, then
-//! `Loaded::reclaim_base`, then [`ReclaimShared::overrides`].
+//! `Loaded::reclaim_base`, then the smart layer's locks (see
+//! `crate::relevance`: compute, `Loaded::smart`, the feature store,
+//! learning), then [`ReclaimShared::overrides`].
 
 #![deny(unsafe_code)]
 
 use crate::checked;
 use crate::engine::{lock, read, spawn_named, Content, Loaded, Shared};
 use crate::map::Cx;
+use crate::relevance::Smart;
 use crate::{
     guard_ffi, ActionRec, ComesBackRec, CommandPlan, CommandRunRec, ConfidenceLevel, ContainerRec,
     DetailItem, Engine, EvidenceRec, FfiError, HistoryEntry, ItemKeyRec, JunkGroup, JunkRule,
@@ -58,6 +66,7 @@ use grain_core::junk::{self, tools::SystemTools, AppsInUse, CommandFinding, Find
 use grain_core::lens::apps::InstalledApp;
 use grain_core::lens::{LensCtx, ProjectionCache};
 use grain_core::overrides::{ItemKey, Overrides, SystemClock};
+use grain_core::relevance::learn::Decision;
 use grain_core::rules::{self, RuleAction, RuleSafety, RuleSet, Toolchain};
 use grain_core::safety::Safety;
 use grain_core::suggest::{self, ItemTarget, Suggestion};
@@ -120,6 +129,9 @@ pub(crate) struct ReclaimShared {
     /// folders aren't on disk).
     #[cfg(feature = "test-hooks")]
     pub(crate) all_writable: std::sync::atomic::AtomicBool,
+    /// The feature store, learning and the smart layer's state (ruling
+    /// F30).
+    pub(crate) relevance: crate::relevance::RelevanceShared,
 }
 
 impl ReclaimShared {
@@ -133,6 +145,7 @@ impl ReclaimShared {
             .clone()
             .unwrap_or_else(|| PathBuf::from("/nonexistent-grain-support"));
         let (overrides, notice) = Overrides::load(&dir, Arc::new(SystemClock));
+        let relevance = crate::relevance::RelevanceShared::new(&dir);
         ReclaimShared {
             rules,
             overrides: Mutex::new(OverrideState {
@@ -154,6 +167,7 @@ impl ReclaimShared {
             home_override: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             all_writable: std::sync::atomic::AtomicBool::new(false),
+            relevance,
         }
     }
 }
@@ -186,6 +200,10 @@ pub(crate) struct Reclaim {
     version: u64,
     epoch: u64,
     commands_stamp: u64,
+    /// The smart layer it was built over.
+    pub(crate) smart: Arc<Smart>,
+    /// "Probably important to you"'s count, the overrides applied.
+    protected_count: u32,
     pub(crate) base: Arc<Base>,
     pub(crate) commands: Arc<Commands>,
     pub(crate) suggestions: Vec<Suggestion>,
@@ -300,11 +318,15 @@ fn warm(shared: &Shared, loaded: &Loaded, listing: &std::sync::mpsc::Receiver<Ar
         usage_paths(shared, loaded, &content)
     };
     usage_for(shared, generation, &bundles, &projects);
+    // The feature store from disk (smart suggestions), never on the UI
+    // path.
+    crate::relevance::ensure_store(shared);
     let on = shared.reclaim.warm.load(Ordering::Relaxed);
     if on && current() {
-        // The junk pass while the tools still list.
+        // The junk pass and the smart layer while the tools still list.
         let content = read(&loaded.content);
         base_in(shared, loaded, &content);
+        crate::relevance::smart_in(shared, loaded, &content);
     }
     // The listing, never with the content locked; a listing thread that
     // never started or panicked leaves this call to list.
@@ -376,28 +398,33 @@ pub(crate) fn with_reclaim<T>(
 
 /// The suggestions of `content` (read-locked by the caller), built when
 /// the cached ones are of another version, epoch or listing.
-fn reclaim_in(
+pub(crate) fn reclaim_in(
     shared: &Shared,
     loaded: &Loaded,
     content: &Content,
     commands: Arc<Commands>,
 ) -> Arc<Reclaim> {
     let mut slot = lock(&loaded.reclaim);
+    let smart_stamp = lock(&loaded.smart).as_ref().map(|s| s.stamp);
     let epoch = lock(&shared.reclaim.overrides).epoch;
     if let Some(r) = slot.as_ref() {
-        if r.version == content.version && r.epoch == epoch && r.commands_stamp == commands.stamp {
+        if r.version == content.version
+            && r.epoch == epoch
+            && r.commands_stamp == commands.stamp
+            && Some(r.smart.stamp) == smart_stamp
+        {
             return Arc::clone(r);
         }
     }
     let base = base_in(shared, loaded, content);
-    let built = Arc::new(build(shared, content, base, commands));
+    let built = Arc::new(build(shared, loaded, content, base, commands));
     *slot = Some(Arc::clone(&built));
     built
 }
 
 /// The [`Base`] of `content`, computed when the cached one is of another
 /// version.
-fn base_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Base> {
+pub(crate) fn base_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Base> {
     let mut slot = lock(&loaded.reclaim_base);
     if let Some(b) = slot.as_ref() {
         if b.version == content.version {
@@ -459,9 +486,24 @@ fn usage_for(shared: &Shared, generation: u64, bundles: &[String], projects: &[S
 
 /// `suggest::build` over `base` with the user's overrides, then which items
 /// need an administrator and the totals without them.
-fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Commands>) -> Reclaim {
+fn build(
+    shared: &Shared,
+    loaded: &Loaded,
+    content: &Content,
+    base: Arc<Base>,
+    commands: Arc<Commands>,
+) -> Reclaim {
     let index = &content.index;
     let r = &shared.reclaim;
+    // The smart layer and learning before the overrides (lock order); a
+    // stale layer (another content version) is filtered here and refreshed
+    // in the background.
+    let smart = crate::relevance::smart_for_build(shared, loaded, content, &base);
+    let stale = smart.key.version != content.version;
+    let smart_findings = {
+        let learning = lock(&r.relevance.learning);
+        smart.findings(index, stale, &learning)
+    };
     let state = lock(&r.overrides);
     let cx = junk::Context {
         index,
@@ -481,10 +523,19 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
             .with_running(running.iter().map(String::as_str))
     };
     let unused = junk::evaluate_unused_apps(&r.rules, &cx, &base.apps, &state.overrides, &in_use);
-    let mut findings = Vec::with_capacity(base.findings.len() + unused.len());
-    findings.extend(base.findings.iter().cloned());
+    let mut findings =
+        Vec::with_capacity(base.findings.len() + unused.len() + smart_findings.len());
+    // The rule packs' items, minus the user's files that look personal or
+    // that Grain couldn't judge (spec §6.7; ruling F16).
+    for f in &base.findings {
+        let mut f = f.clone();
+        f.items
+            .retain(|it| smart.keeps_rule_item(index, it.node, stale));
+        findings.push(f);
+    }
     findings.extend(unused.iter().cloned());
-    let suggestions = suggest::build(&suggest::Input {
+    findings.extend(smart_findings);
+    let mut suggestions = suggest::build(&suggest::Input {
         rules: &r.rules,
         findings: &findings,
         commands: &commands.findings,
@@ -495,7 +546,9 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
         home: &base.home,
         now: content.now,
     });
+    grain_core::relevance::smart::annotate(&mut suggestions, &smart.out);
     let epoch = state.epoch;
+    let protected_count = smart.protected_count(index, &state.overrides);
     drop(state);
     r.builds.fetch_add(1, Ordering::Relaxed);
 
@@ -578,11 +631,17 @@ fn build(shared: &Shared, content: &Content, base: Arc<Base>, commands: Arc<Comm
     for c in &commands.findings {
         *would_find.entry(c.rule_id.clone()).or_default() += count(c.items.len());
     }
+    // Smart rules: before learning and overrides (ruling F38).
+    for (rule, n) in &smart.would_find {
+        *would_find.entry(rule.clone()).or_default() += n;
+    }
 
     Reclaim {
         version: content.version,
         epoch,
         commands_stamp: commands.stamp,
+        smart,
+        protected_count,
         base,
         commands,
         suggestions,
@@ -757,6 +816,7 @@ impl Reclaim {
                     needs_admin: admin,
                     ticked_by_default: it.ticked && !admin,
                     can_keep: !s.all_or_nothing,
+                    times_opened: it.times_opened,
                 }
             })
             .collect()
@@ -785,6 +845,8 @@ fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
             in_trash: in_trash(&cx.content.index, &r.base.home),
             needs_admin: r.needs_admin,
             junk_ticked: totals_rec(r.junk_ticked),
+            protected_count: r.protected_count,
+            pending_images: count(r.smart.out.pending_images),
         })
     })
 }
@@ -1000,7 +1062,10 @@ fn rules_page(shared: &Shared) -> Result<RulesPage, FfiError> {
 
 /// Change the overrides with `change`, save them and bump the epoch, so the
 /// next call builds the suggestions again (without a junk pass).
-fn change_overrides(shared: &Shared, change: impl FnOnce(&mut Overrides)) -> Result<(), FfiError> {
+pub(crate) fn change_overrides(
+    shared: &Shared,
+    change: impl FnOnce(&mut Overrides),
+) -> Result<(), FfiError> {
     let saved = {
         let mut state = lock(&shared.reclaim.overrides);
         change(&mut state.overrides);
@@ -1423,7 +1488,9 @@ impl Engine {
         guard_ffi(AssertUnwindSafe(|| {
             let key = item_key(key);
             refuse_all_or_nothing(&self.shared, &key)?;
-            change_overrides(&self.shared, |o| o.keep(&key))
+            change_overrides(&self.shared, |o| o.keep(&key))?;
+            crate::relevance::learn_from(&self.shared, &key, Decision::Keep);
+            Ok(())
         }))
     }
 
@@ -1433,7 +1500,9 @@ impl Engine {
         guard_ffi(AssertUnwindSafe(|| {
             let key = item_key(key);
             refuse_all_or_nothing(&self.shared, &key)?;
-            change_overrides(&self.shared, |o| o.not_now(&key))
+            change_overrides(&self.shared, |o| o.not_now(&key))?;
+            crate::relevance::learn_from(&self.shared, &key, Decision::NotNow);
+            Ok(())
         }))
     }
 
@@ -1480,10 +1549,12 @@ impl Engine {
     }
 
     /// The one-time notice that the Keep and Not now list was damaged and
-    /// started empty; `None` after the first call.
+    /// started empty, or else that what Grain learned about the files was
+    /// (ruling F34); `None` once both were handed over.
     pub fn overrides_notice(&self) -> Result<Option<String>, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
-            Ok(lock(&self.shared.reclaim.overrides).notice.take())
+            let own = lock(&self.shared.reclaim.overrides).notice.take();
+            Ok(own.or_else(|| lock(&self.shared.reclaim.relevance.notice).take()))
         }))
     }
 }

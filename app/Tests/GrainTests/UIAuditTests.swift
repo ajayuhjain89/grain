@@ -388,4 +388,20 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func recordCommand(rec: CommandRunRec) throws -> HistoryEntry { try real.recordCommand(rec: rec) }
     func systemData() throws -> SystemDataPage { try real.systemData() }
     func macosItems() throws -> [SystemDataItem] { try real.macosItems() }
+    func relevanceScope(screenshotDir: String, downloadDirs: [String]) throws -> RelevanceScope {
+        try real.relevanceScope(screenshotDir: screenshotDir, downloadDirs: downloadDirs)
+    }
+    func putUsage(batch: [FileUsageRec]) throws { try real.putUsage(batch: batch) }
+    func endUsagePass() throws { try real.endUsagePass() }
+    func needsContent(limit: UInt32) throws -> [ContentRequest] { try real.needsContent(limit: limit) }
+    func textHits(text: String) throws -> TextHitsRec { try real.textHits(text: text) }
+    func putContent(key: FileKeyRec, content: ContentRec) throws { try real.putContent(key: key, content: content) }
+    func protectedFiles() throws -> [ProtectedCategory] { try real.protectedFiles() }
+    func protectedPage(category: String, offset: UInt32, limit: UInt32) throws -> [ProtectedItem] {
+        try real.protectedPage(category: category, offset: offset, limit: limit)
+    }
+    func markNotSensitive(key: ItemKeyRec) throws { try real.markNotSensitive(key: key) }
+    func setLearning(on: Bool) throws { try real.setLearning(on: on) }
+    func learningEnabled() throws -> Bool { try real.learningEnabled() }
+    func resetLearning() throws { try real.resetLearning() }
 }

@@ -379,7 +379,8 @@ extension WindowRenderTests {
             r.reclaim.auditSeed(page: SuggestionsPage(rows: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeTotals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0,
-                                                      junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)),
+                                                      junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                                                      protectedCount: 0, pendingImages: 0),
                                 safe: nil, detail: nil)
             let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")
@@ -708,7 +709,7 @@ extension WindowRenderTests {
                 DetailItem(key: ItemKeyRec(path: path, inode: UInt64(node)), node: NodeRef(generation: 1, id: node),
                            commandItem: nil, name: URL(filePath: path).lastPathComponent, path: path, lastUsed: nil,
                            reclaimable: gb, onDisk: gb, ownerBundleId: nil, ownerName: nil, needsAdmin: false,
-                           tickedByDefault: ticked, canKeep: true)
+                           tickedByDefault: ticked, canKeep: true, timesOpened: nil)
             }
             let leftovers = [item("\(lib)/Application Support/com.old.App", 1, ticked: false),
                              item("\(lib)/Containers/com.old.App", 2, ticked: false)]

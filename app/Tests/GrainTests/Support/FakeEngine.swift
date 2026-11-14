@@ -252,4 +252,28 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     }
     func systemData() throws -> SystemDataPage { try reclaimCall(); return reclaim.systemData() }
     func macosItems() throws -> [SystemDataItem] { try reclaimCall(); return reclaim.macosItems() }
+
+    // MARK: - relevance (stage 3b): neutral stubs; Task 8 gives them behaviour.
+
+    func relevanceScope(screenshotDir: String, downloadDirs: [String]) throws -> RelevanceScope {
+        record()
+        return RelevanceScope(home: "/Users/me", paths: [], excluded: [])
+    }
+    func putUsage(batch: [FileUsageRec]) throws { record() }
+    func endUsagePass() throws { record() }
+    func needsContent(limit: UInt32) throws -> [ContentRequest] { record(); return [] }
+    func textHits(text: String) throws -> TextHitsRec {
+        record()
+        return TextHitsRec(validated: [], formatOnly: [], strongTerms: [], weakTerms: [])
+    }
+    func putContent(key: FileKeyRec, content: ContentRec) throws { record() }
+    func protectedFiles() throws -> [ProtectedCategory] { try reclaimCall(); return [] }
+    func protectedPage(category: String, offset: UInt32, limit: UInt32) throws -> [ProtectedItem] {
+        try reclaimCall()
+        return []
+    }
+    func markNotSensitive(key: ItemKeyRec) throws { record() }
+    func setLearning(on: Bool) throws { record() }
+    func learningEnabled() throws -> Bool { record(); return true }
+    func resetLearning() throws { record() }
 }

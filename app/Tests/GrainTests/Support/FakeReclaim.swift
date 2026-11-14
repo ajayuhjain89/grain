@@ -122,7 +122,7 @@ final class FakeReclaim: @unchecked Sendable {
         return SuggestionsPage(rows: rules.map(Self.row), totals: Self.sums(all), safeTotals: Self.sums(safe),
                                safeCount: UInt32(safe.filter { !$0.needsAdmin }.count), purgeable: 4 * Self.gb,
                                inTrash: 6_200_000_000, needsAdmin: admin,
-                               junkTicked: Self.sums(junkTicked))
+                               junkTicked: Self.sums(junkTicked), protectedCount: 0, pendingImages: 0)
     }
 
     func detail(_ id: String) throws -> SuggestionDetail {
@@ -296,7 +296,7 @@ final class FakeReclaim: @unchecked Sendable {
                           reclaimable: UInt64(reclaimable * Double(gb)),
                           onDisk: UInt64((onDisk ?? reclaimable) * Double(gb)), ownerBundleId: owner?.0,
                           ownerName: owner?.1, needsAdmin: needsAdmin, tickedByDefault: ticked && !needsAdmin,
-                          canKeep: canKeep)
+                          canKeep: canKeep, timesOpened: nil)
     }
 
     private static func fixture() -> [Rule] {

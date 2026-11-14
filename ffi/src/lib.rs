@@ -18,6 +18,7 @@ mod checked;
 mod engine;
 mod map;
 mod reclaim;
+mod relevance;
 mod scan;
 mod search;
 mod trash;

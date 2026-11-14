@@ -298,3 +298,78 @@ pub(crate) fn allocated(index: &Index, id: NodeId) -> u64 {
     }
     index.try_node(id).map_or(0, |n| n.allocated)
 }
+
+/// One version of a live regular file as the index has it: inode, mtime
+/// and logical size (the index keeps no device).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) inode: u64,
+    pub(crate) mtime: i64,
+    pub(crate) size: u64,
+}
+
+/// [`Stamp`] of `id`, `None` unless it is a live regular file.
+pub(crate) fn file_stamp(index: &Index, id: NodeId) -> Option<Stamp> {
+    let n = index.try_node(id)?;
+    (index.is_live(id) && n.is_file()).then_some(Stamp {
+        inode: n.inode,
+        mtime: n.mtime,
+        size: n.logical,
+    })
+}
+
+/// The live children of live folder `dir`, by name.
+pub(crate) fn children_by_name(
+    index: &Index,
+    dir: NodeId,
+) -> std::collections::HashMap<Vec<u8>, NodeId> {
+    if !is_dir(index, dir) {
+        return std::collections::HashMap::new();
+    }
+    index
+        .children(dir)
+        .filter(|&c| index.is_live(c))
+        .filter_map(|c| index.try_name(c).map(|n| (n.to_vec(), c)))
+        .collect()
+}
+
+/// The live folders directly in `home` that pass 1 queries: not hidden and
+/// not `Library`, as Finder shows them, sorted.
+pub(crate) fn home_folders(index: &Index, home: &str) -> Vec<String> {
+    let Some(h) = index.find(std::path::Path::new(home)) else {
+        return Vec::new();
+    };
+    let mut v: Vec<String> = children_by_name(index, h)
+        .into_iter()
+        .filter(|(name, id)| !name.starts_with(b".") && name != b"Library" && is_dir(index, *id))
+        .map(|(_, id)| display(index, id))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Every live regular file below `home`, with its path as Finder shows it,
+/// leaving out hidden folders and `~/Library` (a test hook's walk: the
+/// paths are built on the way down, not one by one).
+#[cfg(feature = "test-hooks")]
+pub(crate) fn user_files(index: &Index, home: &str) -> Vec<(NodeId, String)> {
+    let mut out = Vec::new();
+    let Some(h) = index.find(std::path::Path::new(home)) else {
+        return out;
+    };
+    let mut stack: Vec<(NodeId, String)> = vec![(h, display(index, h))];
+    while let Some((dir, path)) = stack.pop() {
+        for (name, id) in children_by_name(index, dir) {
+            if name.starts_with(b".") || (dir == h && name == b"Library") {
+                continue;
+            }
+            let p = format!("{path}/{}", String::from_utf8_lossy(&name));
+            if is_dir(index, id) {
+                stack.push((id, p));
+            } else if file_stamp(index, id).is_some() {
+                out.push((id, p));
+            }
+        }
+    }
+    out
+}

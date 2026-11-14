@@ -348,3 +348,134 @@ fn suggestions_budget() {
         "suggestions() took {worst:.0} ms > {SUGGESTIONS_BUDGET_MS} ms"
     );
 }
+
+fn median(samples: &[f64]) -> f64 {
+    let mut v = samples.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[v.len() / 2]
+}
+
+/// The smart budget (spec 3b §9, ruling F27): with features cached for
+/// every user file in scope of this Mac's snapshot (synthesised by a test
+/// hook at the real scale: deterministic usage, content read and clean),
+/// the cold `suggestions()` (junk pass and build, as `suggestions_budget`
+/// times it) takes at most 100 ms more than without features. The smart
+/// layer itself (scope, baselines, evaluation, protection over the rule
+/// packs) is computed beforehand, as the prefetch thread does, and its
+/// timings are printed. Then, warm-up on: the page with smart rows is ready
+/// after the load and the first call is a lookup. Read-only: the features
+/// live in memory, and the copy's own data dir has no overrides.
+#[test]
+#[ignore = "release timing on this Mac's snapshot: GRAIN_REAL_DISK=1 make perf"]
+fn smart_budget() {
+    const SMART_BUDGET_MS: f64 = 100.0;
+    if !real_disk() {
+        eprintln!("skipped: needs this Mac's real snapshot (GRAIN_REAL_DISK=1)");
+        return;
+    }
+    as_the_app_asks();
+    let data = tempfile::tempdir().unwrap();
+    assert!(copy_snapshots(data.path()) > 0, "no snapshot to copy");
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: None,
+        ..Default::default()
+    })
+    .unwrap();
+    engine.debug_set_warm(false).unwrap();
+    let ready = |engine: &Engine| {
+        wait_for("the name index", || {
+            engine.search("a".into(), 1, None).unwrap().ready
+        });
+        wait_for("the tools' listing and usage", || {
+            engine.debug_prefetched().unwrap()
+        });
+    };
+    let mut without = Vec::new();
+    for load in 0..3 {
+        engine.load_snapshot().unwrap().expect("a snapshot");
+        ready(&engine);
+        let (page, ms) = timed(|| engine.suggestions().unwrap());
+        eprintln!(
+            "smart_budget: without features {ms:.0} ms (load {load}, {} rows)",
+            page.rows.len()
+        );
+        without.push(ms);
+    }
+    let files = engine.debug_synth_features().unwrap();
+    eprintln!("smart_budget: {files} user files in scope with synthetic features");
+    let mut with = Vec::new();
+    let mut layer = Vec::new();
+    for load in 0..3 {
+        engine.load_snapshot().unwrap().expect("a snapshot");
+        ready(&engine);
+        let t = engine.debug_prepare_smart().unwrap();
+        eprintln!(
+            "smart_budget: smart layer (load {load}): scope {:.0} ms, baselines {:.0} ms, \
+             evaluate {:.0} ms, rule protection {:.0} ms; {:.0} ms with the junk pass",
+            t[0], t[1], t[2], t[3], t[4]
+        );
+        layer.push(t[0] + t[1] + t[2] + t[3]);
+        let (page, ms) = timed(|| engine.suggestions().unwrap());
+        let smart: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|r| r.id.starts_with("smart."))
+            .collect();
+        eprintln!(
+            "smart_budget: with features {ms:.0} ms (load {load}, {} rows, {} smart: {}; \
+             {} protected, {} images to read)",
+            page.rows.len(),
+            smart.len(),
+            smart
+                .iter()
+                .map(|r| format!("{} {}", r.item_count, r.title))
+                .collect::<Vec<_>>()
+                .join(", "),
+            page.protected_count,
+            page.pending_images
+        );
+        with.push(ms);
+    }
+    let worst = |v: &[f64]| v.iter().cloned().fold(0.0, f64::max);
+    let delta_worst = worst(&with) - worst(&without);
+    let delta_median = median(&with) - median(&without);
+    eprintln!(
+        "suggestions_ms without features: median {:.0}, worst {:.0}",
+        median(&without),
+        worst(&without)
+    );
+    eprintln!(
+        "suggestions_ms with features: median {:.0}, worst {:.0}",
+        median(&with),
+        worst(&with)
+    );
+    eprintln!("smart_ms (delta) median {delta_median:.0}, worst-to-worst {delta_worst:.0}");
+    eprintln!(
+        "smart layer (scope + baselines + evaluate + protection) worst {:.0} ms, off the \
+         suggestions() path",
+        worst(&layer)
+    );
+    // Warm-up on, as the app runs: the page with smart rows is ready after
+    // the load, and the first call is a lookup.
+    engine.debug_set_warm(true).unwrap();
+    let loaded = Instant::now();
+    let (_, load_ms) = timed(|| engine.load_snapshot().unwrap().expect("a snapshot"));
+    wait_for("the warm-up", || engine.debug_prefetched().unwrap());
+    let warm_ms = loaded.elapsed().as_secs_f64() * 1e3;
+    let passes = engine.debug_reclaim_passes().unwrap();
+    let (page, first) = timed(|| engine.suggestions().unwrap());
+    eprintln!(
+        "smart_budget: warm page ready {warm_ms:.0} ms after the load started (load \
+         {load_ms:.0} ms), first suggestions() then {first:.1} ms, {} smart rows",
+        page.rows
+            .iter()
+            .filter(|r| r.id.starts_with("smart."))
+            .count()
+    );
+    assert_eq!(engine.debug_reclaim_passes().unwrap(), passes);
+    assert!(
+        delta_median <= SMART_BUDGET_MS,
+        "smart scoring added {delta_median:.0} ms > {SMART_BUDGET_MS} ms"
+    );
+}

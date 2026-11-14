@@ -161,7 +161,7 @@ struct Payload {
 }
 
 /// The features of every user file Grain has collected, by [`FileKey`].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct FeatureStore {
     dir: PathBuf,
     files: HashMap<FileKey, FileFeatures>,

@@ -458,6 +458,16 @@ fn record_trashed(
     if items.is_empty() {
         return Ok(Vec::new());
     }
+    // The smart items' learning groups, read before the index forgets the
+    // nodes (ruling F31): the same generation's ids only.
+    let groups: Vec<Option<grain_core::relevance::baseline::GroupKey>> = items
+        .iter()
+        .map(|i| {
+            crate::relevance::groups_of_nodes(shared, i.node.generation, &[i.node.id])
+                .pop()
+                .flatten()
+        })
+        .collect();
     let new = items
         .iter()
         .map(|i| {
@@ -526,6 +536,16 @@ fn record_trashed(
             }
         }
     }
+    // Learn from the trash ("Trash ×1.1"), and remember each group for a
+    // Put back.
+    if let Ok(entries) = &appended {
+        let learned: Vec<(String, grain_core::relevance::baseline::GroupKey)> = entries
+            .iter()
+            .zip(&groups)
+            .filter_map(|(e, g)| g.clone().map(|g| (e.id.clone(), g)))
+            .collect();
+        crate::relevance::learn_trashed(shared, &learned);
+    }
     Ok(appended?.into_iter().map(entry).collect())
 }
 
@@ -572,6 +592,9 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
             drop(content);
             rewarm(shared, &loaded);
         }
+    }
+    if marked.is_ok() {
+        crate::relevance::learn_put_back(shared, ids);
     }
     marked
 }

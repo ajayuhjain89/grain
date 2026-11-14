@@ -245,6 +245,15 @@ impl Overrides {
         self.not_sensitive.get(key) == Some(&(mtime, size))
     }
 
+    /// Only the "Not sensitive" marks of `self`, over [`Overrides::empty`]:
+    /// every rule on, nothing kept. For judging files once for every
+    /// override state (the FFI's cached smart layer); never saved.
+    pub fn only_not_sensitive(&self) -> Overrides {
+        let mut o = Overrides::empty(Arc::clone(&self.clock));
+        o.not_sensitive = self.not_sensitive.clone();
+        o
+    }
+
     /// How many files are marked "Not sensitive" (a cache key for callers).
     pub fn not_sensitive_len(&self) -> usize {
         self.not_sensitive.len()
@@ -441,6 +450,19 @@ mod tests {
         o2.save().unwrap();
         let (o3, _) = Overrides::load(d.path(), c);
         assert!(o3.rule_on("xcode.derived_data"));
+    }
+
+    #[test]
+    fn only_not_sensitive_keeps_the_marks_and_nothing_else() {
+        let (_d, _c, mut o) = setup(0);
+        let k = key("/Users/me/Downloads/notes.pdf", 9);
+        o.mark_not_sensitive(&k, 100, 2000);
+        o.keep(&key("/k", 3));
+        o.set_rule("smart.screenshots", false);
+        let n = o.only_not_sensitive();
+        assert!(n.is_not_sensitive(&k, 100, 2000));
+        assert!(!n.is_hidden(&key("/k", 3)));
+        assert!(n.rule_on("smart.screenshots"));
     }
 
     #[test]
