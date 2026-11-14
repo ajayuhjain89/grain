@@ -12,6 +12,7 @@ pub mod layout;
 pub mod lens;
 pub mod overrides;
 pub mod qos;
+pub mod relevance;
 pub mod rules;
 pub mod safety;
 pub mod scan;
