@@ -1,22 +1,19 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-14 — milestone 3a DONE and merged to main (c11964b))
-- Milestones 1, 2 and 3a DONE on main: main = origin/main = c11964b.
-- Milestone 3 is three stages:
-  - **3a DONE** (2026-11-14): rules, Suggestions + explainable detail, Junk files, System Data/macOS, three numbers, command rules with Stop, Settings › Cleanup. Branch `m3-system-reclaim` at the commit after cceaad4 (docs). Results docs/m3a-results.md, rulings docs/m3a-rulings.md. make lint && make test green at cceaad4. Final opus review (2 Critical, 10 Important) fixed in two passes.
-  - **3b** (approved 2026-11-13): Smart suggestions. Spec docs/superpowers/specs/2026-11-13-smart-suggestions-design.md, plan docs/superpowers/plans/2026-11-13-smart-suggestions.md (13 tasks).
-  - **3c:** duplicates + Settings › Categories.
-  - Storage Health and Live activity stay in milestone 4. Milestone 5 keeps Organize, backup exclusions and external disks.
-- The 3a follow-up (remove ios.device_backups / assistants.histories, protect MobileSync/Backup, ~/.claude/projects, ~/.codex/sessions, ~/.gemini/tmp) is DONE (3ab8e7a).
-- 3a ledger (git-ignored): .superpowers/sdd/2026-11-09-m3a-system-reclaim/progress.md (+ final-review.md, fix-1/2-report.md).
-- User decisions 2026-11-14 (in spec): Low-confidence rows rank last; Apple's own daemon caches never offered; sidebar Junk total = Junk header (ticked by default); Stop for command runs. From prefs: Biggest wins donut; Not now list with Show again; Low/irreversible review rules start unticked; unknown-date apps on a "Couldn't tell" line.
-- Open 3a findings (carry into 3b or a small follow-up): review Minor M10, M11, M12, M14 (CLI total includes needs-admin bytes); Junk rule box has no mixed state; Suggestions reloads on every app launch/quit (debounce); history Put back a11y unproven; Docker freed bytes use Docker's sizes; perf margin ~26 ms; window render suite slows over its run.
-- Grain.app (build.noindex/Grain.app) HAS Full Disk Access. Window 1280×800. GUI checks: drive by accessibility (System Events `perform action "AXPress"`, sidebar = buttons of group 1 of splitter group 1 of group 1 of window 1; Suggestions rows/list = UI element 1 of scroll area 1 of group 2 …). Synthetic clicks don't work. The user's Spaces switching hides the window — ask them to stay off the Mac during a screen check. `ls` is aliased to eza — use /bin/ls. macOS has no `timeout`: use `perl -e 'alarm N; exec @ARGV' cmd`.
+STATE (last updated: 2026-11-14 — stage 3b BUILT on branch m3b-smart-suggestions, pushed; not merged)
+- main = origin/main = c11964b (milestones 1, 2 and 3a merged).
+- **3b Smart suggestions** on `m3b-smart-suggestions` (from c11964b): Task 0 (Suggestions opens instantly: warm cache, placeholders, keep last page), Tasks 1–13, a Spotlight-off fallback (reads last-opened dates from files; this Mac has indexing off), final opus review (1 Critical, 9 Important) and two fix passes. make lint && make test green at 834c4df; ui-audit 780 views 0 issues; suggestions_ms worst 296/300.
+  - Smart suggestions live INSIDE Suggestions (no new screen): smart rows, quiet "N files kept out because they look personal ›" line → "Probably important to you" page; "How Grain decides" in "How suggestions work"; Settings › Cleanup: learning toggle/reset, "Marked not sensitive" + Protect again.
+  - User decisions 2026-11-14: no Files to review screen; Spotlight-off fallback; a kind counts after ≥5 real opens; never-opened with 5-file proof stays Fairly sure on the 180-day window; smarter keyword rules in long documents.
+  - Ledger (git-ignored): .superpowers/sdd/2026-11-13-smart-suggestions/progress.md (+ preflight.md, final-review.md, fix-1/2-report.md). Results: docs/m3b-results.md.
+- Open: real-disk re-check after the fix pass (needs the user's OK: smart rows count, protected labels, smart detail by hand, AX `description of` rows, first-launch pass-2 time — store v3 re-reads); suggestions() budget margin ~4 ms (3a path) — worth a perf look; launch blank 1.3–2.5 s while the snapshot loads; 3a open minors (M10–M14 of 3a).
+- Next stage after 3b: 3c (duplicates + Settings › Categories).
+- Grain.app has Full Disk Access. GUI checks via accessibility (System Events AXPress; sidebar = buttons of group 1 of splitter group 1 of group 1 of window 1; read row names with `description of`). Ask the user to stay off the Mac during screen checks. `ls` → /bin/ls; no `timeout` → perl alarm. Spotlight returns nothing inside the sandboxed shell — use dangerouslyDisableSandbox for mdfind/mdls checks. The session's permission system blocks agents reading personal file contents; real-disk content checks run through the Grain app with the user's OK.
 
 NEXT
-1. 3a is merged (c11964b). Never touch main without asking.
-2. **Stage 3b:** cut `m3b-smart-suggestions` from main (c11964b), branch already cut (m3b-smart-suggestions, spec+plan amended: no "Files to review" screen — smart suggestions live inside Suggestions); start a new ledger .superpowers/sdd/2026-11-14-m3b-smart-suggestions/, run the pre-flight scan against the 3b plan (check it against 3a's final interfaces: setRunningApps, tickedByDefault, couldntTell, JunkRule.action, RulesPage.notNow, ranking bands), and build its 13 tasks in groups the same way.
-- Optional, ask the user: `cargo clean` (target/ ~12 GB); delete ~401 empty ~/Library/Preferences/grain-test-*.plist; show "245 GB usable of a 256 GB drive".
+1. With the user's OK: the real-disk re-check (≈5 min + background pass 2), update docs/m3b-results.md.
+2. Ask the user whether to merge `m3b-smart-suggestions` into main (never touch main without asking).
+3. Then 3c: brainstorm/spec/plan if not written, new ledger, same build process.
 
 MY STANDING PREFERENCES
 - Use the superpowers:subagent-driven-development approach, but EVERY subagent on model opus.
