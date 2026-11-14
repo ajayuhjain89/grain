@@ -2,18 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Suggestions learn how this user uses their files: usage baselines per kind and folder pick candidates, a content check protects anything sensitive or personal, decisions tune the ranking, and the results show as 3a-shaped smart suggestion rows plus a Files to review screen.
+**Goal:** Suggestions learn how this user uses their files: usage baselines per kind and folder pick candidates, a content check protects anything sensitive or personal, decisions tune the ranking, and the results show as ordinary Suggestions rows (no new screen), with the protected list as a quiet line at the end of Suggestions.
 
 **Architecture:**
 - **Core:** a new `grain-core::relevance` module, all pure and testable: `features` (types + store), `kind`, `baseline`, `sensitive`, `learn`, `smart`.
   - `smart` emits ordinary `junk::Finding`s for **smart rules** declared in `rules/smart.toml`, so `suggest`, `totals`, overrides, the FFI and the 3a screens reuse everything.
   - Text never reaches disk: Swift hands extracted text to Rust in memory (`text_hits`), and Rust keeps only the hits.
-- **Bridge:** `grain-ffi` gains feature ingest, candidate lists, Files to review and learning controls, cached per content version like 3a's `Reclaim`.
+- **Bridge:** `grain-ffi` gains feature ingest, candidate lists, the protected list and learning controls, cached per content version like 3a's `Reclaim`.
 - **App:** a `Relevance/` folder:
   - `SpotlightCollector`: pass 1, one bulk `MDQuery`.
   - `ContentReader`: pass 2 (PDFKit, `NSAttributedString`, plain text, zip listing, ImageIO, Vision), only for candidates.
   - `RelevanceScheduler`: utility QoS, pauses on low battery and during scans.
-  - The Files to review screen and the Settings learning controls.
+  - Inside Suggestions: the "Probably important to you" line and page, "How Grain decides" in "How suggestions work", the Spotlight-off note; and the Settings learning controls. No new sidebar item.
 
 **Tech Stack:** Rust 1.99 (no new crates unless a task names one); Swift 6 / SwiftUI, Swift Testing, SwiftPM (no Xcode); CoreServices `MDQuery`, PDFKit, Vision, ImageIO, AppKit `NSAttributedString`, IOKit power sources; UniFFI `=0.28.3`.
 
@@ -49,7 +49,7 @@
 - **Perf:** with features cached, smart scoring adds ≤ 100 ms to `suggestions()` on the real snapshot; the Spotlight bulk query over this Mac's home finishes ≤ 30 s.
 - **Copy (§6.5, §6.6):**
   - "Screenshots you don't go back to", "Downloads you never opened", "AI images you made once", "Videos you haven't watched in a year", "Installers you already used"
-  - "Files to review", "Probably important to you", "Not sensitive", "How Grain decides", "never opened", "Still reading N images"
+  - "Probably important to you", "files kept out because they look personal", "Not sensitive", "How Grain decides", "never opened", "Still reading N images"
   - "Learn from my choices", "Reset what Grain learned"
   - "Moving it to the Trash removes it from your other devices too"
   - Stays: "Anything you renamed, tagged, filed or keep opening, and anything that looks personal"
@@ -281,7 +281,7 @@
   - `Engine::needs_content(limit: u32) -> Vec<ContentRequest>`, with `ContentRequest { key: FileKeyRec, path: String, kind: KindRec }`, newest first.
   - `Engine::text_hits(text: String) -> TextHitsRec` (in memory; the text is dropped on return)
   - `Engine::put_content(key: FileKeyRec, content: ContentRec)`
-  - `Engine::files_to_review() -> FilesToReview`, with `FilesToReview { groups: Vec<SuggestionRow>, protected: Vec<ProtectedCategory>, pending_images: u32, spotlight_off: bool }` and `ProtectedCategory { category: String, count: u32 }`
+  - Smart groups come back in the existing `suggestions()` page as ordinary `SuggestionRow`s. `SuggestionsPage` gains `protected_count: u32`, `pending_images: u32`, `spotlight_off: bool`; `Engine::protected_files() -> Vec<ProtectedCategory>` with `ProtectedCategory { category: String, count: u32 }` (paged per category as before). No `files_to_review()`.
   - `Engine::protected_page(category: String, offset: u32, limit: u32 /* 50 */) -> Vec<ProtectedItem>`, with `ProtectedItem { key: ItemKeyRec, name, path, reason }`
   - `Engine::mark_not_sensitive(key: ItemKeyRec)` (stored with the overrides as a per-file entry)
   - `Engine::set_learning(on: bool)`, `learning_enabled() -> bool`, `reset_learning()`
@@ -301,7 +301,7 @@
 - [ ] **Step 2: Run** `cargo test -p grain-ffi --features test-hooks --test relevance`. Expected: FAIL.
 - [ ] **Step 3: Implement**, then `make ffi` to regenerate the bindings.
 - [ ] **Step 4: Run** `cargo test -p grain-ffi --features test-hooks && make lint && make perf`. Expected: PASS; `smart_ms` ≤ 100.
-- [ ] **Step 5: Commit** `feat(ffi): relevance ingest, Files to review, learning hooks, smart budget`.
+- [ ] **Step 5: Commit** `feat(ffi): relevance ingest, protected list, learning hooks, smart budget`.
 
 ## App (SwiftUI)
 
@@ -375,28 +375,29 @@
 - [ ] **Step 4: Run** the same. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(app): background relevance scheduling`.
 
-### Task 12: Files to review, detail additions and Settings
+### Task 12: Smart rows in Suggestions, the protected list, detail additions and Settings
 
 **Files:**
-- Create: `app/Sources/Grain/Reclaim/FilesToReviewView.swift`, `app/Sources/Grain/Reclaim/ProtectedListView.swift`
+- Create: `app/Sources/Grain/Reclaim/ProtectedListView.swift` (the "Probably important to you" page, opened in place from Suggestions)
 - Modify:
-  - `SidebarModel.swift`: "Files to review" under Free up space, after Junk files.
+  - `SuggestionsView.swift`: the quiet "N files kept out because they look personal ›" line at the end of the list (after 3a's admin-only note), the Spotlight-off note and "Still reading N images". No new sidebar item (user, 2026-11-14).
+  - `SuggestionsInspector.swift`: "How suggestions work" gains "How Grain decides" (copy from §6.2–§6.4, one short paragraph each).
   - `SuggestionDetailView.swift`: a "Times opened" column for smart rules, "never opened", and Quick Look on Space via `QLPreviewPanel`.
   - `CleanupSettingsView.swift`: the "Learn from my choices" toggle and "Reset what Grain learned" with a confirm.
   - Tests: `ReclaimRenderTests.swift`, `CleanupSettingsTests.swift`, `SidebarModelTests.swift`.
 
-Visuals follow the 3a screens. Files to review: the smart groups as 3a rows; then "Probably important to you" with categories (count, first 50, "Show more", per-row reason and "Not sensitive"); then "How Grain decides" (copy from §6.2–§6.4, one short paragraph each). When `spotlight_off`: an inline note with how to turn Spotlight on. When `pending_images > 0`: "Still reading N images".
+Visuals follow the 3a screens. Smart groups are ordinary Suggestions rows, ranked with the packs. The "Probably important to you" page: categories (count, first 50, "Show more", per-row reason and "Not sensitive"), with a breadcrumb back to Suggestions like the detail view. When `spotlight_off`: a quiet note in Suggestions with how to turn Spotlight on. When `pending_images > 0`: "Still reading N images".
 
-- [ ] **Step 1: Write the failing tests:** `sidebarHasFilesToReview`, `protectedCategoriesPageFifty`, `notSensitiveCallsTheEngine`, `spotlightOffShowsTheNote`, `detailShowsTimesOpenedAndNeverOpened`, `learningToggleAndResetCallTheEngine`.
+- [ ] **Step 1: Write the failing tests:** `suggestionsEndsWithTheProtectedLine`, `sidebarHasNoNewItem`, `protectedCategoriesPageFifty`, `notSensitiveCallsTheEngine`, `spotlightOffShowsTheNote`, `detailShowsTimesOpenedAndNeverOpened`, `learningToggleAndResetCallTheEngine`.
 - [ ] **Step 2: Run** `scripts/swift-test.sh --package-path app --filter 'ReclaimRenderTests|CleanupSettingsTests|SidebarModelTests'`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the same. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(app): Files to review, protected list and learning settings`.
+- [ ] **Step 5: Commit** `feat(app): smart rows and the protected list in Suggestions, learning settings`.
 
 ### Task 13: Audit, acceptance and results
 
 **Files:**
-- Modify: `app/Sources/Grain/Debug/AuditScene.swift` (states `filesToReview`, `filesToReviewSpotlightOff`, `protectedList`, `smartDetail`, `settings(.cleanup)` with learning), `app/Tests/GrainTests/UIAuditTests.swift`
+- Modify: `app/Sources/Grain/Debug/AuditScene.swift` (states `suggestionsSmart`, `suggestionsSpotlightOff`, `protectedList`, `smartDetail`, `settings(.cleanup)` with learning), `app/Tests/GrainTests/UIAuditTests.swift`
 - Create: `docs/m3b-results.md`
 - Modify: `docs/next-session-prompt.md`
 

@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-13
 - **Status:** Ready for user approval (self-review, builder check and both user questions done)
-- **Builds on:** the product spec [`2026-10-30-grain-storage-manager-design.md`](2026-10-30-grain-storage-manager-design.md) (its `relevance` module and "Files to review", until now milestone 5) and the 3a spec [`2026-11-09-m3a-system-reclaim-design.md`](2026-11-09-m3a-system-reclaim-design.md) (Suggestions, evidence, confidence, Keep / Not now, the detail view). Where this document and the product spec differ on relevance, this document wins.
+- **Builds on:** the product spec [`2026-10-30-grain-storage-manager-design.md`](2026-10-30-grain-storage-manager-design.md) (its `relevance` module and "Files to review", until now milestone 5 — in 3b these live inside Suggestions, §11) and the 3a spec [`2026-11-09-m3a-system-reclaim-design.md`](2026-11-09-m3a-system-reclaim-design.md) (Suggestions, evidence, confidence, Keep / Not now, the detail view). Where this document and the product spec differ on relevance, this document wins.
 
 ## 1. Intent
 
@@ -60,7 +60,7 @@ The user picked **A**.
 ## 5. Where it fits
 
 - **3a** finishes as planned (rule packs, Suggestions, detail view, Junk files, System Data).
-- **3b (this spec): Smart suggestions.** Includes "Files to review" with the protected "Probably important to you" group. Screenshots and AI images become smart groups here, not a fixed pack.
+- **3b (this spec): Smart suggestions.** Not a new feature or screen: it makes the 3a Suggestions smarter. Smart groups are ordinary Suggestions rows, and the protected "Probably important to you" list is a quiet line at the end of Suggestions (§6.5, §11). Screenshots and AI images become smart groups here, not a fixed pack.
 - **3c:** Duplicates and Settings › Categories (previously "3b").
 - **Milestone 5** keeps Organize, `backup` / Time Machine exclusions and external disks; its relevance work moves here.
 
@@ -84,7 +84,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 
 - **Two passes, and only candidates are read.** Pass 1, for every file in scope: the Spotlight bulk query and cheap metadata (seconds). Rust builds baselines and picks **candidates**, files past their window (§6.2). Pass 2, **only for candidates**: text, archive listing and Vision, newest-first, at utility QoS, paused while on battery below 20 % and while a scan runs. Files that aren't candidates are never read, which keeps Vision work to a few thousand files, not every image on the Mac. Results stream in, and suggestions update as they arrive.
 - **Feature store:** Rust owns it. Swift extracts and hands batches over FFI, and Rust persists them in one versioned file in Grain's support folder, keyed by `(dev, inode, mtime, size)`. It holds **features only** (dates, counts, flags, categories, pattern hits), never extracted text, and has file mode 0600. A changed file is re-read; a deleted file is dropped.
-- **Spotlight off or the folder not indexed:** no usage signals, so no smart suggestions for those files (anti-goal 3). The Files to review screen says why and how to turn Spotlight on.
+- **Spotlight off or the folder not indexed:** no usage signals, so no smart suggestions for those files (anti-goal 3). Suggestions says why, in a quiet note, and how to turn Spotlight on.
 
 ### 6.2 Baselines: "your usual window" (Rust, `relevance::baseline`)
 
@@ -99,7 +99,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 
 ### 6.3 Sensitivity (Rust decides from Swift features, `relevance::sensitive`)
 
-**The rule:** a file judged `sensitive` or `maybe` is **protected**. It is never in Suggestions, Junk files, a Clean action or any reclaim total. It appears only in **"Probably important to you"** on Files to review, with the reason ("Looks like an identity document · text recognised on the Mac").
+**The rule:** a file judged `sensitive` or `maybe` is **protected**. It is never in Suggestions, Junk files, a Clean action or any reclaim total. It appears only in **"Probably important to you"** (the quiet line at the end of Suggestions), with the reason ("Looks like an identity document · text recognised on the Mac").
 
 **Categories:** identity; financial (cards, bank, tax, invoices, payslips); medical; legal and contracts; education and work (CVs, results, transcripts, offer letters, certificates); credentials and secrets; private communication (chat and mail exports); personal photos.
 
@@ -129,7 +129,9 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 
 - **Suggestions:** smart groups appear as rows next to the 3a packs, for example "Screenshots you don't go back to", "Downloads you never opened", "AI images you made once", "Videos you haven't watched in a year", "Installers you already used". (The last two replace 3a packs; see §6.7.) Each row uses the 3a row (evidence line, confidence dots, `review` tag, size). A group appears only with at least one item and is ranked like any review suggestion.
 - **Detail view (3a):** per file: name, path, last opened (or "never opened"), times opened, frees, Keep · Not now, and a Quick Look preview. The inspector's "Why Grain suggests this" quotes the baseline and evidence; "Stays" says "Anything you renamed, tagged, filed or keep opening, and anything that looks personal".
-- **Files to review** (new sidebar item under Free up space): every smart group in full, plus the protected **"Probably important to you"** group and a short "How Grain decides" note.
+- **No new sidebar item or screen** (user, 2026-11-14): smart suggestions are part of Suggestions. Two extras live inside it:
+  - **"Probably important to you"**: a quiet line at the end of the Suggestions list ("312 files kept out because they look personal ›", like 3a's admin-only note), which opens its own detail page in place, the way a suggestion row does.
+  - **"How Grain decides"**: folded into the inspector's existing "How suggestions work" panel (your usual window, what counts as personal, learning from your choices; one short paragraph each).
   - "Probably important to you" lists only **candidates that were protected**: files Grain would otherwise have suggested. That keeps it bounded (camera photos that aren't candidates never enter it).
   - It's grouped by category with counts. Each category shows its first 50 files, and more page in on demand. Each file has its reason and "Not sensitive".
 - No notifications or prompts about personal files.
@@ -153,13 +155,13 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 
 - **Swift:** `RelevanceCollector` (Spotlight bulk query, ImageIO, PDFKit, Vision, cache) feeding features to the engine through new FFI calls (`set_relevance_features(batch)`, streamed).
 - **Rust:** `relevance` with `baseline`, `sensitive`, `learn`, and a `smart` producer that emits 3a-shaped `Finding`s and `Evidence`, so `suggest`, `totals`, overrides and the detail view work unchanged.
-- **FFI:** `files_to_review()`, `mark_not_sensitive(key)`, `reset_learning()`, `set_learning(on)`; suggestions and detail gain the smart groups automatically.
+- **FFI:** `protected_files()` (the "Probably important to you" list), `mark_not_sensitive(key)`, `reset_learning()`, `set_learning(on)`; suggestions and detail gain the smart groups automatically.
 
 ## 8. Errors
 
 | Case | Behaviour |
 |---|---|
-| Spotlight off / folder not indexed | No smart suggestions there; Files to review explains how to turn it on |
+| Spotlight off / folder not indexed | No smart suggestions there; a quiet note in Suggestions explains how to turn it on |
 | Vision not finished | Documents and images not yet judged aren't suggested; a progress line says "Still reading N images" |
 | Cache unreadable | Moved aside, rebuilt in the background; a one-time notice |
 | File changed since judged | Re-read before it is shown; Move to Trash re-verifies (3a) |
@@ -184,6 +186,8 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 ## 11. Calls made in review (2026-11-13)
 
 Only candidates are read in pass 2; whole projects and notes vaults are excluded; screenshot and download folders aren't "filing"; Grain reads text itself for PDF, Word-type and plain formats; unreadable means not suggested; faces, camera videos and voice recordings are personal; all term languages always; format-only IDs need a term; kind groups that don't record use are skipped; low confidence is never suggested; the learning numbers; Rust owns the feature store; "Probably important" is bounded and paged; iCloud consequence line; 3a's age-only packs replaced.
+
+- **2026-11-14 (user): no "Files to review" screen.** Smart suggestions build on Suggestions; they are not a separate feature. The protected list is a quiet line at the end of Suggestions that opens in place; "How Grain decides" joins "How suggestions work". The plan's Task 12 changed to match.
 
 ## 12. Left to the builder
 

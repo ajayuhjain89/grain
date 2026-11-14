@@ -15,7 +15,7 @@ STATE (last updated: 2026-11-14 — milestone 3a DONE and merged to main (c11964
 
 NEXT
 1. 3a is merged (c11964b). Never touch main without asking.
-2. **Stage 3b:** cut `m3b-smart-suggestions` from main (c11964b), start a new ledger .superpowers/sdd/2026-11-14-m3b-smart-suggestions/, run the pre-flight scan against the 3b plan (check it against 3a's final interfaces: setRunningApps, tickedByDefault, couldntTell, JunkRule.action, RulesPage.notNow, ranking bands), and build its 13 tasks in groups the same way.
+2. **Stage 3b:** cut `m3b-smart-suggestions` from main (c11964b), branch already cut (m3b-smart-suggestions, spec+plan amended: no "Files to review" screen — smart suggestions live inside Suggestions); start a new ledger .superpowers/sdd/2026-11-14-m3b-smart-suggestions/, run the pre-flight scan against the 3b plan (check it against 3a's final interfaces: setRunningApps, tickedByDefault, couldntTell, JunkRule.action, RulesPage.notNow, ranking bands), and build its 13 tasks in groups the same way.
 - Optional, ask the user: `cargo clean` (target/ ~12 GB); delete ~401 empty ~/Library/Preferences/grain-test-*.plist; show "245 GB usable of a 256 GB drive".
 
 MY STANDING PREFERENCES
