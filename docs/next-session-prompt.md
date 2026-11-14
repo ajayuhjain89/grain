@@ -1,7 +1,7 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-14 — milestone 3a DONE on branch m3-system-reclaim, pushed; not merged)
-- Milestones 1 and 2 DONE on main: main = origin/main = 9775573.
+STATE (last updated: 2026-11-14 — milestone 3a DONE and merged to main (c11964b))
+- Milestones 1, 2 and 3a DONE on main: main = origin/main = c11964b.
 - Milestone 3 is three stages:
   - **3a DONE** (2026-11-14): rules, Suggestions + explainable detail, Junk files, System Data/macOS, three numbers, command rules with Stop, Settings › Cleanup. Branch `m3-system-reclaim` at the commit after cceaad4 (docs). Results docs/m3a-results.md, rulings docs/m3a-rulings.md. make lint && make test green at cceaad4. Final opus review (2 Critical, 10 Important) fixed in two passes.
   - **3b** (approved 2026-11-13): Smart suggestions. Spec docs/superpowers/specs/2026-11-13-smart-suggestions-design.md, plan docs/superpowers/plans/2026-11-13-smart-suggestions.md (13 tasks).
@@ -14,8 +14,8 @@ STATE (last updated: 2026-11-14 — milestone 3a DONE on branch m3-system-reclai
 - Grain.app (build.noindex/Grain.app) HAS Full Disk Access. Window 1280×800. GUI checks: drive by accessibility (System Events `perform action "AXPress"`, sidebar = buttons of group 1 of splitter group 1 of group 1 of window 1; Suggestions rows/list = UI element 1 of scroll area 1 of group 2 …). Synthetic clicks don't work. The user's Spaces switching hides the window — ask them to stay off the Mac during a screen check. `ls` is aliased to eza — use /bin/ls. macOS has no `timeout`: use `perl -e 'alarm N; exec @ARGV' cmd`.
 
 NEXT
-1. Ask the user whether to merge `m3-system-reclaim` into main (never touch main without asking).
-2. **Stage 3b:** cut `m3b-smart-suggestions` from `m3-system-reclaim` (or main after merge), start a new ledger .superpowers/sdd/2026-11-14-m3b-smart-suggestions/, run the pre-flight scan against the 3b plan (check it against 3a's final interfaces: setRunningApps, tickedByDefault, couldntTell, JunkRule.action, RulesPage.notNow, ranking bands), and build its 13 tasks in groups the same way.
+1. 3a is merged (c11964b). Never touch main without asking.
+2. **Stage 3b:** cut `m3b-smart-suggestions` from main (c11964b), start a new ledger .superpowers/sdd/2026-11-14-m3b-smart-suggestions/, run the pre-flight scan against the 3b plan (check it against 3a's final interfaces: setRunningApps, tickedByDefault, couldntTell, JunkRule.action, RulesPage.notNow, ranking bands), and build its 13 tasks in groups the same way.
 - Optional, ask the user: `cargo clean` (target/ ~12 GB); delete ~401 empty ~/Library/Preferences/grain-test-*.plist; show "245 GB usable of a 256 GB drive".
 
 MY STANDING PREFERENCES
