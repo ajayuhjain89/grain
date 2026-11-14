@@ -88,8 +88,16 @@ struct SidebarRow: View {
                     .foregroundStyle(Tokens.ink3)
                     .lineLimit(1)
                     .fixedSize()
+                    .transition(.opacity)
+            } else if model.valuePending(for: item) {
+                // Where the value will be, until it is known.
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Tokens.hover)
+                    .frame(width: 34, height: 9)
+                    .transition(.opacity)
             }
         }
+        .animation(Motion.Launch.animation, value: model.value(for: item) == nil)
         .padding(.horizontal, 10)
         .frame(height: 30)
         .background {
@@ -103,7 +111,7 @@ struct SidebarRow: View {
         // does nothing and has no name: name it and make pressing select.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(model.value(for: item) ?? "")
+        .accessibilityValue(model.value(for: item) ?? (model.valuePending(for: item) ? "Loading" : ""))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { model.selection = item }
     }

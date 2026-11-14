@@ -34,6 +34,9 @@ final class AppModel {
     @ObservationIgnored let sleeper: any Sleeper
 
     private(set) var phase: AppPhase = .launching
+    /// The snapshot is still loading (the engine reads it off the main
+    /// thread): every screen shows its loading state meanwhile.
+    var isLoadingSnapshot: Bool { phase == .launching }
     /// The engine; made by `launch()` unless one was passed in.
     private(set) var engine: (any EngineAPI)?
     /// The disk as the loaded index sees it; `nil` before the first index.

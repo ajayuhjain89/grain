@@ -74,6 +74,20 @@ enum Motion {
         }
     }
 
+    /// The window's first screen giving way to the loaded one: the launch's
+    /// placeholders (the map's grey blocks, the lists' grey rows) fade out
+    /// as the content fades in, 250 ms; under Reduce Motion, the 150 ms
+    /// crossfade.
+    enum Launch {
+        static let duration: TimeInterval = 0.25
+
+        static func animation(reduceMotion: Bool) -> Animation {
+            reduceMotion ? Motion.reduced : .easeOut(duration: duration)
+        }
+
+        @MainActor static var animation: Animation { animation(reduceMotion: Motion.reduceMotion) }
+    }
+
     /// Search fly-to: the zoom per level.
     static let flyStep: TimeInterval = 0.22
 

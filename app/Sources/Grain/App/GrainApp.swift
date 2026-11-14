@@ -45,38 +45,21 @@ struct MainWindow: View {
             SidebarView(model: sidebar)
                 .navigationSplitViewColumnWidth(228)
         } detail: {
-            switch model.phase {
-            case .launching:
-                Tokens.sheet
-            case .onboarding:
-                OnboardingView(model: model)
-            case .scanning, .ready:
-                switch sidebar.screen {
-                case .history:
-                    HistoryScreen(app: model, windowWidth: width)
-                case .map:
-                    MapArea(model: model, windowWidth: width)
-                case .suggestions:
-                    SuggestionsScreen(reclaim: sidebar.reclaim, relevance: sidebar.relevance, windowWidth: width) { node in
-                        // Clicking an item's name flies to it in the map.
-                        model.requestFly(to: node)
-                        sidebar.selection = .disk
-                    }
-                case .junk:
-                    JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
-                case .systemData:
-                    SystemDataScreen(reclaim: sidebar.reclaim, windowWidth: width, fly: { node in
-                        // Show in map flies to it.
-                        model.requestFly(to: node)
-                        sidebar.selection = .disk
-                    }, review: {
-                        // Move to Trash… opened the items' suggestion.
-                        sidebar.selection = .suggestions
-                    })
-                case .macOS:
-                    MacOSScreen(reclaim: sidebar.reclaim, windowWidth: width) { sidebar.selection = .systemData }
+            ZStack {
+                switch DetailContent.of(phase: model.phase, screen: sidebar.screen) {
+                case .onboarding:
+                    OnboardingView(model: model)
+                case let .loading(screen):
+                    // Never the plain sheet while the snapshot loads.
+                    LaunchPlaceholder(screen: screen, windowWidth: width)
+                        .transition(.opacity)
+                case let .screen(screen):
+                    detail(screen)
+                        .transition(.opacity)
                 }
             }
+            // The placeholders fade out as the loaded screen fades in.
+            .animation(Motion.Launch.animation, value: model.isLoadingSnapshot)
         }
         .frame(minWidth: 960, minHeight: 620)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -92,6 +75,35 @@ struct MainWindow: View {
             #if DEBUG
             if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }
             #endif
+        }
+    }
+
+    /// A screen of the detail.
+    @ViewBuilder private func detail(_ screen: DetailScreen) -> some View {
+        switch screen {
+        case .history:
+            HistoryScreen(app: model, windowWidth: width)
+        case .map:
+            MapArea(model: model, windowWidth: width)
+        case .suggestions:
+            SuggestionsScreen(reclaim: sidebar.reclaim, relevance: sidebar.relevance, windowWidth: width) { node in
+                // Clicking an item's name flies to it in the map.
+                model.requestFly(to: node)
+                sidebar.selection = .disk
+            }
+        case .junk:
+            JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
+        case .systemData:
+            SystemDataScreen(reclaim: sidebar.reclaim, windowWidth: width, fly: { node in
+                // Show in map flies to it.
+                model.requestFly(to: node)
+                sidebar.selection = .disk
+            }, review: {
+                // Move to Trash… opened the items' suggestion.
+                sidebar.selection = .suggestions
+            })
+        case .macOS:
+            MacOSScreen(reclaim: sidebar.reclaim, windowWidth: width) { sidebar.selection = .systemData }
         }
     }
 }
