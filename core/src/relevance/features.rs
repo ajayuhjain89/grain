@@ -103,6 +103,10 @@ pub enum SensitiveCategory {
     Credentials,
     Communication,
     PersonalMedia,
+    /// Personal, but no one category is clear (final review I2, I3): weak
+    /// terms of two categories, or a photo of a document with no telling
+    /// text. "Looks like it holds personal details".
+    Other,
 }
 
 /// Which categories a text hit, and how. Categories only: never the text,
@@ -115,9 +119,10 @@ pub struct TextHits {
     /// A number with the right format but no checksum to test, and whether a
     /// term of its category was nearby.
     pub format_only: Vec<(SensitiveCategory, bool)>,
-    /// A strong term of that category.
+    /// A strong term of that category, once per use (up to 20 per
+    /// category): the counts choose the label.
     pub strong_terms: Vec<SensitiveCategory>,
-    /// A weak term of that category.
+    /// A weak term of that category, once per use (up to 20 per category).
     pub weak_terms: Vec<SensitiveCategory>,
 }
 

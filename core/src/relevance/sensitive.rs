@@ -33,6 +33,20 @@
 //!    alone (ruling F9).
 //! 10. Otherwise no.
 //!
+//! **Long documents** (user decision D2, 2026-11-14): in a text over
+//! [`LONG_WORDS`] words a strong term counts only in the first
+//! [`TITLE_WORDS`] words or when used [`REPEATED`] times, and a weak term
+//! only beside a different weak term of its category (within
+//! [`CLUSTER_WORDS`] words). Checked numbers, format-only IDs, short texts
+//! and file names keep the strict rules. A "title" term ("Resume", "CV")
+//! counts only on a title line near the start, or in the file name.
+//!
+//! **The label** follows the evidence, never the enum's order (final review
+//! I2): the category with the most strong terms, else a checked number's,
+//! else a format-only ID's beside its term, else the one category with
+//! clearly the most weak terms, else "Looks like it holds personal details"
+//! ([`SensitiveCategory::Other`]).
+//!
 //! The reason names the category and how Grain knows, never what matched.
 
 use super::features::{FileFeatures, FileKey, Meta, SensitiveCategory, TextHits, Usage};
@@ -47,6 +61,23 @@ pub use super::ids::{iban_mod97, luhn, verhoeff};
 pub const TEXT_CAP: usize = 1 << 20;
 /// A format-only ID counts as "next to" a term within this many words.
 const NEAR_WORDS: usize = 20;
+/// A text longer than this many words is a long document (user decision
+/// D2, 2026-11-14): its terms count only where they mean something.
+pub const LONG_WORDS: usize = 2_000;
+/// A long document's title area: its first this many words. A strong term
+/// counts there, or anywhere when it is used [`REPEATED`] times.
+pub const TITLE_WORDS: usize = 300;
+/// A strong term used this many times in a long document counts anywhere.
+pub const REPEATED: usize = 3;
+/// In a long document a weak term counts only in a cluster: another weak
+/// term of its category within this many words.
+pub const CLUSTER_WORDS: usize = 30;
+/// A "title" term ("Resume", "CV") counts only on a title line in the first
+/// this many words of any text (about 300 characters), or in the file name.
+pub const TITLE_ONLY_WORDS: usize = 50;
+/// Each category is counted up to this many times (the counts only rank the
+/// categories for the label).
+const COUNT_CAP: usize = 20;
 
 /// The verdict on one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -82,6 +113,7 @@ pub fn category_words(c: SensitiveCategory) -> &'static str {
         SensitiveCategory::Credentials => "Looks like a key, password or secret",
         SensitiveCategory::Communication => "Looks like private messages",
         SensitiveCategory::PersonalMedia => "Looks like a personal photo, video or recording",
+        SensitiveCategory::Other => "Looks like it holds personal details",
     }
 }
 
@@ -129,10 +161,24 @@ fn phrase(s: &str) -> Vec<String> {
     words(s).into_iter().map(|(_, w)| w).collect()
 }
 
+/// How much one term says (`terms/*.txt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strength {
+    /// Alone it makes a text sensitive.
+    Strong,
+    /// Strong, but only in a title: the file name or the first
+    /// [`TITLE_ONLY_WORDS`] words ("Resume", "CV": final review I2).
+    Title,
+    /// Alone it makes a text "maybe".
+    Weak,
+}
+
 struct Term {
     rest: Vec<String>,
     category: SensitiveCategory,
-    strong: bool,
+    strength: Strength,
+    /// Tells two terms apart (a cluster needs two different ones).
+    id: usize,
 }
 
 /// First word → the terms starting with it.
@@ -159,7 +205,7 @@ fn category_named(s: &str) -> Option<SensitiveCategory> {
 
 /// One line of a term file, or why it is wrong. Blank lines and `#`
 /// comments are `Ok(None)`.
-fn parse_line(line: &str) -> Result<Option<(SensitiveCategory, bool, Vec<String>)>, String> {
+fn parse_line(line: &str) -> Result<Option<(SensitiveCategory, Strength, Vec<String>)>, String> {
     let line = line.trim_end_matches('\r');
     if line.trim().is_empty() || line.starts_with('#') {
         return Ok(None);
@@ -171,33 +217,37 @@ fn parse_line(line: &str) -> Result<Option<(SensitiveCategory, bool, Vec<String>
         return Err(format!("not category<TAB>strength<TAB>term: {line:?}"));
     };
     let category = category_named(cat).ok_or_else(|| format!("unknown category {cat:?}"))?;
-    let strong = match strength {
-        "strong" => true,
-        "weak" => false,
+    let strength = match strength {
+        "strong" => Strength::Strong,
+        "title" => Strength::Title,
+        "weak" => Strength::Weak,
         _ => return Err(format!("unknown strength {strength:?}")),
     };
     let words = phrase(term);
     if words.is_empty() {
         return Err(format!("empty term: {line:?}"));
     }
-    Ok(Some((category, strong, words)))
+    Ok(Some((category, strength, words)))
 }
 
 fn terms() -> &'static TermIndex {
     static TERMS: OnceLock<TermIndex> = OnceLock::new();
     TERMS.get_or_init(|| {
         let mut idx: TermIndex = HashMap::new();
+        let mut id = 0;
         for (_, src) in TERM_FILES {
             // A bad line is skipped here; `term_files_parse` fails on it.
-            for (category, strong, mut words) in
+            for (category, strength, mut words) in
                 src.lines().filter_map(|l| parse_line(l).ok().flatten())
             {
                 let first = words.remove(0);
                 idx.entry(first).or_default().push(Term {
                     rest: words,
                     category,
-                    strong,
+                    strength,
+                    id,
                 });
+                id += 1;
             }
         }
         idx
@@ -233,19 +283,76 @@ fn cap(text: &str, max: usize) -> &str {
 /// What `text` holds, as categories only (the text itself is not kept).
 /// Only the first [`TEXT_CAP`] bytes are read.
 pub fn text_hits(text: &str) -> TextHits {
+    hits_in(text, false)
+}
+
+/// A line that reads as a title: at most 8 words, each starting with a
+/// capital, a digit or a mark, apart from short joining words ("Resume of
+/// Anil Kumar", "RESUME", never "Resume execution after the trap").
+fn title_line(text: &str, at: usize) -> bool {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let line = &text[start..end];
+    let ws: Vec<&str> = line.split_whitespace().collect();
+    ws.len() <= 8
+        && ws.iter().all(|w| {
+            let first = w.chars().find(|c| c.is_alphanumeric());
+            match first {
+                Some(c) if c.is_lowercase() => {
+                    matches!(
+                        *w,
+                        "of" | "for" | "and" | "the" | "a" | "an" | "in" | "to" | "-"
+                    )
+                }
+                _ => true,
+            }
+        })
+}
+
+/// [`text_hits`], or a file name's hits (`name`: a name is a title, so a
+/// title term always counts in it).
+fn hits_in(text: &str, name: bool) -> TextHits {
     let text = cap(text, TEXT_CAP);
     let ws = words(text);
     let mut hits = TextHits::default();
     let idx = terms();
+    // Every term found: (word position, category, strength, term id).
+    let mut found_terms: Vec<(usize, SensitiveCategory, Strength, usize)> = Vec::new();
     for i in 0..ws.len() {
         if let Some(list) = idx.get(&ws[i].1) {
             for t in list.iter().filter(|t| matches_at(&ws, i, &t.rest)) {
-                if t.strong {
-                    hits.strong_terms.push(t.category);
-                } else {
-                    hits.weak_terms.push(t.category);
-                }
+                found_terms.push((i, t.category, t.strength, t.id));
             }
+        }
+    }
+    let long = ws.len() > LONG_WORDS;
+    let uses = |id: usize| found_terms.iter().filter(|t| t.3 == id).count();
+    for &(pos, category, strength, id) in &found_terms {
+        let counts = match strength {
+            Strength::Title => name || (pos < TITLE_ONLY_WORDS && title_line(text, ws[pos].0)),
+            // D2: in a long document, in the title area or repeated.
+            Strength::Strong => !long || pos < TITLE_WORDS || uses(id) >= REPEATED,
+            // D2: in a long document, only in a cluster.
+            Strength::Weak => {
+                !long
+                    || found_terms.iter().any(|&(p, c, s, other)| {
+                        s == Strength::Weak
+                            && c == category
+                            && other != id
+                            && p.abs_diff(pos) <= CLUSTER_WORDS
+                    })
+            }
+        };
+        if !counts {
+            continue;
+        }
+        let list = if strength == Strength::Weak {
+            &mut hits.weak_terms
+        } else {
+            &mut hits.strong_terms
+        };
+        if list.iter().filter(|&&c| c == category).count() < COUNT_CAP {
+            list.push(category);
         }
     }
     // A password export: a first line naming a password column and a user
@@ -294,10 +401,10 @@ pub fn text_hits(text: &str) -> TextHits {
     hits.validated.dedup();
     hits.format_only.sort();
     hits.format_only.dedup();
+    // Terms keep one entry per use (up to COUNT_CAP): the counts choose the
+    // label (final review I2).
     hits.strong_terms.sort();
-    hits.strong_terms.dedup();
     hits.weak_terms.sort();
-    hits.weak_terms.dedup();
     hits
 }
 
@@ -407,22 +514,85 @@ fn is_voice(name: &str, content_type: &str) -> bool {
         || content_type == "com.apple.quicktime-audio"
 }
 
-/// Rules 2–4 on one set of hits.
+/// The order a tie between categories is broken in: Identity last among
+/// the document kinds, so it labels a file only when it is the only kind of
+/// evidence (final review I2).
+const LABEL_ORDER: [SensitiveCategory; 9] = [
+    SensitiveCategory::Financial,
+    SensitiveCategory::Medical,
+    SensitiveCategory::Legal,
+    SensitiveCategory::EducationWork,
+    SensitiveCategory::Credentials,
+    SensitiveCategory::Communication,
+    SensitiveCategory::PersonalMedia,
+    SensitiveCategory::Identity,
+    SensitiveCategory::Other,
+];
+
+fn label_rank(c: SensitiveCategory) -> usize {
+    LABEL_ORDER
+        .iter()
+        .position(|&x| x == c)
+        .unwrap_or(LABEL_ORDER.len())
+}
+
+/// The category seen most often in `cats`, ties broken by [`LABEL_ORDER`].
+fn most(cats: &[SensitiveCategory]) -> Option<SensitiveCategory> {
+    LABEL_ORDER
+        .iter()
+        .map(|&c| (cats.iter().filter(|&&x| x == c).count(), c))
+        .filter(|&(n, _)| n > 0)
+        .min_by_key(|&(n, c)| (std::cmp::Reverse(n), label_rank(c)))
+        .map(|(_, c)| c)
+}
+
+/// The one category seen more often than any other in `cats`, if there is
+/// one.
+fn clearly_most(cats: &[SensitiveCategory]) -> Option<SensitiveCategory> {
+    let mut counts: Vec<usize> = LABEL_ORDER
+        .iter()
+        .map(|&c| cats.iter().filter(|&&x| x == c).count())
+        .collect();
+    let best = most(cats)?;
+    counts.sort_unstable_by(|a, b| b.cmp(a));
+    (counts.len() < 2 || counts[0] > counts[1]).then_some(best)
+}
+
+/// The label of a protected text: the category with the most strong terms;
+/// else a checked number's; else a format-only ID's beside its term; else
+/// the one category with clearly the most weak terms; else
+/// [`SensitiveCategory::Other`] ("Looks like it holds personal details").
+/// Never the enum's order (final review I2: an income tax return beside a
+/// PAN is financial, not identity).
+fn label(h: &TextHits) -> SensitiveCategory {
+    let near: Vec<SensitiveCategory> = h
+        .format_only
+        .iter()
+        .filter(|(_, n)| *n)
+        .map(|(c, _)| *c)
+        .collect();
+    let alone: Vec<SensitiveCategory> = h.format_only.iter().map(|(c, _)| *c).collect();
+    most(&h.strong_terms)
+        .or_else(|| most(&h.validated))
+        .or_else(|| most(&near))
+        .or_else(|| clearly_most(&h.weak_terms))
+        .or_else(|| most(&alone))
+        .unwrap_or(SensitiveCategory::Other)
+}
+
+/// Rules 2–4 on one set of hits: whether they protect the file (decided as
+/// before), labelled by [`label`].
 fn from_hits(h: &TextHits, how: &str) -> Option<(Sensitivity, String)> {
-    if let Some(&c) = h.validated.first() {
-        return Some((Sensitivity::Sensitive(c), because(c, how)));
-    }
-    if let Some(&(c, _)) = h.format_only.iter().find(|(_, near)| *near) {
-        return Some((Sensitivity::Sensitive(c), because(c, how)));
-    }
-    if let Some(&c) = h.strong_terms.first() {
-        return Some((Sensitivity::Sensitive(c), because(c, how)));
-    }
     let mut cats: Vec<SensitiveCategory> = h.weak_terms.clone();
     cats.sort();
     cats.dedup();
-    if cats.len() >= 2 {
-        return Some((Sensitivity::Sensitive(cats[0]), because(cats[0], how)));
+    let sensitive = !h.validated.is_empty()
+        || h.format_only.iter().any(|(_, near)| *near)
+        || !h.strong_terms.is_empty()
+        || cats.len() >= 2;
+    if sensitive {
+        let c = label(h);
+        return Some((Sensitivity::Sensitive(c), because(c, how)));
     }
     if let Some(&(c, _)) = h.format_only.first() {
         return Some((Sensitivity::Maybe(c), because(c, how)));
@@ -475,7 +645,7 @@ fn archive_verdict(names: &[String]) -> (Option<(Sensitivity, String)>, bool) {
             return (Some((Sensitivity::Sensitive(c), because(c, HOW))), unread);
         }
         // The whole path: folder names say things too.
-        match from_hits(&text_hits(full), HOW) {
+        match from_hits(&hits_in(full, true), HOW) {
             Some(v @ (Sensitivity::Sensitive(_), _)) => return (Some(v), unread),
             Some(v) => {
                 maybe.get_or_insert(v);
@@ -527,7 +697,7 @@ pub fn judge(f: &FileFeatures, kind: KindGroup) -> (Sensitivity, String) {
     let vision = content.and_then(|c| c.vision.as_ref());
     // 2–4 on what was read, what was recognised and the name, then across
     // them (terms of two categories from two sources).
-    let name_hits = text_hits(&f.name);
+    let name_hits = hits_in(&f.name, true);
     let mut all = TextHits::default();
     let sources = [
         (text, "text read on the Mac"),
@@ -1012,9 +1182,14 @@ mod tests {
             verdict(&read("CV_2024.pdf", "hello")),
             Sensitivity::Sensitive(EducationWork)
         );
-        // Weak terms from two categories are sensitive; one is maybe.
+        // Weak terms from two categories are sensitive, labelled with no
+        // one category when neither is clear; one is maybe.
         assert_eq!(
             verdict(&read("a.txt", "the hospital invoice")),
+            Sensitivity::Sensitive(Other)
+        );
+        assert_eq!(
+            verdict(&read("a.txt", "the hospital invoice and receipt")),
             Sensitivity::Sensitive(Financial)
         );
         assert_eq!(

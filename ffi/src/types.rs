@@ -987,6 +987,9 @@ pub enum CategoryRec {
     Credentials,
     Communication,
     PersonalMedia,
+    /// Personal, but no one category is clear ("Looks like it holds
+    /// personal details"; final review I2, I3). Its id is `other`.
+    Other,
 }
 
 /// A number with the right format but no checksum, and whether a term of

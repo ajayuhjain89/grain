@@ -1,8 +1,17 @@
 # Sensitive terms, English. One per line: category<TAB>strength<TAB>term.
 # Categories: identity, financial, medical, legal, education_work,
-# credentials, communication, personal_media. Strength: strong or weak.
+# credentials, communication, personal_media. Strength: strong, title or weak.
 # Matched as whole words, any case. A strong term, or terms of two
 # categories, makes a text sensitive; one weak term makes it "maybe".
+# A "title" term is strong only in the file name or a text's first 50
+# words (a title). In a text over 2,000 words (user decision D2,
+# 2026-11-14) a strong term counts only in the first 300 words or when used
+# 3 times, and a weak term only beside another weak term of its category
+# (within 30 words).
+# Final review I2: words common in study material are left out or need
+# their context (identity law, signed integers, tokens, pins, mnemonics,
+# "resume execution", font-family, results, university, certificate,
+# balance).
 identity	strong	passport number
 identity	strong	passport no
 identity	strong	date of birth
@@ -25,7 +34,6 @@ identity	weak	aadhaar
 identity	weak	aadhar
 identity	weak	visa
 identity	weak	nationality
-identity	weak	identity
 financial	strong	account statement
 financial	strong	bank statement
 financial	strong	statement of account
@@ -48,7 +56,6 @@ financial	strong	cvv
 financial	strong	loan agreement
 financial	weak	invoice
 financial	weak	receipt
-financial	weak	balance
 financial	weak	salary
 financial	weak	tax
 financial	weak	bank
@@ -81,18 +88,17 @@ legal	strong	court order
 legal	weak	contract
 legal	weak	agreement
 legal	weak	nda
-legal	weak	signature
-legal	weak	signed
 legal	weak	witness
 education_work	strong	curriculum vitae
-education_work	strong	resume
-education_work	strong	résumé
-education_work	strong	cv
+education_work	title	resume
+education_work	title	résumé
+education_work	title	cv
 education_work	strong	offer letter
 education_work	strong	appointment letter
 education_work	strong	relieving letter
 education_work	strong	experience letter
-education_work	strong	transcript
+education_work	strong	academic transcript
+education_work	strong	transcript of records
 education_work	strong	mark sheet
 education_work	strong	marksheet
 education_work	strong	grade sheet
@@ -100,11 +106,8 @@ education_work	strong	report card
 education_work	strong	degree certificate
 education_work	strong	admit card
 education_work	strong	employee id
-education_work	weak	certificate
-education_work	weak	results
 education_work	weak	grades
 education_work	weak	employer
-education_work	weak	university
 education_work	weak	cover letter
 credentials	strong	private key
 credentials	strong	secret key
@@ -115,15 +118,14 @@ credentials	strong	recovery codes
 credentials	strong	backup codes
 credentials	strong	seed phrase
 credentials	strong	recovery phrase
-credentials	strong	mnemonic
+credentials	strong	mnemonic phrase
 credentials	strong	begin rsa private key
 credentials	strong	begin openssh private key
 credentials	weak	password
 credentials	weak	passwords
 credentials	weak	passcode
-credentials	weak	pin
-credentials	weak	token
-credentials	weak	secret
+credentials	weak	pin number
+credentials	weak	atm pin
 communication	strong	whatsapp chat
 communication	strong	chat export
 communication	strong	messages to this chat
@@ -132,4 +134,3 @@ communication	weak	chat
 communication	weak	inbox
 communication	weak	dear
 personal_media	weak	selfie
-personal_media	weak	family

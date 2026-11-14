@@ -19,8 +19,6 @@ identity	strong	janm praman patra
 identity	strong	ड्राइविंग लाइसेंस
 identity	weak	पासपोर्ट
 identity	weak	आधार
-identity	weak	पहचान
-identity	weak	pehchan
 financial	strong	बैंक स्टेटमेंट
 financial	strong	खाता विवरण
 financial	strong	khata vivaran
@@ -84,11 +82,6 @@ education_work	strong	प्रवेश पत्र
 education_work	strong	pravesh patra
 education_work	weak	प्रमाण पत्र
 education_work	weak	praman patra
-education_work	weak	परिणाम
-education_work	weak	parinam
-education_work	weak	विश्वविद्यालय
 credentials	strong	गुप्त कुंजी
 credentials	weak	पासवर्ड
-credentials	weak	पिन
 communication	weak	चैट
-personal_media	weak	परिवार

@@ -712,6 +712,7 @@ fn category_rec(c: SensitiveCategory) -> CategoryRec {
         SensitiveCategory::Credentials => CategoryRec::Credentials,
         SensitiveCategory::Communication => CategoryRec::Communication,
         SensitiveCategory::PersonalMedia => CategoryRec::PersonalMedia,
+        SensitiveCategory::Other => CategoryRec::Other,
     }
 }
 
@@ -725,11 +726,12 @@ fn category(c: CategoryRec) -> SensitiveCategory {
         CategoryRec::Credentials => SensitiveCategory::Credentials,
         CategoryRec::Communication => SensitiveCategory::Communication,
         CategoryRec::PersonalMedia => SensitiveCategory::PersonalMedia,
+        CategoryRec::Other => SensitiveCategory::Other,
     }
 }
 
 /// Every category, in the order "Probably important to you" lists them.
-const CATEGORIES: [SensitiveCategory; 8] = [
+const CATEGORIES: [SensitiveCategory; 9] = [
     SensitiveCategory::Identity,
     SensitiveCategory::Financial,
     SensitiveCategory::Medical,
@@ -738,6 +740,7 @@ const CATEGORIES: [SensitiveCategory; 8] = [
     SensitiveCategory::Credentials,
     SensitiveCategory::Communication,
     SensitiveCategory::PersonalMedia,
+    SensitiveCategory::Other,
 ];
 
 /// The stable id of a category ([`ProtectedCategory::category`]).
@@ -751,6 +754,7 @@ fn category_id(c: SensitiveCategory) -> &'static str {
         SensitiveCategory::Credentials => "credentials",
         SensitiveCategory::Communication => "communication",
         SensitiveCategory::PersonalMedia => "personal_media",
+        SensitiveCategory::Other => "other",
     }
 }
 
