@@ -198,7 +198,7 @@ private func onScanThread(_ body: @escaping @Sendable () -> Void) {
     _ = try await client.needsContent(limit: 50)
     _ = try await client.textHits(text: "hello")
     try await client.putContent(key: key, content: ContentRec(textHits: nil, vision: nil, archiveNames: nil,
-                                                              readable: true, cameraMake: nil, aiSource: false))
+                                                              readable: true, partial: false, cameraMake: nil, aiSource: false))
     _ = try await client.protectedFiles()
     _ = try await client.protectedPage(category: "financial", offset: 0, limit: 50)
     try await client.markNotSensitive(key: ItemKeyRec(path: "/Users/me/a.png", inode: 2))

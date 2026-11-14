@@ -12,9 +12,16 @@ import PDFKit
 /// after; only categories come back. The reader keeps nothing between
 /// calls (it holds no text, ever).
 ///
-/// - PDF: PDFKit text of the first 20 pages. No text layer → Vision on page
-///   1, and `textHits` stays `nil` (unread, never "no hits"). A PDF that
-///   needs a password → unreadable.
+/// - PDF (final review C1): PDFKit text of the first 20 pages, checked page
+///   by page. A page with under 200 characters of text (no text layer, or
+///   only a scanner's watermark or a footer) is a scanned page: the first 6
+///   scanned pages are rendered and read by Vision, and their recognised
+///   text goes to the engine as `vision` (`document` false: a rendered page
+///   is always a page). A scanned page left unread (more than 6, or one
+///   after page 20 of the first 200) sends `partial`, and the engine calls
+///   the file unknown unless what was read protects it. No page with text
+///   → `textHits` stays `nil` (unread, never "no hits"). A PDF that needs a
+///   password → unreadable.
 /// - `.rtf`, `.doc`, `.docx`, `.odt`: `NSAttributedString` with the type
 ///   fixed by the extension (never the HTML importer).
 /// - `.txt`, `.csv`, `.json`, `.md`: the first 1 MB.
@@ -33,6 +40,14 @@ struct ContentReader: Sendable {
     static let textCap = 1 << 20
     /// PDF pages read for text.
     static let pdfPages = 20
+    /// A PDF page with fewer characters of text than this is a scanned page
+    /// (final review C1: scanner apps add a one-line text watermark).
+    static let scannedPageChars = 200
+    /// Scanned PDF pages Vision reads (about 100 ms each); more → partial.
+    static let pdfScanPages = 6
+    /// PDF pages checked for scanned pages beyond the first 20 (text only,
+    /// no Vision); a longer PDF is partial.
+    static let pdfDensityPages = 200
     /// Rich-text files bigger than this aren't opened: `NSAttributedString`
     /// reads the whole file (Review Focus 2).
     static let richTextMaxBytes: UInt64 = 20 << 20
@@ -74,24 +89,33 @@ struct ContentReader: Sendable {
             return Self.unreadable
         case .text(let text):
             guard let hits = await hits(text) else { return Self.unreadable }
-            return ContentRec(textHits: hits, vision: nil, archiveNames: nil, readable: true, cameraMake: nil,
-                              aiSource: false)
-        case .scannedPDF(let seen):
-            guard let rec = await visionRec(seen) else { return Self.unreadable }
-            return ContentRec(textHits: nil, vision: rec, archiveNames: nil, readable: true, cameraMake: nil,
-                              aiSource: false)
+            return ContentRec(textHits: hits, vision: nil, archiveNames: nil, readable: true, partial: false,
+                              cameraMake: nil, aiSource: false)
+        case .pdf(let text, let scanned, let partial):
+            var textHits: TextHitsRec?
+            if let text {
+                guard let h = await hits(text) else { return Self.unreadable }
+                textHits = h
+            }
+            var rec: VisionRec?
+            if let scanned {
+                guard let r = await visionRec(scanned) else { return Self.unreadable }
+                rec = r
+            }
+            return ContentRec(textHits: textHits, vision: rec, archiveNames: nil, readable: true, partial: partial,
+                              cameraMake: nil, aiSource: false)
         case .image(let make, let ai, let seen):
             guard let rec = await visionRec(seen) else { return Self.unreadable }
-            return ContentRec(textHits: nil, vision: rec, archiveNames: nil, readable: true, cameraMake: make,
-                              aiSource: ai)
+            return ContentRec(textHits: nil, vision: rec, archiveNames: nil, readable: true, partial: false,
+                              cameraMake: make, aiSource: ai)
         case .archive(let names):
-            return ContentRec(textHits: nil, vision: nil, archiveNames: names, readable: true, cameraMake: nil,
-                              aiSource: false)
+            return ContentRec(textHits: nil, vision: nil, archiveNames: names, readable: true, partial: false,
+                              cameraMake: nil, aiSource: false)
         }
     }
 
     static let unreadable = ContentRec(textHits: nil, vision: nil, archiveNames: nil, readable: false,
-                                       cameraMake: nil, aiSource: false)
+                                       partial: false, cameraMake: nil, aiSource: false)
 
     // MARK: - through the engine
 
@@ -119,8 +143,10 @@ struct ContentReader: Sendable {
     enum Found {
         case unreadable
         case text(String)
-        /// A PDF with no text layer: Vision on page 1 (`nil`: it failed).
-        case scannedPDF(VisionFindings?)
+        /// A PDF: the text of its pages (`nil`: no page has text), what
+        /// Vision recognised on its scanned pages (`nil`: none), and whether
+        /// a scanned page was left unread.
+        case pdf(text: String?, scanned: VisionFindings?, partial: Bool)
         case image(make: String?, ai: Bool, vision: VisionFindings?)
         case archive([String])
     }
@@ -135,22 +161,49 @@ struct ContentReader: Sendable {
     }
 
     static func pdf(_ url: URL, vision: any VisionAnalyzing) -> Found {
-        guard let doc = PDFDocument(url: url), !doc.isLocked else { return .unreadable }
+        guard let doc = PDFDocument(url: url), !doc.isLocked, doc.pageCount > 0 else { return .unreadable }
         var text = ""
-        for i in 0..<min(doc.pageCount, pdfPages) {
-            guard let page = doc.page(at: i)?.string else { continue }
-            text += page
-            text += "\n"
-            if text.utf8.count >= textCap { break }
+        var scanned: [Int] = []
+        var partial = doc.pageCount > pdfDensityPages
+        for i in 0..<min(doc.pageCount, pdfDensityPages) {
+            let page = doc.page(at: i)?.string ?? ""
+            let sparse = page.unicodeScalars.lazy.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
+                .count < scannedPageChars
+            if i >= pdfPages {
+                // Past the pages read: a scanned one there is unread.
+                if sparse {
+                    partial = true
+                    break
+                }
+                continue
+            }
+            if sparse { scanned.append(i) }
+            if text.utf8.count < textCap {
+                text += page
+                text += "\n"
+            }
         }
-        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .text(capped(text))
+        if scanned.count > pdfScanPages { partial = true }
+        var seen: VisionFindings?
+        if !scanned.isEmpty {
+            var lines: [String] = []
+            var faces: UInt32 = 0
+            for i in scanned.prefix(pdfScanPages) {
+                // A page Vision couldn't read makes the whole file unreadable.
+                guard let page = doc.page(at: i), let image = render(page), let found = vision.analyze(image)
+                else { return .unreadable }
+                lines.append(found.text)
+                faces = max(faces, found.faces)
+            }
+            // A rendered page is always a page: the document flag says
+            // nothing here (final review I3).
+            seen = VisionFindings(document: false, faces: faces, text: lines.joined(separator: "\n"))
         }
-        guard doc.pageCount > 0, let page = doc.page(at: 0), let image = render(page) else { return .unreadable }
-        return .scannedPDF(vision.analyze(image))
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return .pdf(text: hasText ? capped(text) : nil, scanned: seen, partial: partial)
     }
 
-    /// Page 1 as a picture, its long side at most `VisionReader.maxSide`.
+    /// A page as a picture, its long side at most `VisionReader.maxSide`.
     static func render(_ page: PDFPage) -> CGImage? {
         let box = page.bounds(for: .mediaBox)
         guard box.width > 0, box.height > 0, let ref = page.pageRef else { return nil }
@@ -243,8 +296,8 @@ struct ContentReader: Sendable {
                 break
             }
         }
-        return ContentRec(textHits: nil, vision: nil, archiveNames: nil, readable: true, cameraMake: make,
-                          aiSource: false)
+        return ContentRec(textHits: nil, vision: nil, archiveNames: nil, readable: true, partial: false,
+                          cameraMake: make, aiSource: false)
     }
 
     // MARK: - helpers

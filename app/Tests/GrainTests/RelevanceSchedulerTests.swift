@@ -41,7 +41,7 @@ private struct FakeReader: ContentReading {
         log.add("read \(req.path)")
         return ContentRec(textHits: nil, vision: VisionRec(document: false, faces: 0, textHits: TextHitsRec(
             validated: [], formatOnly: [], strongTerms: [], weakTerms: [])), archiveNames: nil, readable: true,
-                          cameraMake: nil, aiSource: false)
+                          partial: false, cameraMake: nil, aiSource: false)
     }
 }
 

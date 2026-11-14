@@ -58,6 +58,85 @@ private func writePDF(_ path: String, lines: [String]?) {
     ctx.closePDF()
 }
 
+/// One page of a multi-page fixture PDF.
+private enum FixturePage {
+    /// A text layer with these lines.
+    case text([String])
+    /// No text layer: these lines drawn as a picture (a scanned page).
+    case picture([String])
+    /// A text layer with `watermark`, over a picture of `lines` (a scanner
+    /// app's page).
+    case watermarked(watermark: String, lines: [String])
+    /// No text, only a grey box.
+    case blank
+}
+
+/// `lines` as a white picture with black text, as a scanner would see it.
+private func textPicture(_ lines: [String]) -> CGImage {
+    let w = 1_224, h = 1_584
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 56, nil)
+    for (i, line) in lines.enumerated() {
+        let s = NSAttributedString(string: line, attributes: [.font: font, .foregroundColor: NSColor.black])
+        ctx.textPosition = CGPoint(x: 100, y: CGFloat(h) - 200 - CGFloat(i) * 110)
+        CTLineDraw(CTLineCreateWithAttributedString(s), ctx)
+    }
+    return ctx.makeImage()!
+}
+
+private func writePDF(_ path: String, pages: [FixturePage]) {
+    var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+    let ctx = CGContext(URL(fileURLWithPath: path) as CFURL, mediaBox: &box, nil)!
+    let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+    func draw(_ lines: [String]) {
+        for (i, line) in lines.enumerated() {
+            let s = NSAttributedString(string: line, attributes: [.font: font])
+            ctx.textPosition = CGPoint(x: 72, y: 720 - CGFloat(i) * 16)
+            CTLineDraw(CTLineCreateWithAttributedString(s), ctx)
+        }
+    }
+    for page in pages {
+        ctx.beginPDFPage(nil)
+        switch page {
+        case .text(let lines):
+            draw(lines)
+        case .picture(let lines):
+            ctx.draw(textPicture(lines), in: box)
+        case .watermarked(let watermark, let lines):
+            ctx.draw(textPicture(lines), in: box)
+            let s = NSAttributedString(string: watermark, attributes: [.font: font])
+            ctx.textPosition = CGPoint(x: 72, y: 30)
+            CTLineDraw(CTLineCreateWithAttributedString(s), ctx)
+        case .blank:
+            ctx.setFillColor(gray: 0.5, alpha: 1)
+            ctx.fill(CGRect(x: 100, y: 300, width: 400, height: 200))
+        }
+        ctx.endPDFPage()
+    }
+    ctx.closePDF()
+}
+
+/// Lecture-like text, well over 200 characters a page.
+private let lectureLines = [
+    "Karnaugh maps group adjacent minterms to simplify a Boolean expression.",
+    "Each group must hold a power of two cells, and groups may wrap around edges.",
+    "Larger groups give simpler terms, so always look for the largest group first.",
+    "Don't-care cells may be grouped when that makes a group larger.",
+]
+
+/// Real Vision, counting its calls.
+private struct CountingVision: VisionAnalyzing {
+    let real = VisionReader()
+    let calls = Locked(0)
+    func analyze(_ image: CGImage) -> VisionFindings? {
+        calls.mutate { $0 += 1 }
+        return real.analyze(image)
+    }
+}
+
 /// A photo-like picture of a document: a white page with dark text on a
 /// dark, slightly tilted background.
 private func writeDocumentImage(_ path: String) throws {
@@ -149,13 +228,14 @@ private func writeMovie(_ path: String, make: String) async throws {
     let dir = try Dir()
     defer { dir.remove() }
     let path = dir.path("statement.pdf")
-    writePDF(path, lines: ["Monthly statement", "Card number 4111 1111 1111 1111"])
+    writePDF(path, lines: ["Monthly statement", "Card number 4111 1111 1111 1111"] + lectureLines)
     let vision = FakeVision()
     let rec = await ContentReader(engine: try realEngine(dir), vision: vision).read(request(path, .documents))
     #expect(rec.readable)
     #expect(rec.textHits?.validated.contains(.financial) == true, "\(String(describing: rec.textHits))")
     #expect(rec.vision == nil)
-    #expect(vision.calls.value == 0, "a PDF with text needs no Vision")
+    #expect(vision.calls.value == 0, "a PDF whose pages have text needs no Vision")
+    #expect(rec.partial == false)
 }
 
 @Test func rtfCVIsFound() async throws {
@@ -204,8 +284,74 @@ private func writeMovie(_ path: String, make: String) async throws {
     #expect(rec.readable)
     // Unread, never "no hits": a scanned ID must not pass as clean.
     #expect(rec.textHits == nil)
-    #expect(rec.vision?.document == true)
+    // A rendered page is always a page: the flag says nothing (I3).
+    #expect(rec.vision?.document == false)
+    #expect(rec.partial == false)
     #expect(vision.calls.value == 1)
+}
+
+/// Final review C1: a PDF with a text page and a scanned page holding an
+/// ID number gets Vision on the scanned page.
+@Test func pdfWithTextAndAScannedPageReadsTheScannedPage() async throws {
+    let dir = try Dir()
+    defer { dir.remove() }
+    let path = dir.path("notes_and_scan.pdf")
+    writePDF(path, pages: [.text(lectureLines + lectureLines), .picture(["PASSPORT NUMBER", "K1234567"])])
+    let vision = CountingVision()
+    let rec = await ContentReader(engine: try realEngine(dir), vision: vision).read(request(path, .documents))
+    #expect(rec.readable)
+    #expect(vision.calls.value == 1, "only the scanned page")
+    #expect(rec.textHits != nil)
+    let seen = try #require(rec.vision)
+    #expect(seen.document == false)
+    #expect(seen.textHits.strongTerms.contains(.identity), "\(seen)")
+    #expect(rec.partial == false)
+}
+
+/// Final review C1: a scanner app's one-line text layer doesn't make a
+/// scanned page a text page.
+@Test func scannerWatermarkStillGetsVision() async throws {
+    let dir = try Dir()
+    defer { dir.remove() }
+    let path = dir.path("scan_2023_04.pdf")
+    writePDF(path, pages: [.watermarked(watermark: "Scanned with CamScanner",
+                                        lines: ["XYZ BANK", "BANK STATEMENT", "ACCOUNT NUMBER 001234567890"])])
+    let vision = CountingVision()
+    let rec = await ContentReader(engine: try realEngine(dir), vision: vision).read(request(path, .documents))
+    #expect(rec.readable)
+    #expect(vision.calls.value == 1)
+    let seen = try #require(rec.vision)
+    #expect(seen.textHits.strongTerms.contains(.financial), "\(seen)")
+}
+
+/// Final review C1: more scanned pages than Vision reads → partial (the
+/// engine calls it unknown), and Vision stops at the cap.
+@Test func tooManyScannedPagesIsPartial() async throws {
+    let dir = try Dir()
+    defer { dir.remove() }
+    let path = dir.path("long_scan.pdf")
+    let n = ContentReader.pdfScanPages + 2
+    writePDF(path, pages: Array(repeating: .blank, count: n))
+    let fake = FakeEngine()
+    let vision = FakeVision()
+    let rec = await ContentReader(engine: EngineClient(engine: fake), vision: vision).read(request(path, .documents))
+    #expect(rec.readable)
+    #expect(rec.partial)
+    #expect(vision.calls.value == ContentReader.pdfScanPages)
+    // Exactly at the cap: all read, not partial.
+    let exact = dir.path("exact_scan.pdf")
+    writePDF(exact, pages: Array(repeating: .blank, count: ContentReader.pdfScanPages))
+    let rec2 = await ContentReader(engine: EngineClient(engine: fake), vision: FakeVision())
+        .read(request(exact, .documents))
+    #expect(rec2.partial == false)
+    // A scanned page after the pages read for text is unread too.
+    let tail = dir.path("tail_scan.pdf")
+    let text = Array(repeating: FixturePage.text(lectureLines + lectureLines), count: ContentReader.pdfPages)
+    writePDF(tail, pages: text + [.blank])
+    let vision3 = FakeVision()
+    let rec3 = await ContentReader(engine: EngineClient(engine: fake), vision: vision3).read(request(tail, .documents))
+    #expect(rec3.partial)
+    #expect(vision3.calls.value == 0)
 }
 
 @Test func documentImageIsDocumentWithText() async throws {
