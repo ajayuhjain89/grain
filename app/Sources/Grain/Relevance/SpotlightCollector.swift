@@ -75,20 +75,28 @@ struct CollectResult: Sendable, Equatable {
     /// were dropped).
     var files: Int
     /// The query failed or found nothing: Spotlight is off, or home isn't
-    /// indexed. Suggestions says so (spec §8); there are no smart groups.
+    /// indexed. Suggestions says so (spec §8); the usage then comes from
+    /// the last-opened fallback (`fallback`).
     var spotlightOff: Bool
     /// `endUsagePass` ran: the engine's feature store is this pass, and
     /// Suggestions is up to date (reload it). False for a pass that failed,
-    /// was cancelled or found Spotlight off: the store is left as it was.
+    /// was cancelled or sent nothing: the store is left as it was.
     var ended: Bool
+    /// Spotlight was off, so the usage came from each file's own
+    /// last-opened date and creation time (`UsageFallback`; user decision
+    /// 2026-11-14). Smart suggestions are then at most Medium.
+    var fallback: Bool = false
 }
 
 /// Pass 1 (spec §6.1): one Spotlight bulk query over the engine's
 /// relevance scope, each result checked against the disk (`lstat`) and
 /// turned into a `FileUsageRec`, sent in batches of 2,000 through
-/// `putUsage`, then `endUsagePass`. Nothing runs on the main thread: the
-/// query and the `lstat`s run on utility queues, the engine calls on the
-/// engine's utility relevance queue.
+/// `putUsage`, then `endUsagePass`. When the query fails or finds nothing
+/// (Spotlight indexing is off), the same batches come from each in-scope
+/// file's own last-opened date instead (`UsageFallback`, user decision
+/// 2026-11-14). Nothing runs on the main thread: the query, the walk, the
+/// `lstat`s and the attribute reads run on utility queues, the engine calls
+/// on the engine's utility relevance queue.
 struct SpotlightCollector: Sendable {
     static let batchSize = 2_000
 
@@ -104,6 +112,7 @@ struct SpotlightCollector: Sendable {
 
     let engine: any EngineAPI
     let query: any MetadataQuery
+    let fallback: any UsageFallback
     let home: String
     private let screenshotLocation: @Sendable () -> String?
     private let safariDownloads: @Sendable () -> String?
@@ -112,7 +121,8 @@ struct SpotlightCollector: Sendable {
     /// `screenshotLocation` and `safariDownloads` read the system settings
     /// by default (`com.apple.screencapture location`, Safari's
     /// `DownloadsPath`); tests pass their own.
-    init(engine: any EngineAPI, query: any MetadataQuery = SystemMetadataQuery(), home: String = NSHomeDirectory(),
+    init(engine: any EngineAPI, query: any MetadataQuery = SystemMetadataQuery(),
+         fallback: any UsageFallback = DiskUsageFallback(), home: String = NSHomeDirectory(),
          screenshotLocation: @escaping @Sendable () -> String? = {
              UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location")
          },
@@ -121,6 +131,7 @@ struct SpotlightCollector: Sendable {
          }) {
         self.engine = engine
         self.query = query
+        self.fallback = fallback
         self.home = home
         self.screenshotLocation = screenshotLocation
         self.safariDownloads = safariDownloads
@@ -139,30 +150,54 @@ struct SpotlightCollector: Sendable {
             report("couldn't read the relevance scope", error)
             return failed
         }
+        let filter = ScopeFilter(scope: scope, icloud: UserFolders.ICloud.read(home: home))
         let results: [[String: Any]]
         do {
             results = try await query.run(scope: scope.paths, attributes: Self.attributes)
         } catch {
             report("the Spotlight query failed", error)
-            return CollectResult(files: 0, spotlightOff: true, ended: false)
+            return await fallbackPass(filter)
         }
         // Home always holds files Spotlight indexes: none at all means it
         // is off (or home isn't indexed), never "nothing was used".
-        guard !results.isEmpty else { return CollectResult(files: 0, spotlightOff: true, ended: false) }
-        let filter = ScopeFilter(scope: scope, icloud: UserFolders.ICloud.read(home: home))
+        guard !results.isEmpty else { return await fallbackPass(filter) }
+        nonisolated(unsafe) let rows = results
+        return await send(count: rows.count) { range in
+            await Self.onMapping { rows[range].compactMap { Self.record(from: $0, filter: filter) } }
+        }
+    }
+
+    /// Spotlight is off: read each in-scope file's own last-opened date and
+    /// creation time instead, through the same batches and end of pass.
+    private func fallbackPass(_ filter: ScopeFilter) async -> CollectResult {
+        guard !Task.isCancelled else { return CollectResult(files: 0, spotlightOff: true, ended: false, fallback: true) }
+        let source = fallback
+        let paths = await Self.onMapping { source.files(in: filter) }
+        var result = await send(count: paths.count) { range in
+            await Self.onMapping { paths[range].compactMap { source.record(path: $0, filter: filter) } }
+        }
+        result.spotlightOff = true
+        result.fallback = true
+        return result
+    }
+
+    /// Map `count` inputs 8,000 at a time (`map` gets each range), send the
+    /// records through `putUsage` in batches of 2,000, then end the pass.
+    /// Never ends a pass that failed, was cancelled or sent nothing: with no
+    /// records `endUsagePass` would empty the feature store.
+    private func send(count: Int, map: (Range<Int>) async -> [FileUsageRec]) async -> CollectResult {
         var sent = 0
         var start = 0
-        while start < results.count {
-            guard !Task.isCancelled else { return failed }
-            let end = min(start + Self.batchSize * 4, results.count)
-            nonisolated(unsafe) let slice = results[start..<end]
-            let records = await Self.map(slice, filter: filter)
+        while start < count {
+            guard !Task.isCancelled else { return CollectResult(files: sent, spotlightOff: false, ended: false) }
+            let end = min(start + Self.batchSize * 4, count)
+            let records = await map(start..<end)
             for batchStart in stride(from: 0, to: records.count, by: Self.batchSize) {
                 let batch = Array(records[batchStart..<min(batchStart + Self.batchSize, records.count)])
                 do {
                     try await engine.putUsage(batch: batch)
                 } catch {
-                    report("couldn't send Spotlight usage", error)
+                    report("couldn't send usage", error)
                     return CollectResult(files: sent, spotlightOff: false, ended: false)
                 }
                 sent += batch.count
@@ -176,19 +211,19 @@ struct SpotlightCollector: Sendable {
         do {
             try await engine.endUsagePass()
         } catch {
-            report("couldn't end the Spotlight pass", error)
+            report("couldn't end the usage pass", error)
             return CollectResult(files: sent, spotlightOff: false, ended: false)
         }
         return CollectResult(files: sent, spotlightOff: false, ended: true)
     }
 
-    /// Map `rows` on the utility mapping queue; batches stay in order.
-    private static func map(_ rows: ArraySlice<[String: Any]>, filter: ScopeFilter) async -> [FileUsageRec] {
-        nonisolated(unsafe) let rows = rows
-        return await withCheckedContinuation { (c: CheckedContinuation<[FileUsageRec], Never>) in
+    /// Run `body` on the utility mapping queue (`lstat`, `getxattr` and the
+    /// walk are blocking I/O, kept off the cooperative pool).
+    private static func onMapping<T>(_ body: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { (c: CheckedContinuation<T, Never>) in
             mapping.async {
-                let records = rows.compactMap { record(from: $0, filter: filter) }
-                nonisolated(unsafe) let sent = records
+                let value = body()
+                nonisolated(unsafe) let sent = value
                 c.resume(returning: sent)
             }
         }
@@ -213,7 +248,7 @@ struct SpotlightCollector: Sendable {
             useCount: (row["kMDItemUseCount"] as? NSNumber).map { UInt32(clamping: $0.int64Value) },
             usedDates: (row["kMDItemUsedDates"] as? [Any] ?? []).compactMap { unix($0) },
             dateAdded: unix(row["kMDItemDateAdded"]),
-            whereFrom: (row["kMDItemWhereFroms"] as? [Any])?.first as? String)
+            whereFrom: (row["kMDItemWhereFroms"] as? [Any])?.first as? String, fallback: false)
         let make = nonEmpty(row["kMDItemAcquisitionMake"]) ?? nonEmpty(row["kMDItemAcquisitionModel"])
         let meta = MetaRec(
             contentType: (row["kMDItemContentType"] as? String) ?? "",

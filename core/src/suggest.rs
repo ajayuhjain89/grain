@@ -65,6 +65,11 @@ const DAY: i64 = 86_400;
 /// The evidence source of a smart item's learned window: reliable only for
 /// a window learned from 20 or more files and a file with used dates.
 pub const USAGE_BASELINE: &str = "Usage baseline";
+/// The evidence source of a file's own last-opened date, read when
+/// Spotlight indexing is off (user decision, 2026-11-14). It is the signal
+/// Spotlight's `kMDItemLastUsedDate` imports, so it counts as Spotlight's
+/// kind.
+pub const LAST_OPENED: &str = "Last-opened date";
 
 /// One row of Suggestions, with everything its detail view shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,7 +179,7 @@ impl Suggestion {
 /// (`"docker"`, `"xcrun"`).
 pub fn evidence_kind(e: &Evidence) -> EvidenceKind {
     match e.source.as_str() {
-        "Spotlight" => EvidenceKind::Spotlight,
+        "Spotlight" | LAST_OPENED => EvidenceKind::Spotlight,
         "git" => EvidenceKind::Git,
         "Modification date" => EvidenceKind::Mtime,
         s if s == "Rule" || s.ends_with(" rule") => EvidenceKind::Rule,
@@ -204,12 +209,12 @@ pub fn confidence(evidence: &[Evidence], needs: &[EvidenceKind]) -> Confidence {
     }
 }
 
-/// A smart item's confidence, from its usage evidence only: Spotlight and
-/// [`USAGE_BASELINE`] (ruling F13).
+/// A smart item's confidence, from its usage evidence only: Spotlight (or
+/// the [`LAST_OPENED`] fallback) and [`USAGE_BASELINE`] (ruling F13).
 pub fn smart_item_confidence(evidence: &[Evidence], needs: &[EvidenceKind]) -> Confidence {
     let usage: Vec<Evidence> = evidence
         .iter()
-        .filter(|e| e.source == "Spotlight" || e.source == USAGE_BASELINE)
+        .filter(|e| evidence_kind(e) == EvidenceKind::Spotlight || e.source == USAGE_BASELINE)
         .cloned()
         .collect();
     confidence(&usage, needs)

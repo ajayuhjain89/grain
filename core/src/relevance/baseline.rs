@@ -14,6 +14,12 @@
 //! - A kind group where fewer than 10 % of the files have any used date is
 //!   never suggested: it doesn't record use on this Mac.
 //!
+//! **The last-opened fallback** (Spotlight off, user decision 2026-11-14):
+//! a file's own last-opened date and creation time, no count, no per-day
+//! history ([`Usage::fallback`]). The rules are the same, but such a
+//! candidate is at most Medium, and on a fallback window it is Low (never
+//! suggested).
+//!
 //! **Impossible dates are missing, and spoil the file** (ruling F2): a date
 //! before [`PLAUSIBLE_USE`], in the future, or a use more than a day before
 //! the file was added (a file moved into place keeps its old uses). Such a
@@ -75,6 +81,9 @@ pub struct Candidate {
     pub never_opened: bool,
     pub confidence: Confidence,
     pub reason: String,
+    /// The usage came from the last-opened fallback (Spotlight off), not
+    /// from Spotlight: at most Medium.
+    pub fallback: bool,
 }
 
 /// A file's usage with impossible dates taken out.
@@ -416,9 +425,18 @@ pub fn candidates(
         if now - added < past {
             continue;
         }
+        let from_disk = f.usage.fallback;
         let (idle, never_opened, confidence) = match c.last_use {
             Some(l) => {
-                let conf = if !w.fallback && c.used_days > 0 {
+                let conf = if from_disk {
+                    // The last-opened fallback has no count and no per-day
+                    // history: at most Medium, and a fallback window drops
+                    // it one more level, to Low (never suggested).
+                    if w.fallback {
+                        continue;
+                    }
+                    Confidence::Medium
+                } else if !w.fallback && c.used_days > 0 {
                     Confidence::High
                 } else {
                     Confidence::Medium
@@ -445,6 +463,7 @@ pub fn candidates(
             confidence,
             reason: reason(kind, w, never_opened, idle),
             group,
+            fallback: from_disk,
         });
     }
     out
@@ -490,6 +509,7 @@ mod tests {
                 used_dates: used.iter().map(|d| NOW - days(*d)).collect(),
                 date_added: Some(NOW - days(added)),
                 where_from: None,
+                fallback: false,
             },
             meta: Meta {
                 content_type: "public.png".into(),
@@ -835,6 +855,114 @@ mod tests {
                 fallback: false
             }
         );
+    }
+
+    /// `f` as the last-opened fallback reads it (Spotlight off): the
+    /// last-opened date only, no count, no per-day history.
+    fn from_disk(mut f: FileFeatures) -> FileFeatures {
+        f.usage.used_dates.clear();
+        f.usage.use_count = None;
+        f.usage.fallback = true;
+        f
+    }
+
+    #[test]
+    fn fallback_evidence_is_at_most_medium() {
+        // The same files as a High case, read by the fallback.
+        let mut files: Vec<FileFeatures> = history(20, |_| 30).into_iter().map(from_disk).collect();
+        let old = from_disk(shot("Documents/Screenshot o.png", 100, &[70]));
+        files.push(old.clone());
+        let (b, c) = run(&files);
+        assert_eq!(
+            b.window(&docs()).days,
+            30,
+            "the window learns from last-opened dates"
+        );
+        let hit = find(&c, &old).unwrap();
+        assert!(hit.fallback);
+        assert_eq!(hit.confidence, Confidence::Medium);
+        // Even if a fallback record carried a per-day history, it stays
+        // Medium: the cap is on the source, not on what it holds.
+        let mut odd = shot("Documents/Screenshot p.png", 100, &[70]);
+        odd.usage.fallback = true;
+        files.push(odd.clone());
+        let (_, c) = run(&files);
+        assert_eq!(find(&c, &odd).unwrap().confidence, Confidence::Medium);
+        // A Spotlight record beside it is still High.
+        let spot = shot("Documents/Screenshot q.png", 100, &[70]);
+        files.push(spot.clone());
+        let (_, c) = run(&files);
+        assert_eq!(find(&c, &spot).unwrap().confidence, Confidence::High);
+        assert!(!find(&c, &spot).unwrap().fallback);
+    }
+
+    #[test]
+    fn fallback_on_a_fallback_window_is_never_a_candidate() {
+        // 13 files of history: the window is the 180-day fallback. Spotlight
+        // evidence would be Medium; fallback evidence drops to Low.
+        let mut files: Vec<FileFeatures> = history(13, |_| 5).into_iter().map(from_disk).collect();
+        let used = from_disk(shot("Documents/Screenshot u.png", 400, &[361]));
+        files.push(used.clone());
+        let (b, c) = run(&files);
+        assert!(b.window(&docs()).fallback);
+        assert!(find(&c, &used).is_none());
+        let spot = shot("Documents/Screenshot s.png", 400, &[361]);
+        let mut files: Vec<FileFeatures> = history(13, |_| 5).into_iter().map(from_disk).collect();
+        files.push(spot.clone());
+        let (_, c) = run(&files);
+        assert_eq!(find(&c, &spot).unwrap().confidence, Confidence::Medium);
+    }
+
+    #[test]
+    fn fallback_never_opened_still_needs_its_proof() {
+        let base: Vec<FileFeatures> = history(20, |_| 10).into_iter().map(from_disk).collect();
+        let never = from_disk(shot("Documents/Screenshot n.png", 380, &[]));
+        for later in [4usize, 5] {
+            let mut files = base.clone();
+            files.push(never.clone());
+            for i in 0..later {
+                files.push(from_disk(shot(
+                    &format!("Documents/Screenshot l{i}.png"),
+                    105,
+                    &[100],
+                )));
+            }
+            let (_, c) = run(&files);
+            match find(&c, &never) {
+                None => assert!(later < 5, "5 later opens are proof"),
+                Some(hit) => {
+                    assert!(later >= 5, "{later} later opens are no proof");
+                    assert!(hit.never_opened);
+                    assert_eq!(hit.confidence, Confidence::Medium);
+                }
+            }
+        }
+        // Neither date: unknown, never a candidate, however much proof.
+        let mut files = base.clone();
+        let mut bare = from_disk(shot("Documents/Screenshot bare.png", 3000, &[]));
+        bare.usage.date_added = None;
+        files.push(bare.clone());
+        for i in 0..6 {
+            files.push(from_disk(shot(
+                &format!("Documents/Screenshot l{i}.png"),
+                30,
+                &[20],
+            )));
+        }
+        let (_, c) = run(&files);
+        assert!(find(&c, &bare).is_none());
+        // Impossible dates spoil a fallback file too.
+        let mut before = from_disk(shot("Documents/Screenshot b.png", 100, &[]));
+        before.usage.last_used = Some(NOW - days(300));
+        let mut placeholder = from_disk(shot("Documents/Screenshot p.png", 400, &[]));
+        placeholder.usage.last_used = Some(315_532_800);
+        let mut future = from_disk(shot("Documents/Screenshot f.png", 400, &[]));
+        future.usage.last_used = Some(NOW + days(3));
+        files.extend([before.clone(), placeholder.clone(), future.clone()]);
+        let (_, c) = run(&files);
+        for f in [&before, &placeholder, &future] {
+            assert!(find(&c, f).is_none(), "{}", f.name);
+        }
     }
 
     #[test]

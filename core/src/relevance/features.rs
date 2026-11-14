@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 /// The store's file name in the support folder.
 pub const FILE: &str = "relevance.v1.bin";
 const MAGIC: &[u8; 4] = b"GRLV";
-const VERSION: u16 = 1;
+/// 2: `Usage::fallback` (2026-11-14). An older store is dropped quietly
+/// and rebuilt by the next pass.
+const VERSION: u16 = 2;
 const ZSTD_LEVEL: i32 = 3;
 /// The file mode: only this user reads it.
 const MODE: u32 = 0o600;
@@ -60,6 +62,12 @@ pub struct Usage {
     pub date_added: Option<i64>,
     /// The download URL (first of `kMDItemWhereFroms`).
     pub where_from: Option<String>,
+    /// Read from the file itself because Spotlight indexing is off (user
+    /// decision, 2026-11-14): `last_used` is the file's own last-opened
+    /// date (`com.apple.lastuseddate#PS`) and `date_added` its creation
+    /// time; there is no use count and no per-day history. Such evidence is
+    /// at most Medium (spec §6.2).
+    pub fallback: bool,
 }
 
 /// Cheap metadata, from pass 1 (Spotlight) and merged from pass 2 (ImageIO).
@@ -197,6 +205,9 @@ impl FeatureStore {
                 )
             }
         };
+        if older_version(&bytes) {
+            return (store, None);
+        }
         let Some(payload) = decode(&bytes) else {
             let bad = dir.join(format!("{FILE}.bad"));
             let moved = std::fs::rename(&path, &bad).is_ok();
@@ -332,6 +343,15 @@ impl FeatureStore {
     }
 }
 
+/// A store file of ours from an earlier format version: not damaged, just
+/// old. It is replaced at the next save.
+fn older_version(bytes: &[u8]) -> bool {
+    bytes
+        .strip_prefix(MAGIC.as_slice())
+        .and_then(|rest| rest.first_chunk::<2>())
+        .is_some_and(|v| u16::from_le_bytes(*v) < VERSION)
+}
+
 /// The payload of a store file, or `None` when it isn't one of ours in this
 /// version, or is damaged.
 fn decode(bytes: &[u8]) -> Option<Payload> {
@@ -380,6 +400,7 @@ mod tests {
                 used_dates: vec![1_700_000_000, 1_700_086_400],
                 date_added: Some(1_699_000_000),
                 where_from: Some("https://example.com/a.png".into()),
+                fallback: true,
             },
             meta: Meta {
                 content_type: "public.png".into(),
@@ -512,7 +533,7 @@ mod tests {
     fn a_bad_file_is_moved_aside() {
         for bad in [
             b"not a store".to_vec(),
-            [MAGIC.as_slice(), &2u16.to_le_bytes(), b"x"].concat(),
+            [MAGIC.as_slice(), &(VERSION + 1).to_le_bytes(), b"x"].concat(),
             [MAGIC.as_slice(), &VERSION.to_le_bytes(), b"garbage"].concat(),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -528,6 +549,19 @@ mod tests {
             // The next load is quiet: the notice is one-time.
             assert!(FeatureStore::load(dir.path()).1.is_none());
         }
+    }
+
+    #[test]
+    fn an_older_version_starts_empty_quietly() {
+        // Version 1 had no `Usage::fallback`: not damaged, just old. The
+        // next pass rebuilds it, so no notice and nothing moved aside.
+        let dir = tempfile::tempdir().unwrap();
+        let old = [MAGIC.as_slice(), &1u16.to_le_bytes(), b"anything"].concat();
+        std::fs::write(dir.path().join(FILE), &old).unwrap();
+        let (s, notice) = FeatureStore::load(dir.path());
+        assert!(s.is_empty());
+        assert!(notice.is_none());
+        assert!(!dir.path().join(format!("{FILE}.bad")).exists());
     }
 
     #[test]

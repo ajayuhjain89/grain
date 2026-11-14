@@ -75,6 +75,18 @@ mod smart {
             used_dates: used.iter().map(|&d| days_ago(d)).collect(),
             date_added: Some(days_ago(added)),
             where_from: None,
+            fallback: false,
+        }
+    }
+
+    /// What the last-opened fallback reads (Spotlight off): the file's
+    /// last-opened date and its creation time, no count, no history.
+    fn from_disk(added: i64, last: Option<i64>) -> Usage {
+        Usage {
+            last_used: last.map(days_ago),
+            date_added: Some(days_ago(added)),
+            fallback: true,
+            ..Usage::default()
         }
     }
 
@@ -453,6 +465,17 @@ mod smart {
     }
 
     fn random_usage(r: &mut Lcg) -> Usage {
+        let mut u = random_spotlight_usage(r);
+        // A third as the last-opened fallback reads them (Spotlight off).
+        if r.next(3) == 0 {
+            u.fallback = true;
+            u.use_count = None;
+            u.used_dates.clear();
+        }
+        u
+    }
+
+    fn random_spotlight_usage(r: &mut Lcg) -> Usage {
         match r.next(7) {
             0 | 1 => never(350),
             2 => opened(350, &[300]),
@@ -466,6 +489,7 @@ mod smart {
                 use_count: Some(1),
                 date_added: Some(days_ago(350)),
                 where_from: None,
+                fallback: false,
             },
         }
     }
@@ -760,6 +784,56 @@ mod smart {
         // Items in score order (older, larger first).
         let f = &o.smart.findings[0];
         assert_eq!(f.rule_id, "smart.screenshots");
+    }
+
+    #[test]
+    fn last_opened_fallback_suggests_at_most_medium() {
+        // Spotlight off: every file read by the fallback.
+        let mut specs: Vec<Spec> = (0..20)
+            .map(|i| {
+                shot(
+                    &format!("Documents/Screenshot h{i}.png"),
+                    from_disk(400, Some(400 - (i + 1))),
+                    clean_image(),
+                )
+            })
+            .collect();
+        let old = "Documents/Screenshot 2026-05-01 at 09.00.00.png";
+        specs.push(shot(old, from_disk(150, Some(120)), clean_image()));
+        // Neither date: unknown, never suggested.
+        let bare = "Documents/Screenshot bare.png";
+        specs.push(shot(
+            bare,
+            Usage {
+                fallback: true,
+                ..Usage::default()
+            },
+            clean_image(),
+        ));
+        let w = World::new(specs);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.screenshots").expect("a screenshots row");
+        assert_eq!(row.confidence, Confidence::Medium);
+        assert_eq!(row.top_evidence.source, grain_core::suggest::LAST_OPENED);
+        assert!(row.reason.contains("You last opened it"), "{}", row.reason);
+        assert!(
+            !row.evidence
+                .iter()
+                .any(|e| e.source == grain_core::suggest::USAGE_BASELINE),
+            "no High baseline line: {:?}",
+            row.evidence
+        );
+        let id = o.node(old);
+        let item = row
+            .items
+            .iter()
+            .find(|it| it.target == ItemTarget::Node(id))
+            .expect("the old screenshot is suggested");
+        // The fallback has no count: "times opened" is unknown, never 0
+        // ("never opened") and never a guess.
+        assert_eq!(item.times_opened, None);
+        assert_eq!(item.last_used, Some(days_ago(120)));
+        assert!(!o.suggested().contains(&o.node(bare)));
     }
 
     #[test]

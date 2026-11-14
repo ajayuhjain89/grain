@@ -914,6 +914,10 @@ pub struct UsageRec {
     pub date_added: Option<i64>,
     /// The first of `kMDItemWhereFroms`.
     pub where_from: Option<String>,
+    /// Read from the file itself because Spotlight indexing is off: the
+    /// file's own last-opened date and its creation time, no use count and
+    /// no used dates. Such a file's suggestion is at most Medium.
+    pub fallback: bool,
 }
 
 /// Cheap metadata from pass 1.

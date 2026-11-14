@@ -488,6 +488,7 @@ mod tests {
             never_opened,
             confidence: Confidence::High,
             reason: String::new(),
+            fallback: false,
         };
         let mb = 1_048_576;
         assert!(close(score(&c(2.0, false), mb, false, 1.0), 2.0));

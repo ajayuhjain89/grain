@@ -49,7 +49,7 @@ use crate::junk::{Finding, FindingItem};
 use crate::overrides::{ItemKey, Overrides};
 use crate::rules::{Rule, RuleSet};
 use crate::safety::Safety;
-use crate::suggest::{Suggestion, USAGE_BASELINE};
+use crate::suggest::{Suggestion, LAST_OPENED, USAGE_BASELINE};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -258,7 +258,7 @@ fn evidence(
     let w = b.window(&c.group);
     let mut ev = vec![Evidence {
         claim: habit(c.group.kind, w),
-        source: "Spotlight".to_string(),
+        source: if c.fallback { LAST_OPENED } else { "Spotlight" }.to_string(),
         reliable: true,
         observed_at: (!c.never_opened).then_some(now - c.idle),
     }];
@@ -354,14 +354,13 @@ pub fn evaluate(i: &SmartInput) -> SmartOutput {
                     .entry(group)
                     .or_default()
                     .push((s, FindingItem { node, evidence: ev }));
-                out.use_counts.insert(
-                    node,
-                    if c.never_opened {
-                        0
-                    } else {
-                        times_opened(&f.usage, i.now)
-                    },
-                );
+                // The last-opened fallback has no count: unknown, never 0
+                // (which reads "never opened").
+                if c.never_opened {
+                    out.use_counts.insert(node, 0);
+                } else if !c.fallback {
+                    out.use_counts.insert(node, times_opened(&f.usage, i.now));
+                }
                 out.reasons.insert(node, c.reason.clone());
                 out.scores.insert(node, s);
                 out.groups.insert(node, c.group.clone());

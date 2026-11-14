@@ -649,6 +649,7 @@ fn usage(u: UsageRec) -> Usage {
         used_dates: u.used_dates,
         date_added: u.date_added,
         where_from: u.where_from,
+        fallback: u.fallback,
     }
 }
 
@@ -1364,6 +1365,7 @@ fn synth_features(shared: &Shared) -> Result<u64, FfiError> {
                 used_dates: used,
                 date_added: Some(added),
                 where_from: None,
+                fallback: false,
             },
             meta: Meta {
                 content_type: content_type.to_string(),

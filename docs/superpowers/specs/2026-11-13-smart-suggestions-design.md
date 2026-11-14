@@ -74,6 +74,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 |---|---|
 | Last used, use count, **used dates** (the per-day history) | Spotlight `kMDItemLastUsedDate`, `kMDItemUseCount`, `kMDItemUsedDates` through one bulk `MDQuery` over the scope (not one call per file) |
 | Date added, download source | `kMDItemDateAdded`, `kMDItemWhereFroms` |
+| Spotlight off (fallback, 2026-11-14) | last opened: the file's `com.apple.lastuseddate#PS`; date added: its birth time (or its arrival in the folder, if later); no use count, no used dates (see below) |
 | Kind | `kMDItemContentTypeTree`, plus `kMDItemIsScreenCapture` for screenshots and screen recordings |
 | User intent | `kMDItemUserTags`; renamed from its default name (default patterns: `Screenshot …`, `Screen Recording …`, `IMG_####`, `ChatGPT Image …`, `DALL·E …`, `Gemini_Generated_Image_…`, the download URL's file name); **filed**: placed in a folder the user created. Not filing: the standard folders and their roots, the screenshot folder (from `com.apple.screencapture location`, `~/Documents` on this Mac), and the browsers' download folders, since files land there by themselves |
 | AI-generated image | name patterns above, and image metadata from ImageIO: IPTC `DigitalSourceType` = `trainedAlgorithmicMedia` and C2PA manifests when present |
@@ -84,7 +85,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 
 - **Two passes, and only candidates are read.** Pass 1, for every file in scope: the Spotlight bulk query and cheap metadata (seconds). Rust builds baselines and picks **candidates**, files past their window (§6.2). Pass 2, **only for candidates**: text, archive listing and Vision, newest-first, at utility QoS, paused while on battery below 20 % and while a scan runs. Files that aren't candidates are never read, which keeps Vision work to a few thousand files, not every image on the Mac. Results stream in, and suggestions update as they arrive.
 - **Feature store:** Rust owns it. Swift extracts and hands batches over FFI, and Rust persists them in one versioned file in Grain's support folder, keyed by `(dev, inode, mtime, size)`. It holds **features only** (dates, counts, flags, categories, pattern hits), never extracted text, and has file mode 0600. A changed file is re-read; a deleted file is dropped.
-- **Spotlight off or the folder not indexed:** no usage signals, so no smart suggestions for those files (anti-goal 3). Suggestions says why, in a quiet note, and how to turn Spotlight on.
+- **Spotlight off or the folder not indexed:** Suggestions says so in a quiet note, and how to turn Spotlight on. When the bulk query fails or finds nothing (indexing off), pass 1 **falls back** to what each in-scope file carries itself, without the index (user decision, 2026-11-14): its **last-opened date** (`com.apple.lastuseddate#PS`, the attribute Launch Services writes when a file is opened and Spotlight imports as `kMDItemLastUsedDate`) and its **creation (birth) time as date added** (the later of birth and the date it was added to its folder, so a file moved in counts from its arrival); the download source, screenshot flag and Finder tags from their `com.apple.metadata:` attributes; the kind from the extension. There is **no use count and no per-day history**. Records are marked as fallback and go through the same ingest. A file with neither date is unknown, never a candidate (anti-goal 3). Not `MDItemCopyAttribute`: with indexing off it reports a never-opened file's creation date as its last use (measured on this Mac). Folders Spotlight leaves out while it is on still get no usage.
 
 ### 6.2 Baselines: "your usual window" (Rust, `relevance::baseline`)
 
@@ -95,6 +96,7 @@ Collected for **user files** in scope (§3): the home folder minus `~/Library`, 
 - **Too little history** (fewer than 20 reopened files in a group; folder level falls back to kind level, then to all files): a conservative default window of 180 days, and confidence drops one level.
 - **Kind groups that don't record use.** If fewer than 10 % of a kind group's files across the scope have any used date, that group isn't suggested at all. It evidently doesn't go through Launch Services on this Mac.
 - **Confidence** (3a's three levels): **high** = used dates present, a baseline from 20+ files, and content read and judged not sensitive; **medium** = a fallback window, or never opened with proof; **low** = anything weaker, and **low is never suggested** by this stage.
+- **Last-opened fallback (Spotlight off, §6.1):** the same rules, windows and proof, learned from the last-opened dates; but such evidence is **at most medium** (no per-day history), a fallback window on it drops it to **low** (never suggested), the never-opened rule still needs its 5-file proof, and dates before 2001, in the future, or a use before the file was added are missing as above. The detail shows "times opened" as unknown, and the evidence source is "Last-opened date".
 - Reasons quote the baseline: "You usually stop opening screenshots after 6 days. This one is 4 months old and was never reopened."
 
 ### 6.3 Sensitivity (Rust decides from Swift features, `relevance::sensitive`)
@@ -161,7 +163,7 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 
 | Case | Behaviour |
 |---|---|
-| Spotlight off / folder not indexed | No smart suggestions there; a quiet note in Suggestions explains how to turn it on |
+| Spotlight off / folder not indexed | Indexing off: the last-opened fallback (§6.1), suggestions at most medium; a quiet note in Suggestions explains how to turn Spotlight on. A folder left out while Spotlight is on: no smart suggestions there |
 | Vision not finished | Documents and images not yet judged aren't suggested; a progress line says "Still reading N images" |
 | Cache unreadable | Moved aside, rebuilt in the background; a one-time notice |
 | File changed since judged | Re-read before it is shown; Move to Trash re-verifies (3a) |
@@ -176,7 +178,8 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 - **Learning:** bounded weights; a run of Keeps removes a group from suggestions; Put back lowers it more than Keep; reset restores the start.
 - **Privacy:** the cache file contains no extracted text (grep test on a fixture with a known phrase).
 - **Perf:** with features cached, smart scoring adds ≤ 100 ms to `suggestions()` on the real snapshot; the first Spotlight bulk query over this Mac's home finishes within 30 s; Vision runs at utility QoS without slowing the map.
-- **Real-disk acceptance (with the user's OK):** on this Mac, screenshots in `~/Documents` and AI images (about 2 GB on 2026-11-13) appear as smart groups with baseline reasons; a CV, a result and an ID scan, if present, appear only in "Probably important to you".
+- **Real-disk acceptance (with the user's OK):** on this Mac, screenshots in `~/Documents` and AI images (about 2 GB on 2026-11-13) appear as smart groups with baseline reasons; a CV, a result and an ID scan, if present, appear only in "Probably important to you". This Mac has Spotlight indexing off on the Data volume, so the acceptance runs on the **last-opened fallback** (§6.1): the groups appear at medium confidence, never high, and the Spotlight note shows.
+- **Fallback:** unit tests with injected sources (no real Spotlight); engine tests for the medium cap, the fallback-window drop and the proof; a read-only real-disk test (`GRAIN_REAL_DISK=1`) that the fallback finds last-opened dates in `~/Downloads`, and that a fallback pass over this Mac's scope (about 9.1k files) finishes in well under 30 s.
 
 ## 10. Open with the user
 
@@ -187,6 +190,7 @@ The anti-goals apply to every suggestion, so 3a's packs follow them too:
 
 Only candidates are read in pass 2; whole projects and notes vaults are excluded; screenshot and download folders aren't "filing"; Grain reads text itself for PDF, Word-type and plain formats; unreadable means not suggested; faces, camera videos and voice recordings are personal; all term languages always; format-only IDs need a term; kind groups that don't record use are skipped; low confidence is never suggested; the learning numbers; Rust owns the feature store; "Probably important" is bounded and paged; iCloud consequence line; 3a's age-only packs replaced.
 
+- **2026-11-14 (user): last-opened fallback when Spotlight indexing is off.** This Mac has indexing disabled on the Data volume, so the bulk query finds nothing. Rather than no smart suggestions, pass 1 reads each in-scope file's own last-opened date and its creation time as date added (§6.1); no use counts or per-day history, so confidence is capped at medium (§6.2); the never-opened proof still applies; acceptance on this Mac uses the fallback (§9).
 - **2026-11-14 (user): no "Files to review" screen.** Smart suggestions build on Suggestions; they are not a separate feature. The protected list is a quiet line at the end of Suggestions that opens in place; "How Grain decides" joins "How suggestions work". The plan's Task 12 changed to match.
 
 ## 12. Left to the builder

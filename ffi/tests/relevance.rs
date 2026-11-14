@@ -40,6 +40,18 @@ fn opened(added: i64, used: &[i64]) -> UsageRec {
         used_dates: used.iter().map(|&d| days_ago(d)).collect(),
         date_added: Some(days_ago(added)),
         where_from: None,
+        fallback: false,
+    }
+}
+
+/// The last-opened fallback's reading (Spotlight off): last opened `last`
+/// days ago, created `added` days ago, no count and no history.
+fn from_disk(added: i64, last: i64) -> UsageRec {
+    UsageRec {
+        last_used: Some(days_ago(last)),
+        date_added: Some(days_ago(added)),
+        fallback: true,
+        ..UsageRec::default()
     }
 }
 
@@ -410,6 +422,42 @@ fn smart_rows_join_suggestions_and_totals_once() {
         .find(|r| r.id == SMART_SHOTS)
         .unwrap();
     assert_eq!(info.item_count, 23);
+}
+
+#[test]
+fn last_opened_fallback_rows_are_at_most_medium() {
+    let mut specs: Vec<Spec> = (0..20)
+        .map(|i| {
+            shot(
+                &format!("Documents/Screenshot h{i:02}.png"),
+                from_disk(400, 400 - (i + 1)),
+                Some(clean_image()),
+            )
+        })
+        .collect();
+    for i in 0..3 {
+        specs.push(shot(
+            &format!("Documents/Screenshot old{i}.png"),
+            from_disk(200, 150 + i),
+            Some(clean_image()),
+        ));
+    }
+    let w = World::new(&specs, &[]);
+    assert!(w.ingest(&specs).is_empty());
+    let row = w.row(SMART_SHOTS).expect("the smart row");
+    assert_eq!(
+        row.confidence,
+        grain_ffi::ConfidenceLevel::Medium,
+        "{row:?}"
+    );
+    let detail = w.engine.suggestion_detail(row.id.clone()).unwrap();
+    assert!(detail
+        .row
+        .reason
+        .starts_with("You usually stop opening screenshots after "));
+    // No count from the fallback: unknown, never "never opened".
+    assert!(detail.items.iter().all(|i| i.times_opened.is_none()));
+    assert!(detail.items.iter().all(|i| i.last_used.is_some()));
 }
 
 #[test]
