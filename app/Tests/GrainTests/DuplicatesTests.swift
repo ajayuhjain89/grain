@@ -257,7 +257,7 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
     #expect(r.model.actionTitle == "Move 2 copies to Trash")
     r.model.toggle(node(2))
     r.model.toggle(node(3))
-    #expect(r.model.footer == "0 of 3 ticked · Frees Zero KB")
+    #expect(r.model.footer == "0 of 3 ticked")
     #expect(!r.model.canAct)
 }
 
@@ -278,6 +278,17 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
     #expect(r.app.toasts.current?.undo != nil)
     // Small: no confirmation.
     #expect(r.app.trash?.confirmation == nil)
+}
+
+/// A plan that moves nothing and says nothing still answers the press.
+@Test @MainActor func anEmptyPlanSaysNothingWasChanged() async {
+    let r = rig(twoGroups())
+    await r.model.reload()
+    r.fake.planDuplicatesHandler = { _ in DupePlan(trash: trashPlan([]), skipped: []) }
+    await r.model.trashTicked()
+    #expect(r.fake.plannedTargets.count == 1)
+    #expect(r.app.toasts.current?.text == DuplicatesText.couldntTrash)
+    #expect(!r.model.trashing)
 }
 
 @Test @MainActor func keeperChangedShowsTheReason() async {
@@ -365,7 +376,7 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
     #expect(DuplicatesText.emptyTitle == "No duplicates left")
     #expect(DuplicatesText.emptyText == "Grain checks again after every scan.")
     #expect(r.model.unreadableLine == "Couldn't read 3 files")
-    #expect(r.model.footer == "0 of 0 ticked · Frees Zero KB")
+    #expect(r.model.footer == "0 of 0 ticked")
 }
 
 @Test @MainActor func clonesStartCollapsed() async {
@@ -400,7 +411,9 @@ extension WindowRenderTests {
     /// smallest window. The audit's offscreen host fixes its view's frame,
     /// so it never saw the window's minimum size grow past the window.
     @Suite(.serialized) @MainActor struct DuplicatesWindowTests {
-        private func window(height: CGFloat) async -> (header: CGRect?, footer: CGRect?, content: CGSize, min: CGSize) {
+        private func window(height: CGFloat,
+                            while shown: (@MainActor (NSWindow, FakeEngine) async -> Void)? = nil) async
+            -> (header: CGRect?, footer: CGRect?, content: CGSize, min: CGSize) {
             let fake = FakeEngine()
             fake.dupesPage = AuditReclaim.duplicatesPage(.tallHeader)
             fake.loadSnapshotHandler = { LoadInfo(generation: 1, nodes: 1000, ageSecs: 60, disk: summary().disk) }
@@ -436,6 +449,7 @@ extension WindowRenderTests {
                 controller.view.layoutSubtreeIfNeeded()
                 try? await Task.sleep(for: .milliseconds(50))
             }
+            await shown?(window, fake)
             return (AuditHooks.shared.dupesHeader, AuditHooks.shared.dupesFooter, controller.view.frame.size,
                     window.contentMinSize)
         }
@@ -467,6 +481,51 @@ extension WindowRenderTests {
                     .sizeThatFits(in: CGSize(width: width, height: 0))
                 #expect(size.height <= 300, "at a \(width) pt proposal the screen needs \(size.height) pt")
             }
+        }
+
+        /// "Move N copies to Trash" is what lies under its own centre: the
+        /// copies' and the groups' lists end above the footer. With the
+        /// footer in the panes' bottom safe-area inset, the lists ran on
+        /// under it, and accessibility (VoiceOver, System Events' `click
+        /// at`) found the copies' scroll area at the button's centre, so a
+        /// click there never reached the button.
+        @Test func theMoveButtonIsWhatLiesUnderItsCentre() async throws {
+            // Scroll views that run on under the footer.
+            var found: [String] = []
+            var planned: [[NodeRef]] = []
+            _ = await window(height: 800) { window, fake in
+                fake.planDuplicatesHandler = { _ in DupePlan(trash: trashPlan([]), skipped: []) }
+                guard let footer = AuditHooks.shared.dupesFooter, let content = window.contentView else { return }
+                // The button's right part (its right edge is the footer's
+                // padding in from the footer's), the footer's middle.
+                let inWindow = CGPoint(x: footer.maxX - 44 - 24, y: content.bounds.height - footer.midY)
+                // Every list's scroll view (SwiftUI's are AppKit's), in
+                // window coordinates (bottom-left origin), against the
+                // footer's band.
+                func scrollViews(_ v: NSView) -> [NSScrollView] {
+                    (v as? NSScrollView).map { [$0] } ?? [] + v.subviews.flatMap(scrollViews)
+                }
+                let band = CGRect(x: footer.minX, y: content.bounds.height - footer.maxY, width: footer.width,
+                                  height: footer.height).insetBy(dx: 1, dy: 1)
+                for sv in scrollViews(content) where !sv.isHidden {
+                    let r = sv.convert(sv.bounds, to: nil)
+                    if r.intersects(band) { found.append("\(r) under the footer \(band)") }
+                }
+                // A real click there trashes what is ticked.
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let ev = NSEvent.mouseEvent(with: type, location: inWindow, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                   clickCount: 1, pressure: 1) {
+                        window.sendEvent(ev)
+                    }
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                for _ in 0..<40 where fake.plannedTargets.isEmpty { try? await Task.sleep(for: .milliseconds(25)) }
+                planned = fake.plannedTargets
+            }
+            #expect(found.isEmpty, "lists under the footer: \(found)")
+            #expect(planned.count == 1, "the click never reached the trash: \(planned)")
         }
     }
 }

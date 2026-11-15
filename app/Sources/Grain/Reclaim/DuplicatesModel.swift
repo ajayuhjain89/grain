@@ -26,6 +26,9 @@ enum DuplicatesText {
         }
     }
 
+    /// A trash that couldn't start (no plan, or the engine isn't there).
+    static let couldntTrash = "Couldn't move to the Trash. Nothing was changed."
+
     /// "Move 3 copies to Trash"
     static func action(_ n: Int) -> String { n == 1 ? "Move 1 copy to Trash" : "Move \(n) copies to Trash" }
 
@@ -231,9 +234,12 @@ final class DuplicatesModel {
 
     var canAct: Bool { !tickedCopies.isEmpty && !trashing }
 
-    /// "2 of 5 ticked · Frees 4.2 GB"
+    /// "2 of 5 ticked · Frees 4.2 GB"; "0 of 5 ticked" with nothing
+    /// ticked (not "Frees Zero KB").
     var footer: String {
-        "\(tickedCopies.count) of \(tickable.count) ticked · Frees \(format(frees.reclaimable))"
+        let ticked = tickedCopies.count
+        let line = "\(ticked) of \(tickable.count) ticked"
+        return ticked == 0 ? line : "\(line) · Frees \(format(frees.reclaimable))"
     }
 
     /// "Move 3 copies to Trash"
@@ -434,9 +440,16 @@ final class DuplicatesModel {
     /// goes through `TrashService` (verify, trash, record, Undo), which asks
     /// first above Settings' threshold (10 GB).
     func trashTicked() async {
-        guard !trashing, let engine, let service = app.trash else { return }
+        // The button is disabled while a trash runs or nothing is ticked.
+        guard !trashing else { return }
         let targets = tickedCopies.map(\.node)
         guard !targets.isEmpty else { return }
+        guard let engine, let service = app.trash else {
+            // Never silent: the press says it did nothing.
+            report("no engine to move the duplicates with", CocoaError(.featureUnsupported))
+            app.toasts.info(DuplicatesText.couldntTrash)
+            return
+        }
         trashing = true
         defer { trashing = false }
         nonisolated(unsafe) let asked = targets
@@ -445,13 +458,16 @@ final class DuplicatesModel {
             plan = try await engine.planDuplicates(targets: asked)
         } catch {
             report("couldn't plan the duplicates trash", error)
-            app.toasts.info("Couldn't move to the Trash. Nothing was changed.")
+            app.toasts.info(DuplicatesText.couldntTrash)
             return
         }
         for s in plan.skipped { skips[s.group] = s.reason }
         // Refused items go too: the trash's own plan says why each stays.
         let nodes = plan.trash.items.map(\.node) + plan.trash.refused.map(\.node)
         if nodes.isEmpty {
+            // The plan always says why a copy stays; if it ever says
+            // nothing, the press still answers.
+            if plan.skipped.isEmpty { app.toasts.info(DuplicatesText.couldntTrash) }
             showSkips(plan.skipped, after: false)
             return
         }

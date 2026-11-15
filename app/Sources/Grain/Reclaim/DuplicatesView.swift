@@ -127,7 +127,12 @@ struct DuplicatesList: View {
                 // The panes give way to the header and the footer: the
                 // footer (the screen's one action) is pinned to the bottom
                 // however tall the header grows, down to the smallest
-                // window (620 pt).
+                // window (620 pt). The footer sits below the panes, not in
+                // their bottom safe-area inset: there the lists' scroll
+                // views ran on under it, and the copies' scroll area was
+                // what accessibility found at "Move N copies to Trash"
+                // (System Events' clicks landed on the list, not the
+                // button).
                 HStack(spacing: 0) {
                     DupeGroupList(model: model)
                         .frame(width: 330)
@@ -139,7 +144,8 @@ struct DuplicatesList: View {
                 .clipped()
                 .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
                 .layoutPriority(-1)
-                .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+                footer
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .animation(Motion.Rows.animation, value: String(describing: model.state))
