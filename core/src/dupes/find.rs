@@ -89,9 +89,9 @@ pub struct FindResult {
 
 /// Counts of files read, for tests.
 #[derive(Debug, Default)]
-struct Reads {
-    partial: AtomicU64,
-    full: AtomicU64,
+pub(super) struct Reads {
+    pub(super) partial: AtomicU64,
+    pub(super) full: AtomicU64,
 }
 
 /// One file to hash: one per `(dev, inode)`.
@@ -107,15 +107,15 @@ struct File {
 }
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Partial(u64),
     Full,
 }
 
-struct Job {
-    file: usize,
-    path: PathBuf,
-    kind: Kind,
+pub(super) struct Job {
+    pub(super) file: usize,
+    pub(super) path: PathBuf,
+    pub(super) kind: Kind,
 }
 
 /// Find groups of identical files among `cands` (see the module docs).
@@ -403,7 +403,7 @@ fn group(index: &Index, files: &[File], members: &[usize]) -> FileGroup {
 /// result to `on_result` on this thread. Readers check `cancel` before
 /// every file and stop; the channel holds at most one waiting result per
 /// reader, so readers never run far ahead of a cancel.
-fn run_jobs(
+pub(super) fn run_jobs(
     jobs: &[Job],
     cancel: &CancelToken,
     reads: &Reads,

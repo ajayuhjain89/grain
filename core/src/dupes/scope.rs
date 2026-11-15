@@ -30,7 +30,7 @@ const MEDIA_AND_DOCUMENTS: [&str; 4] = ["Documents", "Pictures", "Movies", "Musi
 
 /// The flags that rule a file out: inside a package, not on disk, a second
 /// sighting of a hard link, not scanned, or taken out of the tree.
-const OUT_FLAGS: u16 =
+pub(super) const OUT_FLAGS: u16 =
     flags::IN_PACKAGE | flags::DATALESS | flags::HARDLINK_DUP | flags::SKIPPED | flags::REMOVED;
 
 /// What the duplicate finder looks at.
@@ -57,7 +57,7 @@ pub enum Role {
 
 impl DupeScope {
     /// The home folder with no trailing `/`.
-    fn home(&self) -> &str {
+    pub(super) fn home(&self) -> &str {
         self.home.trim_end_matches('/')
     }
 
@@ -124,7 +124,7 @@ pub fn candidates(index: &Index, scope: &DupeScope) -> Vec<(NodeId, Role)> {
 /// with no hidden component (the Trash is `~/.Trash`) and no Photos library
 /// on the way. `/Applications` holds only whole `.app` copies, which the
 /// folder pass compares, so nothing in it is a file candidate.
-fn in_user_area(path: &str, home: &str) -> bool {
+pub(super) fn in_user_area(path: &str, home: &str) -> bool {
     let rel = [home, SHARED].into_iter().find_map(|area| {
         path.strip_prefix(area)
             .and_then(|r| r.strip_prefix('/'))
@@ -151,7 +151,7 @@ fn is_hidden_or_library(c: &str) -> bool {
 /// (`~/Library/Mobile Documents/com~apple~CloudDocs`) with no hidden
 /// component. The one place under `~/Library` that is looked at, and only
 /// for keepers: a copy there may be the one kept, never the one trashed.
-fn in_icloud_drive(path: &str, home: &str) -> bool {
+pub(super) fn in_icloud_drive(path: &str, home: &str) -> bool {
     path.strip_prefix(home)
         .and_then(|r| r.strip_prefix('/'))
         .and_then(|r| r.strip_prefix(ICLOUD_DRIVE))
@@ -163,7 +163,7 @@ fn in_icloud_drive(path: &str, home: &str) -> bool {
 /// Whether `id` at `path` is protected: by its stored level, its scan flag
 /// or the protection rules worked out again (the stored level is never the
 /// only word, as in `safety::plan_cleanup`).
-fn is_protected(index: &Index, id: NodeId, path: &str, protection: &Protection) -> bool {
+pub(super) fn is_protected(index: &Index, id: NodeId, path: &str, protection: &Protection) -> bool {
     let n = index.node(id);
     Safety::from_u8(n.safety) == Some(Safety::Protected)
         || n.has(flags::PROTECTED)
