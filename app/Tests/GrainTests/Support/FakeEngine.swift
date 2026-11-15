@@ -443,6 +443,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// `CategoryRulesPage.targets` (the categories a rule may move files
     /// into); the fake allows 1–16.
     var categoryTargets = Data((1...16).map { UInt8($0) })
+    /// `CategoryRulesPage.notice` (a broken rules file set aside).
+    var categoryNotice: String?
 }
 
 // MARK: - duplicates (stage 3c)
@@ -572,7 +574,7 @@ extension FakeEngine {
 
     func categoryRules() throws -> CategoryRulesPage {
         try dupesCall()
-        return CategoryRulesPage(rules: dupes { $0.rules }, notice: nil, targets: categoryTargets)
+        return CategoryRulesPage(rules: dupes { $0.rules }, notice: categoryNotice, targets: categoryTargets)
     }
     func setCategoryRules(rules: [CategoryRuleRec]) throws -> CategoryRulesPage {
         try dupesCall()
@@ -589,7 +591,7 @@ extension FakeEngine {
             }
             return s.rules
         }
-        return CategoryRulesPage(rules: saved, notice: nil, targets: categoryTargets)
+        return CategoryRulesPage(rules: saved, notice: categoryNotice, targets: categoryTargets)
     }
     func previewRule(rule: CategoryRuleRec) throws -> RulePreviewRec {
         try dupesCall()

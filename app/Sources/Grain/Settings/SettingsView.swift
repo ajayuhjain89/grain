@@ -2,37 +2,68 @@ import AppKit
 import SwiftUI
 
 /// The Settings window's tabs.
-enum SettingsTab: String, Hashable, Sendable {
-    case general, scanning, appearance, cleanup
+enum SettingsTab: String, Hashable, Sendable, CaseIterable {
+    case general, scanning, appearance, cleanup, categories
+
+    /// The tab's name.
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .scanning: "Scanning"
+        case .appearance: "Appearance"
+        case .cleanup: "Cleanup"
+        case .categories: "Categories"
+        }
+    }
+
+    /// Its SF Symbol.
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .scanning: "dot.radiowaves.left.and.right"
+        case .appearance: "paintpalette"
+        case .cleanup: "sparkles"
+        case .categories: "square.grid.2x2"
+        }
+    }
 }
 
-/// The Settings window (design §19): General, Scanning, Appearance and
-/// Cleanup.
+/// The Settings window (design §19): General, Scanning, Appearance,
+/// Cleanup and Categories (stage 3c).
 struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let toasts: ToastCenter
     @State private var cleanup: CleanupSettingsModel
+    @State private var categories: CategoriesSettingsModel
 
     init(settings: SettingsStore, toasts: ToastCenter, app: AppModel) {
         self.settings = settings
         self.toasts = toasts
         _cleanup = State(initialValue: CleanupSettingsModel(app: app))
+        _categories = State(initialValue: CategoriesSettingsModel(app: app))
+    }
+
+    private func label(_ tab: SettingsTab) -> some View {
+        Label(tab.title, systemImage: tab.symbol)
     }
 
     var body: some View {
         TabView(selection: $settings.tab) {
             GeneralSettings(settings: settings)
-                .tabItem { Label("General", systemImage: "gearshape") }
+                .tabItem { label(.general) }
                 .tag(SettingsTab.general)
             ScanningSettings(settings: settings, toasts: toasts)
-                .tabItem { Label("Scanning", systemImage: "dot.radiowaves.left.and.right") }
+                .tabItem { label(.scanning) }
                 .tag(SettingsTab.scanning)
             AppearanceSettings(settings: settings)
-                .tabItem { Label("Appearance", systemImage: "paintpalette") }
+                .tabItem { label(.appearance) }
                 .tag(SettingsTab.appearance)
             CleanupSettings(model: cleanup)
-                .tabItem { Label("Cleanup", systemImage: "sparkles") }
+                .tabItem { label(.cleanup) }
                 .tag(SettingsTab.cleanup)
+            CategoriesSettings(model: categories)
+                .tabItem { label(.categories) }
+                .tag(SettingsTab.categories)
         }
         .frame(width: 520)
         .toasts(toasts, host: .settings)
@@ -79,6 +110,8 @@ struct ScanningSettings: View {
     @Bindable var settings: SettingsStore
     let toasts: ToastCenter
 
+    static let dupesMinTitle = "Check duplicates for files over"
+
     var body: some View {
         SettingsPage {
             SettingsGroup {
@@ -94,6 +127,17 @@ struct ScanningSettings: View {
                     Toggle("", isOn: $settings.includePurgeable)
                         .labelsHidden()
                         .toggleStyle(.switch)
+                }
+                SettingsDivider()
+                SettingsRow(Self.dupesMinTitle) {
+                    Picker("", selection: $settings.dupesMinBytes) {
+                        ForEach(SettingsStore.dupesMinChoices, id: \.bytes) { choice in
+                            Text(choice.label).tag(choice.bytes)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel(Self.dupesMinTitle)
                 }
             }
             SettingsGroup {

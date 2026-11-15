@@ -61,6 +61,17 @@ final class SettingsStore {
     var confirmAboveBytes: UInt64 {
         didSet { save(NSNumber(value: confirmAboveBytes), Keys.confirmAboveBytes) }
     }
+    /// Settings › Scanning › "Check duplicates for files over": one of
+    /// `dupesMinChoices`' bytes. Pushed to the engine at launch and on
+    /// every change (`onDupesMinBytes`).
+    var dupesMinBytes: UInt64 {
+        didSet {
+            save(NSNumber(value: dupesMinBytes), Keys.dupesMinBytes)
+            if dupesMinBytes != oldValue { onDupesMinBytes?(dupesMinBytes) }
+        }
+    }
+    /// Called with the new minimum size (`AppModel` sends it to the engine).
+    @ObservationIgnored var onDupesMinBytes: ((UInt64) -> Void)?
     /// The Settings window's tab (not saved): "turn off in Settings ›
     /// Cleanup" opens it at Cleanup.
     var tab: SettingsTab = .general
@@ -81,9 +92,17 @@ final class SettingsStore {
         static let lastPlace = "lastPlace"
         static let excludedFolders = "excludedFolders"
         static let confirmAboveBytes = "confirmAboveBytes"
+        static let dupesMinBytes = "dupesMinBytes"
     }
 
     static let defaultConfirmAboveBytes: UInt64 = 10_000_000_000
+
+    /// "Check duplicates for files over": 1 MB / 10 MB / 100 MB (decimal,
+    /// whatever the size units); the engine takes only these.
+    static let dupesMinChoices: [(bytes: UInt64, label: String)] = [
+        (1_000_000, "1 MB"), (10_000_000, "10 MB"), (100_000_000, "100 MB"),
+    ]
+    static let defaultDupesMinBytes: UInt64 = 1_000_000
 
     init(defaults: UserDefaults = .standard, loginItem: any LoginItem = MainAppLoginItem(),
          systemReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
@@ -103,6 +122,9 @@ final class SettingsStore {
         excludedFolders = defaults.stringArray(forKey: Keys.excludedFolders) ?? []
         confirmAboveBytes = Self.bytes(defaults.object(forKey: Keys.confirmAboveBytes))
             ?? Self.defaultConfirmAboveBytes
+        dupesMinBytes = Self.bytes(defaults.object(forKey: Keys.dupesMinBytes))
+            .flatMap { b in Self.dupesMinChoices.contains { $0.bytes == b } ? b : nil }
+            ?? Self.defaultDupesMinBytes
     }
 
     /// A byte count from UserDefaults: the number `defaults write … -int`

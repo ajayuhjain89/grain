@@ -103,6 +103,9 @@ final class AppModel {
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
         if let engine { makeTrashService(engine) }
+        settings.onDupesMinBytes = { [weak self] _ in
+            Task { await self?.pushDupesMinSize() }
+        }
         if launchArgs.perfReport != nil {
             Signposts.shared.onLaunch = { [weak self] in
                 self?.writePerfReport()
@@ -252,6 +255,26 @@ final class AppModel {
         rulesVersion += 1
     }
 
+    /// Settings › Categories saved the rules: the engine already shows
+    /// the bytes in their new categories and cleared its caches, so the
+    /// disk's numbers again (the sidebar's bars) and everything that shows
+    /// the index fetches again.
+    func categoriesChanged() async {
+        if let engine, let fresh = try? await engine.disk() { disk = fresh }
+        contentVersion += 1
+    }
+
+    /// Send Settings › Scanning's "Check duplicates for files over" to the
+    /// engine (at launch and on every change); a refusal is only logged.
+    func pushDupesMinSize() async {
+        guard let engine else { return }
+        do {
+            try await engine.setDupesMinSize(bytes: settings.dupesMinBytes)
+        } catch {
+            report("couldn't set the duplicates minimum size", error)
+        }
+    }
+
     /// Ask the map to fly to `node` (it shows next).
     func requestFly(to node: NodeRef) {
         flyRequest = node
@@ -299,6 +322,9 @@ final class AppModel {
             startAccessPolling()
             return
         }
+        // Not awaited: the snapshot load doesn't wait on it (the engine
+        // also keeps the size itself; this only lines it up with Settings).
+        Task { await pushDupesMinSize() }
         do {
             if let info = try await engine.loadSnapshot() {
                 disk = info.disk
