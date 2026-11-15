@@ -14,6 +14,19 @@
 //! size the file had when it was marked: a file edited since is judged
 //! again, and has to be marked again.
 //!
+//! Duplicate groups (stage 3c, spec §A3) have their own `duplicates`
+//! section, keyed by [`GroupKey`] (a hash of the group's sorted member list
+//! of path + inode), so a group's Keep or Not now never hides its files from
+//! Suggestions or Junk, and a new copy joining (or a member changing) makes
+//! a new group that shows again. The remembered keeper uses the same key:
+//!
+//! ```json
+//! "duplicates":{"keep":[{"key":"…","at":0}],"not_now":[{"key":"…","until":0}],
+//!  "keepers":[{"key":"…","path":"…","inode":1}]}
+//! ```
+//!
+//! A file written before the section existed loads with it empty.
+//!
 //! An item is keyed by path + inode ([`ItemKey`]), so a folder deleted and
 //! recreated at a kept path is a new item and is suggested again. The other
 //! side of that choice: a kept folder that is renamed or moved has a new path,
@@ -24,6 +37,7 @@
 //! A file that can't be parsed is moved aside to `overrides.json.bad` and the
 //! overrides start empty, with a one-time notice for the app to show.
 
+use crate::dupes::keep::GroupKey;
 use crate::error::{io_error, GrainError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -83,6 +97,36 @@ struct NotSensitiveEntry {
 }
 
 #[derive(Serialize, Deserialize)]
+struct GroupKeepEntry {
+    key: String,
+    at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct GroupNotNowEntry {
+    key: String,
+    until: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeeperEntry {
+    key: String,
+    path: String,
+    inode: u64,
+}
+
+/// The `duplicates` section: per-group Keep, Not now and chosen keeper.
+#[derive(Serialize, Deserialize, Default)]
+struct DuplicatesFormat {
+    #[serde(default)]
+    keep: Vec<GroupKeepEntry>,
+    #[serde(default)]
+    not_now: Vec<GroupNotNowEntry>,
+    #[serde(default)]
+    keepers: Vec<KeeperEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct FileFormat {
     v: u32,
     #[serde(default)]
@@ -93,6 +137,8 @@ struct FileFormat {
     rules_off: Vec<String>,
     #[serde(default)]
     not_sensitive: Vec<NotSensitiveEntry>,
+    #[serde(default)]
+    duplicates: DuplicatesFormat,
 }
 
 /// The user's overrides. They win over every rule.
@@ -104,6 +150,12 @@ pub struct Overrides {
     rules_off: BTreeSet<String>,
     /// Files marked "Not sensitive": key → (mtime, size) when marked.
     not_sensitive: HashMap<ItemKey, (i64, u64)>,
+    /// Duplicate groups kept for good: key → when.
+    group_keep: HashMap<GroupKey, i64>,
+    /// Duplicate groups put off: key → when they come back.
+    group_not_now: HashMap<GroupKey, i64>,
+    /// The copy the user picked to keep, per group: key → (path, inode).
+    keepers: HashMap<GroupKey, (String, u64)>,
 }
 
 impl Overrides {
@@ -117,6 +169,9 @@ impl Overrides {
             not_now: HashMap::new(),
             rules_off: BTreeSet::new(),
             not_sensitive: HashMap::new(),
+            group_keep: HashMap::new(),
+            group_not_now: HashMap::new(),
+            keepers: HashMap::new(),
         }
     }
 
@@ -132,6 +187,9 @@ impl Overrides {
             not_now: HashMap::new(),
             rules_off: BTreeSet::new(),
             not_sensitive: HashMap::new(),
+            group_keep: HashMap::new(),
+            group_not_now: HashMap::new(),
+            keepers: HashMap::new(),
         };
         let path = dir.join(FILE);
         let bytes = match std::fs::read(&path) {
@@ -190,6 +248,15 @@ impl Overrides {
                 (n.mtime, n.size),
             );
         }
+        for k in f.duplicates.keep {
+            o.group_keep.insert(GroupKey(k.key), k.at);
+        }
+        for n in f.duplicates.not_now {
+            o.group_not_now.insert(GroupKey(n.key), n.until);
+        }
+        for k in f.duplicates.keepers {
+            o.keepers.insert(GroupKey(k.key), (k.path, k.inode));
+        }
         (o, None)
     }
 
@@ -210,6 +277,40 @@ impl Overrides {
     pub fn clear(&mut self, key: &ItemKey) {
         self.keep.remove(key);
         self.not_now.remove(key);
+    }
+
+    /// Never show this duplicate group again. Per-item entries are left
+    /// alone: its files still show in Suggestions and Junk.
+    pub fn keep_group(&mut self, key: &GroupKey) {
+        self.group_not_now.remove(key);
+        self.group_keep.insert(key.clone(), self.clock.now());
+    }
+
+    /// Hide this duplicate group for 30 days.
+    pub fn not_now_group(&mut self, key: &GroupKey) {
+        self.group_keep.remove(key);
+        self.group_not_now
+            .insert(key.clone(), self.clock.now() + NOT_NOW_SECS);
+    }
+
+    /// Keep the copy at `path` with `inode` in this duplicate group, while
+    /// the group's members stay the same.
+    pub fn set_keeper(&mut self, key: &GroupKey, path: &str, inode: u64) {
+        self.keepers.insert(key.clone(), (path.to_string(), inode));
+    }
+
+    /// The duplicate group is kept, or put off and its 30 days are not over.
+    pub fn group_hidden(&self, key: &GroupKey) -> bool {
+        self.group_keep.contains_key(key)
+            || self
+                .group_not_now
+                .get(key)
+                .is_some_and(|&until| self.clock.now() < until)
+    }
+
+    /// The copy the user picked to keep in this group: (path, inode).
+    pub fn keeper_for(&self, key: &GroupKey) -> Option<(String, u64)> {
+        self.keepers.get(key).cloned()
     }
 
     /// Turn a rule on or off.
@@ -340,12 +441,46 @@ impl Overrides {
             })
             .collect();
         not_sensitive.sort_by(|a, b| (&a.path, a.inode).cmp(&(&b.path, b.inode)));
+        let mut dkeep: Vec<GroupKeepEntry> = self
+            .group_keep
+            .iter()
+            .map(|(k, &at)| GroupKeepEntry {
+                key: k.0.clone(),
+                at,
+            })
+            .collect();
+        dkeep.sort_by(|a, b| a.key.cmp(&b.key));
+        let mut dnot_now: Vec<GroupNotNowEntry> = self
+            .group_not_now
+            .iter()
+            .filter(|(_, &until)| now < until)
+            .map(|(k, &until)| GroupNotNowEntry {
+                key: k.0.clone(),
+                until,
+            })
+            .collect();
+        dnot_now.sort_by(|a, b| a.key.cmp(&b.key));
+        let mut keepers: Vec<KeeperEntry> = self
+            .keepers
+            .iter()
+            .map(|(k, (path, inode))| KeeperEntry {
+                key: k.0.clone(),
+                path: path.clone(),
+                inode: *inode,
+            })
+            .collect();
+        keepers.sort_by(|a, b| a.key.cmp(&b.key));
         let f = FileFormat {
             v: VERSION,
             keep,
             not_now,
             rules_off: self.rules_off.iter().cloned().collect(),
             not_sensitive,
+            duplicates: DuplicatesFormat {
+                keep: dkeep,
+                not_now: dnot_now,
+                keepers,
+            },
         };
         let path = self.dir.join(FILE);
         let tmp = self.dir.join(format!("{FILE}.tmp"));
@@ -526,6 +661,62 @@ mod tests {
         let (o3, notice) = Overrides::load(d.path(), Arc::new(SystemClock));
         assert!(notice.is_none());
         assert_eq!(o3.not_sensitive_len(), 0);
+    }
+
+    #[test]
+    fn group_overrides_round_trip_and_leave_items_alone() {
+        let t = 1_700_000_000;
+        let (d, c, mut o) = setup(t);
+        let kept = GroupKey("aa".into());
+        let later = GroupKey("bb".into());
+        let picked = GroupKey("cc".into());
+        o.keep_group(&kept);
+        o.not_now_group(&later);
+        o.set_keeper(&picked, "/Users/me/Documents/a.bin", 7);
+        assert!(o.group_hidden(&kept));
+        assert!(o.group_hidden(&later));
+        assert!(!o.group_hidden(&picked));
+        // Per-item overrides are untouched.
+        assert!(o.kept().is_empty());
+        assert!(o.not_now_items().is_empty());
+        assert!(o.hides_nothing());
+        o.save().unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(d.path().join("overrides.json")).unwrap())
+                .unwrap();
+        assert_eq!(written["duplicates"]["keep"][0]["key"], "aa");
+        assert_eq!(written["keep"].as_array().unwrap().len(), 0);
+
+        let (o2, notice) = Overrides::load(d.path(), c.clone());
+        assert!(notice.is_none());
+        assert!(o2.group_hidden(&kept));
+        assert!(o2.group_hidden(&later));
+        assert_eq!(
+            o2.keeper_for(&picked),
+            Some(("/Users/me/Documents/a.bin".to_string(), 7))
+        );
+        assert_eq!(o2.keeper_for(&kept), None);
+        c.set(t + NOT_NOW_SECS);
+        assert!(!o2.group_hidden(&later));
+        assert!(o2.group_hidden(&kept));
+
+        // Keep and Not now replace each other.
+        let mut o2 = o2;
+        o2.not_now_group(&kept);
+        c.set(t + 2 * NOT_NOW_SECS);
+        assert!(!o2.group_hidden(&kept));
+
+        // An older file without the section loads with it empty.
+        std::fs::write(
+            d.path().join("overrides.json"),
+            r#"{"v":1,"keep":[{"path":"/k","inode":1,"at":0}]}"#,
+        )
+        .unwrap();
+        let (o3, notice) = Overrides::load(d.path(), c);
+        assert!(notice.is_none());
+        assert!(!o3.group_hidden(&kept));
+        assert_eq!(o3.keeper_for(&picked), None);
+        assert!(o3.is_hidden(&key("/k", 1)));
     }
 
     #[test]

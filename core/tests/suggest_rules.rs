@@ -3,6 +3,10 @@
 //! counting once (spec §3.5, §3.7).
 
 mod suggest {
+    use grain_core::dupes::find::FileGroup;
+    use grain_core::dupes::keep::{arrange, CopyPersonal, Strategy};
+    use grain_core::dupes::plan::{duplicates_total, removable};
+    use grain_core::dupes::scope::DupeScope;
     use grain_core::explain::{ComesBack, Confidence, Evidence};
     use grain_core::index::derived::Derived;
     use grain_core::index::{Index, NodeId};
@@ -17,6 +21,7 @@ mod suggest {
     use grain_core::safety::Safety;
     use grain_core::suggest::{self, ItemTarget, Suggestion};
     use grain_core::testkit::{VirtualTree, VIRTUAL_HOME};
+    use grain_core::totals;
     use grain_core::usage::UsageLookup;
     use std::collections::HashMap;
     use std::path::Path;
@@ -349,19 +354,22 @@ mod suggest {
     #[test]
     fn one_file_in_two_findings_counts_once_in_combined() {
         let mut t = VirtualTree::new(NOW);
-        t.file("~/Library/Caches/proj/target/x.o", 10 * KB, 1).file(
-            "~/Library/Caches/other/y",
-            5 * KB,
-            1,
-        );
+        t.file("~/Library/Caches/proj/target/x.o", 10 * KB, 1)
+            .file("~/Library/Caches/other/y", 5 * KB, 1)
+            .file("~/Documents/clip.mov", 20 * KB, 1)
+            .file("~/Downloads/clip.mov", 20 * KB, 1);
         let mut w = World::new(t.finish(), FakeUsage::default());
         let file = w.id("~/Library/Caches/proj/target/x.o");
         let target = w.id("~/Library/Caches/proj/target");
         let other = w.id("~/Library/Caches/other");
+        // One file that is a junk finding, a smart suggestion and a
+        // duplicate extra (spec §2, §A3).
+        let kept_clip = w.id("~/Documents/clip.mov");
+        let clip = w.id("~/Downloads/clip.mov");
         w.findings = vec![
             Finding {
                 rule_id: "caches.app_caches".into(),
-                items: [file, other]
+                items: [file, other, clip]
                     .iter()
                     .map(|&node| FindingItem {
                         node,
@@ -384,19 +392,68 @@ mod suggest {
                     ],
                 }],
             },
+            Finding {
+                rule_id: "smart.downloads_unopened".into(),
+                items: vec![FindingItem {
+                    node: clip,
+                    evidence: vec![w.rule_evidence("smart.downloads_unopened")],
+                }],
+            },
         ];
         let built = w.build();
         let refs: Vec<&Suggestion> = built.iter().collect();
         let all = suggest::combined(&w.index, &refs);
-        assert_eq!(all.reclaimable, 15 * KB);
-        assert_eq!(all.on_disk, 15 * KB);
-        // The file shows once in Suggestions, and each suggestion's own
+        assert_eq!(all.reclaimable, 35 * KB);
+        assert_eq!(all.on_disk, 35 * KB);
+        // The files show once in Suggestions, and each suggestion's own
         // totals hold only what it lists.
         let listed: Vec<String> = built.iter().flat_map(|s| node_paths(&w, s)).collect();
         let file_or_target: Vec<&String> = listed.iter().filter(|p| p.contains("/proj/")).collect();
         assert_eq!(file_or_target.len(), 1, "{listed:?}");
+        let clips: Vec<&String> = listed.iter().filter(|p| p.contains("clip")).collect();
+        assert_eq!(clips.len(), 1, "{listed:?}");
         let sum: u64 = built.iter().map(|s| s.totals.reclaimable).sum();
-        assert_eq!(sum, 15 * KB);
+        assert_eq!(sum, 35 * KB);
+
+        // Duplicates: the Documents copy is kept, the Downloads one is the
+        // extra.
+        let scope = DupeScope {
+            home: VIRTUAL_HOME.to_string(),
+            min_size: KB,
+            excluded: Vec::new(),
+            screenshot_dir: None,
+        };
+        let groups = arrange(
+            &w.index,
+            &scope,
+            vec![FileGroup {
+                digest: [9; 32],
+                size: 20 * KB,
+                copies: vec![kept_clip, clip],
+                keeper_only: Vec::new(),
+                clone_like: false,
+            }],
+            Vec::new(),
+            Strategy::Recommended,
+            &w.ov,
+            &|_| CopyPersonal::No,
+        );
+        assert_eq!(groups[0].keeper, kept_clip);
+        assert_eq!(duplicates_total(&w.index, &groups).reclaimable, 20 * KB);
+        // The combined Free up space total: Suggestions, Junk and
+        // Duplicates, each distinct file once.
+        let mut nodes: Vec<NodeId> = built
+            .iter()
+            .flat_map(|s| &s.items)
+            .filter_map(|it| match it.target {
+                ItemTarget::Node(id) => Some(id),
+                ItemTarget::Command(_) => None,
+            })
+            .collect();
+        nodes.extend(removable(&groups));
+        let combined = totals::of(&w.index, &nodes);
+        assert_eq!(combined.reclaimable, 35 * KB);
+        assert_eq!(combined.on_disk, 35 * KB);
     }
 
     #[test]
