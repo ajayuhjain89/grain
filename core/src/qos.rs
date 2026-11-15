@@ -48,6 +48,16 @@ impl Qos {
         Qos()
     }
 
+    /// The lowest class (`.background`), for work nobody waits on: hashing
+    /// duplicate candidates. macOS also throttles the disk I/O of threads
+    /// at this class.
+    pub fn background() -> Qos {
+        #[cfg(target_vendor = "apple")]
+        return Qos(libc::qos_class_t::QOS_CLASS_BACKGROUND);
+        #[cfg(not(target_vendor = "apple"))]
+        Qos()
+    }
+
     /// Run the calling thread at this class (unspecified: left as it is).
     /// False when the system refused it.
     pub fn apply(self) -> bool {
@@ -91,6 +101,14 @@ mod tests {
             .join()
             .unwrap();
             assert_eq!(low, Qos::utility());
+            let lowest = std::thread::spawn(|| {
+                assert!(Qos::background().apply());
+                current()
+            })
+            .join()
+            .unwrap();
+            assert_eq!(lowest, Qos::background());
+            assert_ne!(Qos::background(), Qos::utility());
         })
         .join()
         .unwrap();
