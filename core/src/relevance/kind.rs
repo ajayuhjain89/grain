@@ -512,21 +512,33 @@ impl Scope {
     /// home, a standard folder, the screenshot folder or a download folder,
     /// where files land by themselves.
     pub fn is_filed(&self, path: &str) -> bool {
-        let Some(dir) = parent(path) else {
-            return false;
-        };
-        if dir == self.home || dir == self.screenshot_dir {
-            return false;
-        }
-        if self.download_dirs.iter().any(|d| d == dir) {
-            return false;
-        }
-        let standard = dir
-            .strip_prefix(self.home.as_str())
-            .and_then(|r| r.strip_prefix('/'))
-            .is_some_and(|r| STANDARD.contains(&r));
-        !standard
+        is_filed_in(&self.home, &self.screenshot_dir, &self.download_dirs, path)
     }
+}
+
+/// [`Scope::is_filed`] without a [`Scope`], for callers outside smart
+/// suggestions' scope (duplicates rank copies by it). `home`,
+/// `screenshot_dir` and `download_dirs` are absolute, with no trailing `/`.
+pub(crate) fn is_filed_in(
+    home: &str,
+    screenshot_dir: &str,
+    download_dirs: &[String],
+    path: &str,
+) -> bool {
+    let Some(dir) = parent(path) else {
+        return false;
+    };
+    if dir == home || dir == screenshot_dir {
+        return false;
+    }
+    if download_dirs.iter().any(|d| d == dir) {
+        return false;
+    }
+    let standard = dir
+        .strip_prefix(home)
+        .and_then(|r| r.strip_prefix('/'))
+        .is_some_and(|r| STANDARD.contains(&r));
+    !standard
 }
 
 fn parent(path: &str) -> Option<&str> {
