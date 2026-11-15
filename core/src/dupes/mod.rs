@@ -2,5 +2,6 @@
 //! and the hash cache.
 
 pub mod cache;
+pub mod find;
 pub mod hash;
 pub mod scope;

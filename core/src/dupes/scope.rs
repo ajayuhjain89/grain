@@ -8,7 +8,8 @@
 //!   `~/Library`, hidden components, other users, a project's dependency,
 //!   build output and git parts, dataless files, the Trash, user exclusions,
 //!   empty files and second sightings of a hard link. A protected copy is
-//!   only ever a keeper ([`Role::KeeperOnly`]).
+//!   only ever a keeper ([`Role::KeeperOnly`]), and so is a file in iCloud
+//!   Drive, the one place under `~/Library` that is looked at.
 //! - [`place_rank`]: the keeper order of spec §A3, 0 (most "home") to 4.
 
 use crate::classify::{group_name, ProjectPart};
@@ -101,13 +102,14 @@ pub fn candidates(index: &Index, scope: &DupeScope) -> Vec<(NodeId, Role)> {
             continue;
         }
         let path = index.display_path(id);
-        if !in_user_area(&path, home) {
+        let icloud = in_icloud_drive(&path, home);
+        if !icloud && !in_user_area(&path, home) {
             continue;
         }
         if !excluded.is_empty() && index.lineage(id).iter().any(|a| excluded.contains(a)) {
             continue;
         }
-        let role = if is_protected(index, id, &path, &protection) {
+        let role = if icloud || is_protected(index, id, &path, &protection) {
             Role::KeeperOnly
         } else {
             Role::Candidate
@@ -136,7 +138,26 @@ fn in_user_area(path: &str, home: &str) -> bool {
     if area == home && comps.clone().next() == Some("Library") {
         return false;
     }
-    !comps.any(|c| c.is_empty() || c.starts_with('.') || c.ends_with(".photoslibrary"))
+    !comps.any(is_hidden_or_library)
+}
+
+/// Whether one path component rules a file out: empty, hidden or a Photos
+/// library.
+fn is_hidden_or_library(c: &str) -> bool {
+    c.is_empty() || c.starts_with('.') || c.ends_with(".photoslibrary")
+}
+
+/// Whether the display path `path` is a file in iCloud Drive
+/// (`~/Library/Mobile Documents/com~apple~CloudDocs`) with no hidden
+/// component. The one place under `~/Library` that is looked at, and only
+/// for keepers: a copy there may be the one kept, never the one trashed.
+fn in_icloud_drive(path: &str, home: &str) -> bool {
+    path.strip_prefix(home)
+        .and_then(|r| r.strip_prefix('/'))
+        .and_then(|r| r.strip_prefix(ICLOUD_DRIVE))
+        .and_then(|r| r.strip_prefix('/'))
+        .filter(|r| !r.is_empty())
+        .is_some_and(|r| !r.split('/').any(is_hidden_or_library))
 }
 
 /// Whether `id` at `path` is protected: by its stored level, its scan flag
@@ -258,7 +279,7 @@ mod tests {
         t.file("~/Documents/kept.bin", 2 * MB, 0)
             .file("~/Library/Caches/x.bin", 2 * MB, 0)
             .file(
-                "~/Library/Mobile Documents/com~apple~CloudDocs/x.bin",
+                "~/Library/Mobile Documents/com~apple~TextEdit/x.bin",
                 2 * MB,
                 0,
             )
@@ -419,6 +440,40 @@ mod tests {
         assert_eq!(
             paths(&index, &s),
             vec!["/Users/me/Documents/a.bin", "/Users/me/Movies/RawCut.mov"]
+        );
+    }
+
+    #[test]
+    fn icloud_drive_files_are_keeper_only() {
+        const DRIVE: &str = "~/Library/Mobile Documents/com~apple~CloudDocs";
+        let mut t = VirtualTree::new(1_800_000_000);
+        t.file(&format!("{DRIVE}/a.bin"), 2 * MB, 0)
+            .file(&format!("{DRIVE}/Trips/b.bin"), 2 * MB, 0)
+            .file(&format!("{DRIVE}/cloud.bin"), 2 * MB, 0)
+            .file(&format!("{DRIVE}/.hidden/c.bin"), 2 * MB, 0)
+            .file(&format!("{DRIVE}/small.bin"), MB - 1, 0)
+            .file(
+                "~/Library/Mobile Documents/com~apple~Pages/d.bin",
+                2 * MB,
+                0,
+            )
+            .file("~/Library/Mobile Documents/x.bin", 2 * MB, 0)
+            .file("~/Library/Caches/e.bin", 2 * MB, 0)
+            .file("~/Documents/f.bin", 2 * MB, 0);
+        let mut index = t.finish();
+        let cloud = id(
+            &index,
+            "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/cloud.bin",
+        );
+        index.node_mut(cloud).flags |= flags::DATALESS;
+        let drive = "/Users/me/Library/Mobile Documents/com~apple~CloudDocs";
+        assert_eq!(
+            picked(&index, &scope()),
+            vec![
+                ("/Users/me/Documents/f.bin".to_string(), Role::Candidate),
+                (format!("{drive}/Trips/b.bin"), Role::KeeperOnly),
+                (format!("{drive}/a.bin"), Role::KeeperOnly),
+            ]
         );
     }
 
