@@ -705,6 +705,9 @@ fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
         crate::dupes::start(shared, &loaded);
         return Err(e.into());
     }
+    // The fresh nodes show with your category rules (after classify and
+    // safety, which read built-in values).
+    crate::categories::overlay(shared, &mut content);
     after_change(&loaded, &mut content);
     let save = content.source.snapshot.is_some();
     drop(content);

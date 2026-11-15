@@ -1232,3 +1232,94 @@ pub struct DupePlan {
     pub trash: TrashPlan,
     pub skipped: Vec<DupeSkip>,
 }
+
+// ------------------------------------------------------- category rules
+
+/// What a category rule matches (spec §B2): "Folder is", "Extension is",
+/// "Name contains".
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleKindRec {
+    FolderIs,
+    ExtensionIs,
+    NameContains,
+}
+
+/// One of your rules, in list order.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CategoryRuleRec {
+    /// Stable across saves; empty for a new rule (the engine gives one).
+    pub id: String,
+    pub kind: RuleKindRec,
+    /// The folder's path (`~` is the home), the extensions comma-separated
+    /// (a dot and case don't matter), or the text a name contains.
+    pub value: String,
+    /// The `Category` discriminant (1–17) the bytes show in; one of
+    /// [`CategoryRulesPage::targets`].
+    pub target: u8,
+    /// A sub-group of `target` to show them in.
+    pub subgroup: Option<String>,
+    /// The bytes it currently moves (allocated, counted files); ignored on
+    /// the way in.
+    pub moves: u64,
+}
+
+/// Settings › Categories, "Your rules".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CategoryRulesPage {
+    pub rules: Vec<CategoryRuleRec>,
+    /// A damaged or unreadable rules file set aside, or rules whose
+    /// sub-group was left out (past 64 names), to show above the list.
+    pub notice: Option<String>,
+    /// The categories a rule may target (discriminants), in category order.
+    pub targets: Vec<u8>,
+}
+
+/// Bytes shown in one category.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CategoryBytes {
+    /// The `Category` discriminant.
+    pub category: u8,
+    pub bytes: u64,
+}
+
+/// The live preview under the rule form: "Moves X · N files — A from Other,
+/// B from Documents".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq, Default)]
+pub struct RulePreviewRec {
+    pub bytes: u64,
+    pub files: u32,
+    /// Where those bytes show without the rule, largest first; sums to
+    /// `bytes` (the target's own bytes are listed under it).
+    pub from: Vec<CategoryBytes>,
+}
+
+/// A folder in "What's still in Other".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct OtherFolder {
+    pub node: NodeRef,
+    /// As Finder shows it: the value of the *Folder is* rule "Put in…"
+    /// makes.
+    pub path: String,
+    /// The Other bytes inside it.
+    pub bytes: u64,
+}
+
+/// An extension in "What's still in Other".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct OtherExt {
+    /// Lowercase, without the dot.
+    pub ext: String,
+    pub bytes: u64,
+}
+
+/// "What's still in Other": "Other: P % · X", the 20 biggest folders and
+/// the top extensions.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct OtherReportRec {
+    /// The allocated bytes shown in Other.
+    pub other_bytes: u64,
+    /// The disk's used space (`DiskInfo::used`), P's denominator.
+    pub used_bytes: u64,
+    pub folders: Vec<OtherFolder>,
+    pub extensions: Vec<OtherExt>,
+}

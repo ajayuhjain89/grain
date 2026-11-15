@@ -430,3 +430,19 @@ extension FakeEngine {
                  skipped: [])
     }
 }
+
+/// Category rules (stage 3c Task 10): none; Task 13 fills these in.
+extension FakeEngine {
+    func categoryRules() throws -> CategoryRulesPage {
+        CategoryRulesPage(rules: [], notice: nil, targets: Data())
+    }
+    func setCategoryRules(rules: [CategoryRuleRec]) throws -> CategoryRulesPage {
+        CategoryRulesPage(rules: rules, notice: nil, targets: Data())
+    }
+    func previewRule(rule: CategoryRuleRec) throws -> RulePreviewRec {
+        RulePreviewRec(bytes: 0, files: 0, from: [])
+    }
+    func otherReport() throws -> OtherReportRec {
+        OtherReportRec(otherBytes: 0, usedBytes: 0, folders: [], extensions: [])
+    }
+}

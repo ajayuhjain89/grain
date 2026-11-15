@@ -77,6 +77,8 @@ pub(crate) struct Shared {
     pub(crate) reclaim: crate::reclaim::ReclaimShared,
     /// The duplicate check and its hash cache (see `crate::dupes`).
     pub(crate) dupes: crate::dupes::DupesShared,
+    /// Your category rules (see `crate::categories`).
+    pub(crate) rules: crate::categories::RulesShared,
 }
 
 /// [`EngineConfig`] with paths.
@@ -382,6 +384,8 @@ pub(crate) struct Content {
     /// A new index (scan, snapshot) reads the container again and starts
     /// empty.
     pub(crate) trashed: HashMap<String, u64>,
+    /// The category rules `index` shows (see `crate::categories`).
+    pub(crate) overlay: crate::categories::Overlay,
 }
 
 impl Content {
@@ -399,6 +403,7 @@ impl Content {
             now: now_secs(),
             info,
             trashed: HashMap::new(),
+            overlay: crate::categories::Overlay::default(),
         }
     }
 }
@@ -433,6 +438,20 @@ impl Content {
             name,
         );
         self.version += 1;
+    }
+
+    /// After the shown categories changed (a category rules overlay):
+    /// count the sidebar's totals again. The folder facts and the disk's
+    /// numbers read no category and stay.
+    pub(crate) fn shown_changed(&mut self) {
+        let name = std::mem::take(&mut self.info.name);
+        self.info = disk_info(
+            &self.index,
+            &self.derived,
+            &self.disk,
+            &self.accounting,
+            name,
+        );
     }
 }
 
@@ -579,10 +598,20 @@ impl Shared {
     /// Swap `content` in as the next generation. Its name index is not
     /// built yet: the caller starts that ([`crate::search::start_build`])
     /// once the new generation is announced.
-    pub(crate) fn install(&self, content: Content) -> Arc<Loaded> {
+    pub(crate) fn install(&self, mut content: Content) -> Arc<Loaded> {
+        // Shown with your category rules before anything reads it.
+        crate::categories::overlay(self, &mut content);
         let projections = ProjectionCache::default();
         warm(self, &projections, &content);
         let mut state = write(&self.state);
+        // Rules saved since were applied to the generation this replaces:
+        // overlay again with them (rare), under the state lock, so a save
+        // after this point finds the new generation.
+        if content.overlay.epoch != self.rules.epoch() {
+            crate::categories::overlay(self, &mut content);
+            projections.clear();
+            warm(self, &projections, &content);
+        }
         // Read under the state lock, so ids handed out by the old generation
         // after this point are still below every id of the new one... except
         // those registered concurrently, which read as NotFound (never as
@@ -821,6 +850,7 @@ impl Engine {
                     .support_dir()
                     .unwrap_or_else(|| PathBuf::from("/nonexistent-grain-support")),
             );
+            let rules = crate::categories::RulesShared::new(&config.support_dir());
             let engine = Arc::new(Engine {
                 shared: Arc::new(Shared {
                     config,
@@ -837,6 +867,7 @@ impl Engine {
                     hold_search: AtomicBool::new(false),
                     reclaim,
                     dupes,
+                    rules,
                 }),
             });
             let _ = engine

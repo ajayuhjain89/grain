@@ -485,4 +485,10 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func notNowGroup(group: String) throws { try real.notNowGroup(group: group) }
     func setDupesMinSize(bytes: UInt64) throws { try real.setDupesMinSize(bytes: bytes) }
     func planDuplicates(targets: [NodeRef]) throws -> DupePlan { try real.planDuplicates(targets: targets) }
+    func categoryRules() throws -> CategoryRulesPage { try real.categoryRules() }
+    func setCategoryRules(rules: [CategoryRuleRec]) throws -> CategoryRulesPage {
+        try real.setCategoryRules(rules: rules)
+    }
+    func previewRule(rule: CategoryRuleRec) throws -> RulePreviewRec { try real.previewRule(rule: rule) }
+    func otherReport() throws -> OtherReportRec { try real.otherReport() }
 }
