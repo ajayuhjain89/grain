@@ -246,6 +246,98 @@ private func onScanThread(_ body: @escaping @Sendable () -> Void) {
     #expect(order.value == ["ui calls done", "batch done"])
 }
 
+/// Every duplicates and category call (stage 3c) reaches the engine on the
+/// reclaim queue, off the main thread, with its arguments.
+@Test func dupesAndCategoryCallsReachTheEngine() async throws {
+    let fake = FakeEngine()
+    let node = NodeRef(generation: 1, id: 42)
+    let keeper = DupeCopy(node: node, path: "/Users/me/Documents/a.mov", keeps: true, ticked: false,
+                          canRemove: true, modified: 0)
+    let extra = DupeCopy(node: NodeRef(generation: 1, id: 43), path: "/Users/me/Downloads/a.mov", keeps: false,
+                         ticked: true, canRemove: true, modified: 0)
+    let group = DupeGroupRow(key: "g1", kind: .file, name: "a.mov", bytesEach: 5_000_000, copies: [keeper, extra],
+                             frees: 5_000_000, personal: .clear, category: 1)
+    fake.dupesPage.groups = [group]
+    fake.dupesPage.totals = TotalsRec(onDisk: 5_000_000, reclaimable: 5_000_000, shared: 0)
+    let client = EngineClient(engine: fake)
+
+    let status = try await client.dupesStatus()
+    #expect(!status.checking)
+    #expect(try await client.duplicates().groups.map(\.key) == ["g1"])
+    try await client.setDupeStrategy(strategy: .newest)
+    try await client.setKeeper(group: "g1", node: extra.node)
+    try await client.keepGroup(group: "g1")
+    try await client.notNowGroup(group: "g2")
+    try await client.setDupesMinSize(bytes: 10_000_000)
+    _ = try await client.planDuplicates(targets: [node])
+    let suggestions = try await client.suggestions()
+    #expect(suggestions.duplicates.reclaimable == 5_000_000)
+    #expect(suggestions.combined.reclaimable >= suggestions.totals.reclaimable + 5_000_000)
+
+    let rule = CategoryRuleRec(id: "", kind: .folderIs, value: "~/Work", target: 2, subgroup: nil, moves: 0)
+    _ = try await client.categoryRules()
+    let saved = try await client.setCategoryRules(rules: [rule])
+    #expect(saved.rules.count == 1)
+    #expect(try await client.categoryRules().rules.map(\.value) == ["~/Work"])
+    _ = try await client.previewRule(rule: rule)
+    _ = try await client.otherReport()
+
+    #expect(fake.strategies == [.newest])
+    #expect(fake.keepers.map(\.group) == ["g1"])
+    #expect(fake.keepers.map(\.node) == [extra.node])
+    #expect(fake.keptGroups == ["g1"])
+    #expect(fake.notNowGroups == ["g2"])
+    #expect(fake.minSizes == [10_000_000])
+    #expect(fake.plannedTargets == [[node]])
+    #expect(fake.savedRules.map { $0.map(\.value) } == [["~/Work"]])
+    #expect(fake.previews.map(\.value) == ["~/Work"])
+
+    let methods = ["dupesStatus", "duplicates", "setDupeStrategy", "setKeeper", "keepGroup", "notNowGroup",
+                   "setDupesMinSize", "planDuplicates", "categoryRules", "setCategoryRules", "previewRule",
+                   "otherReport"]
+    let ran = Dictionary(fake.queues.map { ($0.method, $0) }, uniquingKeysWith: { a, _ in a })
+    for m in methods {
+        #expect(ran[m]?.label == "dev.grain.engine.reclaim", "\(m)")
+    }
+    #expect(fake.calls.allSatisfy { !$0.onMain })
+}
+
+/// While the user types, only the latest preview's answer comes back: one
+/// that finishes after a newer call started is dropped, and one still
+/// waiting on the queue when a newer call arrives never reaches the engine.
+@Test func previewKeepsOnlyTheLatest() async throws {
+    let fake = FakeEngine()
+    let client = EngineClient(engine: fake)
+    let started = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    fake.beforePreview = { rule in
+        guard rule.value == "a" else { return }
+        started.signal()
+        _ = release.wait(timeout: .now() + 30)
+    }
+    fake.previewRuleHandler = { rule in
+        RulePreviewRec(bytes: UInt64(rule.value.count), files: 1, from: [])
+    }
+    func rule(_ value: String) -> CategoryRuleRec {
+        CategoryRuleRec(id: "", kind: .nameContains, value: value, target: 3, subgroup: nil, moves: 0)
+    }
+
+    let first = Task { try await client.previewRule(rule: rule("a")) }
+    await withCheckedContinuation { c in DispatchQueue.global().async { started.wait(); c.resume() } }
+    let second = Task { try await client.previewRule(rule: rule("ab")) }
+    let deadline = ContinuousClock.now + .seconds(10)
+    while client.previewsAsked < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    let third = Task { try await client.previewRule(rule: rule("abc")) }
+    while client.previewsAsked < 3, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    release.signal()
+
+    await #expect(throws: CancellationError.self) { try await first.value }
+    await #expect(throws: CancellationError.self) { try await second.value }
+    #expect(try await third.value.bytes == 3)
+    // "ab" was superseded before its turn: the engine never saw it.
+    #expect(fake.previews.map(\.value) == ["a", "abc"])
+}
+
 @Test func theRealEngineWorksThroughTheClient() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let client = try EngineClient(config: EngineConfig(dataDir: dir.path, fixtureRoot: nil))

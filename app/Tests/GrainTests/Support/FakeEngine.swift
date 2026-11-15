@@ -210,6 +210,11 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         beforeSuggestions?()
         var page = reclaim.page()
         page.stamp = stamp
+        let dupes = dupesPage.totals
+        page.duplicates = dupes
+        page.combined = TotalsRec(onDisk: page.combined.onDisk + dupes.onDisk,
+                                  reclaimable: page.combined.reclaimable + dupes.reclaimable,
+                                  shared: page.combined.shared + dupes.shared)
         return page
     }
     func suggestionDetail(id: String) throws -> SuggestionDetail { try reclaimCall(); return try reclaim.detail(id) }
@@ -409,40 +414,184 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         recordQueue()
         return stamp
     }
+
+    // Duplicates and category rules (stage 3c): see the extension below.
+    private var _dupes = FakeDupesState()
+    fileprivate func dupes<T>(_ body: (inout FakeDupesState) throws -> T) rethrows -> T {
+        try lock.withLock { try body(&_dupes) }
+    }
+    var dupesStatusHandler: (() throws -> DupesStatus)?
+    var duplicatesHandler: (() throws -> DupesPage)?
+    /// Runs after the keeper is recorded and applied.
+    var setKeeperHandler: ((_ group: String, _ node: NodeRef) throws -> Void)?
+    var planDuplicatesHandler: (([NodeRef]) throws -> DupePlan)?
+    /// Runs before the rules are saved; a throw refuses them (nothing saved).
+    var setCategoryRulesHandler: (([CategoryRuleRec]) throws -> Void)?
+    var previewRuleHandler: ((CategoryRuleRec) throws -> RulePreviewRec)?
+    /// Runs in `previewRule` after it is recorded, off the main thread: a
+    /// test holds a preview back with it (always with a deadline).
+    var beforePreview: (@Sendable (CategoryRuleRec) -> Void)?
+    var otherReportHandler: (() throws -> OtherReportRec)?
+    /// Thrown by every duplicates and category method while set.
+    var dupesError: FfiError?
+    /// `CategoryRulesPage.targets` (the categories a rule may move files
+    /// into); the fake allows 1–16.
+    var categoryTargets = Data((1...16).map { UInt8($0) })
 }
 
-/// Duplicates (stage 3c Task 9): nothing found yet; Task 11 fills these in.
+// MARK: - duplicates (stage 3c)
+//
+// Without a handler the duplicates calls work over `dupesPage` (empty by
+// default): a strategy, keeper, Keep or Not now changes it and moves the
+// stamp, as the engine's re-arrange would. `suggestions()` reports the
+// page's totals as `duplicates` and adds them into `combined`. Every call
+// is recorded with its queue, and `dupesError` makes each one throw.
+
+/// The fake's duplicates and category state, behind `FakeEngine.lock`.
+struct FakeDupesState {
+    var page = DupesPage(groups: [], similar: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                         status: DupesStatus(checking: false, percent: 100, unreadable: 0, stamp: 0),
+                         strategy: .recommended)
+    var strategies: [DupeStrategyRec] = []
+    var keepers: [(group: String, node: NodeRef)] = []
+    var keptGroups: [String] = []
+    var notNowGroups: [String] = []
+    var minSizes: [UInt64] = []
+    var plannedTargets: [[NodeRef]] = []
+    var rules: [CategoryRuleRec] = []
+    var savedRules: [[CategoryRuleRec]] = []
+    var previews: [CategoryRuleRec] = []
+    var nextRuleId = 0
+}
+
 extension FakeEngine {
+    /// What `duplicates()` answers (its `status` is `dupesStatus()`'s).
+    var dupesPage: DupesPage {
+        get { dupes { $0.page } }
+        set { dupes { $0.page = newValue } }
+    }
+    /// Moves the duplicates stamp, as a finished re-check would.
+    func bumpDupesStamp() { dupes { $0.page.status.stamp += 1 } }
+    /// Every `setDupeStrategy`, `setKeeper`, `keepGroup`, `notNowGroup`,
+    /// `setDupesMinSize` and `planDuplicates` call, in order.
+    var strategies: [DupeStrategyRec] { dupes { $0.strategies } }
+    var keepers: [(group: String, node: NodeRef)] { dupes { $0.keepers } }
+    var keptGroups: [String] { dupes { $0.keptGroups } }
+    var notNowGroups: [String] { dupes { $0.notNowGroups } }
+    var minSizes: [UInt64] { dupes { $0.minSizes } }
+    var plannedTargets: [[NodeRef]] { dupes { $0.plannedTargets } }
+
+    private func dupesCall(_ method: String = #function) throws {
+        recordQueue(method)
+        if let dupesError { throw dupesError }
+    }
+
     func dupesStatus() throws -> DupesStatus {
-        DupesStatus(checking: false, percent: 100, unreadable: 0, stamp: 0)
+        try dupesCall()
+        if let dupesStatusHandler { return try dupesStatusHandler() }
+        return dupesPage.status
     }
     func duplicates() throws -> DupesPage {
-        DupesPage(groups: [], similar: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
-                  status: try dupesStatus(), strategy: .recommended)
+        try dupesCall()
+        if let duplicatesHandler { return try duplicatesHandler() }
+        return dupesPage
     }
-    func setDupeStrategy(strategy: DupeStrategyRec) throws {}
-    func setKeeper(group: String, node: NodeRef) throws {}
-    func keepGroup(group: String) throws {}
-    func notNowGroup(group: String) throws {}
-    func setDupesMinSize(bytes: UInt64) throws {}
+    func setDupeStrategy(strategy: DupeStrategyRec) throws {
+        try dupesCall()
+        dupes {
+            $0.strategies.append(strategy)
+            $0.page.strategy = strategy
+            $0.page.status.stamp += 1
+        }
+    }
+    func setKeeper(group: String, node: NodeRef) throws {
+        try dupesCall()
+        dupes { s in
+            s.keepers.append((group, node))
+            guard let g = s.page.groups.firstIndex(where: { $0.key == group }),
+                  s.page.groups[g].copies.contains(where: { $0.node == node }) else {
+                return
+            }
+            for c in s.page.groups[g].copies.indices {
+                let keeps = s.page.groups[g].copies[c].node == node
+                s.page.groups[g].copies[c].keeps = keeps
+                s.page.groups[g].copies[c].ticked = !keeps && s.page.groups[g].personal == .clear
+            }
+            s.page.status.stamp += 1
+        }
+        try setKeeperHandler?(group, node)
+    }
+    func keepGroup(group: String) throws {
+        try dupesCall()
+        dupes {
+            $0.keptGroups.append(group)
+            $0.page.groups.removeAll { $0.key == group }
+            $0.page.status.stamp += 1
+        }
+    }
+    func notNowGroup(group: String) throws {
+        try dupesCall()
+        dupes {
+            $0.notNowGroups.append(group)
+            $0.page.groups.removeAll { $0.key == group }
+            $0.page.status.stamp += 1
+        }
+    }
+    func setDupesMinSize(bytes: UInt64) throws {
+        try dupesCall()
+        guard [1_000_000, 10_000_000, 100_000_000].contains(bytes) else {
+            throw FfiError.Invalid(message: "minimum size \(bytes)")
+        }
+        dupes { $0.minSizes.append(bytes) }
+    }
     func planDuplicates(targets: [NodeRef]) throws -> DupePlan {
-        DupePlan(trash: TrashPlan(items: [], bytes: 0, reclaimable: 0, onDisk: 0, shared: 0, refused: []),
-                 skipped: [])
+        try dupesCall()
+        dupes { $0.plannedTargets.append(targets) }
+        if let planDuplicatesHandler { return try planDuplicatesHandler(targets) }
+        return DupePlan(trash: TrashPlan(items: [], bytes: 0, reclaimable: 0, onDisk: 0, shared: 0, refused: []),
+                        skipped: [])
     }
-}
 
-/// Category rules (stage 3c Task 10): none; Task 13 fills these in.
-extension FakeEngine {
+    // MARK: - category rules (stage 3c)
+    //
+    // Without a handler: the saved rules are kept and returned (an empty id
+    // gets `rule-N`), a preview moves nothing and Other is empty.
+
+    /// Every `setCategoryRules` list and `previewRule` rule, in order.
+    var savedRules: [[CategoryRuleRec]] { dupes { $0.savedRules } }
+    var previews: [CategoryRuleRec] { dupes { $0.previews } }
+
     func categoryRules() throws -> CategoryRulesPage {
-        CategoryRulesPage(rules: [], notice: nil, targets: Data())
+        try dupesCall()
+        return CategoryRulesPage(rules: dupes { $0.rules }, notice: nil, targets: categoryTargets)
     }
     func setCategoryRules(rules: [CategoryRuleRec]) throws -> CategoryRulesPage {
-        CategoryRulesPage(rules: rules, notice: nil, targets: Data())
+        try dupesCall()
+        if let setCategoryRulesHandler { try setCategoryRulesHandler(rules) }
+        let saved = dupes { s -> [CategoryRuleRec] in
+            s.savedRules.append(rules)
+            s.rules = rules.map { r in
+                var r = r
+                if r.id.isEmpty {
+                    s.nextRuleId += 1
+                    r.id = "rule-\(s.nextRuleId)"
+                }
+                return r
+            }
+            return s.rules
+        }
+        return CategoryRulesPage(rules: saved, notice: nil, targets: categoryTargets)
     }
     func previewRule(rule: CategoryRuleRec) throws -> RulePreviewRec {
-        RulePreviewRec(bytes: 0, files: 0, from: [])
+        try dupesCall()
+        dupes { $0.previews.append(rule) }
+        beforePreview?(rule)
+        if let previewRuleHandler { return try previewRuleHandler(rule) }
+        return RulePreviewRec(bytes: 0, files: 0, from: [])
     }
     func otherReport() throws -> OtherReportRec {
-        OtherReportRec(otherBytes: 0, usedBytes: 0, folders: [], extensions: [])
+        try dupesCall()
+        if let otherReportHandler { return try otherReportHandler() }
+        return OtherReportRec(otherBytes: 0, usedBytes: 0, folders: [], extensions: [])
     }
 }
