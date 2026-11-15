@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 @preconcurrency import GrainFFI
 
 /// What the Duplicates screen says (spec §A3–§A6; the Copy list,
@@ -292,6 +293,7 @@ final class DuplicatesModel {
             return
         }
         guard mine == reloads else { return }
+        Self.log.info("reload: stamp \(fresh.status.stamp), checking \(fresh.status.checking), \(fresh.groups.count) groups")
         let wasChecking = page?.status.checking ?? false
         page = fresh
         status = fresh.status
@@ -440,12 +442,21 @@ final class DuplicatesModel {
     /// goes through `TrashService` (verify, trash, record, Undo), which asks
     /// first above Settings' threshold (10 GB).
     func trashTicked() async {
+        let log = Self.log
+        log.notice("trashTicked: start, trashing \(self.trashing), ticked \(self.tickedCopies.count)")
         // The button is disabled while a trash runs or nothing is ticked.
-        guard !trashing else { return }
+        guard !trashing else {
+            log.notice("trashTicked: return, a trash is running")
+            return
+        }
         let targets = tickedCopies.map(\.node)
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else {
+            log.notice("trashTicked: return, nothing ticked")
+            return
+        }
         guard let engine, let service = app.trash else {
             // Never silent: the press says it did nothing.
+            log.error("trashTicked: return, no engine or trash service")
             report("no engine to move the duplicates with", CocoaError(.featureUnsupported))
             app.toasts.info(DuplicatesText.couldntTrash)
             return
@@ -454,17 +465,24 @@ final class DuplicatesModel {
         defer { trashing = false }
         nonisolated(unsafe) let asked = targets
         let plan: DupePlan
+        log.notice("trashTicked: planning \(targets.count) copies")
         do {
             plan = try await engine.planDuplicates(targets: asked)
         } catch {
+            log.error("trashTicked: return, plan failed: \(String(describing: error), privacy: .public)")
             report("couldn't plan the duplicates trash", error)
             app.toasts.info(DuplicatesText.couldntTrash)
             return
         }
+        log.notice("""
+            trashTicked: planned \(plan.trash.items.count) items, \(plan.trash.refused.count) refused, \
+            \(plan.skipped.count) groups skipped
+            """)
         for s in plan.skipped { skips[s.group] = s.reason }
         // Refused items go too: the trash's own plan says why each stays.
         let nodes = plan.trash.items.map(\.node) + plan.trash.refused.map(\.node)
         if nodes.isEmpty {
+            log.notice("trashTicked: return, nothing to move")
             // The plan always says why a copy stays; if it ever says
             // nothing, the press still answers.
             if plan.skipped.isEmpty { app.toasts.info(DuplicatesText.couldntTrash) }
@@ -475,8 +493,16 @@ final class DuplicatesModel {
         // too: the confirm sheet may have stayed open a long time.
         let out = await service.trash(nodes, source: Self.source,
                                       verify: { node in try await engine.verifyDuplicate(node: node) })
+        log.notice("""
+            trashTicked: return, moved \(out.moved.count), skipped \(out.skipped.count), \
+            cancelled \(out.cancelled)
+            """)
         showSkips(plan.skipped, after: !out.moved.isEmpty || !out.skipped.isEmpty)
     }
+
+    /// Breadcrumbs for the trash (`log show --predicate 'subsystem ==
+    /// "app.grain"'`).
+    nonisolated static let log = Logger(subsystem: "app.grain", category: "duplicates")
 
     /// "Skipped Tokyo trip export.mov · The copy Grain was keeping changed —
     /// checked again", or one line per reason with its count.

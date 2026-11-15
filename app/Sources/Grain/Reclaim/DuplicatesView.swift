@@ -247,7 +247,10 @@ struct DuplicatesList: View {
                 .foregroundStyle(Tokens.ink2)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Button { Task { await model.trashTicked() } } label: {
+            Button {
+                DuplicatesModel.log.notice("Move pressed: \(model.tickedCopies.count) ticked, can act \(model.canAct)")
+                Task { await model.trashTicked() }
+            } label: {
                 Text(model.actionTitle).auditText()
             }
             .buttonStyle(.borderedProminent)

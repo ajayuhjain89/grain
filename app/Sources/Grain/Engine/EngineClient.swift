@@ -20,7 +20,9 @@ import Foundation
 ///   switches and `suggestionsStamp` on `interactive`, so a UI call never
 ///   waits behind a 2,000-file batch.
 /// - Duplicates and category rules (stage 3c) run on `reclaim` beside
-///   Suggestions. `previewRule` lets only the latest call answer.
+///   Suggestions, except the trash's `planDuplicates` and
+///   `verifyDuplicate` (`interactive`). `previewRule` lets only the latest
+///   call answer.
 final class EngineClient: EngineAPI {
     /// The engine (the UniFFI `Engine`, or a fake in tests). Its methods
     /// are thread-safe; it is only reached through the queues below and
@@ -334,8 +336,10 @@ final class EngineClient: EngineAPI {
         try await reclaim { try $0.setDupesMinSize(bytes: bytes) }
     }
 
+    /// On `interactive` beside `planTrash`: the user's "Move N copies to
+    /// Trash" never waits behind Suggestions or a tool listing.
     func planDuplicates(targets: [NodeRef]) async throws -> DupePlan {
-        try await reclaim { try $0.planDuplicates(targets: targets) }
+        try await call { try $0.planDuplicates(targets: targets) }
     }
 
     func verifyDuplicate(node: NodeRef) async throws -> VerifiedTarget {

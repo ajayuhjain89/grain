@@ -293,13 +293,43 @@ private func onScanThread(_ body: @escaping @Sendable () -> Void) {
     #expect(fake.previews.map(\.value) == ["~/Work"])
 
     let methods = ["dupesStatus", "duplicates", "setDupeStrategy", "setKeeper", "keepGroup", "notNowGroup",
-                   "setDupesMinSize", "planDuplicates", "categoryRules", "setCategoryRules", "previewRule",
+                   "setDupesMinSize", "categoryRules", "setCategoryRules", "previewRule",
                    "otherReport"]
     let ran = Dictionary(fake.queues.map { ($0.method, $0) }, uniquingKeysWith: { a, _ in a })
     for m in methods {
         #expect(ran[m]?.label == "dev.grain.engine.reclaim", "\(m)")
     }
+    // The trash's plan is the user's action: never behind a listing.
+    #expect(ran["planDuplicates"]?.label == "dev.grain.engine.interactive")
     #expect(fake.calls.allSatisfy { !$0.onMain })
+}
+
+/// "Move N copies to Trash" never waits behind slow reclaim work (a tool
+/// listing waiting on `xcrun` or `docker`, Suggestions on a big disk):
+/// its plan answers while the reclaim queue is held.
+@Test func planDuplicatesDoesNotWaitBehindReclaimWork() async throws {
+    let fake = FakeEngine()
+    let held = DispatchSemaphore(value: 0)
+    let entered = DispatchSemaphore(value: 0)
+    fake.dupesStatusHandler = {
+        entered.signal()
+        held.wait()
+        return DupesStatus(checking: false, percent: 100, unreadable: 0, stamp: 0)
+    }
+    let client = EngineClient(engine: fake)
+    let slow = Task { try await client.dupesStatus() }
+    // The reclaim queue is now held (its call is waiting).
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async { entered.wait(); c.resume() }
+    }
+    let planned = Task { try await client.planDuplicates(targets: [NodeRef(generation: 1, id: 7)]) }
+    let deadline = ContinuousClock.now + .seconds(2)
+    while fake.plannedTargets.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    let answered = !fake.plannedTargets.isEmpty
+    held.signal()
+    _ = try await slow.value
+    _ = try await planned.value
+    #expect(answered, "planDuplicates waited behind the reclaim queue")
 }
 
 /// While the user types, only the latest preview's answer comes back: one

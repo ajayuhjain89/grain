@@ -412,7 +412,7 @@ extension WindowRenderTests {
     /// so it never saw the window's minimum size grow past the window.
     @Suite(.serialized) @MainActor struct DuplicatesWindowTests {
         private func window(height: CGFloat,
-                            while shown: (@MainActor (NSWindow, FakeEngine) async -> Void)? = nil) async
+                            while shown: (@MainActor (NSWindow, FakeEngine, AppModel) async -> Void)? = nil) async
             -> (header: CGRect?, footer: CGRect?, content: CGSize, min: CGSize) {
             let fake = FakeEngine()
             fake.dupesPage = AuditReclaim.duplicatesPage(.tallHeader)
@@ -449,7 +449,7 @@ extension WindowRenderTests {
                 controller.view.layoutSubtreeIfNeeded()
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            await shown?(window, fake)
+            await shown?(window, fake, app)
             return (AuditHooks.shared.dupesHeader, AuditHooks.shared.dupesFooter, controller.view.frame.size,
                     window.contentMinSize)
         }
@@ -493,7 +493,7 @@ extension WindowRenderTests {
             // Scroll views that run on under the footer.
             var found: [String] = []
             var planned: [[NodeRef]] = []
-            _ = await window(height: 800) { window, fake in
+            _ = await window(height: 800) { window, fake, _ in
                 fake.planDuplicatesHandler = { _ in DupePlan(trash: trashPlan([]), skipped: []) }
                 guard let footer = AuditHooks.shared.dupesFooter, let content = window.contentView else { return }
                 // The button's right part (its right edge is the footer's
@@ -526,6 +526,49 @@ extension WindowRenderTests {
             }
             #expect(found.isEmpty, "lists under the footer: \(found)")
             #expect(planned.count == 1, "the click never reached the trash: \(planned)")
+        }
+
+        /// Move acts while the page keeps reloading under it (a re-check
+        /// running: its stamp moves at every poll, the real disk's case).
+        @Test func moveActsOnALivePage() async throws {
+            var planned: [[NodeRef]] = []
+            var reloads = 0
+            _ = await window(height: 800) { window, fake, app in
+                let stamp = Locked<UInt64>(1)
+                let base = fake.dupesPage
+                fake.dupesStatusHandler = {
+                    stamp.mutate { $0 += 1 }
+                    return DupesStatus(checking: true, percent: 50, unreadable: 0, stamp: stamp.value)
+                }
+                fake.duplicatesHandler = {
+                    var p = base
+                    p.status = DupesStatus(checking: true, percent: 50, unreadable: 0, stamp: stamp.value)
+                    return p
+                }
+                fake.planDuplicatesHandler = { _ in DupePlan(trash: trashPlan([]), skipped: []) }
+                guard let footer = AuditHooks.shared.dupesFooter, let content = window.contentView else { return }
+                let before = fake.calls.filter { $0.method == "duplicates" }.count
+                // A reload that finds the check running starts the polling;
+                // let a few reloads land.
+                app.rulesChanged()
+                window.contentViewController?.view.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(2_500))
+                let inWindow = CGPoint(x: footer.maxX - 44 - 24, y: content.bounds.height - footer.midY)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let ev = NSEvent.mouseEvent(with: type, location: inWindow, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                   clickCount: 1, pressure: 1) {
+                        window.sendEvent(ev)
+                    }
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                for _ in 0..<80 where fake.plannedTargets.isEmpty { try? await Task.sleep(for: .milliseconds(25)) }
+                planned = fake.plannedTargets
+                reloads = fake.calls.filter { $0.method == "duplicates" }.count - before
+            }
+            #expect(reloads >= 2, "the page never reloaded: \(reloads)")
+            #expect(planned.count == 1, "the click never reached the trash: \(planned), \(reloads) reloads")
         }
     }
 }

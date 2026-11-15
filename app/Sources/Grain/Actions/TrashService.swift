@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import os
 @preconcurrency import GrainFFI
 
 /// How the app moves files: to the Trash, back, and what they are on disk.
@@ -137,6 +138,9 @@ final class TrashService {
     @ObservationIgnored private var pending: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var stopRequested = false
 
+    /// Breadcrumbs (`log show --predicate 'subsystem == "app.grain"'`).
+    nonisolated static let log = Logger(subsystem: "app.grain", category: "trash")
+
     static let unavailableText = "Couldn't move to the Trash on this disk. Nothing was changed."
     /// An item skipped because its disk has no Trash.
     static let noTrashReason = "Its disk has no Trash"
@@ -218,11 +222,14 @@ final class TrashService {
                verify: (@MainActor (NodeRef) async throws -> VerifiedTarget)? = nil) async -> TrashOutcome {
         var out = TrashOutcome()
         guard !nodes.isEmpty else { return out }
+        let log = Self.log
+        log.notice("trash: \(nodes.count) asked from \(source, privacy: .public)")
         nonisolated(unsafe) let asked = nodes
         let plan: TrashPlan
         do {
             plan = try await engine.planTrash(nodes: asked)
         } catch {
+            log.error("trash: plan failed: \(String(describing: error), privacy: .public)")
             report("couldn't plan the trash", error)
             toasts.info("Couldn't move to the Trash. Nothing was changed.")
             return out
@@ -245,7 +252,9 @@ final class TrashService {
                 sheet.leftOut = ask.leftOut
             }
             sheetID = sheet.id
+            log.notice("trash: asking first (\(plan.bytes) bytes)")
             guard await confirm(sheet) else {
+                log.notice("trash: cancelled")
                 out.cancelled = true
                 out.skipped = []
                 return out
@@ -266,6 +275,7 @@ final class TrashService {
             }
             progress?.current = at + 1
             onProgress?(at + 1, total)
+            log.notice("trash: item \(at + 1) of \(total): verifying")
             // Checked on disk immediately before the move.
             let verified: VerifiedTarget
             do {
@@ -279,6 +289,7 @@ final class TrashService {
                 continue
             }
             let original = URL(filePath: verified.path)
+            log.notice("trash: item \(at + 1) of \(total): moving")
             let resulting: URL
             do {
                 resulting = try await Task.detached { try mover.trash(original) }.value
@@ -308,6 +319,7 @@ final class TrashService {
                                          reclaimable: item.reclaimable, dev: verified.dev, inode: verified.inode,
                                          source: source))
         }
+        log.notice("trash: moved \(out.moved.count), skipped \(out.skipped.count)")
         if out.moved.isEmpty {
             if out.unavailable, out.skipped.allSatisfy({ $0.reason == Self.noTrashReason }) {
                 toasts.info(Self.unavailableText)
