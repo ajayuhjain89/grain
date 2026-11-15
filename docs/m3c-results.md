@@ -7,7 +7,7 @@ Branch `m3c-duplicates-categories`. **Draft** written at Task 14 part A (audit, 
 - **Free up space › Duplicates:** identical files, identical folders (everything inside counted), similar projects (shown, never ticked) and APFS clones (collapsed; they free only their private bytes). One copy is always kept; the keeper follows the strategy (Recommended · Newest · Oldest · Shortest path) or the user's click. Personal groups start unticked. Trashing goes through `plan_duplicates` (the keeper is checked again on disk) and the usual TrashService, with Put back from Cleanup history.
 - **The duplicate check** runs after each scan off the interactive path, with a content-hash cache, so a re-run is seconds. The sidebar shows a spinner while it runs, then the Duplicates total; Suggestions' combined figure includes it.
 - **Settings › Categories:** your own rules (Folder is · Extension is · Name contains → a category and an optional sub-group), with a live preview, drag to reorder, and "What's still in Other" with "Put in…". Rules reclassify in memory, with no rescan; safety and cleanup suggestions don't change.
-- **Settings › Cleanup:** the duplicate minimum-size row.
+- **Settings › Scanning:** the duplicate minimum-size row ("Check duplicates for files over").
 
 ## Audit
 
@@ -27,8 +27,8 @@ Branch `m3c-duplicates-categories`. **Draft** written at Task 14 part A (audit, 
 
 | Measure | Budget | Result |
 |---|---|---|
-| `set_category_rules`, 3 rules, through the FFI (save to the scratch support folder plus reload) | ≤ 1,000 ms | 2,823,771 nodes, two release runs. **While the duplicate check runs** (it restarts after every load and every save): 723–1,130 ms; one save at 1,130 ms is **over budget**. **Duplicate check idle:** 220 and 223 ms. The rules move 7.4 GB, 1.4 GB and 1 MB; Other goes from 976 MB to 927 MB |
-| Clearing the rules again (`set_category_rules([])`) | ≤ 1,000 ms | check running: 594–1,271 ms (1,271 is **over budget**); check idle: 105 and 109 ms |
+| `set_category_rules`, 3 rules, through the FFI (save to the scratch support folder plus reload) | ≤ 1,000 ms | 2,823,771 nodes, release. Part A (before the fix pass): 723–1,130 ms while the duplicate check ran, **over budget**. **After the fix pass** (load average 5.8): saves and clears back to back, the first ones while the check runs: 577–894 ms, worst **894 ms**; check idle: 223–719 ms. Stopping the check now takes about 1.3 ms (was up to 500 ms). The rules move 7.4 GB, 1.4 GB and 1 MB; Other goes from 976 MB to 927 MB |
+| Clearing the rules again (`set_category_rules([])`) | ≤ 1,000 ms | part A: 594–1,271 ms while the check ran; after the fix pass: 565–643 ms |
 | Core `apply_overlay`, 3 rules (Task 8) | ≤ 1,000 ms | worst 123 ms (2,823,771 nodes) |
 | Rule live preview (Task 8) | ≤ 200 ms | worst 136 ms |
 | Other report (Task 8) | — | 38 ms |
@@ -37,12 +37,13 @@ Branch `m3c-duplicates-categories`. **Draft** written at Task 14 part A (audit, 
 
 `set_category_rules_budget` (in `ffi/tests/level_load.rs`, gated by `GRAIN_REAL_DISK=1`) copies the snapshot to a temporary support folder. The engine's rules file is written there, never to Grain's own Application Support folder.
 
-**Finding: a save while the duplicate check runs costs about 0.6–1.3 s, against about 0.1–0.2 s when the check is idle.**
+**Finding (part A), fixed in the fix pass: a save while the duplicate check ran cost about 0.6–1.3 s.**
 
-- Cause: a writer first calls `dupes::stop`, which cancels the check and waits up to 500 ms for it, and the check's hashing still competes for the machine.
-- When it happens: every save restarts the check, which takes about 9 s on this snapshot. Two edits made within about 9 s of each other, or a first edit right after launch, therefore land in the slow case.
-- The spec's target ("under 1 s at 2.66M nodes") is missed in that case.
-- Not fixed in part A; it is up to the controller or the final review.
+- Cause: a writer called `dupes::stop`, which waited up to 500 ms for the check to let go of the index; the whole-index passes (candidates, folder shapes, project roots, the cache's live keys) never read the cancel token.
+- Fix: every whole-index pass reads it every 4,096 nodes, so `stop` returns in about 1 ms. A rules save no longer restarts an idle check (the check reads built-in values only; the donut takes the shown category at page time). Put back doesn't stop the check at all.
+- What remains of a save's time when saves come back to back (about 0.5 s of the worst 894 ms) is the previous save's search-index rebuild, which holds the content's read lock while it builds. A single save takes about 220 ms.
+
+**How the check runs again (deviation from §A2).** After each scan, load, trash, refresh or minimum-size change, the whole check runs again; it isn't limited to the groups whose nodes changed, and nothing is debounced from FSEvents (the app has no live watcher). With the warm hash cache a re-run costs about 4 s on this snapshot (7.4 s cold), so a narrower re-run wasn't needed.
 
 ## On this Mac (screen checks)
 
