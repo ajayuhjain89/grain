@@ -35,7 +35,9 @@ final class CategoriesSettingsModel {
     var draft: CategoryRuleRec?
 
     /// How long typing must pause before the preview is asked for.
-    @ObservationIgnored var debounce: Duration = .milliseconds(150)
+    /// 70 ms plus the engine's preview (~136 ms on a 2.8M-node disk) keeps
+    /// it near spec §B5's ~200 ms.
+    @ObservationIgnored var debounce: Duration = .milliseconds(70)
     /// Off: the tab shows what was seeded (the UI audit).
     @ObservationIgnored var loadsOnAppear = true
     @ObservationIgnored let app: AppModel
@@ -209,7 +211,9 @@ final class CategoriesSettingsModel {
     /// Drag to reorder: the rule `id` moves to where `before` is (last
     /// when `before` is nil).
     func move(_ id: String, before: String?) async {
-        guard id != before, let from = rules.firstIndex(where: { $0.id == id }) else { return }
+        // A drop while a save runs would build on the rules before it and
+        // undo it: ignored until the save is done.
+        guard !busy, id != before, let from = rules.firstIndex(where: { $0.id == id }) else { return }
         var list = rules
         let rule = list.remove(at: from)
         let to = before.flatMap { b in list.firstIndex { $0.id == b } } ?? list.count
@@ -220,6 +224,7 @@ final class CategoriesSettingsModel {
 
     /// "Put in…" on a folder in Other: a *Folder is* rule for it.
     func putIn(folder: OtherFolder, category: GrainCategory) async {
+        guard !busy else { return }
         await save(rules + [CategoryRuleRec(id: "", kind: .folderIs, value: folder.path, target: category.rawValue,
                                             subgroup: nil, moves: 0)])
     }

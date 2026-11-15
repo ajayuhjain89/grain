@@ -53,6 +53,11 @@ import Testing
             if case .inspector = state.surface, let inspector = scene.shownInspector {
                 audit.recordInspector(empty: inspector.isEmpty, screen: state.name)
             }
+            if case let .duplicates(kind) = state.surface, kind != .empty {
+                // The screen's one action is always in the window.
+                audit.recordInWindow("the Duplicates footer", frame: AuditHooks.shared.dupesFooter,
+                                     size: state.size, screen: state.name)
+            }
             let texts = audit.textIDs(screen: state.name)
             let issues = audit.drain(screen: state.name)
             #expect(issues.isEmpty, "\(state.name) \(theme): \(issues.map { "\($0.kind): \($0.detail)" })")
@@ -348,8 +353,13 @@ import Testing
         ]
         for kind in AuditDuplicates.allCases {
             let names = AuditState.all.filter { $0.surface == .duplicates(kind) }.map(\.name)
-            #expect(names.count == AuditState.windowSizes.count, "\(kind) at every window size")
+            // Every header line also at the smallest window height.
+            let extra = kind == .tallHeader ? 2 : 0
+            #expect(names.count == AuditState.windowSizes.count + extra, "\(kind) at every window size")
         }
+        #expect(AuditState.all.map(\.name).contains("duplicates-tall-header@1280"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-tall-header@1000x620"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-tall-header@1280x620"))
         #expect(AuditState.all.map(\.name).contains("duplicates@1280"))
         #expect(AuditState.all.map(\.name).contains("duplicates-checking@1000"))
         #expect(AuditState.all.map(\.name).contains("duplicates-empty@1728"))
@@ -523,6 +533,7 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func notNowGroup(group: String) throws { try real.notNowGroup(group: group) }
     func setDupesMinSize(bytes: UInt64) throws { try real.setDupesMinSize(bytes: bytes) }
     func planDuplicates(targets: [NodeRef]) throws -> DupePlan { try real.planDuplicates(targets: targets) }
+    func verifyDuplicate(node: NodeRef) throws -> VerifiedTarget { try real.verifyDuplicate(node: node) }
     func categoryRules() throws -> CategoryRulesPage { try real.categoryRules() }
     func setCategoryRules(rules: [CategoryRuleRec]) throws -> CategoryRulesPage {
         try real.setCategoryRules(rules: rules)

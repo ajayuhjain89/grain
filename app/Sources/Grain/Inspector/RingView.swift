@@ -168,11 +168,15 @@ struct RingCentre: View {
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
+            // Two lines when it must ("100 extra copies" in the compact
+            // ring), never cut off.
             Text(caption).auditText()
                 .font(.system(size: 11))
                 .foregroundStyle(Tokens.ink3)
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
                 .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

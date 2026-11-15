@@ -338,6 +338,10 @@ final class EngineClient: EngineAPI {
         try await reclaim { try $0.planDuplicates(targets: targets) }
     }
 
+    func verifyDuplicate(node: NodeRef) async throws -> VerifiedTarget {
+        try await call { try $0.verifyDuplicate(node: node) }
+    }
+
     // MARK: - category rules
 
     func categoryRules() async throws -> CategoryRulesPage {

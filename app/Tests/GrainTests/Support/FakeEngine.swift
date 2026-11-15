@@ -431,6 +431,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// Runs after the keeper is recorded and applied.
     var setKeeperHandler: ((_ group: String, _ node: NodeRef) throws -> Void)?
     var planDuplicatesHandler: (([NodeRef]) throws -> DupePlan)?
+    /// Without it, `verifyDuplicate` answers as `verifyTarget` does.
+    var verifyDuplicateHandler: ((NodeRef) throws -> VerifiedTarget)?
     /// Runs before the rules are saved; a throw refuses them (nothing saved).
     var setCategoryRulesHandler: (([CategoryRuleRec]) throws -> Void)?
     var previewRuleHandler: ((CategoryRuleRec) throws -> RulePreviewRec)?
@@ -561,6 +563,13 @@ extension FakeEngine {
         if let planDuplicatesHandler { return try planDuplicatesHandler(targets) }
         return DupePlan(trash: TrashPlan(items: [], bytes: 0, reclaimable: 0, onDisk: 0, shared: 0, refused: []),
                         skipped: [])
+    }
+
+    func verifyDuplicate(node: NodeRef) throws -> VerifiedTarget {
+        record()
+        if let verifyDuplicateHandler { return try verifyDuplicateHandler(node) }
+        guard let verifyTargetHandler else { throw unscripted() }
+        return try verifyTargetHandler(node)
     }
 
     // MARK: - category rules (stage 3c)

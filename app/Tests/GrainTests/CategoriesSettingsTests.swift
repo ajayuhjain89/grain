@@ -51,7 +51,7 @@ extension WindowRenderTests {
             }
             let model = CategoriesSettingsModel(app: app)
             await model.load()
-            #expect(model.debounce == .milliseconds(150))
+            #expect(model.debounce == .milliseconds(70))
             model.add()
             guard var draft = model.draft else {
                 Issue.record("Add opens no form")

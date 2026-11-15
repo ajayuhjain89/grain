@@ -162,6 +162,10 @@ protocol EngineAPI: Sendable {
     /// What trashing the ticked copies `targets` would do; groups whose
     /// copies changed since the check are skipped with their reason.
     func planDuplicates(targets: [NodeRef]) async throws -> DupePlan
+    /// `verifyTarget` for a duplicate copy, right before it moves: its
+    /// group's kept copy is checked on disk again first. A kept copy that
+    /// changed throws `FfiError.Invalid` with the reason to show.
+    func verifyDuplicate(node: NodeRef) async throws -> VerifiedTarget
 
     // MARK: - category rules (stage 3c)
 

@@ -92,6 +92,10 @@ enum AuditDuplicates: String, CaseIterable, Sendable {
     case checking = "duplicates-checking"
     /// No duplicates left.
     case empty = "duplicates-empty"
+    /// Every header line at once (purgeable space, the Trash pill,
+    /// "Couldn't read N files") over many groups: the footer stays in the
+    /// window, at the smallest window height too.
+    case tallHeader = "duplicates-tall-header"
 }
 
 /// The audit's suggestions: the m3a mockups' rows (with the real disk's
@@ -625,13 +629,18 @@ extension AuditReclaim {
     static func duplicatesPage(_ kind: AuditDuplicates) -> DupesPage {
         let groups: [DupeGroupRow] = switch kind {
         case .list: duplicateGroups()
+        case .tallHeader: (0..<6).flatMap { _ in duplicateGroups() }.enumerated().map { i, g in
+                var g = g
+                g.key = "\(g.key)-\(i)"
+                return g
+            }
         case .checking: Array(duplicateGroups().prefix(2))
         case .empty: []
         }
-        let similar = kind == .list ? similarProjects() : []
+        let similar = kind == .list || kind == .tallHeader ? similarProjects() : []
         let frees = groups.reduce(UInt64(0)) { $0 + $1.frees }
         let status = DupesStatus(checking: kind == .checking, percent: kind == .checking ? 40 : 100,
-                                 unreadable: kind == .list ? 3 : 0, stamp: 1)
+                                 unreadable: kind == .list || kind == .tallHeader ? 34 : 0, stamp: 1)
         return DupesPage(groups: groups, similar: similar,
                          totals: TotalsRec(onDisk: frees, reclaimable: frees, shared: 0), status: status,
                          strategy: .recommended)

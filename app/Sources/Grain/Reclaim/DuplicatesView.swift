@@ -112,6 +112,11 @@ struct DuplicatesList: View {
             case .ready:
                 header
                     .padding(EdgeInsets(top: 16, leading: 44, bottom: 12, trailing: 44))
+                    .fixedSize(horizontal: false, vertical: true)
+                // The panes give way to the header and the footer: the
+                // footer (the screen's one action) is pinned to the bottom
+                // however tall the header grows, down to the smallest
+                // window (620 pt).
                 HStack(spacing: 0) {
                     DupeGroupList(model: model)
                         .frame(width: 330)
@@ -119,8 +124,11 @@ struct DuplicatesList: View {
                     DupeCopiesPane(model: model)
                         .frame(maxWidth: .infinity)
                 }
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .clipped()
                 .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
-                footer
+                .layoutPriority(-1)
+                .safeAreaInset(edge: .bottom, spacing: 0) { footer }
             }
         }
         .animation(Motion.Rows.animation, value: String(describing: model.state))
@@ -130,11 +138,36 @@ struct DuplicatesList: View {
         let page = model.reclaim.page
         let numbers = ReclaimNumbers(totals: model.page?.totals ?? TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                      purgeable: page?.purgeable ?? 0, inTrash: page?.inTrash ?? 0, binary: binary)
-        return VStack(alignment: .leading, spacing: 6) {
-            ReclaimHeader(numbers: numbers) { strategyMenu }
-            statusLines
+        // The check's line sits beside the strategy menu, so it adds no
+        // height to the header.
+        return ReclaimHeader(numbers: numbers) {
+            HStack(spacing: 14) {
+                strategyMenu
+                inlineStatus
+            }
         }
         .frame(maxWidth: 860, alignment: .leading)
+    }
+
+    /// "Checking for duplicates… 40 %" or "Couldn't read 3 files", on the
+    /// header's action row.
+    @ViewBuilder private var inlineStatus: some View {
+        if let line = model.checkingLine {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text(line).auditText()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(Tokens.ink3)
+        } else if let line = model.unreadableLine {
+            Text(line).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 
     /// "Checking for duplicates… 40 %", or "Couldn't read 3 files".
@@ -198,7 +231,17 @@ struct DuplicatesList: View {
         }
         .padding(.horizontal, 44)
         .padding(.vertical, 12)
+        .background(Tokens.sheet)
         .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+        #if DEBUG
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { AuditHooks.shared.dupesFooter = geo.frame(in: .global) }
+                    .onChange(of: geo.frame(in: .global)) { _, f in AuditHooks.shared.dupesFooter = f }
+            }
+        }
+        #endif
     }
 
     private var empty: some View {

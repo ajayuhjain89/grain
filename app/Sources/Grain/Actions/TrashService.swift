@@ -208,11 +208,14 @@ final class TrashService {
     /// `ask` (a reclaim screen) always asks, with its numbers and "Stays".
     /// `progress` hears "item n of m" as each starts; `stop` is read before
     /// each item, and when it (or Stop in the sheet) says so the item in
-    /// progress finishes and the rest are `notStarted`.
+    /// progress finishes and the rest are `notStarted`. `verify` is the
+    /// check right before each move (default `verifyTarget`; Duplicates
+    /// passes `verifyDuplicate`, which re-checks the kept copy too).
     @discardableResult
     func trash(_ nodes: [NodeRef], source: String, shown: UInt64? = nil, ask: TrashAsk? = nil,
                progress onProgress: (@MainActor (_ current: Int, _ total: Int) -> Void)? = nil,
-               stop shouldStop: (@MainActor () -> Bool)? = nil) async -> TrashOutcome {
+               stop shouldStop: (@MainActor () -> Bool)? = nil,
+               verify: (@MainActor (NodeRef) async throws -> VerifiedTarget)? = nil) async -> TrashOutcome {
         var out = TrashOutcome()
         guard !nodes.isEmpty else { return out }
         nonisolated(unsafe) let asked = nodes
@@ -266,7 +269,11 @@ final class TrashService {
             // Checked on disk immediately before the move.
             let verified: VerifiedTarget
             do {
-                verified = try await engine.verifyTarget(node: item.node)
+                if let verify {
+                    verified = try await verify(item.node)
+                } else {
+                    verified = try await engine.verifyTarget(node: item.node)
+                }
             } catch {
                 out.skipped.append(TrashSkip(name: item.name, reason: Self.reason(error)))
                 continue
@@ -477,6 +484,8 @@ final class TrashService {
         switch error as? FfiError {
         case .NotFound?: "No longer there"
         case .Protected?: "Grain never touches this"
+        // A check with its own reason (a duplicate's kept copy changed).
+        case .Invalid(let message)?: message
         default: changedReason
         }
     }

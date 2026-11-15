@@ -96,7 +96,12 @@ final class DuplicatesModel {
     /// The group (or similar projects) whose copies show on the right.
     var selection: String?
     /// The last status read: the percent moves between pages.
-    private(set) var status: DupesStatus?
+    private(set) var status: DupesStatus? {
+        didSet { if status?.checking == false { finishedOnce = true } }
+    }
+    /// A check has finished at least once: a re-check keeps showing the
+    /// last total (with a spinner beside it) instead of a spinner alone.
+    private(set) var finishedOnce = false
     /// The user's own ticks, by copy.
     private(set) var picks: [NodeRef: Bool] = [:]
     /// What the ticked copies free (`Engine.totals`, each file once).
@@ -450,7 +455,10 @@ final class DuplicatesModel {
             showSkips(plan.skipped, after: false)
             return
         }
-        let out = await service.trash(nodes, source: Self.source)
+        // Each copy is checked again right before it moves, its kept copy
+        // too: the confirm sheet may have stayed open a long time.
+        let out = await service.trash(nodes, source: Self.source,
+                                      verify: { node in try await engine.verifyDuplicate(node: node) })
         showSkips(plan.skipped, after: !out.moved.isEmpty || !out.skipped.isEmpty)
     }
 

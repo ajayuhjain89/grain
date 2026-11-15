@@ -146,6 +146,28 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
     #expect(r.model.page?.groups.count == 2)
 }
 
+@Test @MainActor func aRecheckKeepsTheLastTotalBesideTheSpinner() async {
+    let r = rig(page([], checking: true, percent: 40, stamp: 1))
+    r.app.scanFinished(summary())
+    await r.model.reload()
+    var done = twoGroups(stamp: 2)
+    done.status.checking = false
+    r.fake.dupesPage = done
+    guard await waitUntil({ r.sidebar.value(for: .duplicates) == "300 MB" }) else {
+        Issue.record("no total: \(String(describing: r.sidebar.value(for: .duplicates)))")
+        return
+    }
+    // A trash or a save starts a re-check: the total stays, the spinner
+    // shows beside it.
+    var again = twoGroups(stamp: 3)
+    again.status.checking = true
+    again.status.percent = 20
+    r.fake.dupesPage = again
+    await r.model.reload()
+    #expect(r.sidebar.isChecking(.duplicates))
+    #expect(r.sidebar.value(for: .duplicates) == "300 MB")
+}
+
 // MARK: - ticks and keepers
 
 @Test @MainActor func keeperIsMarkedAndNeverTickable() async {
@@ -272,6 +294,39 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
     // Nothing of g1 moved: both of its other copies are still there.
     #expect(!r.mover.exists("/Users/me/Desktop/Installers/Xcode_26.dmg"))
     #expect(DuplicatesText.keeperChanged == reason)
+}
+
+@Test @MainActor func keeperDeletedWhileTheSheetIsOpenSkipsItsCopies() async {
+    let r = rig(twoGroups())
+    await r.model.reload()
+    r.model.toggle(node(5))
+    let reason = "The copy Grain was keeping changed — checked again"
+    _ = scriptTrash(r, [(2, "/Users/me/Desktop/Tokyo trip export.mov"),
+                        (3, "/Users/me/Downloads/Tokyo trip export.mov"),
+                        (5, "/Users/me/Desktop/Installers/Xcode_26.dmg")], bytes: 4 * gb)
+    let running = Task { await r.model.trashTicked() }
+    guard await waitUntil({ r.app.trash?.confirmation != nil }) else {
+        Issue.record("a 12 GB trash didn't ask")
+        running.cancel()
+        return
+    }
+    // While the sheet is open, g1's kept copy is deleted: the engine's
+    // check right before each move refuses g1's copies.
+    r.fake.verifyDuplicateHandler = { @Sendable node in
+        if node == NodeRef(generation: 1, id: 2) || node == NodeRef(generation: 1, id: 3) {
+            throw FfiError.Invalid(message: reason)
+        }
+        return VerifiedTarget(path: "/Users/me/Desktop/Installers/Xcode_26.dmg", dev: 1, inode: UInt64(node.id))
+    }
+    r.app.trash?.answer(true)
+    await running.value
+    #expect(r.fake.calls.filter { $0.method == "verifyDuplicate" }.count == 3)
+    #expect(!r.fake.calls.contains { $0.method == "verifyTarget" })
+    #expect(r.mover.calls.filter { $0 == "trash" }.count == 1)
+    #expect(r.mover.exists("/Users/me/Desktop/Tokyo trip export.mov"))
+    #expect(r.mover.exists("/Users/me/Downloads/Tokyo trip export.mov"))
+    #expect(!r.mover.exists("/Users/me/Desktop/Installers/Xcode_26.dmg"))
+    #expect(TrashService.reason(FfiError.Invalid(message: reason)) == reason)
 }
 
 @Test @MainActor func bigTrashShowsTheConfirmSheet() async {

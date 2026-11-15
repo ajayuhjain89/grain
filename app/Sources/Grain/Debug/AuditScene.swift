@@ -16,8 +16,12 @@ final class AuditHooks {
     /// The map canvas's frame in its window's content view (top-left
     /// origin), for the pixel checks.
     var canvasFrame: CGRect = .zero
+    /// The Duplicates footer's frame in its window's content view (top-left
+    /// origin), checked to lie inside the window.
+    var dupesFooter: CGRect?
 
     func reset() {
+        dupesFooter = nil
         map = nil
         inspector = nil
         search = nil
@@ -108,6 +112,8 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
     /// The fixture's Type root has 7 blocks that open (Other, Photos,
     /// Videos, Projects, Archives, Documents, Audio) at every width.
     static let rootBlocks = 7
+    /// The main window's minimum height (`GrainApp`).
+    static let minHeight: CGFloat = 620
     /// A query with no hits.
     static let noMatches = "zzqxv"
 
@@ -131,13 +137,19 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
         }
+        // Every header line at the smallest window height (620 pt): the
+        // footer must still show.
+        for width in [1000.0, 1280.0] {
+            out.append(AuditState(surface: .duplicates(.tallHeader), width: width, height: minHeight))
+        }
         out.append(AuditState(surface: .filterPopover, width: 360))
         out += AuditSettingsTab.allCases.map { AuditState(surface: .settings($0), width: 520) }
         return out
     }()
 
     var name: String {
-        let w = "@\(Int(width))"
+        let standard = Self.windowSizes.contains { $0.width == width && $0.height == height }
+        let w = "@\(Int(width))" + (standard ? "" : "x\(Int(height))")
         switch surface {
         case let .mapRoot(lens, mode): return "map-\(lens)-\(mode)\(w)"
         case let .inside(n): return "inside-\(n)\(w)"
@@ -331,7 +343,12 @@ final class AuditScene {
                 JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
             })
         case let .duplicates(kind):
-            let model = DuplicatesModel(app: app, reclaim: ReclaimModel(app: app))
+            let reclaim = ReclaimModel(app: app)
+            if kind == .tallHeader {
+                // Purgeable space and the Trash pill: every header line.
+                reclaim.auditSeed(page: AuditReclaim.page(empty: false), safe: nil, detail: nil)
+            }
+            let model = DuplicatesModel(app: app, reclaim: reclaim)
             model.auditSeed(AuditReclaim.duplicatesPage(kind))
             return AnyView(AuditWindow(sidebar: sidebar) {
                 DuplicatesScreen(model: model, windowWidth: width)

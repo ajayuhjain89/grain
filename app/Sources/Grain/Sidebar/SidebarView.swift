@@ -83,12 +83,20 @@ struct SidebarRow: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
             if let value = model.value(for: item) {
-                Text(value).auditText()
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .transition(.opacity)
+                HStack(spacing: 5) {
+                    if model.isChecking(item) {
+                        // A re-check: the last total stays beside it.
+                        ProgressView()
+                            .controlSize(.mini)
+                            .help(model.checkingText(for: item) ?? "")
+                    }
+                    Text(value).auditText()
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Tokens.ink3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .transition(.opacity)
             } else if model.isChecking(item) {
                 // Duplicates' check runs (spec §A6).
                 ProgressView()

@@ -133,9 +133,12 @@ final class SidebarModel {
         let bytes: UInt64?
         switch item {
         case .suggestions: bytes = reclaim.page?.totals.reclaimable
-        // Every removable copy, ticked or not (spec §A3); a spinner instead
-        // while the check runs.
-        case .duplicates: bytes = dupes.checking ? nil : reclaim.page?.duplicates.reclaimable
+        // Every removable copy, ticked or not (spec §A3). While a re-check
+        // runs the last total stays, a spinner beside it; before the first
+        // check is done (or with nothing found yet), the spinner alone.
+        case .duplicates:
+            let total = reclaim.page?.duplicates.reclaimable
+            bytes = !dupes.checking ? total : dupes.finishedOnce ? total.flatMap { $0 > 0 ? $0 : nil } : nil
         // What Junk files ticks when it opens (its header), not all it lists (D6).
         case .junk: bytes = reclaim.page?.junkTicked.reclaimable
         case .macOS: bytes = app.disk.map(\.macos)
