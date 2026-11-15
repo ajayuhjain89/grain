@@ -19,7 +19,7 @@ enum DetailContent: Equatable {
                 return .loading(screen)
             // Their own loading states: placeholder rows and the
             // inspector's "Finding suggestions…" (Task 0), "Measuring…".
-            case .suggestions, .junk, .systemData, .macOS:
+            case .suggestions, .duplicates, .junk, .systemData, .macOS:
                 return .screen(screen)
             }
         case .scanning, .ready:

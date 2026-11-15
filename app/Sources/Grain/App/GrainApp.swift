@@ -68,6 +68,7 @@ struct MainWindow: View {
         .task {
             // Suggestions and the rest follow every index from the first.
             sidebar.reclaim.start()
+            sidebar.dupes.start()
             // Smart suggestions' passes, after each snapshot load or scan;
             // never over a fixture, in the UI audit, a smoke or perf launch.
             if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
@@ -91,6 +92,8 @@ struct MainWindow: View {
                 model.requestFly(to: node)
                 sidebar.selection = .disk
             }
+        case .duplicates:
+            DuplicatesScreen(model: sidebar.dupes, windowWidth: width)
         case .junk:
             JunkScreen(reclaim: sidebar.reclaim, windowWidth: width)
         case .systemData:

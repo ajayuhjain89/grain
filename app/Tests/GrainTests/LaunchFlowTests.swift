@@ -298,6 +298,15 @@ private func everything() -> FilterSpec {
     let oddFolder = try fm.contentsOfDirectory(atPath: path(FixtureBuilder.oddNameFolder))
     #expect(oddFolder.contains { $0.unicodeScalars.elementsEqual(odd.unicodeScalars) })
 
+    // A duplicate group: distinct files, byte for byte the same.
+    let copies = try FixtureBuilder.duplicateCopies.map { try Data(contentsOf: root.appending(path: $0)) }
+    #expect(copies.count == 2 && Set(copies).count == 1)
+    #expect(copies[0].count == FixtureBuilder.duplicateBytes && FixtureBuilder.duplicateBytes >= 1_000_000)
+    let inodes = try FixtureBuilder.duplicateCopies.map {
+        try fm.attributesOfItem(atPath: path($0))[.systemFileNumber] as? Int
+    }
+    #expect(Set(inodes).count == 2)
+
     // About 36 MB (1 mockup GB = 40 KB), in real bytes.
     let total = byteCount(at: root)
     #expect(total > 30_000_000 && total < 50_000_000, "\(total) bytes")

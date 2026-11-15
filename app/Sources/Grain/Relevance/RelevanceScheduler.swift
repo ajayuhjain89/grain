@@ -67,6 +67,12 @@ extension ContentReader: ContentReading {}
 ///    (final review M8). A key already read this generation that comes back
 ///    is not read again, so the loop always ends.
 ///
+/// The duplicate check (stage 3c) asks for its copies through the same
+/// `needsContent` as it confirms groups, which can be after pass 2 went
+/// idle: while `dupesStatus().checking`, the idle scheduler asks
+/// `dupesStatus()` every `dupesPoll` and runs pass 2 again whenever its
+/// stamp moves, until the check ends (one last look then) or `dupesDeadline`.
+///
 /// Pass 2 pauses on battery below 20 % and while a scan runs; pass 1 waits
 /// for the scan too (its index is about to be replaced). Both resume when
 /// the power or the scan changes. The work runs on utility queues (the
@@ -119,6 +125,10 @@ final class RelevanceScheduler {
     /// On battery below 20 %, as last read (at every kick: the power
     /// changes kick), so the loop never asks IOKit per file.
     @ObservationIgnored private var lowBattery = false
+    /// Follows the duplicate check while pass 2 is idle.
+    @ObservationIgnored private var dupesWatch: Task<Void, Never>?
+    @ObservationIgnored private let dupesPoll: Duration
+    @ObservationIgnored private let dupesDeadline: Duration
 
     static let batchSize: UInt32 = 50
 
@@ -127,8 +137,11 @@ final class RelevanceScheduler {
              await SpotlightCollector(engine: engine).collect()
          },
          reader: @escaping @Sendable (any EngineAPI) -> any ContentReading = { ContentReader(engine: $0) },
-         batch: UInt32 = RelevanceScheduler.batchSize, reloadGap: Duration = .seconds(10)) {
+         batch: UInt32 = RelevanceScheduler.batchSize, reloadGap: Duration = .seconds(10),
+         dupesPoll: Duration = .seconds(1), dupesDeadline: Duration = .seconds(1_800)) {
         self.reloadGap = reloadGap
+        self.dupesPoll = dupesPoll
+        self.dupesDeadline = dupesDeadline
         self.app = app
         self.reclaim = reclaim
         self.power = power
@@ -140,6 +153,7 @@ final class RelevanceScheduler {
     isolated deinit {
         work?.cancel()
         powerTask?.cancel()
+        dupesWatch?.cancel()
     }
 
     /// Whether the app may run the passes at all: never over a fixture, in
@@ -227,6 +241,9 @@ final class RelevanceScheduler {
                 return
             }
             paused = false
+            // Read before the ask, so a group confirmed after it moves the
+            // stamp past this one.
+            let dupes = try? await engine.dupesStatus()
             guard let reqs = try? await engine.needsContent(limit: batch) else { return }
             let fresh = reqs.filter { !read.contains($0.key) }
             // `needsContent` applied the last batch: show it if the page
@@ -243,6 +260,7 @@ final class RelevanceScheduler {
             }
             if fresh.isEmpty {
                 idle = true
+                if let dupes, dupes.checking { watchDupes(engine, from: dupes.stamp) }
                 return
             }
             idle = false
@@ -258,6 +276,29 @@ final class RelevanceScheduler {
                     FileHandle.standardError.write(Data("Grain: couldn't hand over what was read: \(error)\n".utf8))
                 }
             }
+        }
+    }
+
+    /// While the duplicate check runs: ask its status every `dupesPoll`, and
+    /// run pass 2 again (`kick`) whenever the stamp moves past `stamp`. Ends
+    /// with the check (after a last look) or at `dupesDeadline`; one at a
+    /// time. The waits are suspensions, never the main thread's.
+    private func watchDupes(_ engine: any EngineAPI, from stamp: UInt64) {
+        guard dupesWatch == nil else { return }
+        let poll = dupesPoll
+        let deadline = ContinuousClock.now + dupesDeadline
+        dupesWatch = Task { [weak self] in
+            var last = stamp
+            while ContinuousClock.now < deadline {
+                try? await Task.sleep(for: poll)
+                guard !Task.isCancelled, let status = try? await engine.dupesStatus() else { break }
+                if status.stamp != last {
+                    last = status.stamp
+                    self?.kick()
+                }
+                if !status.checking { break }
+            }
+            self?.dupesWatch = nil
         }
     }
 

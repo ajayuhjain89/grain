@@ -62,7 +62,8 @@ private struct Rig {
 @MainActor
 private func rig(batches: [[ContentRequest]], low: Bool = false, repeatLast: Bool = false,
                  pass1: CollectResult = CollectResult(files: 3, spotlightOff: true, ended: true, fallback: true),
-                 reloadGap: Duration = .zero, pageChanges: Bool = true) -> Rig {
+                 reloadGap: Duration = .zero, pageChanges: Bool = true,
+                 dupesPoll: Duration = .seconds(1)) -> Rig {
     let fake = FakeEngine()
     let log = Log()
     let queue = Locked(batches)
@@ -89,7 +90,7 @@ private func rig(batches: [[ContentRequest]], low: Bool = false, repeatLast: Boo
     let scheduler = RelevanceScheduler(app: app, reclaim: reclaim, power: power, collect: { _ in
         log.add("pass1")
         return pass1
-    }, reader: { _ in FakeReader(log: log) }, reloadGap: reloadGap)
+    }, reader: { _ in FakeReader(log: log) }, reloadGap: reloadGap, dupesPoll: dupesPoll)
     return Rig(app: app, fake: fake, scheduler: scheduler, power: power, log: log)
 }
 
@@ -317,4 +318,44 @@ private struct DrainingReader: ContentReading {
     }
     // The rest of the batch, each file once.
     #expect(log.count("read ") == 20)
+}
+
+/// The duplicate check confirms groups while pass 2 is idle: when its
+/// stamp moves, pass 2 asks again, so the new copies get read.
+@Test @MainActor func aMovingDuplicatesStampRunsPass2Again() async {
+    // Batches: one file, then nothing, then a duplicate copy.
+    let r = rig(batches: [[req(1)], [], [req(2)]], dupesPoll: .milliseconds(20))
+    r.fake.dupesPage = DupesPage(groups: [], similar: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                                 status: DupesStatus(checking: true, percent: 30, unreadable: 0, stamp: 1),
+                                 strategy: .recommended)
+    r.app.scanFinished(summary())
+    r.scheduler.start()
+    guard await waitUntil({ r.scheduler.idle }) else {
+        Issue.record("pass 2 never finished: \(r.log.events)")
+        return
+    }
+    await settle()
+    // The stamp didn't move: nothing more is asked.
+    #expect(r.log.count("read ") == 1)
+    #expect(r.log.count("needs") == 2)
+    // A group is confirmed: the stamp moves while checking.
+    r.fake.bumpDupesStamp()
+    guard await waitUntil({ r.log.count("read ") == 2 }) else {
+        Issue.record("pass 2 didn't run again: \(r.log.events)")
+        return
+    }
+    #expect(r.log.events.contains("read /f2"))
+    // The check ends: the poll stops after one last look.
+    var done = r.fake.dupesPage
+    done.status.checking = false
+    done.status.stamp += 1
+    r.fake.dupesPage = done
+    guard await waitUntil({ r.scheduler.idle && r.log.count("needs") >= 5 }) else {
+        Issue.record("pass 2 didn't look once more at the end: \(r.log.events)")
+        return
+    }
+    await settle()
+    let asks = r.fake.calls.filter { $0.method == "dupesStatus" }.count
+    await settle()
+    #expect(r.fake.calls.filter { $0.method == "dupesStatus" }.count == asks, "the poll stopped")
 }

@@ -3,12 +3,14 @@ import Observation
 @preconcurrency import GrainFFI
 
 /// The sidebar's rows, in the sidebar's order (design §30). Later rows
-/// (Duplicates, Growth, …) arrive with their milestone.
+/// (Growth, …) arrive with their milestone.
 enum SidebarItem: CaseIterable, Hashable, Sendable {
     /// Storage › Macintosh HD: the map.
     case disk
     /// Free up space › Suggestions.
     case suggestions
+    /// Free up space › Duplicates (stage 3c).
+    case duplicates
     /// Free up space › Junk files.
     case junk
     /// Your Mac › macOS.
@@ -23,6 +25,7 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
         switch self {
         case .disk: "disk"
         case .suggestions: "suggestions"
+        case .duplicates: "duplicates"
         case .junk: "junk"
         case .macOS: "macos"
         case .systemData: "systemData"
@@ -41,6 +44,7 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
         switch self {
         case .disk: "Macintosh HD"
         case .suggestions: "Suggestions"
+        case .duplicates: "Duplicates"
         case .junk: "Junk files"
         case .macOS: "macOS"
         case .systemData: "System Data"
@@ -53,6 +57,7 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
         switch self {
         case .disk: "laptopcomputer"
         case .suggestions: "sparkles"
+        case .duplicates: "doc.on.doc"
         case .junk: "arrow.3.trianglepath"
         case .macOS: "apple.logo"
         case .systemData: "cpu"
@@ -69,7 +74,7 @@ struct SidebarSection: Equatable, Sendable {
 
 /// What the main window's detail shows.
 enum DetailScreen: Hashable, Sendable {
-    case map, history, suggestions, junk, macOS, systemData
+    case map, history, suggestions, duplicates, junk, macOS, systemData
 }
 
 /// What the sidebar shows, derived from the app model, plus its selection.
@@ -82,15 +87,19 @@ final class SidebarModel {
     /// Suggestions, Junk files, System Data and macOS: the sections' values
     /// and their screens.
     @ObservationIgnored let reclaim: ReclaimModel
+    /// Duplicates: its sidebar spinner and its screen.
+    @ObservationIgnored let dupes: DuplicatesModel
     /// Smart suggestions' background passes (ruling F42): made here beside
     /// `reclaim`, started only by the app (`GrainApp`), never by tests.
     @ObservationIgnored let relevance: RelevanceScheduler
     @ObservationIgnored private let now: () -> Date
 
-    init(app: AppModel, reclaim: ReclaimModel? = nil, now: @escaping () -> Date = Date.init) {
+    init(app: AppModel, reclaim: ReclaimModel? = nil, dupes: DuplicatesModel? = nil,
+         now: @escaping () -> Date = Date.init) {
         self.app = app
         let reclaim = reclaim ?? ReclaimModel(app: app)
         self.reclaim = reclaim
+        self.dupes = dupes ?? DuplicatesModel(app: app, reclaim: reclaim)
         relevance = RelevanceScheduler(app: app, reclaim: reclaim)
         self.now = now
     }
@@ -99,7 +108,7 @@ final class SidebarModel {
     /// Mac, Over time.
     static let sections = [
         SidebarSection(title: "Storage", items: [.disk]),
-        SidebarSection(title: "Free up space", items: [.suggestions, .junk]),
+        SidebarSection(title: "Free up space", items: [.suggestions, .duplicates, .junk]),
         SidebarSection(title: "Your Mac", items: [.macOS, .systemData]),
         SidebarSection(title: "Over time", items: [.history]),
     ]
@@ -109,6 +118,7 @@ final class SidebarModel {
         switch selection {
         case .disk: .map
         case .suggestions: .suggestions
+        case .duplicates: .duplicates
         case .junk: .junk
         case .macOS: .macOS
         case .systemData: .systemData
@@ -116,13 +126,16 @@ final class SidebarModel {
         }
     }
 
-    /// A row's trailing value: what Suggestions and Junk files free
-    /// (reclaimable), the size of macOS and of System Data; `nil` until it
-    /// is known, and for rows without one.
+    /// A row's trailing value: what Suggestions, Duplicates and Junk files
+    /// free (reclaimable), the size of macOS and of System Data; `nil` until
+    /// it is known, while Duplicates checks, and for rows without one.
     func value(for item: SidebarItem) -> String? {
         let bytes: UInt64?
         switch item {
         case .suggestions: bytes = reclaim.page?.totals.reclaimable
+        // Every removable copy, ticked or not (spec §A3); a spinner instead
+        // while the check runs.
+        case .duplicates: bytes = dupes.checking ? nil : reclaim.page?.duplicates.reclaimable
         // What Junk files ticks when it opens (its header), not all it lists (D6).
         case .junk: bytes = reclaim.page?.junkTicked.reclaimable
         case .macOS: bytes = app.disk.map(\.macos)
@@ -146,9 +159,24 @@ final class SidebarModel {
         guard value(for: item) == nil else { return false }
         switch item {
         case .suggestions, .junk: return isLoading || (app.hasIndex && reclaim.suggestionsState == .loading)
+        case .duplicates:
+            return !isChecking(item) && (isLoading || (app.hasIndex && reclaim.suggestionsState == .loading))
         case .macOS, .systemData: return isLoading
         case .disk, .history: return false
         }
+    }
+
+    /// Whether `item` shows a spinner where its value goes: Duplicates while
+    /// its check runs (spec §A6).
+    func isChecking(_ item: SidebarItem) -> Bool {
+        item == .duplicates && app.hasIndex && !isLoading && dupes.checking
+    }
+
+    /// What the spinner says (its tooltip and VoiceOver): "Checking for
+    /// duplicates… 40 %".
+    func checkingText(for item: SidebarItem) -> String? {
+        guard isChecking(item) else { return nil }
+        return dupes.checkingLine
     }
 
     /// The disk card's title.

@@ -245,7 +245,13 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var runningApps: [[String]] { lock.withLock { _runningApps } }
     private var _runningApps: [[String]] = []
     func clearOverride(key: ItemKeyRec) throws { try reclaimCall(); reclaim.clear(key) }
-    func totals(nodes: [NodeRef]) throws -> TotalsRec { try reclaimCall(); return reclaim.totals(nodes) }
+    func totals(nodes: [NodeRef]) throws -> TotalsRec {
+        try reclaimCall()
+        if let totalsHandler { return try totalsHandler(nodes) }
+        return reclaim.totals(nodes)
+    }
+    /// Without it, `totals` sums the reclaim fixture's items.
+    var totalsHandler: (([NodeRef]) throws -> TotalsRec)?
     func overridesNotice() throws -> String? { record(); return overridesNoticeText }
     /// What `overridesNotice()` says.
     var overridesNoticeText: String?
@@ -515,6 +521,9 @@ extension FakeEngine {
             for c in s.page.groups[g].copies.indices {
                 let keeps = s.page.groups[g].copies[c].node == node
                 s.page.groups[g].copies[c].keeps = keeps
+                // Only the keeper can't be removed (the fake has no
+                // protected copies).
+                s.page.groups[g].copies[c].canRemove = !keeps
                 s.page.groups[g].copies[c].ticked = !keeps && s.page.groups[g].personal == .clear
             }
             s.page.status.stamp += 1

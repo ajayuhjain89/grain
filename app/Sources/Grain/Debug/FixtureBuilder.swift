@@ -10,8 +10,9 @@ import Foundation
 /// from paths under `$HOME`: Videos, Photos, Documents, Audio, Archives and
 /// Projects; every other mockup category ends up as Other. The tree also
 /// holds the special cases later tests rely on: a `.photoslibrary` package,
-/// one folder of 2,000 files, a hard-linked pair, a symlink and a name with
-/// an emoji and a combining accent.
+/// one folder of 2,000 files, a hard-linked pair, a symlink, a name with
+/// an emoji and a combining accent, and a duplicate group (two identical
+/// copies of one 1 MB file, the minimum size).
 ///
 /// The structure and contents are the same on every build; modification
 /// dates are the mockup's ages ("months ago") counted back from the build.
@@ -44,6 +45,10 @@ enum FixtureBuilder {
     static let oddNameFolder = "Videos/Camera footage"
     /// "Café" with a combining acute accent (NFD), and an emoji.
     static let oddName = "Cafe\u{0301} 🎬 day.mov"
+    /// Identical copies, content unlike any other file's (stage 3c), in
+    /// the largest category so the map's blocks barely move.
+    static let duplicateCopies = ["Videos/Exports/Tokyo trip export.mov", "Videos/Tokyo trip export.mov"]
+    static let duplicateBytes = 1_000_000
 
     /// Build the fixture at `root` unless a finished one is already there.
     static func buildIfMissing(at root: URL) throws {
@@ -165,6 +170,11 @@ enum FixtureBuilder {
             try fm.createSymbolicLink(atPath: root.appending(path: FixtureBuilder.symlink).path,
                                       withDestinationPath: "Scans.pdf")
             try write("\(FixtureBuilder.oddNameFolder)/\(FixtureBuilder.oddName)", gb: 1, months: 3)
+            // Offset into the pattern, so no other leaf matches them.
+            let copy = Data(Self.buffer[17..<(17 + FixtureBuilder.duplicateBytes)])
+            for (i, path) in FixtureBuilder.duplicateCopies.enumerated() {
+                try write(path, bytes: copy, months: 2 + i)
+            }
         }
 
         func write(_ path: String, gb: Double, months: Int) throws {
