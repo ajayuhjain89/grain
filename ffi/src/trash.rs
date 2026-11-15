@@ -209,7 +209,7 @@ fn refusal(node: NodeRef, name: String, code: RefusalCode, message: &str) -> Ref
     }
 }
 
-fn plan_trash(shared: &Shared, nodes: Vec<NodeRef>) -> Result<TrashPlan, FfiError> {
+pub(crate) fn plan_trash(shared: &Shared, nodes: Vec<NodeRef>) -> Result<TrashPlan, FfiError> {
     with_cx(shared, |cx| {
         let index = &cx.content.index;
         // Refusals keep the order they were asked in.
@@ -394,7 +394,7 @@ fn apply_scan_changes(content: &mut Content, changes: &[ScanChange]) {
                 reclaimable,
             } => {
                 if let Some(id) = checked::find_live(&content.index, original, *inode) {
-                    content.index.detach_all(&[id]);
+                    content.index_mut().detach_all(&[id]);
                 }
                 if checked::find_live(&content.index, trash, *inode).is_none() {
                     content.trashed.insert(key.clone(), *reclaimable);
@@ -408,7 +408,7 @@ fn apply_scan_changes(content: &mut Content, changes: &[ScanChange]) {
             } => {
                 content.trashed.remove(id);
                 if let Some(at) = checked::find_live(&content.index, trash, *inode) {
-                    content.index.detach_all(&[at]);
+                    content.index_mut().detach_all(&[at]);
                 }
                 if checked::find_live(&content.index, original, *inode).is_none() {
                     // Not found again only means the next scan finds it.
@@ -430,9 +430,9 @@ fn reread_item(content: &mut Content, path: &Path) -> Result<(), FfiError> {
     opts.excluded = content.source.excluded.clone();
     opts.only = Some(name);
     let fresh = scan::scan(&opts, &NoProgress, &CancelToken::new())?.index;
-    for id in content.index.attach_children(parent, fresh)? {
-        classify::apply_subtree(&mut content.index, id);
-        safety::apply_subtree(&mut content.index, id);
+    for id in content.index_mut().attach_children(parent, fresh)? {
+        classify::apply_subtree(content.index_mut(), id);
+        safety::apply_subtree(content.index_mut(), id);
     }
     Ok(())
 }
@@ -516,6 +516,9 @@ fn record_trashed(
             .collect()
     };
     if let Some(loaded) = loaded_after_queueing(shared, queued) {
+        // The duplicate check lets go of the index first (and runs again
+        // after).
+        crate::dupes::stop(shared);
         let mut content = write(&loaded.content);
         let mut ids: Vec<NodeId> = Vec::new();
         for (item, key) in items.iter().zip(&keys) {
@@ -525,7 +528,7 @@ fn record_trashed(
             ids.push(id);
             content.trashed.insert(key.clone(), item.reclaimable);
         }
-        let (detached, _) = content.index.detach_all(&ids);
+        let (detached, _) = content.index_mut().detach_all(&ids);
         if !detached.is_empty() {
             after_change(&loaded, &mut content);
             let save = content.source.snapshot.is_some();
@@ -534,7 +537,10 @@ fn record_trashed(
             if save {
                 schedule_save(shared);
             }
+        } else {
+            drop(content);
         }
+        crate::dupes::start(shared, &loaded);
     }
     // Learn from the trash ("Trash ×1.1"), and remember each group for a
     // Put back.
@@ -582,6 +588,7 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
             .collect()
     };
     if let Some(loaded) = loaded_after_queueing(shared, queued) {
+        crate::dupes::stop(shared);
         let mut content = write(&loaded.content);
         let mut any = false;
         for id in ids {
@@ -591,7 +598,10 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
             after_change(&loaded, &mut content);
             drop(content);
             rewarm(shared, &loaded);
+        } else {
+            drop(content);
         }
+        crate::dupes::start(shared, &loaded);
     }
     if marked.is_ok() {
         crate::relevance::learn_put_back(shared, ids);
@@ -670,25 +680,37 @@ fn refresh_folder(shared: &Arc<Shared>, path: &str) -> Result<(), FfiError> {
     opts.excluded = excluded;
     opts.only = only;
     let fresh = scan::scan(&opts, &NoProgress, &CancelToken::new())?.index;
+    crate::dupes::stop(shared);
     let mut content = write(&loaded.content);
-    match plan {
-        Refresh::Item { .. } => {
-            for id in content.index.attach_children(target, fresh)? {
-                classify::apply_subtree(&mut content.index, id);
-                safety::apply_subtree(&mut content.index, id);
-            }
-        }
-        Refresh::Folder { .. } => {
-            content.index.replace_children(target, fresh)?;
-            classify::apply_subtree(&mut content.index, target);
-            safety::apply_subtree(&mut content.index, target);
-        }
+    let attached = match plan {
+        Refresh::Item { .. } => content
+            .index_mut()
+            .attach_children(target, fresh)
+            .map(|ids| {
+                for id in ids {
+                    classify::apply_subtree(content.index_mut(), id);
+                    safety::apply_subtree(content.index_mut(), id);
+                }
+            }),
+        Refresh::Folder { .. } => content
+            .index_mut()
+            .replace_children(target, fresh)
+            .map(|()| {
+                classify::apply_subtree(content.index_mut(), target);
+                safety::apply_subtree(content.index_mut(), target);
+            }),
+    };
+    if let Err(e) = attached {
+        drop(content);
+        crate::dupes::start(shared, &loaded);
+        return Err(e.into());
     }
     after_change(&loaded, &mut content);
     let save = content.source.snapshot.is_some();
     drop(content);
     rewarm(shared, &loaded);
     crate::search::start_build(shared, &loaded);
+    crate::dupes::start(shared, &loaded);
     if save {
         schedule_save(shared);
     }

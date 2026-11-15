@@ -278,6 +278,7 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
             // snapshot on this one.
             crate::search::start_build(shared, &loaded);
             crate::reclaim::prefetch(shared, &loaded);
+            crate::dupes::start(shared, &loaded);
             let content = read(&loaded.content);
             if let Some(path) = &content.source.snapshot {
                 // A failed save only means the next launch scans again.

@@ -477,4 +477,12 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func learningEnabled() throws -> Bool { try real.learningEnabled() }
     func resetLearning() throws { try real.resetLearning() }
     func suggestionsStamp() throws -> UInt64 { try real.suggestionsStamp() }
+    func dupesStatus() throws -> DupesStatus { try real.dupesStatus() }
+    func duplicates() throws -> DupesPage { try real.duplicates() }
+    func setDupeStrategy(strategy: DupeStrategyRec) throws { try real.setDupeStrategy(strategy: strategy) }
+    func setKeeper(group: String, node: NodeRef) throws { try real.setKeeper(group: group, node: node) }
+    func keepGroup(group: String) throws { try real.keepGroup(group: group) }
+    func notNowGroup(group: String) throws { try real.notNowGroup(group: group) }
+    func setDupesMinSize(bytes: UInt64) throws { try real.setDupesMinSize(bytes: bytes) }
+    func planDuplicates(targets: [NodeRef]) throws -> DupePlan { try real.planDuplicates(targets: targets) }
 }

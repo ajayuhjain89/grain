@@ -22,8 +22,13 @@
 //!
 //! ```json
 //! "duplicates":{"keep":[{"key":"…","at":0}],"not_now":[{"key":"…","until":0}],
-//!  "keepers":[{"key":"…","path":"…","inode":1}]}
+//!  "keepers":[{"key":"…","path":"…","inode":1}],
+//!  "strategy":"newest","min_size":10000000}
 //! ```
+//!
+//! `strategy` is the keeper strategy chosen for every group (absent:
+//! Recommended) and `min_size` the smallest file checked (absent: the
+//! default, 1 MB).
 //!
 //! A file written before the section existed loads with it empty.
 //!
@@ -37,7 +42,7 @@
 //! A file that can't be parsed is moved aside to `overrides.json.bad` and the
 //! overrides start empty, with a one-time notice for the app to show.
 
-use crate::dupes::keep::GroupKey;
+use crate::dupes::keep::{GroupKey, Strategy};
 use crate::error::{io_error, GrainError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -124,6 +129,30 @@ struct DuplicatesFormat {
     not_now: Vec<GroupNotNowEntry>,
     #[serde(default)]
     keepers: Vec<KeeperEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strategy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_size: Option<u64>,
+}
+
+/// How [`Strategy`] is written in the `duplicates` section.
+fn strategy_name(s: Strategy) -> &'static str {
+    match s {
+        Strategy::Recommended => "recommended",
+        Strategy::Newest => "newest",
+        Strategy::Oldest => "oldest",
+        Strategy::ShortestPath => "shortest_path",
+    }
+}
+
+/// [`strategy_name`] read back; anything else is Recommended.
+fn strategy_of(name: &str) -> Strategy {
+    match name {
+        "newest" => Strategy::Newest,
+        "oldest" => Strategy::Oldest,
+        "shortest_path" => Strategy::ShortestPath,
+        _ => Strategy::Recommended,
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,6 +185,10 @@ pub struct Overrides {
     group_not_now: HashMap<GroupKey, i64>,
     /// The copy the user picked to keep, per group: key → (path, inode).
     keepers: HashMap<GroupKey, (String, u64)>,
+    /// The keeper strategy for every duplicate group.
+    strategy: Strategy,
+    /// The smallest file the duplicate check looks at, when chosen.
+    min_size: Option<u64>,
 }
 
 impl Overrides {
@@ -172,6 +205,8 @@ impl Overrides {
             group_keep: HashMap::new(),
             group_not_now: HashMap::new(),
             keepers: HashMap::new(),
+            strategy: Strategy::Recommended,
+            min_size: None,
         }
     }
 
@@ -190,6 +225,8 @@ impl Overrides {
             group_keep: HashMap::new(),
             group_not_now: HashMap::new(),
             keepers: HashMap::new(),
+            strategy: Strategy::Recommended,
+            min_size: None,
         };
         let path = dir.join(FILE);
         let bytes = match std::fs::read(&path) {
@@ -257,6 +294,12 @@ impl Overrides {
         for k in f.duplicates.keepers {
             o.keepers.insert(GroupKey(k.key), (k.path, k.inode));
         }
+        o.strategy = f
+            .duplicates
+            .strategy
+            .as_deref()
+            .map_or(Strategy::Recommended, strategy_of);
+        o.min_size = f.duplicates.min_size;
         (o, None)
     }
 
@@ -311,6 +354,40 @@ impl Overrides {
     /// The copy the user picked to keep in this group: (path, inode).
     pub fn keeper_for(&self, key: &GroupKey) -> Option<(String, u64)> {
         self.keepers.get(key).cloned()
+    }
+
+    /// The keeper strategy chosen for every duplicate group.
+    pub fn dupe_strategy(&self) -> Strategy {
+        self.strategy
+    }
+
+    /// Choose the keeper strategy for every duplicate group.
+    pub fn set_dupe_strategy(&mut self, s: Strategy) {
+        self.strategy = s;
+    }
+
+    /// The smallest file the duplicate check looks at, when the user chose
+    /// one.
+    pub fn dupes_min_size(&self) -> Option<u64> {
+        self.min_size
+    }
+
+    /// Remember the smallest file the duplicate check looks at.
+    pub fn set_dupes_min_size(&mut self, bytes: u64) {
+        self.min_size = Some(bytes);
+    }
+
+    /// Forget every remembered keeper (a strategy chosen for all groups).
+    pub fn clear_keepers(&mut self) {
+        self.keepers.clear();
+    }
+
+    /// Keep only the remembered keepers whose group `live` says still
+    /// exists; true when any was dropped.
+    pub fn retain_keepers(&mut self, live: impl Fn(&GroupKey) -> bool) -> bool {
+        let before = self.keepers.len();
+        self.keepers.retain(|k, _| live(k));
+        self.keepers.len() != before
     }
 
     /// Turn a rule on or off.
@@ -480,6 +557,9 @@ impl Overrides {
                 keep: dkeep,
                 not_now: dnot_now,
                 keepers,
+                strategy: (self.strategy != Strategy::Recommended)
+                    .then(|| strategy_name(self.strategy).to_string()),
+                min_size: self.min_size,
             },
         };
         let path = self.dir.join(FILE);
@@ -717,6 +797,42 @@ mod tests {
         assert!(!o3.group_hidden(&kept));
         assert_eq!(o3.keeper_for(&picked), None);
         assert!(o3.is_hidden(&key("/k", 1)));
+    }
+
+    #[test]
+    fn duplicate_settings_round_trip_and_keepers_prune() {
+        let t = 1_700_000_000;
+        let (d, c, mut o) = setup(t);
+        assert_eq!(o.dupe_strategy(), Strategy::Recommended);
+        assert_eq!(o.dupes_min_size(), None);
+        o.set_dupe_strategy(Strategy::ShortestPath);
+        o.set_dupes_min_size(10_000_000);
+        o.set_keeper(&GroupKey("aa".into()), "/a", 1);
+        o.set_keeper(&GroupKey("bb".into()), "/b", 2);
+        o.save().unwrap();
+        let (mut o2, notice) = Overrides::load(d.path(), c.clone());
+        assert!(notice.is_none());
+        assert_eq!(o2.dupe_strategy(), Strategy::ShortestPath);
+        assert_eq!(o2.dupes_min_size(), Some(10_000_000));
+        // Only the groups that still exist keep their keeper.
+        assert!(o2.retain_keepers(|k| k.0 == "aa"));
+        assert!(!o2.retain_keepers(|k| k.0 == "aa"), "nothing more to prune");
+        assert_eq!(
+            o2.keeper_for(&GroupKey("aa".into())),
+            Some(("/a".into(), 1))
+        );
+        assert_eq!(o2.keeper_for(&GroupKey("bb".into())), None);
+        o2.clear_keepers();
+        assert_eq!(o2.keeper_for(&GroupKey("aa".into())), None);
+        // An older section without the settings loads with the defaults.
+        std::fs::write(
+            d.path().join("overrides.json"),
+            r#"{"v":1,"duplicates":{"keep":[]}}"#,
+        )
+        .unwrap();
+        let (o3, _) = Overrides::load(d.path(), c);
+        assert_eq!(o3.dupe_strategy(), Strategy::Recommended);
+        assert_eq!(o3.dupes_min_size(), None);
     }
 
     #[test]

@@ -157,7 +157,10 @@ enum AuditReclaim {
                                inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
                                junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
                                protectedCount: smart ? 312 : 0, pendingImages: smart ? 788 : 0,
-                               refreshing: false, stamp: 0)
+                               refreshing: false, stamp: 0,
+                               duplicates: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                               combined: TotalsRec(onDisk: onDisk, reclaimable: reclaimable,
+                                                   shared: onDisk - reclaimable))
     }
 
     /// "Probably important to you": two categories, the first with more

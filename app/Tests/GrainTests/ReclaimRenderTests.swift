@@ -380,7 +380,9 @@ extension WindowRenderTests {
                                                       safeTotals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
                                                       safeCount: 0, purgeable: 0, inTrash: 0, needsAdmin: 0,
                                                       junkTicked: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
-                                                      protectedCount: 0, pendingImages: 0, refreshing: false, stamp: 0),
+                                                      protectedCount: 0, pendingImages: 0, refreshing: false, stamp: 0,
+                                                      duplicates: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                                                      combined: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)),
                                 safe: nil, detail: nil)
             let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")

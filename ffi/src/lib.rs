@@ -15,6 +15,7 @@
 uniffi::setup_scaffolding!();
 
 mod checked;
+mod dupes;
 mod engine;
 mod map;
 mod reclaim;

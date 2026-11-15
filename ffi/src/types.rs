@@ -579,6 +579,11 @@ pub struct SuggestionsPage {
     /// `suggestions_stamp` as it was before this page was read: while
     /// `refreshing`, Swift waits for the stamp to move past it.
     pub stamp: u64,
+    /// The Duplicates total (`DupesPage::totals`): the sidebar's value.
+    pub duplicates: TotalsRec,
+    /// The Free up space total: Suggestions (with Junk files' items) and
+    /// Duplicates together, each file once.
+    pub combined: TotalsRec,
 }
 
 /// What Keep and Not now are set on: an item's path and inode (a command
@@ -1093,4 +1098,137 @@ pub struct ProtectedItem {
     /// The category and how Grain knows ("Looks like a financial record ·
     /// text read on the Mac"), never what matched.
     pub reason: String,
+}
+
+// ------------------------------------------------------------- duplicates
+
+/// The duplicate check (spec §A2): "Checking for duplicates… N %" while it
+/// runs, "Couldn't read N files" after.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DupesStatus {
+    /// A check runs for the current index (or none has finished yet).
+    pub checking: bool,
+    /// How far the running check is (at most 99 while checking); 100 when
+    /// done.
+    pub percent: u8,
+    /// Files that couldn't be read (permission, vanished, I/O error).
+    pub unreadable: u32,
+    /// Moves whenever the groups may have changed: new results, personal
+    /// checks landing, overrides. Reload `duplicates()` when it moves.
+    pub stamp: u64,
+}
+
+/// What a duplicate group holds.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DupeKindRec {
+    File,
+    Folder,
+    /// Files that share their space as APFS clones: never ticked; removing
+    /// one frees only its private bytes.
+    Clone,
+}
+
+/// Whether a group's copies may be ticked by default (spec §A3).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PersonalRec {
+    /// Every copy read and none personal: the extras start ticked.
+    Clear,
+    /// "Checking whether these are personal…": unticked until read.
+    Checking,
+    /// "Holds personal files — tick the copies you want to remove".
+    Personal,
+}
+
+/// How the keeper is picked for every group (spec §A3's strategy menu).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DupeStrategyRec {
+    Recommended,
+    Newest,
+    Oldest,
+    ShortestPath,
+}
+
+/// One copy in a duplicate group (or a folder of similar projects).
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DupeCopy {
+    pub node: NodeRef,
+    /// As Finder shows it.
+    pub path: String,
+    /// "Keeps": the copy that stays. Never ticked, never a target.
+    pub keeps: bool,
+    /// Ticked by default.
+    pub ticked: bool,
+    /// May be ticked: not the keeper and not protected (or in iCloud Drive).
+    pub can_remove: bool,
+    /// Modification time, Unix seconds.
+    pub modified: i64,
+}
+
+/// A duplicate group.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DupeGroupRow {
+    /// Stable while the group's members don't change: for `set_keeper`,
+    /// `keep_group`, `not_now_group` and the row's identifier.
+    pub key: String,
+    pub kind: DupeKindRec,
+    /// The keeper's name.
+    pub name: String,
+    /// The size of one copy (logical bytes).
+    pub bytes_each: u64,
+    /// Keeper first, then the others by path.
+    pub copies: Vec<DupeCopy>,
+    /// What removing every removable copy frees (reclaimable, distinct
+    /// files; a clone's private bytes).
+    pub frees: u64,
+    pub personal: PersonalRec,
+    /// The keeper's shown category (`Category` index; a user rule's when
+    /// one applies), for the inspector's donut only.
+    pub category: u8,
+}
+
+/// Sibling projects that look like versions of one another: never ticked,
+/// removal is a whole folder.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SimilarProjectsRow {
+    pub key: String,
+    /// The folders; none keeps, none is ticked.
+    pub folders: Vec<DupeCopy>,
+    /// The newer folder ("newer" marker), as Finder shows it.
+    pub newest_path: String,
+    /// Why they look alike ("Same first commit", "Same remote", "85 % of
+    /// source files identical").
+    pub reason: String,
+}
+
+/// The Duplicates screen.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DupesPage {
+    /// Largest `frees` first; kinds mixed (the screen sections them).
+    pub groups: Vec<DupeGroupRow>,
+    /// Shown last.
+    pub similar: Vec<SimilarProjectsRow>,
+    /// The Duplicates total: every removable copy, ticked or not, distinct
+    /// files (clones' private bytes).
+    pub totals: TotalsRec,
+    pub status: DupesStatus,
+    /// The strategy chosen for every group.
+    pub strategy: DupeStrategyRec,
+}
+
+/// A group a duplicates plan left out, and why.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DupeSkip {
+    /// The group's key.
+    pub group: String,
+    /// What the screen says ("The copy Grain was keeping changed — checked
+    /// again").
+    pub reason: String,
+}
+
+/// What trashing ticked copies would do: the trash plan over the copies
+/// that passed the checks, and the groups skipped.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct DupePlan {
+    pub trash: TrashPlan,
+    pub skipped: Vec<DupeSkip>,
 }

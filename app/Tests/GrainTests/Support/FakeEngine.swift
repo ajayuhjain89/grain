@@ -410,3 +410,23 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         return stamp
     }
 }
+
+/// Duplicates (stage 3c Task 9): nothing found yet; Task 11 fills these in.
+extension FakeEngine {
+    func dupesStatus() throws -> DupesStatus {
+        DupesStatus(checking: false, percent: 100, unreadable: 0, stamp: 0)
+    }
+    func duplicates() throws -> DupesPage {
+        DupesPage(groups: [], similar: [], totals: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                  status: try dupesStatus(), strategy: .recommended)
+    }
+    func setDupeStrategy(strategy: DupeStrategyRec) throws {}
+    func setKeeper(group: String, node: NodeRef) throws {}
+    func keepGroup(group: String) throws {}
+    func notNowGroup(group: String) throws {}
+    func setDupesMinSize(bytes: UInt64) throws {}
+    func planDuplicates(targets: [NodeRef]) throws -> DupePlan {
+        DupePlan(trash: TrashPlan(items: [], bytes: 0, reclaimable: 0, onDisk: 0, shared: 0, refused: []),
+                 skipped: [])
+    }
+}

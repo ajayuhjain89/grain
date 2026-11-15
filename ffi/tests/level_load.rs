@@ -295,12 +295,25 @@ fn suggestions_budget() {
         wait_for("the tools' listing and usage", || {
             engine.debug_prefetched().unwrap()
         });
+        // The duplicate check too, so the timed call joins its groups into
+        // the combined total (stage 3c).
+        let checked = Instant::now();
+        wait_for("the duplicate check", || engine.debug_wait_dupes().unwrap());
+        let status = engine.dupes_status().unwrap();
+        eprintln!(
+            "duplicates checked {:.1} s after the other derived data (load {load}, {} unreadable)",
+            checked.elapsed().as_secs_f64(),
+            status.unreadable
+        );
         let (page, ms) = timed(|| engine.suggestions().unwrap());
         eprintln!(
-            "suggestions_ms {ms:.0} (load {load}, {} nodes, {} rows, you could free {})",
+            "suggestions_ms {ms:.0} (load {load}, {} nodes, {} rows, you could free {}, \
+             duplicates {}, combined {})",
             info.nodes,
             page.rows.len(),
-            grain_core::units::fmt_bytes(page.totals.reclaimable)
+            grain_core::units::fmt_bytes(page.totals.reclaimable),
+            grain_core::units::fmt_bytes(page.duplicates.reclaimable),
+            grain_core::units::fmt_bytes(page.combined.reclaimable)
         );
         if load == 0 {
             for r in page.rows.iter().take(12) {
