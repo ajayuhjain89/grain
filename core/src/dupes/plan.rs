@@ -7,8 +7,8 @@
 //!   everywhere else, and a file counts once.
 //! - [`check_plan`]: per group, the keeper is not a target, still exists and
 //!   is unchanged (inode, size, mtime) on disk; a group whose every copy is
-//!   targeted is refused; a target that changed since the scan is left out
-//!   on its own. A failing keeper skips all of its group's targets, so the
+//!   targeted is refused; every target is unchanged since the scan. Any
+//!   failure skips all of that group's targets (spec §A5), so the
 //!   last copy of anything is never removed.
 
 use super::keep::{group_key, Group, GroupKey, GroupKind};
@@ -40,9 +40,9 @@ pub enum SkipReason {
 pub struct DupePlanCheck {
     /// Targets that passed, in the order given (each once).
     pub allowed: Vec<NodeId>,
-    /// One entry per skipped group, or per skipped target for
-    /// [`SkipReason::TargetChanged`] and [`SkipReason::NotAMember`] (keyed
-    /// by the target alone: [`group_key`] of it).
+    /// One entry per skipped group (its key), or per target for
+    /// [`SkipReason::NotAMember`] (keyed by the target alone: [`group_key`]
+    /// of it).
     pub skipped: Vec<(GroupKey, SkipReason)>,
 }
 
@@ -140,18 +140,13 @@ pub fn check_plan(
             out.skipped.push((g.key.clone(), r));
             continue;
         }
-        let mut ok = Vec::new();
-        for &t in ts {
-            if unchanged(index, t, g.kind, stat(t)) {
-                ok.push(t);
-            } else {
-                out.skipped
-                    .push((group_key(index, &[t]), SkipReason::TargetChanged));
-            }
+        // Any target changed or gone: none of the group's targets go
+        // (spec §A5: any failure skips that group's targets).
+        if ts.iter().any(|&t| !unchanged(index, t, g.kind, stat(t))) {
+            out.skipped.push((g.key.clone(), SkipReason::TargetChanged));
+            continue;
         }
-        if !ok.is_empty() {
-            passed.push((gi, ok));
-        }
+        passed.push((gi, ts.clone()));
     }
     // A keeper inside another group's target (a file group's keeper inside
     // a folder copy being trashed) would go too: skip that group, until no
@@ -305,28 +300,56 @@ mod tests {
     }
 
     #[test]
-    fn plan_skips_a_changed_target_only() {
-        let (index, groups, [_docs, dl, desk]) = three();
+    fn plan_skips_the_group_of_a_changed_target() {
+        let mut t = VirtualTree::new(NOW);
+        t.file("~/Documents/a.bin", 2 * MB, 1)
+            .file("~/Downloads/a.bin", 2 * MB, 1)
+            .file("~/Desktop/a.bin", 2 * MB, 1)
+            .file("~/Documents/b.bin", 3 * MB, 1)
+            .file("~/Downloads/b.bin", 3 * MB, 1);
+        let index = t.finish();
+        let a = [
+            id(&index, "~/Documents/a.bin"),
+            id(&index, "~/Downloads/a.bin"),
+            id(&index, "~/Desktop/a.bin"),
+        ];
+        let b = [
+            id(&index, "~/Documents/b.bin"),
+            id(&index, "~/Downloads/b.bin"),
+        ];
+        let (_c, o) = ov();
+        let groups = arrange(
+            &index,
+            &scope(),
+            vec![fg(a.to_vec(), vec![]), fg(b.to_vec(), vec![])],
+            Vec::new(),
+            Strategy::Recommended,
+            &o,
+            &clear,
+        );
+        assert_eq!((groups[0].keeper, groups[1].keeper), (a[0], b[0]));
         let base = stat_of(&index);
+        let targets = [a[1], a[2], b[1]];
+        // One target touched: its whole group is skipped, the other group
+        // still goes.
         let st = |n: NodeId| {
             let (i, s, m) = base(n)?;
-            if n == dl {
-                Some((i, s, m + 60))
-            } else {
-                Some((i, s, m))
-            }
+            Some(if n == a[1] { (i, s, m + 60) } else { (i, s, m) })
         };
-        let c = check_plan(&index, &groups, &[dl, desk], &st);
-        assert_eq!(c.allowed, vec![desk]);
+        let c = check_plan(&index, &groups, &targets, &st);
+        assert_eq!(c.allowed, vec![b[1]]);
         assert_eq!(
             c.skipped,
-            vec![(group_key(&index, &[dl]), SkipReason::TargetChanged)]
+            vec![(groups[0].key.clone(), SkipReason::TargetChanged)]
         );
-        // A vanished target is left out the same way.
-        let st = |n: NodeId| if n == desk { None } else { base(n) };
-        let c = check_plan(&index, &groups, &[dl, desk], &st);
-        assert_eq!(c.allowed, vec![dl]);
-        assert_eq!(c.skipped[0].1, SkipReason::TargetChanged);
+        // A vanished target skips its group the same way.
+        let st = |n: NodeId| if n == a[2] { None } else { base(n) };
+        let c = check_plan(&index, &groups, &targets, &st);
+        assert_eq!(c.allowed, vec![b[1]]);
+        assert_eq!(
+            c.skipped,
+            vec![(groups[0].key.clone(), SkipReason::TargetChanged)]
+        );
     }
 
     #[test]
