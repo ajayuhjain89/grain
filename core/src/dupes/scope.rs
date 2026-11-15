@@ -7,7 +7,10 @@
 //!   candidate). Left out: managed nodes, anything inside a package,
 //!   `~/Library`, hidden components, other users, a project's dependency,
 //!   build output and git parts, dataless files, the Trash, user exclusions,
-//!   empty files and second sightings of a hard link. A protected copy is
+//!   empty files and second sightings of a hard link. Build output also
+//!   covers what classify doesn't name, for duplicates only
+//!   ([`is_build_output`]): anything in a `*.noindex` folder, and folders
+//!   inside a project named like build output at any depth. A protected copy is
 //!   only ever a keeper ([`Role::KeeperOnly`]), and so is a file in iCloud
 //!   Drive, the one place under `~/Library` that is looked at.
 //! - [`place_rank`]: the keeper order of spec §A3, 0 (most "home") to 4.
@@ -16,6 +19,7 @@ use crate::classify::{group_name, ProjectPart};
 use crate::index::{flags, Index, NodeId};
 use crate::relevance::kind::is_filed_in;
 use crate::safety::{Protection, Safety};
+use crate::scan::CancelToken;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -73,10 +77,51 @@ impl DupeScope {
     }
 }
 
+/// Build output folder names (case-insensitive) below a project root, at
+/// any depth, besides classify's own (`rules::BUILD_DIRS`, direct children
+/// of a root only): what Xcode, CMake, SwiftPM and other tools write.
+const BUILD_NAMES: [&str; 2] = ["build", "out"];
+
+/// Whether the folder name `name` is build output when inside a project.
+fn is_build_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    crate::classify::build_dirs()
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(&lower))
+        || BUILD_NAMES.contains(&lower.as_str())
+        || lower.starts_with("cmake-build-")
+}
+
+/// Whether `id` is (or lies inside) build output that classify doesn't name,
+/// for duplicates only (Junk, safety and classify stay as they are): a
+/// folder (`id` itself or an ancestor) whose name ends in `.noindex`
+/// anywhere (macOS's "not user content" mark, as in `build.noindex`), or
+/// one inside a project (its part is source) named like build output
+/// ([`BUILD_NAMES`], classify's build folder names, `cmake-build-*`).
+pub fn is_build_output(index: &Index, id: NodeId) -> bool {
+    let mut cur = id;
+    loop {
+        let n = index.node(cur);
+        if n.is_dir() {
+            let name = String::from_utf8_lossy(index.name(cur));
+            if name.len() > ".noindex".len() && name.to_ascii_lowercase().ends_with(".noindex") {
+                return true;
+            }
+            if ProjectPart::from_u8(n.part) == Some(ProjectPart::Source) && is_build_name(&name) {
+                return true;
+            }
+        }
+        if n.parent == u32::MAX {
+            return false;
+        }
+        cur = NodeId(n.parent);
+    }
+}
+
 /// The files the duplicate finder looks at, in id order: see the module
 /// docs. Cheap node checks run first, so only files of the minimum size pay
-/// for a path.
-pub fn candidates(index: &Index, scope: &DupeScope) -> Vec<(NodeId, Role)> {
+/// for a path. Empty when `cancel` fires (checked every few thousand nodes).
+pub fn candidates(index: &Index, scope: &DupeScope, cancel: &CancelToken) -> Vec<(NodeId, Role)> {
     let home = scope.home();
     let protection = Protection::for_home(Some(home));
     let excluded: HashSet<NodeId> = scope
@@ -86,6 +131,9 @@ pub fn candidates(index: &Index, scope: &DupeScope) -> Vec<(NodeId, Role)> {
         .collect();
     let mut out = Vec::new();
     for id in index.ids() {
+        if super::stop_at(id, cancel) {
+            return Vec::new();
+        }
         let n = index.node(id);
         if !n.is_file()
             || n.allocated == 0
@@ -104,6 +152,9 @@ pub fn candidates(index: &Index, scope: &DupeScope) -> Vec<(NodeId, Role)> {
         let path = index.display_path(id);
         let icloud = in_icloud_drive(&path, home);
         if !icloud && !in_user_area(&path, home) {
+            continue;
+        }
+        if is_build_output(index, id) {
             continue;
         }
         if !excluded.is_empty() && index.lineage(id).iter().any(|a| excluded.contains(a)) {
@@ -173,7 +224,8 @@ pub(super) fn is_protected(index: &Index, id: NodeId, path: &str, protection: &P
 /// How "home" `id`'s place is, 0 (keep first) to 4 (spec §A3):
 ///
 /// 0. protected;
-/// 1. filed (3b's rule: its folder is not home, a standard folder, the
+/// 1. a whole installed `.app` (in `/Applications` or `~/Applications`), so
+///    it never loses to its Downloads copy; filed (3b's rule: its folder is not home, a standard folder, the
 ///    screenshot folder or Downloads) or project source;
 /// 2. directly in Documents, Pictures, Movies, Music or iCloud Drive;
 /// 3. directly on the Desktop or in the home folder itself;
@@ -188,6 +240,11 @@ pub fn place_rank(index: &Index, id: NodeId, scope: &DupeScope) -> u8 {
         return 0;
     }
     let n = index.node(id);
+    let installed =
+        path.starts_with("/Applications/") || path.starts_with(&format!("{home}/Applications/"));
+    if installed && n.has(flags::PACKAGE) && path.to_ascii_lowercase().ends_with(".app") {
+        return 1;
+    }
     if group_name(index.builtin_group(id)) == Some("Temporary files") {
         return 4;
     }
@@ -241,7 +298,7 @@ mod tests {
 
     /// The display paths of the candidates, with their roles.
     fn picked(index: &Index, scope: &DupeScope) -> Vec<(String, Role)> {
-        let mut v: Vec<(String, Role)> = candidates(index, scope)
+        let mut v: Vec<(String, Role)> = candidates(index, scope, &CancelToken::new())
             .into_iter()
             .map(|(id, role)| (index.display_path(id), role))
             .collect();
@@ -354,6 +411,52 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn build_noindex_and_nested_build_dirs_are_out_of_scope() {
+        let mut t = VirtualTree::new(1_800_000_000);
+        t.file("~/code/grain/Cargo.toml", 10, 0)
+            .file("~/code/grain/src/model.bin", 2 * MB, 0)
+            // Grain's own: a direct child of the root classify doesn't name.
+            .file("~/code/grain/build.noindex/ffi/libgrain.a", 2 * MB, 0)
+            .file("~/code/grain/build.noindex/Grain-1.0.dmg", 2 * MB, 0)
+            // Build folders below the root, where `app/` has no marker.
+            .file("~/code/grain/app/build/out.bin", 2 * MB, 0)
+            .file("~/code/grain/app/Build/Products/x.bin", 2 * MB, 0)
+            .file("~/code/grain/native/out/lib.bin", 2 * MB, 0)
+            .file("~/code/grain/native/cmake-build-debug/a.bin", 2 * MB, 0)
+            .file("~/code/grain/web/dist/bundle.bin", 2 * MB, 0)
+            // A *.noindex folder outside any project.
+            .file("~/Documents/cache.noindex/blob.bin", 2 * MB, 0)
+            // Outside a project, a folder called build is the user's.
+            .file("~/Documents/build/plan.bin", 2 * MB, 0);
+        let index = t.finish();
+        assert_eq!(
+            paths(&index, &scope()),
+            vec![
+                "/Users/me/Documents/build/plan.bin".to_string(),
+                "/Users/me/code/grain/src/model.bin".to_string(),
+            ]
+        );
+        // Classify itself (Junk, safety) is unchanged: still project source.
+        assert_eq!(
+            index
+                .node(id(
+                    &index,
+                    "/Users/me/code/grain/build.noindex/Grain-1.0.dmg"
+                ))
+                .part,
+            ProjectPart::Source as u8
+        );
+        assert!(is_build_output(
+            &index,
+            id(&index, "/Users/me/code/grain/build.noindex")
+        ));
+        assert!(!is_build_output(
+            &index,
+            id(&index, "/Users/me/code/grain/src")
+        ));
     }
 
     #[test]
@@ -532,6 +635,17 @@ mod tests {
         assert_eq!(rank("/Users/me/a.bin"), 3);
         assert_eq!(rank("/Users/me/Downloads/a.bin"), 4);
         assert_eq!(rank("/Users/me/Pictures/Screenshots/a.png"), 4);
+        // An installed app ranks with filed copies: its Downloads copy is
+        // the one ticked, however new.
+        let mut t = VirtualTree::new(1_800_000_000);
+        t.package("/Applications/Foo.app")
+            .package("~/Applications/Bar.app")
+            .package("~/Downloads/Foo.app");
+        let apps = t.finish();
+        let r = |p: &str| place_rank(&apps, id(&apps, p), &scope());
+        assert_eq!(r("/Applications/Foo.app"), 1);
+        assert_eq!(r("/Users/me/Applications/Bar.app"), 1);
+        assert_eq!(r("/Users/me/Downloads/Foo.app"), 4);
         // Screenshots saved to the Desktop (macOS's default) leave the
         // Desktop at its own rank.
         let desk = DupeScope {

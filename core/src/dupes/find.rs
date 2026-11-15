@@ -6,9 +6,11 @@
 //! 2. Each remaining file is `lstat`ed. Its cache key comes from what is on
 //!    disk now (size and mtime at hashing time), never from the index, so a
 //!    file changed since the scan is never hashed under a stale key. A file
-//!    whose size no longer matches the index is dropped from this run (it
-//!    is a candidate again after the next scan) and is not counted as
-//!    unreadable. Hard links (one `(dev, inode)` under several names) are
+//!    whose size, mtime or inode no longer matches the index (edited or
+//!    replaced since the scan), or that went dataless (an iCloud placeholder:
+//!    reading it would download it), is dropped from this run: it is a candidate
+//!    again after the next scan, and is not counted as unreadable. So a
+//!    group never holds a copy the plan check would refuse every time. Hard links (one `(dev, inode)` under several names) are
 //!    one file.
 //! 3. Partial hashes (first and last 16 KiB) for every file, cache first,
 //!    then regroup: most same-size clusters split here.
@@ -25,7 +27,7 @@
 //! progress; the readers just hash.
 
 use super::cache::{CacheKey, HashCache};
-use super::hash::{full_hash, partial_hash, Digest};
+use super::hash::{full_hash, is_dataless, partial_hash, Digest};
 use super::scope::Role;
 use crate::index::{Index, NodeId};
 use crate::qos::Qos;
@@ -191,6 +193,10 @@ fn find_counted(
         let mut entries = by_size.remove(&size).unwrap_or_default();
         entries.sort_unstable_by_key(|e| e.0);
         for (id, role) in entries {
+            if cancel.is_cancelled() {
+                result.cancelled = true;
+                return result;
+            }
             let path = path_of(id);
             let meta = match std::fs::symlink_metadata(&path) {
                 Ok(m) => m,
@@ -201,7 +207,13 @@ fn find_counted(
             };
             // Changed since the scan (or no longer a plain file): not a
             // candidate until the next scan, and not unreadable.
-            if !meta.file_type().is_file() || meta.size() != size {
+            let n = index.node(id);
+            if !meta.file_type().is_file()
+                || is_dataless(&meta)
+                || meta.size() != size
+                || meta.mtime() != n.mtime
+                || meta.ino() != n.inode
+            {
                 continue;
             }
             match seen.get(&(meta.dev(), meta.ino())) {
@@ -220,12 +232,7 @@ fn find_counted(
                         role,
                         path,
                         size,
-                        key: CacheKey {
-                            dev,
-                            inode: meta.ino(),
-                            size,
-                            mtime: meta.mtime(),
-                        },
+                        key: CacheKey::of(dev, &meta),
                         partial: None,
                         full: None,
                     });
@@ -709,6 +716,70 @@ mod tests {
     }
 
     #[test]
+    fn a_file_edited_since_the_scan_is_not_a_candidate() {
+        let mut fx = Fixture::new();
+        fx.file("a.bin", 100_000)
+            .file("b.bin", 100_000)
+            .file("c.bin", 100_000);
+        let index = scanned(&fx);
+        // b.bin is rewritten with the same size and bytes but a new mtime
+        // (an edit the index hasn't seen), c.bin is replaced by a new file
+        // (a new inode): neither forms a group until the next scan.
+        let b = fx.root().join("b.bin");
+        let data = std::fs::read(&b).unwrap();
+        let f = std::fs::File::options().write(true).open(&b).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120))
+            .unwrap();
+        drop(f);
+        let c = fx.root().join("c.bin");
+        std::fs::remove_file(&c).unwrap();
+        std::fs::write(&c, &data).unwrap();
+        let r = run(&fx, &index, &every_file(&index));
+        assert_eq!(r.result.unreadable, 0);
+        assert!(r.result.groups.is_empty(), "{:?}", r.result.groups);
+    }
+
+    #[test]
+    fn a_rewrite_with_its_mtime_restored_is_hashed_again() {
+        let fx = Fixture::new();
+        write(&fx, "a.bin", &vec![7u8; 100_000]);
+        write(&fx, "b.bin", &vec![7u8; 100_000]);
+        let index = scanned(&fx);
+        let mut cache = HashCache::default();
+        let cancel = CancelToken::new();
+        let r = run_with(
+            &index,
+            &every_file(&index),
+            dev(&fx),
+            &mut cache,
+            &cancel,
+            &|_| {},
+        );
+        assert_eq!(r.result.groups.len(), 1);
+        // b is rewritten (same size, other bytes) and a tool puts its mtime
+        // back to the very same value: only the ctime tells.
+        let b = fx.root().join("b.bin");
+        let was = std::fs::metadata(&b).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&b, vec![8u8; 100_000]).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&b)
+            .unwrap()
+            .set_modified(was)
+            .unwrap();
+        let r = run_with(
+            &index,
+            &every_file(&index),
+            dev(&fx),
+            &mut cache,
+            &cancel,
+            &|_| {},
+        );
+        assert!(r.result.groups.is_empty(), "a stale digest decided");
+    }
+
+    #[test]
     fn cache_keys_come_from_the_disk() {
         let mut fx = Fixture::new();
         fx.file("a.bin", 100_000).file("b.bin", 100_000);
@@ -717,12 +788,7 @@ mod tests {
         let cancel = CancelToken::new();
         run_with(&index, &every_file(&index), 7, &mut cache, &cancel, &|_| {});
         let meta = std::fs::symlink_metadata(fx.root().join("a.bin")).unwrap();
-        let key = CacheKey {
-            dev: 7,
-            inode: meta.ino(),
-            size: meta.size(),
-            mtime: meta.mtime(),
-        };
+        let key = CacheKey::of(7, &meta);
         let (_, full) = cache.get(&key).expect("keyed by the file on disk");
         assert!(full.is_some());
     }

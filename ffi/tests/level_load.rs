@@ -750,8 +750,9 @@ fn set_category_rules_budget() {
         );
         saves.push(ms);
     }
-    // The same saves once the duplicate check has finished: a save while
-    // it runs first stops it (at most 500 ms), so this shows that share.
+    // The same saves once the duplicate check has finished (the saves above
+    // ran while it did: a running check is stopped within milliseconds and
+    // started again; an idle one is left alone).
     for run in 0..2 {
         wait_for("the duplicate check", || engine.debug_wait_dupes().unwrap());
         let (_, ms) = timed(|| engine.set_category_rules(three.clone()).unwrap());

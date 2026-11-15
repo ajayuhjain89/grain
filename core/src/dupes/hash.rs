@@ -21,6 +21,22 @@ pub const PARTIAL_EDGE: u64 = 16_384;
 /// The buffer [`full_hash`] streams through: 1 MiB.
 pub const FULL_BUFFER: usize = 1 << 20;
 
+/// Whether `m` (`lstat`) is an iCloud placeholder whose data isn't on disk
+/// (it went dataless after the scan): reading it would download it, so the
+/// file is skipped, never read and never counted as unreadable.
+pub fn is_dataless(m: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        crate::scan::attrs::is_dataless(m.st_flags())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = m;
+        false
+    }
+}
+
 /// Open `path` for reading without following a final symlink, and refuse
 /// anything that isn't a regular file.
 fn open_file(path: &Path) -> io::Result<File> {

@@ -23,6 +23,7 @@ use super::hash::partial_hash;
 use super::scope::{in_user_area, DupeScope};
 use crate::classify::{Category, ProjectPart};
 use crate::index::{flags, Index, NodeId};
+use crate::scan::CancelToken;
 use crate::usage::git;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -89,6 +90,7 @@ pub fn find_similar_projects(
     scope: &DupeScope,
     file_groups: &[FileGroup],
     folder_groups: &[FolderGroup],
+    cancel: &CancelToken,
 ) -> Vec<SimilarProjects> {
     let home = scope.home();
     let excluded: HashSet<NodeId> = scope
@@ -99,6 +101,9 @@ pub fn find_similar_projects(
     // Project roots by parent folder.
     let mut by_parent: HashMap<u32, Vec<NodeId>> = HashMap::new();
     for id in index.ids() {
+        if super::stop_at(id, cancel) {
+            return Vec::new();
+        }
         let n = index.node(id);
         if !n.is_dir()
             || n.part != 0
@@ -146,6 +151,9 @@ pub fn find_similar_projects(
     let mut projects: HashMap<NodeId, Project> = HashMap::new();
     let mut out = Vec::new();
     for (a, b) in pairs {
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
         if same_folder_group(a, b) || !in_scope(a) || !in_scope(b) {
             continue;
         }
@@ -341,7 +349,7 @@ mod tests {
             let path_of = |id: NodeId| index.path(id);
             find_files(
                 &index,
-                &candidates(&index, &scope),
+                &candidates(&index, &scope, &CancelToken::new()),
                 &path_of,
                 dev(fx),
                 &mut cache,
@@ -352,7 +360,7 @@ mod tests {
         } else {
             Vec::new()
         };
-        let found = find_similar_projects(&index, &scope, &files, &[]);
+        let found = find_similar_projects(&index, &scope, &files, &[], &CancelToken::new());
         (index, found)
     }
 
@@ -481,10 +489,10 @@ mod tests {
         let dupes = folders(&fx, &index, &scope);
         assert_eq!(dupes.len(), 1, "they are duplicate folders");
         assert_eq!(
-            find_similar_projects(&index, &scope, &[], &[]).len(),
+            find_similar_projects(&index, &scope, &[], &[], &CancelToken::new()).len(),
             1,
             "and would look similar"
         );
-        assert!(find_similar_projects(&index, &scope, &[], &dupes).is_empty());
+        assert!(find_similar_projects(&index, &scope, &[], &dupes, &CancelToken::new()).is_empty());
     }
 }

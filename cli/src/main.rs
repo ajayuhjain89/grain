@@ -885,7 +885,7 @@ fn cmd_dupes(ctx: &Ctx, path: Option<PathBuf>, min_size: u64) -> Result<(), Fail
     progress.clear();
     ctx.check()?;
     if support.is_some() {
-        dupes::retain_live(&mut cache, &index);
+        dupes::retain_live(&mut cache, &index, &ctx.cancel);
         if let Err(e) = cache.save() {
             warn(&format!("couldn't save the duplicate hash cache: {e}"));
         }

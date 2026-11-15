@@ -209,6 +209,12 @@ pub mod groups {
 /// The label of group id `g` as stored in `Node.group`; `None` for 0 and for
 /// an unknown id. Ids from [`groups::COUNT`] on are the user's sub-groups
 /// ([`user_rules`]), named by the overlay applied last.
+/// Folder names that are build output when a direct child of a project
+/// root (the duplicate finder reads them at any depth).
+pub(crate) fn build_dirs() -> &'static [&'static str] {
+    &rules::BUILD_DIRS
+}
+
 pub fn group_name(g: u8) -> Option<&'static str> {
     match g {
         rules::NONE => None,

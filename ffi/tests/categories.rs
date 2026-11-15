@@ -324,3 +324,32 @@ fn rules_change_no_suggestion_or_junk_row() {
     assert_eq!(w.engine.suggestions().unwrap().rows, suggestions.rows);
     assert_eq!(w.engine.junk_findings().unwrap(), junk);
 }
+
+#[test]
+fn a_rules_save_keeps_an_idle_duplicate_check() {
+    // Two identical files (Fixture fills by size, so same size = same bytes).
+    let w = World::new(|f| {
+        f.file("Documents/a.dmg", 3 * MB);
+        f.file("Downloads/a.dmg", 3 * MB);
+        f.file("Downloads/other.txt", 10);
+    });
+    assert!(w.engine.debug_wait_dupes().unwrap());
+    let before = w.engine.duplicates().unwrap();
+    assert_eq!(before.groups.len(), 1, "{before:#?}");
+    let runs = w.engine.debug_dupes_runs().unwrap();
+    let r = rule(
+        "r",
+        RuleKindRec::FolderIs,
+        "~/Downloads",
+        Category::Documents,
+    );
+    w.engine.set_category_rules(vec![r]).unwrap();
+    assert!(w.engine.debug_wait_dupes().unwrap());
+    // The check reads built-in values only: nothing was hashed again.
+    assert_eq!(w.engine.debug_dupes_runs().unwrap()[0], runs[0]);
+    let after = w.engine.duplicates().unwrap();
+    assert_eq!(after.groups.len(), 1);
+    assert_eq!(after.groups[0].key, before.groups[0].key);
+    w.engine.set_category_rules(Vec::new()).unwrap();
+    assert_eq!(w.engine.debug_dupes_runs().unwrap()[0], runs[0]);
+}

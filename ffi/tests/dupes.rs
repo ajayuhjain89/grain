@@ -162,7 +162,7 @@ fn statement_text() -> ContentRec {
     }
 }
 
-/// A rule pack that suggests every `.bin` directly in Downloads.
+/// A rule pack that suggests every `.dmg` directly in Downloads.
 const DOWNLOADS_RULE: &str = r#"
 pack = "Test"
 
@@ -176,19 +176,19 @@ comes_back = "no"
 evidence = ["rule"]
 stays = "Everything else"
 action = "trash"
-match = { path_glob = "~/Downloads/*.bin" }
+match = { path_glob = "~/Downloads/*.dmg" }
 "#;
 
 #[test]
 fn duplicates_page_has_one_keeper_per_group() {
     let w = World::new(&[
-        ("Documents/a.bin", 2 * MB, 1, 10),
-        ("Downloads/a.bin", 2 * MB, 1, 5),
-        ("Desktop/a copy.bin", 2 * MB, 1, 5),
-        ("Movies/b.bin", 3 * MB / 2, 2, 10),
-        ("Downloads/b.bin", 3 * MB / 2, 2, 10),
+        ("Documents/a.dmg", 2 * MB, 1, 10),
+        ("Downloads/a.dmg", 2 * MB, 1, 5),
+        ("Desktop/a copy.dmg", 2 * MB, 1, 5),
+        ("Movies/b.dmg", 3 * MB / 2, 2, 10),
+        ("Downloads/b.dmg", 3 * MB / 2, 2, 10),
         // Same size as b, other content: never a copy.
-        ("Music/c.bin", 3 * MB / 2, 3, 10),
+        ("Music/c.dmg", 3 * MB / 2, 3, 10),
     ]);
     let page = w.page();
     assert!(!page.status.checking);
@@ -210,19 +210,19 @@ fn duplicates_page_has_one_keeper_per_group() {
     }
     // Largest first.
     assert!(page.groups[0].frees >= page.groups[1].frees);
-    let a = group(&page, "Documents/a.bin");
+    let a = group(&page, "Documents/a.dmg");
     assert_eq!(a.copies.len(), 3);
     assert_eq!(a.bytes_each, 2 * MB);
-    assert_eq!(a.name, "a.bin");
-    assert_eq!(keeper_path(a), w.path("Documents/a.bin"));
+    assert_eq!(a.name, "a.dmg");
+    assert_eq!(keeper_path(a), w.path("Documents/a.dmg"));
     assert_eq!(
-        keeper_path(group(&page, "Movies/b.bin")),
-        w.path("Movies/b.bin")
+        keeper_path(group(&page, "Movies/b.dmg")),
+        w.path("Movies/b.dmg")
     );
     assert!(!page
         .groups
         .iter()
-        .any(|g| g.copies.iter().any(|c| c.path.ends_with("c.bin"))));
+        .any(|g| g.copies.iter().any(|c| c.path.ends_with("c.dmg"))));
     let frees: u64 = page.groups.iter().map(|g| g.frees).sum();
     assert_eq!(page.totals.reclaimable, frees);
     assert!(page.similar.is_empty());
@@ -232,8 +232,8 @@ fn duplicates_page_has_one_keeper_per_group() {
 fn status_reports_progress_then_done() {
     let w = World::with(
         &[
-            ("Documents/a.bin", 2 * MB, 1, 10),
-            ("Downloads/a.bin", 2 * MB, 1, 5),
+            ("Documents/a.dmg", 2 * MB, 1, 10),
+            ("Downloads/a.dmg", 2 * MB, 1, 5),
         ],
         None,
         |e| e.debug_hold_dupes(true, false).unwrap(),
@@ -291,6 +291,14 @@ fn unread_copies_are_requested_by_needs_content_and_untick_until_read() {
     assert_eq!(g.personal, PersonalRec::Clear);
     assert!(g.copies.iter().all(|c| c.ticked != c.keeps), "{g:#?}");
     assert!(page.status.stamp > before);
+    // A usage pass that didn't collect the copy keeps its record (and what
+    // was read) while the file is still in the index.
+    w.engine.end_usage_pass().unwrap();
+    let page = w.engine.duplicates().unwrap();
+    assert_eq!(
+        group(&page, "Documents/notes.pdf").personal,
+        PersonalRec::Clear
+    );
 }
 
 #[test]
@@ -318,36 +326,68 @@ fn personal_copy_keeps_the_group_unticked() {
 }
 
 #[test]
+fn an_unreadable_document_type_unticks_its_group() {
+    let w = World::new(&[
+        // Office and iWork files the reader can't open: couldn't tell.
+        ("Documents/Q3 report.numbers", 2 * MB, 1, 10),
+        ("Downloads/Q3 report.numbers", 2 * MB, 1, 5),
+        ("Documents/deck.pptx", 3 * MB, 2, 10),
+        ("Downloads/deck.pptx", 3 * MB, 2, 5),
+        ("Documents/unknown.bin", 4 * MB, 3, 10),
+        ("Downloads/unknown.bin", 4 * MB, 3, 5),
+        // An installer can't hold personal content: judged by name.
+        ("Documents/Setup.dmg", 5 * MB, 4, 10),
+        ("Downloads/Setup.dmg", 5 * MB, 4, 5),
+        // Keeps Documents and Downloads themselves from matching.
+        ("Downloads/other.txt", 10, 9, 10),
+    ]);
+    let page = w.page();
+    for name in [
+        "Documents/Q3 report.numbers",
+        "Documents/deck.pptx",
+        "Documents/unknown.bin",
+    ] {
+        let g = group(&page, name);
+        assert_eq!(g.personal, PersonalRec::Personal, "{name}: {g:#?}");
+        assert!(g.copies.iter().all(|c| !c.ticked), "{name}: {g:#?}");
+        assert_eq!(g.copies.iter().filter(|c| c.can_remove).count(), 1);
+    }
+    let g = group(&page, "Documents/Setup.dmg");
+    assert_eq!(g.personal, PersonalRec::Clear);
+    assert_eq!(g.copies.iter().filter(|c| c.ticked).count(), 1);
+}
+
+#[test]
 fn strategy_and_keeper_change_the_page_and_stamp() {
     let w = World::new(&[
-        ("Documents/a.bin", 2 * MB, 1, 100),
-        ("Downloads/a.bin", 2 * MB, 1, 1),
-        ("Desktop/a.bin", 2 * MB, 1, 50),
+        ("Documents/a.dmg", 2 * MB, 1, 100),
+        ("Downloads/a.dmg", 2 * MB, 1, 1),
+        ("Desktop/a.dmg", 2 * MB, 1, 50),
     ]);
     let page = w.page();
     assert_eq!(page.strategy, DupeStrategyRec::Recommended);
-    let g = group(&page, "Documents/a.bin").clone();
-    assert_eq!(keeper_path(&g), w.path("Documents/a.bin"));
+    let g = group(&page, "Documents/a.dmg").clone();
+    assert_eq!(keeper_path(&g), w.path("Documents/a.dmg"));
 
     w.engine.set_dupe_strategy(DupeStrategyRec::Newest).unwrap();
     let newest = w.engine.duplicates().unwrap();
     assert_eq!(newest.strategy, DupeStrategyRec::Newest);
-    let g2 = group(&newest, "Documents/a.bin");
+    let g2 = group(&newest, "Documents/a.dmg");
     assert_eq!(g2.key, g.key, "same members, same group");
-    assert_eq!(keeper_path(g2), w.path("Downloads/a.bin"));
+    assert_eq!(keeper_path(g2), w.path("Downloads/a.dmg"));
     assert!(newest.status.stamp > page.status.stamp);
 
     // Clicking a copy makes it the keeper of its group.
     let desktop = g2
         .copies
         .iter()
-        .find(|c| c.path.ends_with("Desktop/a.bin"))
+        .find(|c| c.path.ends_with("Desktop/a.dmg"))
         .unwrap()
         .node;
     w.engine.set_keeper(g.key.clone(), desktop).unwrap();
     let picked = w.engine.duplicates().unwrap();
-    let g3 = group(&picked, "Documents/a.bin");
-    assert_eq!(keeper_path(g3), w.path("Desktop/a.bin"));
+    let g3 = group(&picked, "Documents/a.dmg");
+    assert_eq!(keeper_path(g3), w.path("Desktop/a.dmg"));
     assert!(g3.copies.iter().all(|c| c.ticked != c.keeps));
     assert!(picked.status.stamp > newest.status.stamp);
 
@@ -368,18 +408,18 @@ fn strategy_and_keeper_change_the_page_and_stamp() {
 fn keep_group_hides_it_but_not_from_suggestions() {
     let w = World::with(
         &[
-            ("Documents/a.bin", 2 * MB, 1, 10),
-            ("Downloads/a.bin", 2 * MB, 1, 10),
-            ("Documents/b.bin", 3 * MB / 2, 2, 10),
-            ("Desktop/b.bin", 3 * MB / 2, 2, 10),
+            ("Documents/a.dmg", 2 * MB, 1, 10),
+            ("Downloads/a.dmg", 2 * MB, 1, 10),
+            ("Documents/b.dmg", 3 * MB / 2, 2, 10),
+            ("Desktop/b.dmg", 3 * MB / 2, 2, 10),
         ],
         Some(DOWNLOADS_RULE),
         |_| {},
     );
     let page = w.page();
     assert_eq!(page.groups.len(), 2);
-    let a = group(&page, "Downloads/a.bin").key.clone();
-    let b = group(&page, "Desktop/b.bin").key.clone();
+    let a = group(&page, "Downloads/a.dmg").key.clone();
+    let b = group(&page, "Desktop/b.dmg").key.clone();
     let suggested = |w: &World| {
         w.engine
             .suggestions()
@@ -388,7 +428,7 @@ fn keep_group_hides_it_but_not_from_suggestions() {
             .iter()
             .any(|r| r.id.starts_with("test.downloads_bins:"))
     };
-    assert!(suggested(&w), "the rule finds Downloads/a.bin");
+    assert!(suggested(&w), "the rule finds Downloads/a.dmg");
 
     w.engine.keep_group(a.clone()).unwrap();
     w.engine.not_now_group(b.clone()).unwrap();
@@ -410,14 +450,14 @@ fn keep_group_hides_it_but_not_from_suggestions() {
 #[test]
 fn plan_duplicates_skips_a_changed_keeper() {
     let w = World::new(&[
-        ("Documents/a.bin", 2 * MB, 1, 10),
-        ("Downloads/a.bin", 2 * MB, 1, 10),
-        ("Movies/b.bin", 3 * MB / 2, 2, 10),
-        ("Downloads/b.bin", 3 * MB / 2, 2, 10),
+        ("Documents/a.dmg", 2 * MB, 1, 10),
+        ("Downloads/a.dmg", 2 * MB, 1, 10),
+        ("Movies/b.dmg", 3 * MB / 2, 2, 10),
+        ("Downloads/b.dmg", 3 * MB / 2, 2, 10),
     ]);
     let page = w.page();
-    let a = group(&page, "Documents/a.bin").clone();
-    let b = group(&page, "Movies/b.bin").clone();
+    let a = group(&page, "Documents/a.dmg").clone();
+    let b = group(&page, "Movies/b.dmg").clone();
     let ticked: Vec<_> = page
         .groups
         .iter()
@@ -432,7 +472,7 @@ fn plan_duplicates_skips_a_changed_keeper() {
 
     // The keeper of a is touched since the check: a is skipped with the
     // reason, b goes ahead.
-    let keeper = w.path("Documents/a.bin");
+    let keeper = w.path("Documents/a.dmg");
     std::fs::File::options()
         .write(true)
         .open(&keeper)
@@ -445,8 +485,8 @@ fn plan_duplicates_skips_a_changed_keeper() {
     assert_eq!(plan.skipped[0].reason, CHANGED);
     let planned: Vec<&str> = plan.trash.items.iter().map(|i| i.path.as_str()).collect();
     assert_eq!(planned.len(), 1);
-    assert!(planned[0].ends_with("Downloads/b.bin"), "{planned:?}");
-    assert!(b.copies.iter().any(|c| c.path.ends_with("Downloads/b.bin")));
+    assert!(planned[0].ends_with("Downloads/b.dmg"), "{planned:?}");
+    assert!(b.copies.iter().any(|c| c.path.ends_with("Downloads/b.dmg")));
 
     // The keeper itself, or every copy, is never planned.
     let keeper_ref = a.copies.iter().find(|c| c.keeps).unwrap().node;
@@ -456,17 +496,84 @@ fn plan_duplicates_skips_a_changed_keeper() {
 }
 
 #[test]
+fn verify_duplicate_rechecks_the_keeper_right_before_the_move() {
+    let w = World::new(&[
+        ("Documents/a.dmg", 2 * MB, 1, 10),
+        ("Downloads/a.dmg", 2 * MB, 1, 10),
+        ("Movies/b.dmg", 3 * MB / 2, 2, 10),
+        ("Downloads/b.dmg", 3 * MB / 2, 2, 10),
+    ]);
+    let page = w.page();
+    let extra = |g: &DupeGroupRow| g.copies.iter().find(|c| c.ticked).unwrap().node;
+    let a = extra(group(&page, "Documents/a.dmg"));
+    let b = extra(group(&page, "Movies/b.dmg"));
+    let plan = w.engine.plan_duplicates(vec![a, b]).unwrap();
+    assert_eq!(plan.trash.items.len(), 2);
+    // Unchanged: each copy verifies.
+    assert!(w.engine.verify_duplicate(a).is_ok());
+    // While the confirm sheet is open, a's kept copy is deleted: a's copy
+    // never moves, b's still does.
+    std::fs::remove_file(w.path("Documents/a.dmg")).unwrap();
+    match w.engine.verify_duplicate(a) {
+        Err(FfiError::Invalid { message }) => assert_eq!(message, CHANGED),
+        other => panic!("{other:?}"),
+    }
+    let v = w.engine.verify_duplicate(b).unwrap();
+    assert!(v.path.ends_with("Downloads/b.dmg"));
+}
+
+#[test]
+fn folder_copies_are_walked_on_disk_before_a_trash() {
+    let w = World::new(&[
+        ("Documents/proj/src/deep/main.rs", 2 * MB, 1, 10),
+        ("Documents/proj/notes.txt", 10, 2, 10),
+        ("Downloads/proj/src/deep/main.rs", 2 * MB, 1, 10),
+        ("Downloads/proj/notes.txt", 10, 2, 10),
+        // Keeps Documents and Downloads themselves from matching.
+        ("Downloads/other.txt", 10, 9, 10),
+    ]);
+    let page = w.page();
+    let g = page
+        .groups
+        .iter()
+        .find(|g| g.kind == DupeKindRec::Folder)
+        .unwrap_or_else(|| panic!("{page:#?}"))
+        .clone();
+    let keeper = g.copies.iter().find(|c| c.keeps).unwrap().path.clone();
+    let target = g.copies.iter().find(|c| !c.keeps).unwrap().clone();
+    assert!(keeper.ends_with("Documents/proj"), "{keeper}");
+    assert!(target.path.ends_with("Downloads/proj"), "{}", target.path);
+    let (keeper, at) = (w.path("Documents/proj"), w.path("Downloads/proj"));
+    let plan = w.engine.plan_duplicates(vec![target.node]).unwrap();
+    assert!(plan.skipped.is_empty(), "{plan:#?}");
+    // New work deep inside the copy to be trashed, after the scan: skipped.
+    let new = Path::new(&at).join("src/deep/new.rs");
+    std::fs::write(&new, b"the only copy").unwrap();
+    let plan = w.engine.plan_duplicates(vec![target.node]).unwrap();
+    assert!(plan.trash.items.is_empty(), "{plan:#?}");
+    assert_eq!(plan.skipped.len(), 1);
+    assert!(w.engine.verify_duplicate(target.node).is_err());
+    std::fs::remove_file(&new).unwrap();
+    // The kept copy loses a deep file after the plan: the move is refused.
+    std::fs::remove_file(Path::new(&keeper).join("src/deep/main.rs")).unwrap();
+    match w.engine.verify_duplicate(target.node) {
+        Err(FfiError::Invalid { message }) => assert_eq!(message, CHANGED),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn duplicates_join_combined_totals_once() {
     let w = World::with(
         &[
-            ("Documents/a.bin", 2 * MB, 1, 10),
+            ("Documents/a.dmg", 2 * MB, 1, 10),
             // Suggested by the rule and an extra copy of a.
-            ("Downloads/a.bin", 2 * MB, 1, 10),
+            ("Downloads/a.dmg", 2 * MB, 1, 10),
             // Suggested only.
-            ("Downloads/solo.bin", MB, 9, 10),
+            ("Downloads/solo.dmg", MB, 9, 10),
             // An extra copy only.
-            ("Movies/b.bin", 3 * MB / 2, 2, 10),
-            ("Desktop/b.bin", 3 * MB / 2, 2, 10),
+            ("Movies/b.dmg", 3 * MB / 2, 2, 10),
+            ("Desktop/b.dmg", 3 * MB / 2, 2, 10),
         ],
         Some(DOWNLOADS_RULE),
         |_| {},
@@ -478,9 +585,9 @@ fn duplicates_join_combined_totals_once() {
     assert_eq!(s.duplicates, dupes.totals);
     let one = |rel: &str| std::fs::metadata(w.path(rel)).unwrap().blocks() * 512;
     let (a, solo, b) = (
-        one("Downloads/a.bin"),
-        one("Downloads/solo.bin"),
-        one("Desktop/b.bin"),
+        one("Downloads/a.dmg"),
+        one("Downloads/solo.dmg"),
+        one("Desktop/b.dmg"),
     );
     assert_eq!(s.totals.reclaimable, a + solo, "suggestions alone");
     assert_eq!(s.duplicates.reclaimable, a + b, "duplicates alone");
@@ -492,8 +599,8 @@ fn duplicates_join_combined_totals_once() {
 fn a_new_generation_cancels_and_restarts_the_check() {
     let w = World::with(
         &[
-            ("Documents/a.bin", 2 * MB, 1, 10),
-            ("Downloads/a.bin", 2 * MB, 1, 10),
+            ("Documents/a.dmg", 2 * MB, 1, 10),
+            ("Downloads/a.dmg", 2 * MB, 1, 10),
         ],
         None,
         |e| e.debug_hold_dupes(true, false).unwrap(),
@@ -522,8 +629,8 @@ fn a_new_generation_cancels_and_restarts_the_check() {
 fn stale_results_are_never_served() {
     let w = World::with(
         &[
-            ("Documents/a.bin", 2 * MB, 1, 10),
-            ("Downloads/a.bin", 2 * MB, 1, 10),
+            ("Documents/a.dmg", 2 * MB, 1, 10),
+            ("Downloads/a.dmg", 2 * MB, 1, 10),
         ],
         None,
         |e| e.debug_hold_dupes(false, true).unwrap(),
@@ -562,8 +669,8 @@ fn stale_results_are_never_served() {
 #[test]
 fn min_size_rejects_other_values() {
     let w = World::new(&[
-        ("Documents/a.bin", 2 * MB, 1, 10),
-        ("Downloads/a.bin", 2 * MB, 1, 10),
+        ("Documents/a.dmg", 2 * MB, 1, 10),
+        ("Downloads/a.dmg", 2 * MB, 1, 10),
     ]);
     assert_eq!(w.page().groups.len(), 1);
     for bad in [0, 999_999, 5 * MB, 1 << 20, 1_000_000_000] {

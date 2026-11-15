@@ -26,8 +26,12 @@
 //! never collected get a stub record (empty usage and meta) so their
 //! results have a place in the store. Copies are identical, so one read
 //! serves a whole group (and one file per relative path serves a folder
-//! group). A file the app's reader can't open (by its kind and extension)
-//! is judged by its name and type alone.
+//! group). A file the app's reader can't open is judged by its name and
+//! type alone only when its type can't hold personal content
+//! ([`judged_by_name`]: installers, disk images, audio, fonts, build
+//! artefacts, anything inside an app bundle); any other unread type
+//! (office and iWork files, mail, archives other than zip, unknown types)
+//! is "couldn't tell", so its group starts unticked (spec §A3, anti-goal 5).
 //!
 //! Lock order (extends `reclaim`'s and `relevance`'s): the content's read
 //! lock; then `Loaded::dupes` and a state's caches; then the feature
@@ -87,6 +91,36 @@ const FOLDER_FILES_MAX: usize = 20_000;
 /// (`ContentReader.extract`): PDFs, rich and plain text, zip listings.
 const APP_READS: [&str; 10] = [
     "pdf", "rtf", "doc", "docx", "odt", "txt", "csv", "json", "md", "zip",
+];
+
+/// Types the reader doesn't open whose content can't be personal: judged by
+/// name and type alone. Disk images and installers, compiled and build
+/// artefacts, fonts. (Audio and installers by kind too.)
+const NAME_ONLY: [&str; 24] = [
+    "dmg",
+    "pkg",
+    "mpkg",
+    "iso",
+    "ipsw",
+    "xip",
+    "swiftmodule",
+    "swiftdoc",
+    "swiftinterface",
+    "o",
+    "a",
+    "dylib",
+    "so",
+    "pcm",
+    "pch",
+    "class",
+    "jar",
+    "pyc",
+    "wasm",
+    "ttf",
+    "otf",
+    "ttc",
+    "woff",
+    "woff2",
 ];
 
 /// Skip reasons as the screen shows them.
@@ -281,16 +315,28 @@ pub(crate) fn cancel(shared: &Shared) {
 
 /// Cancel the running check and wait (briefly) until no check thread holds
 /// an index: called before the content is written, so the index is changed
-/// in place instead of copied. The caller starts a check after.
-pub(crate) fn stop(shared: &Shared) {
+/// in place instead of copied. Every pass of the check reads its cancel
+/// token at least every few thousand nodes (and between file reads), so
+/// this returns within milliseconds. Returns whether a check was running
+/// (one the caller may want to start again).
+pub(crate) fn stop(shared: &Shared) -> bool {
     let d = &shared.dupes;
-    if let Some(r) = &lock(&d.run).current {
-        r.cancel.cancel();
-    }
+    let running = {
+        let st = lock(&d.run);
+        match &st.current {
+            Some(r) => {
+                let was = !r.cancel.is_cancelled();
+                r.cancel.cancel();
+                was
+            }
+            None => false,
+        }
+    };
     let deadline = Instant::now() + STOP_WAIT;
     while lock(&d.run).active > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
+    running
 }
 
 fn finish(shared: &Shared, id: u64) {
@@ -349,13 +395,19 @@ fn check(shared: &Shared, loaded: &Arc<Loaded>, id: u64, min_size: u64, cancel: 
             CopyPersonal::No
         });
         if !report.cancelled {
-            core_dupes::retain_live(cache, &index);
-            // A failed save only means the files are hashed again.
-            let _ = cache.save();
+            core_dupes::retain_live(cache, &index, cancel);
         }
         report
     };
+    // The index is let go before the cache is written, so a writer waiting
+    // in `stop` goes ahead now.
     drop(index);
+    if !report.cancelled && !cancel.is_cancelled() {
+        if let Some(cache) = lock(&d.cache).as_mut() {
+            // A failed save only means the files are hashed again.
+            let _ = cache.save();
+        }
+    }
     #[cfg(feature = "test-hooks")]
     {
         d.parked.store(true, Ordering::SeqCst);
@@ -418,6 +470,21 @@ fn app_reads(f: &FileFeatures, kind: KindGroup) -> bool {
     APP_READS.contains(&ext.as_str())
 }
 
+/// Whether an unread copy `f` may be judged by its name and type alone: an
+/// installer, audio, or a [`NAME_ONLY`] type, or a file inside an app
+/// bundle (`bundled`). When unsure, no: the copy counts as "couldn't tell".
+fn judged_by_name(f: &FileFeatures, kind: KindGroup, bundled: bool) -> bool {
+    if bundled || matches!(kind, KindGroup::Installers | KindGroup::Audio) {
+        return true;
+    }
+    let ext = f
+        .name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    NAME_ONLY.contains(&ext.as_str())
+}
+
 /// A record with nothing but the file's identity, for a copy 3b never
 /// collected: what pass 2 reads lands on it.
 fn stub(index: &Index, id: NodeId) -> Option<FileFeatures> {
@@ -459,6 +526,7 @@ fn verdict(
     f: &FileFeatures,
     shared: Option<&grain_core::relevance::features::Content>,
     ov: &Overrides,
+    bundled: bool,
 ) -> CopyPersonal {
     let kind = kind_of(f);
     let marked = || {
@@ -472,14 +540,17 @@ fn verdict(
         )
     };
     if !app_reads(f, kind) {
-        // Nothing the app can read: its name and type decide.
+        // Nothing the app can read: its name and type decide, but only for
+        // a type that can't hold personal content; any other is "couldn't
+        // tell" (unticked) unless the user said it isn't sensitive.
         let mut alone = f.clone();
         alone.content = None;
+        let by_name = judged_by_name(f, kind, bundled);
         return match judge(&alone, kind).0 {
-            Sensitivity::Maybe(_) | Sensitivity::Sensitive(_) if !marked() => {
-                CopyPersonal::Personal
-            }
-            _ => CopyPersonal::No,
+            _ if marked() => CopyPersonal::No,
+            Sensitivity::Maybe(_) | Sensitivity::Sensitive(_) => CopyPersonal::Personal,
+            _ if by_name => CopyPersonal::No,
+            _ => CopyPersonal::Unreadable,
         };
     }
     let mut g = f.clone();
@@ -554,14 +625,20 @@ fn personal_of(
     }
     let mut reads = Vec::new();
     for pairs in subjects {
-        let found: Vec<(NodeId, FileFeatures, bool)> = pairs
-            .iter()
-            .filter_map(|&(m, id)| features(store, index, id).map(|(f, known)| (m, f, known)))
-            .collect();
+        // Per copy: its member, its record, whether 3b collected it, and
+        // whether the file lies inside an app bundle.
+        let mut found: Vec<(NodeId, FileFeatures, bool)> = Vec::new();
+        let mut bundled: Vec<bool> = Vec::new();
+        for &(m, id) in &pairs {
+            if let Some((f, known)) = features(store, index, id) {
+                found.push((m, f, known));
+                bundled.push(id != m && checked::in_package(index, id));
+            }
+        }
         let shared = found.iter().find_map(|(_, f, _)| f.content.clone());
         let mut unread = false;
-        for (m, f, _) in &found {
-            let v = verdict(f, shared.as_ref(), ov);
+        for ((m, f, _), &bundled) in found.iter().zip(&bundled) {
+            let v = verdict(f, shared.as_ref(), ov, bundled);
             unread |= v == CopyPersonal::Unread;
             let slot = out.entry(*m).or_insert(CopyPersonal::No);
             *slot = worse(*slot, v);
@@ -1006,6 +1083,59 @@ fn lstat(index: &Index, id: NodeId) -> Option<(u64, u64, i64)> {
     Some((m.ino(), m.len(), m.mtime()))
 }
 
+/// Whether live folder copy `id`'s whole tree on disk is still what the
+/// index lists (`folders::tree_unchanged`: walked with `lstat`, no symlink
+/// followed, at most `folders::TREE_MAX` entries).
+fn tree_ok(index: &Index, id: NodeId) -> bool {
+    index.is_live(id)
+        && checked::real_path(index, id).is_some_and(|path| {
+            grain_core::dupes::folders::tree_unchanged(index, id, &path, &CancelToken::new())
+        })
+}
+
+/// Whether `r` means a copy changed on disk (the check runs again).
+fn is_change(r: SkipReason) -> bool {
+    matches!(
+        r,
+        SkipReason::KeeperChanged | SkipReason::KeeperGone | SkipReason::TargetChanged
+    )
+}
+
+/// The check right before one ticked copy `node` moves (after the confirm
+/// sheet, item by item): its group's keeper is re-checked on disk (still
+/// there, unchanged; a folder keeper all the way down), and so is the copy
+/// itself, then `verify_target`. A failure is `Invalid` with the reason the
+/// screen shows ("The copy Grain was keeping changed — checked again"), and
+/// a change runs the check again.
+fn verify_duplicate(shared: &Shared, node: NodeRef) -> Result<crate::VerifiedTarget, FfiError> {
+    let loaded = shared.current()?;
+    let failed = with_view(shared, |loaded, content, found| {
+        let index = &content.index;
+        let id = checked::resolve(loaded.generation, index, node)?;
+        let Some(g) = found
+            .as_ref()
+            .and_then(|(_, v)| v.groups.iter().find(|g| g.members.contains(&id)))
+        else {
+            return Ok(Some(SkipReason::NotAMember));
+        };
+        let check = plan::check_plan(
+            index,
+            std::slice::from_ref(g),
+            &[id],
+            &|i| lstat(index, i),
+            &|i| tree_ok(index, i),
+        );
+        Ok(check.skipped.first().map(|(_, r)| *r))
+    })?;
+    if let Some(r) = failed {
+        if is_change(r) {
+            start_again(shared, &loaded);
+        }
+        return Err(FfiError::invalid(skip_text(r)));
+    }
+    crate::trash::verify_target(shared, node)
+}
+
 fn plan_duplicates(shared: &Shared, targets: Vec<NodeRef>) -> Result<DupePlan, FfiError> {
     let loaded = shared.current()?;
     let (allowed, skipped, changed) = with_view(shared, |loaded, content, found| {
@@ -1024,13 +1154,10 @@ fn plan_duplicates(shared: &Shared, targets: Vec<NodeRef>) -> Result<DupePlan, F
                 Err(_) => unresolved.push(*r),
             }
         }
-        let check = plan::check_plan(index, groups, &ids, &|id| lstat(index, id));
-        let changed = check.skipped.iter().any(|(_, r)| {
-            matches!(
-                r,
-                SkipReason::KeeperChanged | SkipReason::KeeperGone | SkipReason::TargetChanged
-            )
+        let check = plan::check_plan(index, groups, &ids, &|id| lstat(index, id), &|id| {
+            tree_ok(index, id)
         });
+        let changed = check.skipped.iter().any(|(_, r)| is_change(*r));
         let mut allowed: Vec<NodeRef> = check
             .allowed
             .iter()
@@ -1187,6 +1314,15 @@ impl Engine {
     /// `plan_trash` over what passed.
     pub fn plan_duplicates(&self, targets: Vec<NodeRef>) -> Result<DupePlan, FfiError> {
         guard_ffi(AssertUnwindSafe(|| plan_duplicates(&self.shared, targets)))
+    }
+
+    /// `verify_target` for a duplicate copy, right before it moves: its
+    /// group's kept copy is checked on disk again first (a folder copy all
+    /// the way down), and the copy itself. A kept copy that changed or
+    /// vanished since the plan fails with `Invalid` carrying "The copy Grain
+    /// was keeping changed — checked again" (the check runs again).
+    pub fn verify_duplicate(&self, node: NodeRef) -> Result<crate::VerifiedTarget, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| verify_duplicate(&self.shared, node)))
     }
 }
 

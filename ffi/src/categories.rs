@@ -111,12 +111,17 @@ pub(crate) fn overlay(shared: &Shared, content: &mut Content) -> bool {
     true
 }
 
-/// Overlay `loaded` again in place after a save: the duplicate check lets
-/// go of the index first; the content version moves and every cache built
-/// from the index is dropped, so open screens (map, sidebar, search,
-/// Suggestions, Duplicates' donut) read the new shown values.
+/// Overlay `loaded` again in place after a save: the content version moves
+/// and every cache built from the index is dropped, so open screens (map,
+/// sidebar, search, Suggestions, Duplicates' donut) read the new shown
+/// values. The duplicate check reads only built-in values, so its results
+/// stay: an idle check is not run again (the page arranges with the new
+/// shown category at page time). A running one holds the index, so it is
+/// stopped first (within milliseconds, so the index is changed in place,
+/// not copied) and started again after; what it hashed so far stays in the
+/// hash cache.
 fn reapply(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
-    crate::dupes::stop(shared);
+    let was_running = crate::dupes::stop(shared);
     let mut content = write(&loaded.content);
     if overlay(shared, &mut content) {
         content.version += 1;
@@ -132,7 +137,9 @@ fn reapply(shared: &Arc<Shared>, loaded: &Arc<Loaded>) {
     } else {
         drop(content);
     }
-    crate::dupes::start(shared, loaded);
+    if was_running {
+        crate::dupes::start(shared, loaded);
+    }
 }
 
 /// The categories a rule may target, in category order.

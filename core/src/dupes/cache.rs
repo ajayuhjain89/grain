@@ -1,18 +1,22 @@
 //! The hash cache (spec §A2): partial and full digests kept between runs,
 //! so a later check only hashes files that changed.
 //!
-//! Stored at `<support dir>/dupes-hashes.v1.bin`: the magic `GRDH`, a
+//! Stored at `<support dir>/dupes-hashes.v2.bin`: the magic `GRDH`, a
 //! format version (`u16`, little endian), then the entries encoded with
 //! `bincode` and compressed with `zstd` (the snapshot's encoding). Written
 //! to a temp file with mode `0o600` and renamed into place, so a crash
 //! leaves either the old file or the new one.
 //!
-//! Keyed by [`CacheKey`] `(dev, inode, size, mtime)`: a file that is edited
-//! gets a new key and is hashed again. **Keys and digests only: no names,
+//! Keyed by [`CacheKey`] `(dev, inode, size, mtime with nanoseconds,
+//! ctime with nanoseconds)`: a file that is edited gets a new key and is
+//! hashed again, even within the same second or when a tool restored its
+//! mtime (`touch -r`, some sync tools): the ctime moves on every change and
+//! can't be set by users. (Version 1 keyed by whole-second mtime only; its
+//! file is removed on the first save.) **Keys and digests only: no names,
 //! no paths.**
 //!
 //! A file that can't be decoded (damaged, or another version) is moved
-//! aside to `dupes-hashes.v1.bin.bad`, and the cache starts empty with a
+//! aside to `dupes-hashes.v2.bin.bad`, and the cache starts empty with a
 //! one-time notice (the pattern of `overrides`).
 
 use super::hash::Digest;
@@ -24,15 +28,19 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// The cache's file name in the support folder.
-pub const FILE: &str = "dupes-hashes.v1.bin";
+pub const FILE: &str = "dupes-hashes.v2.bin";
 const MAGIC: &[u8; 4] = b"GRDH";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
+/// Version 1's file, removed on save.
+const OLD_FILE: &str = "dupes-hashes.v1.bin";
 const ZSTD_LEVEL: i32 = 3;
 /// The file mode: only this user reads it.
 const MODE: u32 = 0o600;
 
-/// One version of one file: a changed size or mtime is a new key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// One version of one file: a changed size, mtime or ctime is a new key.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct CacheKey {
     pub dev: u64,
     pub inode: u64,
@@ -40,6 +48,28 @@ pub struct CacheKey {
     pub size: u64,
     /// Modification time, Unix seconds.
     pub mtime: i64,
+    /// The modification time's nanoseconds.
+    pub mtime_nsec: i64,
+    /// Status change time (Unix seconds, nanoseconds): moves on every
+    /// write and can't be set back by a user.
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+}
+
+impl CacheKey {
+    /// The key of the file `m` (`lstat`) describes, on device `dev`.
+    pub fn of(dev: u64, m: &std::fs::Metadata) -> CacheKey {
+        use std::os::unix::fs::MetadataExt;
+        CacheKey {
+            dev,
+            inode: m.ino(),
+            size: m.size(),
+            mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            ctime: m.ctime(),
+            ctime_nsec: m.ctime_nsec(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,10 +91,10 @@ pub struct HashCache {
 }
 
 impl HashCache {
-    /// Load `dir/dupes-hashes.v1.bin`. A missing file gives an empty cache.
+    /// Load `dir/dupes-hashes.v2.bin`. A missing file gives an empty cache.
     /// A file that can't be read gives an empty cache and a notice; one that
     /// can't be decoded (damaged, or another version) is first moved aside
-    /// to `dupes-hashes.v1.bin.bad`.
+    /// to `dupes-hashes.v2.bin.bad`.
     pub fn load(dir: &Path) -> (HashCache, Option<String>) {
         let mut cache = HashCache {
             dir: dir.to_path_buf(),
@@ -148,14 +178,19 @@ impl HashCache {
     }
 
     /// Write the cache: a temp file with mode `0o600`, synced, then renamed
-    /// over `dupes-hashes.v1.bin`.
+    /// over `dupes-hashes.v2.bin`.
     pub fn save(&self) -> Result<()> {
         let path = self.dir.join(FILE);
-        let tmp = self.dir.join(format!("{FILE}.tmp"));
+        // Per process and per save: the CLI and the app share the folder,
+        // and one must never rename the other's half-written file.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let tmp = self
+            .dir
+            .join(format!("{FILE}.{}.{nanos:09}.tmp", std::process::id()));
         let bytes = self.encode().map_err(|e| io_error(&path, e))?;
         std::fs::create_dir_all(&self.dir).map_err(|e| io_error(&self.dir, e))?;
-        // A leftover temp from an interrupted save is ours to replace.
-        let _ = std::fs::remove_file(&tmp);
         let result = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -171,6 +206,8 @@ impl HashCache {
             .and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| io_error(&path, e)));
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
+        } else {
+            let _ = std::fs::remove_file(self.dir.join(OLD_FILE));
         }
         result
     }
@@ -215,6 +252,7 @@ mod tests {
             inode,
             size: 4_000_000,
             mtime,
+            ..CacheKey::default()
         }
     }
 

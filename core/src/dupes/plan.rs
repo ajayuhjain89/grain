@@ -7,8 +7,11 @@
 //!   everywhere else, and a file counts once.
 //! - [`check_plan`]: per group, the keeper is not a target, still exists and
 //!   is unchanged (inode, size, mtime) on disk; a group whose every copy is
-//!   targeted is refused; every target is unchanged since the scan. Any
-//!   failure skips all of that group's targets (spec §A5), so the
+//!   targeted is refused; every target is unchanged since the scan. A
+//!   folder copy (the keeper and every target) is also walked on disk again
+//!   all the way down (`tree`, [`super::folders::tree_unchanged`]): a file
+//!   added, removed or edited at any depth, or a new `.git` object, fails
+//!   it. Any failure skips all of that group's targets (spec §A5), so the
 //!   last copy of anything is never removed.
 
 use super::keep::{group_key, Group, GroupKey, GroupKind};
@@ -82,13 +85,15 @@ fn at_or_under(index: &Index, id: NodeId, of: &HashSet<NodeId>) -> bool {
 }
 
 /// The plan check for trashing `targets` (spec §A5). `stat` is the on-disk
-/// state of a node now (`lstat`): `None` when it is gone. See the module
-/// docs.
+/// state of a node now (`lstat`): `None` when it is gone. `tree` says
+/// whether a folder copy's whole tree on disk is still what the index
+/// lists ([`super::folders::tree_unchanged`]). See the module docs.
 pub fn check_plan(
     index: &Index,
     groups: &[Group],
     targets: &[NodeId],
     stat: &dyn Fn(NodeId) -> Option<(u64, u64, i64)>,
+    tree: &dyn Fn(NodeId) -> bool,
 ) -> DupePlanCheck {
     let mut out = DupePlanCheck::default();
     let mut member_of: HashMap<NodeId, usize> = HashMap::new();
@@ -130,9 +135,11 @@ pub fn check_plan(
         {
             Some(SkipReason::KeeperTargeted)
         } else {
+            let folder = g.kind == GroupKind::Folder;
             match stat(g.keeper) {
                 None => Some(SkipReason::KeeperGone),
                 now if !unchanged(index, g.keeper, g.kind, now) => Some(SkipReason::KeeperChanged),
+                _ if folder && !tree(g.keeper) => Some(SkipReason::KeeperChanged),
                 _ => None,
             }
         };
@@ -142,7 +149,9 @@ pub fn check_plan(
         }
         // Any target changed or gone: none of the group's targets go
         // (spec §A5: any failure skips that group's targets).
-        if ts.iter().any(|&t| !unchanged(index, t, g.kind, stat(t))) {
+        if ts.iter().any(|&t| {
+            !unchanged(index, t, g.kind, stat(t)) || (g.kind == GroupKind::Folder && !tree(t))
+        }) {
             out.skipped.push((g.key.clone(), SkipReason::TargetChanged));
             continue;
         }
@@ -218,19 +227,21 @@ mod tests {
         let (index, groups, [docs, dl, desk]) = three();
         let key = groups[0].key.clone();
         let st = stat_of(&index);
-        let c = check_plan(&index, &groups, &[dl, docs], &st);
+        let c = check_plan(&index, &groups, &[dl, docs], &st, &|_| true);
         assert!(c.allowed.is_empty());
         assert_eq!(c.skipped, vec![(key.clone(), SkipReason::KeeperTargeted)]);
-        let c = check_plan(&index, &groups, &[dl, desk, docs], &st);
+        let c = check_plan(&index, &groups, &[dl, desk, docs], &st, &|_| true);
         assert!(c.allowed.is_empty());
         assert_eq!(c.skipped, vec![(key.clone(), SkipReason::WholeGroup)]);
         // The extras alone pass, each once.
-        let c = check_plan(&index, &groups, &[desk, dl, desk], &st);
+        let c = check_plan(&index, &groups, &[desk, dl, desk], &st, &|_| true);
         assert_eq!(c.allowed, vec![desk, dl]);
         assert!(c.skipped.is_empty());
         // Something in no group (the folder holding the keeper) never
         // passes.
-        let c = check_plan(&index, &groups, &[id(&index, "~/Documents")], &st);
+        let c = check_plan(&index, &groups, &[id(&index, "~/Documents")], &st, &|_| {
+            true
+        });
         assert!(c.allowed.is_empty());
         assert_eq!(c.skipped[0].1, SkipReason::NotAMember);
     }
@@ -258,7 +269,7 @@ mod tests {
             &clear,
         );
         let other = if groups[0].keeper == p1 { p2 } else { p1 };
-        let c = check_plan(&index, &groups, &[dl, other], &stat_of(&index));
+        let c = check_plan(&index, &groups, &[dl, other], &stat_of(&index), &|_| true);
         assert!(c.allowed.is_empty());
         assert_eq!(c.skipped[0].1, SkipReason::KeeperTargeted);
     }
@@ -280,7 +291,7 @@ mod tests {
                     _ => (i, s, m + 1),
                 })
             };
-            let c = check_plan(&index, &groups, &[dl, desk], &st);
+            let c = check_plan(&index, &groups, &[dl, desk], &st, &|_| true);
             assert!(c.allowed.is_empty(), "change {change}");
             assert_eq!(c.skipped, vec![(key.clone(), SkipReason::KeeperChanged)]);
         }
@@ -291,7 +302,7 @@ mod tests {
         let (index, groups, [docs, dl, desk]) = three();
         let base = stat_of(&index);
         let st = |n: NodeId| if n == docs { None } else { base(n) };
-        let c = check_plan(&index, &groups, &[dl, desk], &st);
+        let c = check_plan(&index, &groups, &[dl, desk], &st, &|_| true);
         assert!(c.allowed.is_empty());
         assert_eq!(
             c.skipped,
@@ -336,7 +347,7 @@ mod tests {
             let (i, s, m) = base(n)?;
             Some(if n == a[1] { (i, s, m + 60) } else { (i, s, m) })
         };
-        let c = check_plan(&index, &groups, &targets, &st);
+        let c = check_plan(&index, &groups, &targets, &st, &|_| true);
         assert_eq!(c.allowed, vec![b[1]]);
         assert_eq!(
             c.skipped,
@@ -344,7 +355,7 @@ mod tests {
         );
         // A vanished target skips its group the same way.
         let st = |n: NodeId| if n == a[2] { None } else { base(n) };
-        let c = check_plan(&index, &groups, &targets, &st);
+        let c = check_plan(&index, &groups, &targets, &st, &|_| true);
         assert_eq!(c.allowed, vec![b[1]]);
         assert_eq!(
             c.skipped,
@@ -389,10 +400,141 @@ mod tests {
         assert_eq!(groups[1].keeper, a);
         // Trashing B takes the file group's keeper with it: that group's
         // targets are skipped, A/f stays with A.
-        let c = check_plan(&index, &groups, &[b, af, dlf], &stat_of(&index));
+        let c = check_plan(&index, &groups, &[b, af, dlf], &stat_of(&index), &|_| true);
         // A/f is a target of the file group, skipped with it.
         assert_eq!(c.allowed, vec![b]);
         assert_eq!(c.skipped, vec![(fkey, SkipReason::KeeperTargeted)]);
+    }
+
+    /// Two identical project folders on disk (`blog`, `blog-copy`), scanned,
+    /// as one arranged folder group: (index, groups, keeper, target, fixture).
+    fn two_projects() -> (crate::testkit::Fixture, Index, Vec<Group>, NodeId, NodeId) {
+        use crate::dupes::folders::tests::{bytes, folders, world, write};
+        let fx = crate::testkit::Fixture::new();
+        for root in ["blog", "blog-copy"] {
+            write(
+                &fx,
+                &format!("{root}/src/deep/er/main.rs"),
+                &bytes(1, 200_000),
+            );
+            write(&fx, &format!("{root}/Cargo.toml"), b"[package]\n");
+            write(&fx, &format!("{root}/.git/HEAD"), b"ref: refs/heads/main\n");
+            write(
+                &fx,
+                &format!("{root}/.git/objects/ab/cdef01"),
+                b"commit one",
+            );
+        }
+        let (index, scope) = world(&fx);
+        let found = folders(&fx, &index, &scope);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (_c, o) = ov();
+        let groups = arrange(
+            &index,
+            &scope,
+            Vec::new(),
+            found,
+            Strategy::Recommended,
+            &o,
+            &clear,
+        );
+        let keeper = groups[0].keeper;
+        let target = groups[0].removable().next().unwrap();
+        (fx, index, groups, keeper, target)
+    }
+
+    /// `lstat` and the on-disk tree walk, as the engine runs them.
+    fn on_disk(
+        index: &Index,
+    ) -> (
+        impl Fn(NodeId) -> Option<Stat> + '_,
+        impl Fn(NodeId) -> bool + '_,
+    ) {
+        (
+            move |id| disk_stat(index, id),
+            move |id| disk_tree(index, id),
+        )
+    }
+
+    type Stat = (u64, u64, i64);
+
+    fn disk_stat(index: &Index, id: NodeId) -> Option<Stat> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(index.path(id)).ok()?;
+        Some((m.ino(), m.len(), m.mtime()))
+    }
+
+    fn disk_tree(index: &Index, id: NodeId) -> bool {
+        crate::dupes::folders::tree_unchanged(
+            index,
+            id,
+            &index.path(id),
+            &crate::scan::CancelToken::new(),
+        )
+    }
+
+    fn rel_of(index: &Index, id: NodeId) -> String {
+        let root = index.display_path(index.root());
+        index.display_path(id)[root.len() + 1..].to_string()
+    }
+
+    #[test]
+    fn plan_allows_an_unchanged_folder_group() {
+        let (_fx, index, groups, _keeper, target) = two_projects();
+        let (st, tree) = on_disk(&index);
+        let c = check_plan(&index, &groups, &[target], &st, &tree);
+        assert_eq!(c.allowed, vec![target]);
+        assert!(c.skipped.is_empty());
+    }
+
+    #[test]
+    fn plan_skips_a_folder_target_with_a_file_added_deep_after_the_scan() {
+        let (fx, index, groups, _keeper, target) = two_projects();
+        let at = rel_of(&index, target);
+        crate::dupes::folders::tests::write(&fx, &format!("{at}/src/deep/er/new.rs"), b"new work");
+        let (st, tree) = on_disk(&index);
+        let c = check_plan(&index, &groups, &[target], &st, &tree);
+        assert!(c.allowed.is_empty());
+        assert_eq!(
+            c.skipped,
+            vec![(groups[0].key.clone(), SkipReason::TargetChanged)]
+        );
+    }
+
+    #[test]
+    fn plan_skips_a_folder_target_with_a_new_commit_object() {
+        let (fx, index, groups, _keeper, target) = two_projects();
+        let at = rel_of(&index, target);
+        crate::dupes::folders::tests::write(&fx, &format!("{at}/.git/objects/12/345678"), b"two");
+        let (st, tree) = on_disk(&index);
+        let c = check_plan(&index, &groups, &[target], &st, &tree);
+        assert!(c.allowed.is_empty());
+        assert_eq!(
+            c.skipped,
+            vec![(groups[0].key.clone(), SkipReason::TargetChanged)]
+        );
+    }
+
+    #[test]
+    fn plan_skips_a_folder_group_whose_keeper_lost_a_deep_file() {
+        let (fx, index, groups, keeper, target) = two_projects();
+        let at = rel_of(&index, keeper);
+        std::fs::remove_file(fx.root().join(format!("{at}/src/deep/er/main.rs"))).unwrap();
+        let (st, tree) = on_disk(&index);
+        let c = check_plan(&index, &groups, &[target], &st, &tree);
+        assert!(c.allowed.is_empty());
+        assert_eq!(
+            c.skipped,
+            vec![(groups[0].key.clone(), SkipReason::KeeperChanged)]
+        );
+        // A new object in the keeper's .git fails it the same way.
+        let (fx, index, groups, keeper, target) = two_projects();
+        let at = rel_of(&index, keeper);
+        crate::dupes::folders::tests::write(&fx, &format!("{at}/.git/objects/12/345678"), b"two");
+        let (st, tree) = on_disk(&index);
+        let c = check_plan(&index, &groups, &[target], &st, &tree);
+        assert!(c.allowed.is_empty());
+        assert_eq!(c.skipped[0].1, SkipReason::KeeperChanged);
     }
 
     #[test]

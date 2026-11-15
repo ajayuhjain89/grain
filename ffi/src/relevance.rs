@@ -955,6 +955,29 @@ fn put_usage(shared: &Shared, batch: Vec<FileUsageRec>) -> Result<(), FfiError> 
     Ok(())
 }
 
+/// Which of `stubs`' `(inode, mtime, size)` a live file of the current
+/// index still has; `None` without an index (every stub is then kept).
+fn live_stamps(
+    shared: &Shared,
+    stubs: &[&FileFeatures],
+) -> Option<std::collections::HashSet<(u64, i64, u64)>> {
+    let wanted: std::collections::HashSet<(u64, i64, u64)> = stubs
+        .iter()
+        .map(|f| (f.key.inode, f.key.mtime, f.key.size))
+        .collect();
+    let loaded = shared.loaded()?;
+    let content = read(&loaded.content);
+    let index = &content.index;
+    Some(
+        index
+            .ids()
+            .filter_map(|id| crate::checked::file_stamp(index, id))
+            .map(|s| (s.inode, s.mtime, s.size))
+            .filter(|k| wanted.contains(k))
+            .collect(),
+    )
+}
+
 /// Swap the pass's records in as the store (keeping what pass 2 read from
 /// files that haven't changed), save it once, and bring the suggestions up
 /// to date (ruling F28).
@@ -975,13 +998,24 @@ fn end_usage_pass(shared: &Shared) -> Result<(), FfiError> {
         next.put(f);
     }
     // Duplicate copies' stub records (and what was read from them) stay
-    // while the file is unchanged and pass 1 didn't collect it.
-    for f in old.iter().filter(|f| crate::dupes::is_stub(f)) {
-        if next
-            .find_live(f.key.inode, f.key.mtime, f.key.size)
-            .is_none()
-        {
-            next.put(f.clone());
+    // while pass 1 didn't collect the file and some live file of the index
+    // is still that very file (inode, mtime, size): a stub of a trashed or
+    // edited copy goes, with its path.
+    let stubs: Vec<&FileFeatures> = old
+        .iter()
+        .filter(|f| crate::dupes::is_stub(f))
+        .filter(|f| {
+            next.find_live(f.key.inode, f.key.mtime, f.key.size)
+                .is_none()
+        })
+        .collect();
+    if !stubs.is_empty() {
+        let live = live_stamps(shared, &stubs);
+        for f in stubs {
+            let key = (f.key.inode, f.key.mtime, f.key.size);
+            if live.as_ref().is_none_or(|l| l.contains(&key)) {
+                next.put(f.clone());
+            }
         }
     }
     drop(old);

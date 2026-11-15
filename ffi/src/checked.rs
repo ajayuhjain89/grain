@@ -115,13 +115,22 @@ pub(crate) fn protects_only_itself(index: &Index, id: NodeId) -> bool {
         && node.safety == Safety::Protected as u8
         && node.flags & (flags::IN_PACKAGE | flags::PROTECTED) == 0
         && !matches!(
-            grain_core::classify::Category::from_u8(node.category),
+            // The built-in category: a category rule never changes a lock.
+            grain_core::classify::Category::from_u8(index.builtin_category(id)),
             Some(
                 grain_core::classify::Category::OtherAccounts
                     | grain_core::classify::Category::MacOS
             )
         )
         && grain_core::safety::protects_only_itself(&display(index, id))
+}
+
+/// Whether live `id` lies inside a package (an app bundle and the like).
+pub(crate) fn in_package(index: &Index, id: NodeId) -> bool {
+    index.is_live(id)
+        && index
+            .try_node(id)
+            .is_some_and(|n| n.has(grain_core::index::flags::IN_PACKAGE))
 }
 
 /// Whether `id` is a live folder.

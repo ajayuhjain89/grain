@@ -290,7 +290,7 @@ pub(crate) fn plan_trash(shared: &Shared, nodes: Vec<NodeRef>) -> Result<TrashPl
     })
 }
 
-fn verify_target(shared: &Shared, node: NodeRef) -> Result<VerifiedTarget, FfiError> {
+pub(crate) fn verify_target(shared: &Shared, node: NodeRef) -> Result<VerifiedTarget, FfiError> {
     with_cx(shared, |cx| {
         let id = cx.resolve(node)?;
         let v = safety::recheck(&cx.content.index, id)?;
@@ -588,7 +588,9 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
             .collect()
     };
     if let Some(loaded) = loaded_after_queueing(shared, queued) {
-        crate::dupes::stop(shared);
+        // The index isn't changed (only the freed bytes are): the duplicate
+        // check keeps running and its results stay. The refresh of the item's
+        // folder that follows changes the index and runs it again.
         let mut content = write(&loaded.content);
         let mut any = false;
         for id in ids {
@@ -601,7 +603,6 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
         } else {
             drop(content);
         }
-        crate::dupes::start(shared, &loaded);
     }
     if marked.is_ok() {
         crate::relevance::learn_put_back(shared, ids);

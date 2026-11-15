@@ -25,6 +25,12 @@
 //!    BLAKE3 over the sorted (relative path, kind, size, content hash) list.
 //!    A folder with a file that changed, vanished or can't be read drops
 //!    out of this run.
+//!    Before any file is read, each colliding folder is walked **on disk**
+//!    (`lstat` only, never following a symlink, see [`tree_unchanged`]):
+//!    a copy whose tree on disk differs from the index in any entry (name,
+//!    kind, size, mtime, inode, at any depth) drops out of this run, so a
+//!    stale index never makes two folders that differ on disk a match. The
+//!    same walk runs again before a trash (`plan::check_plan`).
 //! 4. **Outermost only**: shape buckets are checked biggest first, and a
 //!    folder inside a folder already in a group is left out, so only the
 //!    outermost pair is reported; [`subtract_folder_members`] then drops
@@ -33,7 +39,9 @@
 use super::cache::{CacheKey, HashCache};
 use super::find::{run_jobs, FileGroup, Job, Kind, Reads};
 use super::hash::Digest;
-use super::scope::{in_icloud_drive, in_user_area, is_protected, DupeScope, Role, OUT_FLAGS};
+use super::scope::{
+    in_icloud_drive, in_user_area, is_build_output, is_protected, DupeScope, Role, OUT_FLAGS,
+};
 use crate::classify::ProjectPart;
 use crate::index::{flags, Index, NodeId};
 use crate::safety::{Protection, Safety};
@@ -42,10 +50,15 @@ use crate::scan::CancelToken;
 use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Where whole `.app` copies are compared.
 const APPLICATIONS: &str = "/Applications/";
+
+/// The most entries a folder copy's tree may hold to be walked on disk. A
+/// bigger copy is never matched (and never trashed): it can't be checked
+/// again quickly before a move.
+pub const TREE_MAX: usize = 100_000;
 
 /// Folders (or whole packages) whose full contents are identical.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,11 +118,18 @@ fn is_locked(index: &Index, id: NodeId) -> bool {
 /// folder is worked out once from its children's shapes (children have
 /// higher ids than their parent), and a child's shape is dropped once its
 /// parent has used it, unless the child is kept as a candidate.
-fn shapes(index: &Index, mut keep: impl FnMut(NodeId, &Shape) -> bool) -> HashMap<NodeId, Shape> {
+fn shapes(
+    index: &Index,
+    cancel: &CancelToken,
+    mut keep: impl FnMut(NodeId, &Shape) -> bool,
+) -> HashMap<NodeId, Shape> {
     let mut work: HashMap<NodeId, Shape> = HashMap::new();
     let mut kept: HashMap<NodeId, Shape> = HashMap::new();
     let mut entries: Vec<(&[u8], u8, u64, Digest)> = Vec::new();
     for id in index.ids().collect::<Vec<_>>().into_iter().rev() {
+        if super::stop_at(id, cancel) {
+            return HashMap::new();
+        }
         let n = index.node(id);
         if !n.is_dir() || !index.is_live(id) {
             continue;
@@ -235,7 +255,7 @@ pub fn find_folders(
         .filter_map(|p| index.find(p))
         .collect();
     let mut roles: HashMap<NodeId, Role> = HashMap::new();
-    let shapes = shapes(index, |id, shape| {
+    let shapes = shapes(index, cancel, |id, shape| {
         let n = index.node(id);
         if shape.unknown
             || shape.files < 2
@@ -248,6 +268,9 @@ pub fn find_folders(
             )
             || id == index.root()
         {
+            return false;
+        }
+        if is_build_output(index, id) {
             return false;
         }
         let path = index.display_path(id);
@@ -330,16 +353,134 @@ fn viable(ids: &[NodeId], roles: &HashMap<NodeId, Role>) -> bool {
     ids.len() >= 2 && ids.iter().any(|id| roles.get(id) == Some(&Role::Candidate))
 }
 
-/// Every entry below `folder`, with its path relative to it.
+/// One entry of a folder copy's tree, as compared on disk and in the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeEntry {
+    rel: Vec<u8>,
+    kind: u8,
+    /// Logical bytes of a file or a symlink; 0 for anything else.
+    size: u64,
+    mtime: i64,
+    inode: u64,
+}
+
+/// The tree below `root` on disk, sorted by relative path: `lstat` only, no
+/// symlink followed, no other volume entered. `None` when anything can't be
+/// read, the tree holds more than `max` entries, or `cancel` fires.
+fn disk_tree(root: &Path, max: usize, cancel: &CancelToken) -> Option<Vec<TreeEntry>> {
+    let dev = std::fs::symlink_metadata(root).ok()?.dev();
+    let mut out: Vec<TreeEntry> = Vec::new();
+    let mut stack: Vec<(PathBuf, Vec<u8>)> = vec![(root.to_path_buf(), Vec::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        for e in std::fs::read_dir(&dir).ok()? {
+            let e = e.ok()?;
+            // `DirEntry::metadata` doesn't follow a symlink.
+            let m = e.metadata().ok()?;
+            if m.dev() != dev {
+                return None;
+            }
+            let ft = m.file_type();
+            let kind = if ft.is_file() {
+                b'f'
+            } else if ft.is_dir() {
+                b'd'
+            } else if ft.is_symlink() {
+                b'l'
+            } else {
+                b'o'
+            };
+            let mut sub = rel.clone();
+            if !sub.is_empty() {
+                sub.push(b'/');
+            }
+            sub.extend_from_slice(e.file_name().as_bytes());
+            if kind == b'd' {
+                stack.push((e.path(), sub.clone()));
+            }
+            out.push(TreeEntry {
+                rel: sub,
+                kind,
+                size: if matches!(kind, b'f' | b'l') {
+                    m.size()
+                } else {
+                    0
+                },
+                mtime: m.mtime(),
+                inode: m.ino(),
+            });
+            if out.len() > max || (out.len().is_multiple_of(1024) && cancel.is_cancelled()) {
+                return None;
+            }
+        }
+    }
+    out.sort_unstable_by(|a, b| a.rel.cmp(&b.rel));
+    Some(out)
+}
+
+/// The tree below `folder` as the index has it, sorted like [`disk_tree`].
+/// `None` past `max` entries, or when something inside wasn't scanned or
+/// isn't on disk.
+fn index_tree(index: &Index, folder: NodeId, max: usize) -> Option<Vec<TreeEntry>> {
+    let mut out = Vec::new();
+    for (rel, id) in listing(index, folder) {
+        let n = index.node(id);
+        if n.has(flags::SKIPPED) || n.has(flags::DATALESS) {
+            return None;
+        }
+        let kind = kind_byte(index, id);
+        out.push(TreeEntry {
+            rel,
+            kind,
+            size: if matches!(kind, b'f' | b'l') {
+                n.logical
+            } else {
+                0
+            },
+            mtime: n.mtime,
+            inode: n.inode,
+        });
+        if out.len() > max {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Whether the folder `folder`, at `path` on disk, is still exactly what the
+/// index says, all the way down: the folder itself (inode, mtime) and every
+/// entry inside (relative path, kind, size, mtime, inode), walked on disk
+/// with `lstat` and never through a symlink. False when it differs, can't be
+/// read, holds more than [`TREE_MAX`] entries, or `cancel` fires: such a
+/// copy is never matched or trashed. A file's content is not read: an edit
+/// moves its mtime.
+pub fn tree_unchanged(index: &Index, folder: NodeId, path: &Path, cancel: &CancelToken) -> bool {
+    let n = index.node(folder);
+    let Ok(top) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !top.is_dir() || top.ino() != n.inode || top.mtime() != n.mtime {
+        return false;
+    }
+    let Some(known) = index_tree(index, folder, TREE_MAX) else {
+        return false;
+    };
+    disk_tree(path, TREE_MAX, cancel).is_some_and(|now| now == known)
+}
+
+/// Every live entry below `folder`, with its path relative to it.
 fn listing(index: &Index, folder: NodeId) -> Vec<(Vec<u8>, NodeId)> {
     let mut out = Vec::new();
     let mut stack: Vec<(Vec<u8>, NodeId)> = index
         .children(folder)
+        .filter(|&c| index.is_live(c))
         .map(|c| (index.name(c).to_vec(), c))
         .collect();
     while let Some((rel, id)) = stack.pop() {
         if index.node(id).is_dir() {
-            for c in index.children(id) {
+            for c in index.children(id).filter(|&c| index.is_live(c)) {
                 let mut sub = rel.clone();
                 sub.push(b'/');
                 sub.extend_from_slice(index.name(c));
@@ -370,6 +511,12 @@ fn fingerprints(
     let mut owner: Vec<usize> = Vec::new();
     let mut shared = vec![false; folders.len()];
     for (fi, &folder) in folders.iter().enumerate() {
+        // The tree on disk must be the one the index lists (see the module
+        // docs): a stale index never makes a match.
+        if !tree_unchanged(index, folder, &path_of(folder), cancel) {
+            lists.push(None);
+            continue;
+        }
         let mut list = Some(Vec::new());
         for (rel, id) in listing(index, folder) {
             let n = index.node(id);
@@ -385,9 +532,13 @@ fn fingerprints(
                 ObjType::Dir => {}
                 ObjType::File => {
                     let path = path_of(id);
-                    let ok = std::fs::symlink_metadata(&path)
-                        .ok()
-                        .filter(|m| m.file_type().is_file() && m.size() == n.logical);
+                    let ok = std::fs::symlink_metadata(&path).ok().filter(|m| {
+                        m.file_type().is_file()
+                            && !super::hash::is_dataless(m)
+                            && m.size() == n.logical
+                            && m.mtime() == n.mtime
+                            && m.ino() == n.inode
+                    });
                     let Some(meta) = ok else {
                         list = None;
                         break;
@@ -396,12 +547,7 @@ fn fingerprints(
                         files.push(Hashed {
                             path,
                             size: n.logical,
-                            key: CacheKey {
-                                dev,
-                                inode: meta.ino(),
-                                size: meta.size(),
-                                mtime: meta.mtime(),
-                            },
+                            key: CacheKey::of(dev, &meta),
                             partial: false,
                             full: None,
                         });
@@ -702,6 +848,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_file_added_deep_in_a_copy_after_the_scan_breaks_the_folder_group() {
+        let files = [
+            ("src/a/b/c/main.rs", bytes(1, 200_000)),
+            ("assets/big.bin", bytes(2, 300_000)),
+        ];
+        // Added after the scan, deep inside one copy: the index doesn't
+        // know it, the disk walk does.
+        let fx = Fixture::new();
+        tree(&fx, &["A", "B"], &files);
+        let (index, scope) = world(&fx);
+        write(&fx, "B/src/a/b/c/new.rs", b"the only copy of new work");
+        assert!(folders(&fx, &index, &scope).is_empty());
+
+        // A new object in one copy's .git after the scan.
+        let fx = Fixture::new();
+        tree(&fx, &["A", "B"], &files);
+        tree(
+            &fx,
+            &["A", "B"],
+            &[(".git/objects/ab/cdef", b"one".to_vec())],
+        );
+        let (index, scope) = world(&fx);
+        write(&fx, "A/.git/objects/12/3456", b"unpushed");
+        assert!(folders(&fx, &index, &scope).is_empty());
+
+        // A file removed deep inside one copy after the scan.
+        let fx = Fixture::new();
+        tree(&fx, &["A", "B"], &files);
+        tree(&fx, &["A", "B"], &[("notes/n.txt", b"n".to_vec())]);
+        let (index, scope) = world(&fx);
+        std::fs::remove_file(fx.root().join("B/notes/n.txt")).unwrap();
+        assert!(folders(&fx, &index, &scope).is_empty());
+
+        // Unchanged since the scan, a symlink inside included: a group.
+        let mut fx = Fixture::new();
+        tree(&fx, &["A", "B"], &files);
+        fx.symlink("src/a/b/c/main.rs", "A/link")
+            .symlink("src/a/b/c/main.rs", "B/link");
+        let (index, scope) = world(&fx);
+        assert_eq!(folders(&fx, &index, &scope).len(), 1);
+        let (a, b) = (at(&index, "A"), at(&index, "B"));
+        let c = CancelToken::new();
+        assert!(tree_unchanged(&index, a, &index.path(a), &c));
+        assert!(tree_unchanged(&index, b, &index.path(b), &c));
+        // A cancelled walk never says unchanged.
+        c.cancel();
+        assert!(!tree_unchanged(&index, a, &index.path(a), &c));
+    }
+
+    #[test]
     fn outermost_only_and_files_not_repeated() {
         let fx = Fixture::new();
         let inner = [
@@ -727,7 +923,7 @@ pub(super) mod tests {
         let path_of = |id: NodeId| index.path(id);
         let mut files = find_files(
             &index,
-            &candidates(&index, &scope),
+            &candidates(&index, &scope, &CancelToken::new()),
             &path_of,
             dev(&fx),
             &mut cache,
