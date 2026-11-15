@@ -91,6 +91,16 @@ struct DuplicatesScreen: View {
 struct DuplicatesList: View {
     let model: DuplicatesModel
 
+    /// The narrowest the header is ever laid out: the panes' own narrowest
+    /// (the 330 pt groups and about 305 pt of copies) less the header's
+    /// side padding. AppKit asks the window's content for its minimum size
+    /// with a zero width; a header laid out that narrow wraps a word per
+    /// line ("of 1.2 GB on disk · …" alone made ~600 pt), and as it is
+    /// `fixedSize` that height became the window's minimum: on the real
+    /// disk ~1,100 pt, so the 800 pt window overflowed at both ends and
+    /// the footer fell below it.
+    static let headerMinWidth: CGFloat = 540
+
     private var binary: Bool { model.app.settings.binary }
 
     var body: some View {
@@ -111,6 +121,7 @@ struct DuplicatesList: View {
                 empty
             case .ready:
                 header
+                    .frame(minWidth: Self.headerMinWidth, alignment: .leading)
                     .padding(EdgeInsets(top: 16, leading: 44, bottom: 12, trailing: 44))
                     .fixedSize(horizontal: false, vertical: true)
                 // The panes give way to the header and the footer: the
@@ -147,6 +158,15 @@ struct DuplicatesList: View {
             }
         }
         .frame(maxWidth: 860, alignment: .leading)
+        #if DEBUG
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { AuditHooks.shared.dupesHeader = geo.frame(in: .global) }
+                    .onChange(of: geo.frame(in: .global)) { _, f in AuditHooks.shared.dupesHeader = f }
+            }
+        }
+        #endif
     }
 
     /// "Checking for duplicates… 40 %" or "Couldn't read 3 files", on the

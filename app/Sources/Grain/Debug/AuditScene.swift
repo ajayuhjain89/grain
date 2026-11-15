@@ -19,9 +19,12 @@ final class AuditHooks {
     /// The Duplicates footer's frame in its window's content view (top-left
     /// origin), checked to lie inside the window.
     var dupesFooter: CGRect?
+    /// The Duplicates header's frame, likewise.
+    var dupesHeader: CGRect?
 
     func reset() {
         dupesFooter = nil
+        dupesHeader = nil
         map = nil
         inspector = nil
         search = nil

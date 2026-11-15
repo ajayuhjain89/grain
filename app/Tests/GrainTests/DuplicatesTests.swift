@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 @preconcurrency import GrainFFI
 import Testing
 @testable import Grain
@@ -383,4 +385,88 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
     #expect(r.model.clonesOpen)
     // Row identifiers are the group keys.
     #expect(r.model.sections.flatMap(\.keys) == ["g1", "g2", "k"])
+}
+
+// MARK: - The screen fits its window
+
+extension WindowRenderTests {
+    /// The real window (sidebar, split view, Duplicates and its inspector)
+    /// in a titled, resizable window, with the real disk's shape of data:
+    /// 41 groups in Files, Folders, Similar projects and Clones, one of 8
+    /// copies (selected, its personal check running), "Couldn't read 34
+    /// files", purgeable space, the Trash pill, the on-disk line and "How
+    /// duplicates are found" open. The header's top and the footer (the
+    /// ticked line and Move) lie inside the window at 1280×800 and at the
+    /// smallest window. The audit's offscreen host fixes its view's frame,
+    /// so it never saw the window's minimum size grow past the window.
+    @Suite(.serialized) @MainActor struct DuplicatesWindowTests {
+        private func window(height: CGFloat) async -> (header: CGRect?, footer: CGRect?, content: CGSize, min: CGSize) {
+            let fake = FakeEngine()
+            fake.dupesPage = AuditReclaim.duplicatesPage(.tallHeader)
+            fake.loadSnapshotHandler = { LoadInfo(generation: 1, nodes: 1000, ageSecs: 60, disk: summary().disk) }
+            let settings = SettingsStore.scratch()
+            settings.openAt = .lastPlace
+            settings.lastPlace = SidebarItem.duplicates.place
+            let app = AppModel(launchArgs: LaunchArgs([:], release: false), engine: EngineClient(engine: fake),
+                               probe: FullDiskAccess(), settings: settings, mover: FakeMover())
+            AuditHooks.shared.reset()
+            let controller = NSHostingController(rootView: MainWindow(model: app))
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: height),
+                                  styleMask: [.titled, .resizable, .closable, .fullSizeContentView],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = controller
+            window.setContentSize(CGSize(width: 1280, height: height))
+            window.setFrameOrigin(CGPoint(x: -20_000, y: -20_000))
+            window.orderBack(nil)
+            defer {
+                window.orderOut(nil)
+                window.contentViewController = nil
+                window.close()
+            }
+            let deadline = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < deadline {
+                controller.view.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(50))
+                let hooks = AuditHooks.shared
+                if app.phase == .ready, hooks.dupesFooter != nil, hooks.dupesHeader != nil { break }
+            }
+            // Let the pages land and the layout settle.
+            for _ in 0..<10 {
+                controller.view.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return (AuditHooks.shared.dupesHeader, AuditHooks.shared.dupesFooter, controller.view.frame.size,
+                    window.contentMinSize)
+        }
+
+        @Test(arguments: [800.0, 620.0])
+        func headerAndFooterAreInsideTheWindow(height: Double) async throws {
+            let shown = await window(height: height)
+            let header = try #require(shown.header, "the header never showed")
+            let footer = try #require(shown.footer, "the footer never showed")
+            let bounds = CGRect(origin: .zero, size: shown.content)
+            // The window keeps the size asked for, or grows only to the
+            // app's own minimum (every screen's, not this one's).
+            #expect(shown.content.height <= max(height, 680), "window \(shown.content), min \(shown.min)")
+            #expect(shown.min.height <= 680, "the window's minimum height grew to \(shown.min.height)")
+            #expect(header.minY >= 0, "header at \(header) in \(bounds)")
+            #expect(bounds.contains(footer), "footer at \(footer) in \(bounds)")
+        }
+
+        /// AppKit asks for the content's minimum with a zero width: the
+        /// header laid out that narrow must not make the screen taller
+        /// than the smallest window.
+        @Test func theScreensMinimumHeightFitsTheSmallestWindow() async {
+            let r = rig(AuditReclaim.duplicatesPage(.tallHeader))
+            r.sidebar.reclaim.auditSeed(page: AuditReclaim.page(empty: false), safe: nil, detail: nil)
+            await r.model.reload()
+            #expect(r.model.state == .ready)
+            for width in [0.0, 300.0, 772.0, 1052.0] {
+                let size = NSHostingController(rootView: DuplicatesScreen(model: r.model, windowWidth: 1280))
+                    .sizeThatFits(in: CGSize(width: width, height: 0))
+                #expect(size.height <= 300, "at a \(width) pt proposal the screen needs \(size.height) pt")
+            }
+        }
+    }
 }

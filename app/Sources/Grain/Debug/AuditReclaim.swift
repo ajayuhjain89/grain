@@ -629,7 +629,7 @@ extension AuditReclaim {
     static func duplicatesPage(_ kind: AuditDuplicates) -> DupesPage {
         let groups: [DupeGroupRow] = switch kind {
         case .list: duplicateGroups()
-        case .tallHeader: (0..<6).flatMap { _ in duplicateGroups() }.enumerated().map { i, g in
+        case .tallHeader: [eightCopies()] + (0..<8).flatMap { _ in duplicateGroups() }.enumerated().map { i, g in
                 var g = g
                 g.key = "\(g.key)-\(i)"
                 return g
@@ -641,9 +641,24 @@ extension AuditReclaim {
         let frees = groups.reduce(UInt64(0)) { $0 + $1.frees }
         let status = DupesStatus(checking: kind == .checking, percent: kind == .checking ? 40 : 100,
                                  unreadable: kind == .list || kind == .tallHeader ? 34 : 0, stamp: 1)
+        // The real disk's header: part of what the copies use is shared
+        // with other files, so the on-disk line shows too.
+        let shared = kind == .tallHeader ? frees / 3 : 0
         return DupesPage(groups: groups, similar: similar,
-                         totals: TotalsRec(onDisk: frees, reclaimable: frees, shared: 0), status: status,
+                         totals: TotalsRec(onDisk: frees + shared, reclaimable: frees, shared: shared), status: status,
                          strategy: .recommended)
+    }
+
+    /// A group of eight copies still being checked for personal files
+    /// (its line over the copies), first in the list so it shows.
+    private static func eightCopies() -> DupeGroupRow {
+        let name = "IMG_4521 (edited, exported for the family album).heic"
+        let places = ["Pictures/Exports", "Desktop", "Downloads", "Documents/Family", "Pictures/Album/2026",
+                      "Library/Mobile Documents/com~apple~CloudDocs/Photos", "Documents/Old Mac/Pictures", "Movies"]
+        let copies = places.enumerated().map { i, place in
+            dupeCopy(140 + UInt32(i), "~/\(place)/\(name)", keeps: i == 0, daysAgo: 30 + Double(i))
+        }
+        return dupeGroup("f:img4521", .file, name, 0.009, .photos, personal: .checking, copies)
     }
 
     /// The Categories tab: three rules (one with a long folder path), the
