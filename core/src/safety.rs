@@ -470,7 +470,8 @@ fn safety_for_in(c: &Classification, path: &[u8], node_flags: u16, env: &Env) ->
 }
 
 /// Write `Node.safety` for every node. Run [`crate::classify::apply`] first: the
-/// level is derived from `Node.category`, `Node.group` and `Node.part`.
+/// level is derived from the built-in category and group
+/// ([`Index::builtin_category`], never a user rule's) and `Node.part`.
 ///
 /// One pre-order pass builds each display path from its parent's, like
 /// [`crate::classify::apply`]; `$HOME` is read once.
@@ -530,9 +531,10 @@ fn run_pass(index: &mut Index, start: NodeId, start_path: Vec<u8>, env: &Env) {
         lens.push(path.len());
 
         let node = index.node(id);
+        // Built-in values: user category rules never change a level.
         let class = Classification {
-            category: Category::from_u8(node.category).unwrap_or(Category::Other),
-            group: group_name(node.group),
+            category: Category::from_u8(index.builtin_category(id)).unwrap_or(Category::Other),
+            group: group_name(index.builtin_group(id)),
             owner: None,
             project_part: ProjectPart::from_u8(node.part),
         };
@@ -629,7 +631,7 @@ fn walk_protects(index: &Index, id: NodeId, path: &[u8], env: &Env) -> bool {
     let node = index.node(id);
     let path = trim_slashes(path);
     node.flags & flags::PROTECTED != 0
-        || is_other_account_or_macos(node.category)
+        || is_other_account_or_macos(index.builtin_category(id))
         || ends_with_ci(index.name(id), b".photoslibrary")
         || env
             .app_bundle()
@@ -734,8 +736,8 @@ fn refusal(
             Safety::from_u8(node.safety),
             Some(Safety::Protected | Safety::Managed)
         )
-        || is_managed_group(group_name(node.group))
-        || is_other_account_or_macos(node.category)
+        || is_managed_group(group_name(index.builtin_group(id)))
+        || is_other_account_or_macos(index.builtin_category(id))
         || is_protected_in(display.as_bytes(), env)
         || is_ancestor_of_any(display.as_bytes(), roots)
         || contains_protected(index, id, display.as_bytes(), env, memo);

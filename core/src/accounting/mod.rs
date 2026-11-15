@@ -500,14 +500,15 @@ pub fn account(
         .data_volume()
         .map_or(0, |d| d.in_use.saturating_sub(scanned));
 
-    let categories = classify::category_totals(index);
+    // Built-in categories: user rules change only where bytes are shown.
+    let categories = classify::builtin_category_totals(index);
     let category = |cat: Category| -> u64 {
         categories
             .iter()
             .find(|&&(c, _)| c == cat)
             .map_or(0, |&(_, bytes)| bytes)
     };
-    let groups = classify::group_totals(index);
+    let groups = classify::builtin_group_totals(index);
     let group = |cat: Category, name: &str| -> u64 {
         groups
             .iter()

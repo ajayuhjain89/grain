@@ -104,7 +104,8 @@ fn project_root(index: &Index, id: NodeId) -> Option<NodeId> {
     while cur != u32::MAX {
         let node = index.node(NodeId(cur));
         if node.part == 0 {
-            return (node.category == Category::Projects as u8).then_some(NodeId(cur));
+            return (index.builtin_category(NodeId(cur)) == Category::Projects as u8)
+                .then_some(NodeId(cur));
         }
         cur = node.parent;
     }

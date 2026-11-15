@@ -188,7 +188,7 @@ pub fn place_rank(index: &Index, id: NodeId, scope: &DupeScope) -> u8 {
         return 0;
     }
     let n = index.node(id);
-    if group_name(n.group) == Some("Temporary files") {
+    if group_name(index.builtin_group(id)) == Some("Temporary files") {
         return 4;
     }
     let screenshots = scope.screenshot_dir().unwrap_or_default();

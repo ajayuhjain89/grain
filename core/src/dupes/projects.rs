@@ -102,7 +102,7 @@ pub fn find_similar_projects(
         let n = index.node(id);
         if !n.is_dir()
             || n.part != 0
-            || n.category != Category::Projects as u8
+            || index.builtin_category(id) != Category::Projects as u8
             || n.flags & (flags::IN_PACKAGE | flags::SKIPPED | flags::DATALESS) != 0
             || !index.is_live(id)
             || id == index.root()

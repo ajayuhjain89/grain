@@ -412,7 +412,7 @@ impl Scope {
                 continue;
             }
             // Classify's project roots, with or without git (ruling F3).
-            let project = n.part == 0 && n.category == Category::Projects as u8;
+            let project = n.part == 0 && index.builtin_category(id) == Category::Projects as u8;
             let vault = VAULT_MARKERS.contains(&index.name(id));
             let package = n.has(flags::PACKAGE);
             if !(project || vault || package) || !index.is_live(id) {

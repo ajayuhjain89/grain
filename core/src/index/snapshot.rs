@@ -5,11 +5,14 @@
 //! id, the [`RULES_VERSION`] the index was classified with, the index, and
 //! the index's bundle infos ([`super::BundleInfo`]) by node id. Format 2,
 //! the same without the bundle infos, still loads (with none).
+//! The index is stored with its built-in classification
+//! ([`Index::builtin_category`]): a user-rules overlay is never saved, and
+//! the caller applies it again after loading.
 //! A snapshot comes from disk, so [`load`] treats it as untrusted:
 //! anything corrupt, truncated, from another version or structurally invalid
 //! is an error (`Io` with `InvalidData`), never a panic.
 
-use super::{BundleInfo, Index, NodeId};
+use super::{BuiltinView, BundleInfo, Index, NodeId};
 use crate::classify::RULES_VERSION;
 use crate::error::io_error;
 use crate::{GrainError, Result};
@@ -47,7 +50,9 @@ struct Payload {
 struct PayloadRef<'a> {
     fsevents_id: u64,
     rules_version: u32,
-    index: &'a Index,
+    /// The index with its built-in classification: user rules are never
+    /// saved (they are applied again after every load).
+    index: BuiltinView<'a>,
     bundles: Vec<(u32, &'a BundleInfo)>,
 }
 
@@ -242,7 +247,7 @@ fn write_file(
         let payload = PayloadRef {
             fsevents_id,
             rules_version,
-            index,
+            index: BuiltinView(index),
             bundles: index.bundles().map(|(id, b)| (id.0, b)).collect(),
         };
         bincode::serialize_into(&mut body, &payload).map_err(|e| match *e {

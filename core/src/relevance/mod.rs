@@ -15,4 +15,4 @@ mod noise;
 pub mod sensitive;
 pub mod smart;
 #[cfg(test)]
-mod synthetic;
+pub(crate) mod synthetic;

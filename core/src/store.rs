@@ -171,7 +171,7 @@ pub fn load_classified(path: &Path) -> Result<LoadedVolume> {
         crate::scan::bundles::read_bundle_infos(&mut index);
     }
     let reclassified =
-        snap.rules_version != RULES_VERSION || index.node(index.root()).category == 0;
+        snap.rules_version != RULES_VERSION || index.builtin_category(index.root()) == 0;
     if reclassified {
         classify::apply(&mut index);
     }
