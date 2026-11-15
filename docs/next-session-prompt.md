@@ -1,6 +1,6 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-15 — milestones 1, 2, 3a, 3b and the post-3b follow-ups are merged)
+STATE (last updated: 2026-11-15 — milestones 1, 2, 3a, 3b and the post-3b follow-ups are merged; 3c Tasks 1–4 on its branch)
 - main = origin/main = 5b759b8. Merges: 3a c11964b, 3b c4e8968, follow-ups 5b759b8.
 - **3b Smart suggestions** (inside Suggestions, no new screen): usage baselines per kind/folder, a content check protecting sensitive/personal files ("Probably important to you" page), learning from Keep/Not now/trash/Put back, a last-opened fallback when Spotlight indexing is off, Suggestions opens instantly. Results: docs/m3b-results.md. Ledger (git-ignored): .superpowers/sdd/2026-11-13-smart-suggestions/progress.md.
 - **Follow-ups (5b759b8):** suggestions() 296 → 117 ms worst; launch shows placeholders instead of a blank screen; fewer false alarms (schemas, diagrams, lecture names, faces on document pages); smart row and detail always agree (list reloads on suggestions_stamp); row help once; sidebar works during load.
@@ -10,7 +10,8 @@ STATE (last updated: 2026-11-15 — milestones 1, 2, 3a, 3b and the post-3b foll
 
 NEXT
 1. Once Spotlight finishes indexing: quick re-check that unused-app rows return and smart rows can reach "Sure" (≈2 min of screen, user's OK).
-2. 3c (duplicates + Settings › Categories): brainstorm → spec → plan (if not written), branch from main, new ledger, same build process.
+2. **3c in progress** on branch `m3c-duplicates-categories` (not pushed). Spec: docs/superpowers/specs/2026-11-15-m3c-duplicates-categories-design.md (approved). Plan: docs/superpowers/plans/2026-11-15-m3c-duplicates-categories.md (14 tasks). Ledger (git-ignored, with rulings and downstream notes): .superpowers/sdd/2026-11-15-m3c-duplicates-categories/progress.md; common implementer rules + global constraints in the same folder. Tasks 1–4 done (db2b67f, bbbaf3d, 62f6855, e032a64: hashing + cache, scope, file pipeline, folders + similar projects). **Resume at Task 5** (keeper, ticks, group overrides, plan checks), then 6–14, final opus review + one fix pass. The user stopped after Task 4 on 2026-11-15.
+   - 3c decisions: background check after each scan (approach 1); user areas only (home, /Users/Shared, whole .app copies); iCloud Drive copies keeper-only; copies with unknown sensitivity are read by 3b's content check first and stay unticked until read; category rules only change where bytes are shown (decisions read built-in categories); no new top-level categories / reorder / Finder tags.
 - Optional, ask the user: `cargo clean` (target/ is large); delete ~401 empty ~/Library/Preferences/grain-test-*.plist.
 
 MY STANDING PREFERENCES
