@@ -27,6 +27,10 @@
 //! System internals, Other accounts or Unattributed, and protected nodes,
 //! never move.
 //!
+//! [`preview`] tells what a rule being written would move, from the same
+//! read-only pass, and [`other_report`] what is still shown in Other (spec
+//! §B5).
+//!
 //! Folder paths are matched like APFS does by default: `~` is the home, a
 //! trailing slash and doubled slashes don't matter, and names compare
 //! without case. A folder that doesn't exist moves nothing (the rule stays).
@@ -343,6 +347,10 @@ struct Cand {
     kind: u8,
     /// Components of the folder path, negated so deeper sorts first.
     depth: Reverse<usize>,
+    /// The rule's place in list order (a previewed rule takes the place of
+    /// the rule it edits).
+    order: usize,
+    /// The rule's index in the list being walked.
     rule: usize,
 }
 
@@ -481,6 +489,162 @@ fn movable(index: &Index, id: NodeId, parent_moved: bool) -> bool {
     }
 }
 
+/// The rules of one list, ready to match against the index.
+#[derive(Default)]
+struct Matchers {
+    /// Per folder, every *Folder is* rule naming it.
+    folders: HashMap<NodeId, Vec<Cand>>,
+    names: Vec<NameRule>,
+    exts: Vec<ExtRule>,
+    /// Per rule: its place in list order.
+    order: Vec<usize>,
+}
+
+impl Matchers {
+    /// `rules[i]` with its place in list order `order[i]`; rules with a
+    /// target [`allowed_target`] refuses are left out.
+    fn new(index: &Index, rules: &[&UserRule], order: &[usize], home: Option<&str>) -> Matchers {
+        let mut m = Matchers {
+            order: order.to_vec(),
+            ..Matchers::default()
+        };
+        for (i, rule) in rules.iter().enumerate() {
+            if !allowed_target(rule.target) {
+                continue;
+            }
+            match &rule.matcher {
+                RuleMatch::FolderIs(path) => {
+                    let Some(comps) = folder_components(path, home) else {
+                        continue;
+                    };
+                    let cand = Cand {
+                        kind: FOLDER,
+                        depth: Reverse(comps.len()),
+                        order: order[i],
+                        rule: i,
+                    };
+                    for f in find_folders(index, &comps) {
+                        m.folders.entry(f).or_default().push(cand);
+                    }
+                }
+                RuleMatch::NameContains(text) => {
+                    let needle = text.trim().to_lowercase();
+                    if !needle.is_empty() {
+                        m.names.push(NameRule { rule: i, needle });
+                    }
+                }
+                RuleMatch::ExtensionIs(list) => {
+                    let exts: Vec<String> = list
+                        .iter()
+                        .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+                        .filter(|e| !e.is_empty())
+                        .collect();
+                    if !exts.is_empty() {
+                        m.exts.push(ExtRule { rule: i, exts });
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.names.is_empty() && self.exts.is_empty()
+    }
+}
+
+/// One way of reading a [`Matchers`] list: the rules (by index in that
+/// list) it leaves out.
+type Skip = [Option<usize>; 2];
+
+fn skipped(skip: &Skip, rule: usize) -> bool {
+    skip.contains(&Some(rule))
+}
+
+/// The pass that decides every node, in pre-order, for `N` readings of one
+/// rule list at once (each leaving out its [`Skip`] rules). `visit` gets
+/// each node and, per reading, the rule that shows it elsewhere (`None`
+/// when no rule covers it or it can't move): see the module docs for which
+/// rule wins and what never moves. Reads only the index.
+fn walk<const N: usize>(
+    index: &Index,
+    m: &Matchers,
+    skip: [Skip; N],
+    mut visit: impl FnMut(NodeId, [Option<Cand>; N]),
+) {
+    // The candidates of a node's own matches, reused between nodes.
+    let mut own: Vec<Cand> = Vec::new();
+    // Per reading: the best rule covering the parent, and whether the
+    // parent was shown elsewhere.
+    let mut stack: Vec<(NodeId, [Option<Cand>; N], [bool; N])> =
+        vec![(index.root(), [None; N], [false; N])];
+    while let Some((id, inherited, parent_moved)) = stack.pop() {
+        let node = index.node(id);
+        let inside = node.has(flags::IN_PACKAGE) || node.part != 0;
+        let mut best = inherited;
+        if !inside {
+            let package = node.has(flags::PACKAGE);
+            let project = node.is_dir()
+                && node.part == 0
+                && index.builtin_category(id) == Category::Projects as u8;
+            own.clear();
+            if let Some(f) = m.folders.get(&id) {
+                own.extend_from_slice(f);
+            }
+            if !project {
+                let name = index.name(id);
+                for r in &m.names {
+                    if name_contains(name, &r.needle) {
+                        own.push(Cand {
+                            kind: NAME,
+                            depth: Reverse(0),
+                            order: m.order[r.rule],
+                            rule: r.rule,
+                        });
+                    }
+                }
+                if !node.is_dir() || package {
+                    for r in &m.exts {
+                        if has_extension(name, &r.exts) {
+                            own.push(Cand {
+                                kind: EXTENSION,
+                                depth: Reverse(0),
+                                order: m.order[r.rule],
+                                rule: r.rule,
+                            });
+                        }
+                    }
+                }
+            }
+            for (v, slot) in best.iter_mut().enumerate() {
+                if package || project {
+                    *slot = slot.filter(|c| c.kind == FOLDER);
+                }
+                for c in own.iter().filter(|c| !skipped(&skip[v], c.rule)) {
+                    *slot = better(*slot, Some(*c));
+                }
+            }
+        }
+        let mut moved = [false; N];
+        let mut shown = [None; N];
+        for v in 0..N {
+            if best[v].is_some() && movable(index, id, parent_moved[v]) {
+                moved[v] = true;
+                shown[v] = best[v];
+            }
+        }
+        visit(id, shown);
+        stack.extend(index.children(id).map(|c| (c, best, moved)));
+    }
+}
+
+/// Whether `node` is a file the totals count (not a folder, a hard-link
+/// duplicate or a removed node).
+fn counted(index: &Index, id: NodeId) -> bool {
+    let node = index.node(id);
+    !node.is_dir() && node.flags & (flags::HARDLINK_DUP | flags::REMOVED) == 0
+}
+
 /// Show `index` with `rules` over the built-in classification: every node
 /// is first put back to its built-in category and group (the side array is
 /// made on first use), then each node a rule covers is shown in the rule's
@@ -498,118 +662,278 @@ pub fn apply_overlay(index: &mut Index, rules: &UserRules, home: Option<&str>) -
         files: vec![0; rules.rules.len()],
         refused_subgroups: refused,
     };
-
-    let mut folders: HashMap<NodeId, Cand> = HashMap::new();
-    let mut name_rules = Vec::new();
-    let mut ext_rules = Vec::new();
-    for (i, rule) in rules.rules.iter().enumerate() {
-        if !allowed_target(rule.target) {
-            continue;
-        }
-        match &rule.matcher {
-            RuleMatch::FolderIs(path) => {
-                let Some(comps) = folder_components(path, home) else {
-                    continue;
-                };
-                let cand = Cand {
-                    kind: FOLDER,
-                    depth: Reverse(comps.len()),
-                    rule: i,
-                };
-                for f in find_folders(index, &comps) {
-                    let slot = folders.entry(f).or_insert(cand);
-                    *slot = (*slot).min(cand);
-                }
-            }
-            RuleMatch::NameContains(text) => {
-                let needle = text.trim().to_lowercase();
-                if !needle.is_empty() {
-                    name_rules.push(NameRule { rule: i, needle });
-                }
-            }
-            RuleMatch::ExtensionIs(list) => {
-                let exts: Vec<String> = list
-                    .iter()
-                    .map(|e| e.trim().trim_start_matches('.').to_lowercase())
-                    .filter(|e| !e.is_empty())
-                    .collect();
-                if !exts.is_empty() {
-                    ext_rules.push(ExtRule { rule: i, exts });
-                }
-            }
-        }
-    }
-    if folders.is_empty() && name_rules.is_empty() && ext_rules.is_empty() {
+    let list: Vec<&UserRule> = rules.rules.iter().collect();
+    let order: Vec<usize> = (0..list.len()).collect();
+    let m = Matchers::new(index, &list, &order, home);
+    if m.is_empty() {
         return stats;
     }
-
-    // Pre-order: each node inherits the best rule covering its parent.
-    // `bool`: whether the parent was shown elsewhere.
-    let mut stack: Vec<(NodeId, Option<Cand>, bool)> = vec![(index.root(), None, false)];
-    while let Some((id, inherited, parent_moved)) = stack.pop() {
-        let node = index.node(id);
-        let inside = node.has(flags::IN_PACKAGE) || node.part != 0;
-        let best = if inside {
-            // Inside a package or project: only what covers its root.
-            inherited
-        } else {
-            let package = node.has(flags::PACKAGE);
-            let project = node.is_dir()
-                && node.part == 0
-                && index.builtin_category(id) == Category::Projects as u8;
-            let mut best = if package || project {
-                inherited.filter(|c| c.kind == FOLDER)
-            } else {
-                inherited
-            };
-            best = better(best, folders.get(&id).copied());
-            if !project {
-                let name = index.name(id);
-                for r in &name_rules {
-                    if name_contains(name, &r.needle) {
-                        best = better(
-                            best,
-                            Some(Cand {
-                                kind: NAME,
-                                depth: Reverse(0),
-                                rule: r.rule,
-                            }),
-                        );
-                    }
-                }
-                if !node.is_dir() || package {
-                    for r in &ext_rules {
-                        if has_extension(name, &r.exts) {
-                            best = better(
-                                best,
-                                Some(Cand {
-                                    kind: EXTENSION,
-                                    depth: Reverse(0),
-                                    rule: r.rule,
-                                }),
-                            );
-                        }
-                    }
-                }
-            }
-            best
+    // The walk reads the index; the nodes it moves are written after.
+    let mut shown: Vec<(NodeId, u32)> = Vec::new();
+    walk(index, &m, [[None; 2]], |id, [c]| {
+        let Some(c) = c else {
+            return;
         };
-        let mut moved = false;
-        if let Some(c) = best {
-            if movable(index, id, parent_moved) {
-                moved = true;
-                let node = index.node(id);
-                if !node.is_dir() && node.flags & (flags::HARDLINK_DUP | flags::REMOVED) == 0 {
-                    stats.moves[c.rule] = stats.moves[c.rule].saturating_add(node.allocated);
-                    stats.files[c.rule] = stats.files[c.rule].saturating_add(1);
-                }
-                let group = groups[c.rule].unwrap_or(super::groups::NONE);
-                index.set_shown(id, rules.rules[c.rule].target as u8, group);
-            }
+        if counted(index, id) {
+            let bytes = index.node(id).allocated;
+            stats.moves[c.rule] = stats.moves[c.rule].saturating_add(bytes);
+            stats.files[c.rule] = stats.files[c.rule].saturating_add(1);
         }
-        stack.extend(index.children(id).map(|c| (c, best, moved)));
+        shown.push((id, c.rule as u32));
+    });
+    for (id, rule) in shown {
+        let rule = rule as usize;
+        let group = groups[rule].unwrap_or(super::groups::NONE);
+        index.set_shown(id, rules.rules[rule].target as u8, group);
     }
     stats
+}
+
+/// What a rule would move: [`preview`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// The allocated bytes of the counted files the rule would decide (as
+    /// [`OverlayStats::moves`] would report it).
+    pub bytes: u64,
+    /// How many counted files it would decide.
+    pub files: u32,
+    /// Where those bytes are shown without the rule, largest first (ties by
+    /// category order); sums to `bytes`. A file already in the target
+    /// category is listed under it.
+    pub from: Vec<(Category, u64)>,
+}
+
+/// What `candidate` would move if it were saved into `rules`: in place of
+/// the rule with its id (an edit), else last. Computed in one read-only
+/// pass over the index (the index is not changed): equal to what
+/// [`apply_overlay`] reports for it after saving. `from` is where each of
+/// those files is shown with the other rules alone (the rule it edits left
+/// out). `home` is the home `~` stands for.
+pub fn preview(
+    index: &Index,
+    rules: &UserRules,
+    candidate: &UserRule,
+    home: Option<&str>,
+) -> Preview {
+    let mut out = Preview::default();
+    if !allowed_target(candidate.target) {
+        return out;
+    }
+    let edits = rules.rules.iter().position(|r| r.id == candidate.id);
+    let n = rules.rules.len();
+    let mut list: Vec<&UserRule> = rules.rules.iter().collect();
+    list.push(candidate);
+    let mut order: Vec<usize> = (0..=n).collect();
+    order[n] = edits.unwrap_or(n);
+    let m = Matchers::new(index, &list, &order, home);
+    if m.is_empty() {
+        return out;
+    }
+    let mut from = [0u64; Category::ALL.len()];
+    // Reading 0: the list with the candidate; reading 1: without it.
+    walk(
+        index,
+        &m,
+        [[edits, None], [edits, Some(n)]],
+        |id, [with, without]| {
+            if with.is_none_or(|c| c.rule != n) || !counted(index, id) {
+                return;
+            }
+            let bytes = index.node(id).allocated;
+            out.bytes = out.bytes.saturating_add(bytes);
+            out.files = out.files.saturating_add(1);
+            let was = match without {
+                Some(c) => Some(list[c.rule].target),
+                None => Category::from_u8(index.builtin_category(id)),
+            };
+            if let Some(c) = was {
+                from[c.index()] = from[c.index()].saturating_add(bytes);
+            }
+        },
+    );
+    out.from = Category::ALL
+        .iter()
+        .zip(from)
+        .filter(|&(_, b)| b > 0)
+        .map(|(&c, b)| (c, b))
+        .collect();
+    out.from.sort_by_key(|&(c, b)| (Reverse(b), c));
+    out
+}
+
+/// What is still shown in Other: [`other_report`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtherReport {
+    /// The allocated bytes of the counted files shown in Other.
+    pub other_bytes: u64,
+    /// The allocated bytes of every counted file (what the scan saw used;
+    /// the caller may put the disk's used space in its place).
+    pub used_bytes: u64,
+    /// Folders by the Other bytes inside them, largest first.
+    pub folders: Vec<(NodeId, u64)>,
+    /// Extensions (lowercase, without the dot) by Other bytes, largest
+    /// first.
+    pub extensions: Vec<(String, u64)>,
+}
+
+/// A folder holding at least this share (in tenths) of a listed folder's
+/// Other bytes repeats it.
+const REPEAT_TENTHS: u128 = 9;
+
+/// What is still shown in Other (spec §B5): its bytes and the scan's used
+/// bytes; up to `limit` folders a *Folder is* rule could name, by the Other
+/// bytes inside them; up to `limit` extensions an *Extension is* rule could
+/// match, by Other bytes.
+///
+/// Folders: the scan root, the home and the folders above it are never
+/// listed, nor packages or anything inside a package or project. Taken
+/// biggest first; a folder holding ≥ 90 % of a listed ancestor's Other
+/// bytes repeats it and takes its place (the deeper folder says more), and
+/// a smaller folder inside a listed one is listed as well.
+///
+/// Extensions: files outside packages and projects by their own extension,
+/// and packages by theirs with the Other bytes inside them (an extension
+/// rule moves a package whole); a name without an extension is left out.
+pub fn other_report(index: &Index, limit: u32, home: Option<&str>) -> OtherReport {
+    let other = Category::Other as u8;
+    let mut report = OtherReport::default();
+    // Every folder, in pre-order, with the slot of its parent folder and
+    // the Other bytes inside it.
+    let mut dirs: Vec<NodeId> = Vec::new();
+    let mut parent: Vec<u32> = Vec::new();
+    let mut sums: Vec<u64> = Vec::new();
+    let mut exts: HashMap<Vec<u8>, u64> = HashMap::new();
+    let mut stack: Vec<(NodeId, u32)> = vec![(index.root(), u32::MAX)];
+    while let Some((id, up)) = stack.pop() {
+        let node = index.node(id);
+        if node.is_dir() {
+            let slot = dirs.len() as u32;
+            dirs.push(id);
+            parent.push(up);
+            sums.push(0);
+            stack.extend(index.children(id).map(|c| (c, slot)));
+            continue;
+        }
+        if !counted(index, id) {
+            continue;
+        }
+        report.used_bytes = report.used_bytes.saturating_add(node.allocated);
+        if node.category != other {
+            continue;
+        }
+        report.other_bytes = report.other_bytes.saturating_add(node.allocated);
+        if let Some(sum) = sums.get_mut(up as usize) {
+            *sum = sum.saturating_add(node.allocated);
+        }
+        if !node.has(flags::IN_PACKAGE) && node.part == 0 {
+            if let Some(ext) = extension(index.name(id)) {
+                let e = exts.entry(ext.to_ascii_lowercase()).or_default();
+                *e = e.saturating_add(node.allocated);
+            }
+        }
+    }
+    // Children come after their parent in pre-order: add up backwards.
+    for slot in (0..dirs.len()).rev() {
+        if let Some(up) = parent.get(slot).map(|&p| p as usize) {
+            if up < slot {
+                sums[up] = sums[up].saturating_add(sums[slot]);
+            }
+        }
+    }
+
+    // Packages, by their extension.
+    for (slot, &id) in dirs.iter().enumerate() {
+        let node = index.node(id);
+        if sums[slot] > 0
+            && node.has(flags::PACKAGE)
+            && !node.has(flags::IN_PACKAGE)
+            && node.part == 0
+        {
+            if let Some(ext) = extension(index.name(id)) {
+                let e = exts.entry(ext.to_ascii_lowercase()).or_default();
+                *e = e.saturating_add(sums[slot]);
+            }
+        }
+    }
+    let mut ext_list: Vec<(String, u64)> = exts.into_iter().map(|(e, b)| (lower(&e), b)).collect();
+    // Two spellings may lowercase alike only outside ASCII: merge them.
+    ext_list.sort_by(|a, b| a.0.cmp(&b.0));
+    ext_list.dedup_by(|a, b| {
+        let same = a.0 == b.0;
+        if same {
+            b.1 = b.1.saturating_add(a.1);
+        }
+        same
+    });
+    ext_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ext_list.truncate(limit as usize);
+    report.extensions = ext_list;
+
+    // Folders.
+    let home_comps = home.and_then(|h| folder_components(h, None));
+    let above_home: BTreeSet<NodeId> = home_comps
+        .map(|comps| {
+            let mut set = BTreeSet::new();
+            for f in find_folders(index, &comps) {
+                let mut at = f.0;
+                while at != u32::MAX {
+                    set.insert(NodeId(at));
+                    at = index.node(NodeId(at)).parent;
+                }
+            }
+            set
+        })
+        .unwrap_or_default();
+    let mut cands: Vec<(u64, usize, usize)> = Vec::new(); // (bytes, depth, slot)
+    for (slot, &id) in dirs.iter().enumerate() {
+        let node = index.node(id);
+        if sums[slot] == 0
+            || id == index.root()
+            || above_home.contains(&id)
+            || node.has(flags::PACKAGE)
+            || node.has(flags::IN_PACKAGE)
+            || node.part != 0
+        {
+            continue;
+        }
+        let mut depth = 0;
+        let mut up = parent[slot];
+        while up != u32::MAX {
+            depth += 1;
+            up = parent[up as usize];
+        }
+        cands.push((sums[slot], depth, slot));
+    }
+    // Biggest first; at equal bytes the outer folder first, so the inner
+    // one (which then holds all of it) takes its place.
+    cands.sort_by_key(|&(b, d, slot)| (Reverse(b), d, slot));
+    let limit = limit as usize;
+    let mut listed: BTreeSet<usize> = BTreeSet::new();
+    for (bytes, _, slot) in cands {
+        let full = listed.len() >= limit;
+        if full {
+            let smallest = listed.iter().map(|&s| sums[s]).min().unwrap_or(0);
+            if u128::from(bytes) * 10 < u128::from(smallest) * REPEAT_TENTHS {
+                break;
+            }
+        }
+        // The nearest listed folder above.
+        let mut up = parent[slot];
+        while up != u32::MAX && !listed.contains(&(up as usize)) {
+            up = parent[up as usize];
+        }
+        if up != u32::MAX && u128::from(bytes) * 10 >= u128::from(sums[up as usize]) * REPEAT_TENTHS
+        {
+            listed.remove(&(up as usize));
+            listed.insert(slot);
+        } else if !full {
+            listed.insert(slot);
+        }
+    }
+    let mut folders: Vec<(NodeId, u64)> = listed.iter().map(|&s| (dirs[s], sums[s])).collect();
+    folders.sort_by_key(|&(id, b)| (Reverse(b), id));
+    report.folders = folders;
+    report
 }
 
 #[cfg(test)]
@@ -1430,6 +1754,344 @@ mod tests {
             assert!(!dir.path().join(FILE).exists());
             let broken = dir.path().join(format!("{FILE}.broken"));
             assert_eq!(std::fs::read_to_string(broken).unwrap(), text);
+        }
+    }
+
+    // ---- Task 8: preview, the Other report, the lens ----
+
+    /// Other files in folders, a project, a package, Documents and Videos.
+    fn preview_tree() -> Index {
+        let mut t = VirtualTree::new(NOW);
+        t.file("~/Work/Renders/a.mov", 3 * MB, 10)
+            .file("~/Work/Renders/keep-b.bin", 2 * MB, 10)
+            .file("~/Work/notes.pdf", MB, 10)
+            .file("~/Work/x.bin", 4 * MB, 10)
+            .file("~/Work/draft.bin", MB, 10)
+            .file("~/Else/y.bin", 5 * MB, 10)
+            .file("~/Else/draft.dat", 2 * MB, 10)
+            .file("~/Code/app/Cargo.toml", MB, 10)
+            .file("~/Code/app/src/main.rs", MB, 10)
+            .package("~/Music/Song.logicx")
+            .file("~/Music/Song.logicx/x.wav", 2 * MB, 10);
+        t.finish()
+    }
+
+    #[test]
+    fn preview_equals_apply() {
+        let _names = names_lock();
+        let base = preview_tree();
+        let existing = rules(vec![
+            folder("deep", "~/Work/Renders", Category::Videos),
+            name("draft", "draft", Category::Photos),
+            ext("bin", &["bin"], Category::Audio),
+        ]);
+        let candidates = [
+            // New rules go last.
+            folder("work", "~/Work", Category::Documents),
+            folder("code", "~/Code", Category::Documents),
+            name("keep", "keep", Category::Archives),
+            ext("dat", &["DAT", ".bin"], Category::Archives),
+            ext("logic", &["logicx"], Category::Archives),
+            folder("missing", "~/Nope", Category::Archives),
+            folder("home", "~", Category::Cloud),
+            // An edit takes the place of the rule it edits.
+            name("draft", "dr", Category::Archives),
+            folder("deep", "~/Work", Category::Archives),
+            ext("bin", &["pdf"], Category::Archives),
+        ];
+        for overlaid in [false, true] {
+            let mut index = base.clone();
+            if overlaid {
+                apply_overlay(&mut index, &existing, HOME);
+            }
+            let before = classes(&index);
+            for cand in &candidates {
+                let p = preview(&index, &existing, cand, HOME);
+                assert_eq!(classes(&index), before, "the index is unchanged");
+                let mut saved = existing.clone();
+                let at = match saved.rules.iter().position(|r| r.id == cand.id) {
+                    Some(i) => {
+                        saved.rules[i] = cand.clone();
+                        i
+                    }
+                    None => {
+                        saved.rules.push(cand.clone());
+                        saved.rules.len() - 1
+                    }
+                };
+                let mut applied = base.clone();
+                let stats = apply_overlay(&mut applied, &saved, HOME);
+                assert_eq!(p.bytes, stats.moves[at], "{}", cand.id);
+                assert_eq!(p.files, stats.files[at], "{}", cand.id);
+                assert_eq!(p.from.iter().map(|&(_, b)| b).sum::<u64>(), p.bytes);
+                // From: where the other rules alone show those bytes.
+                let mut without = existing.clone();
+                without.rules.retain(|r| r.id != cand.id);
+                let mut shown_without = base.clone();
+                apply_overlay(&mut shown_without, &without, HOME);
+                let mut lost = std::collections::BTreeMap::new();
+                for i in applied.ids().filter(|&i| counted(&applied, i)) {
+                    let (now, was) = (applied.node(i).category, shown_without.node(i).category);
+                    if now == cand.target as u8 {
+                        let c = Category::from_u8(was).unwrap();
+                        *lost.entry(c).or_insert(0u64) += applied.node(i).allocated;
+                    }
+                }
+                // Every source the preview names lost at least that much
+                // into the target.
+                for &(c, b) in &p.from {
+                    assert!(lost.get(&c).copied().unwrap_or(0) >= b, "{} {c:?}", cand.id);
+                }
+            }
+        }
+        // Concrete figures.
+        let p = preview(
+            &base,
+            &existing,
+            &folder("work", "~/Work", Category::Documents),
+            HOME,
+        );
+        // x.bin 4 + notes.pdf 1; Renders stays deeper, draft.bin is a
+        // folder rule's now.
+        assert_eq!((p.bytes, p.files), (6 * MB, 3));
+        let p = preview(
+            &base,
+            &existing,
+            &folder("code", "~/Code", Category::Documents),
+            HOME,
+        );
+        assert_eq!((p.bytes, p.files), (2 * MB, 2));
+        let p = preview(
+            &base,
+            &existing,
+            &folder("missing", "~/Nope", Category::Documents),
+            HOME,
+        );
+        assert_eq!(p, Preview::default());
+        // A refused target moves nothing.
+        let p = preview(
+            &base,
+            &existing,
+            &folder("mac", "~/Work", Category::MacOS),
+            HOME,
+        );
+        assert_eq!(p, Preview::default());
+    }
+
+    #[test]
+    fn preview_lists_sources_largest_first() {
+        let _names = names_lock();
+        let mut t = VirtualTree::new(NOW);
+        t.file("~/Mix/a.bin", 5 * MB, 10)
+            .file("~/Mix/b.bin", 4 * MB, 10)
+            .file("~/Mix/tax.pdf", 2 * MB, 10)
+            .file("~/Mix/trip.mov", 3 * MB, 10)
+            .file("~/Mix/keep.bin", MB, 10)
+            .file("~/Mix/sub/c.bin", 6 * MB, 10)
+            .file("~/Elsewhere/keep.bin", 7 * MB, 10);
+        let mut index = t.finish();
+        let existing = rules(vec![
+            name("keep", "keep", Category::Audio),
+            folder("sub", "~/Mix/sub", Category::Archives),
+        ]);
+        apply_overlay(&mut index, &existing, HOME);
+        let p = preview(
+            &index,
+            &existing,
+            &folder("mix", "~/Mix", Category::Photos),
+            HOME,
+        );
+        // The folder rule beats the name rule on keep.bin (shown in Audio
+        // now); the deeper sub folder stays with its own rule.
+        assert_eq!(p.bytes, 15 * MB);
+        assert_eq!(p.files, 5);
+        assert_eq!(
+            p.from,
+            vec![
+                (Category::Other, 9 * MB),
+                (Category::Videos, 3 * MB),
+                (Category::Documents, 2 * MB),
+                (Category::Audio, MB),
+            ]
+        );
+        // Editing a rule: its own bytes count from where they'd be without it.
+        let p = preview(
+            &index,
+            &existing,
+            &folder("sub", "~/Mix/sub", Category::Videos),
+            HOME,
+        );
+        assert_eq!(p.from, vec![(Category::Other, 6 * MB)]);
+    }
+
+    fn folder_names(index: &Index, r: &OtherReport) -> Vec<(String, u64)> {
+        r.folders
+            .iter()
+            .map(|&(f, b)| (index.display_path(f).replacen(VIRTUAL_HOME, "~", 1), b))
+            .collect()
+    }
+
+    #[test]
+    fn other_report_lists_folders_without_nesting_repeats() {
+        let _names = names_lock();
+        let mut t = VirtualTree::new(NOW);
+        t.file("~/Big/Inner/Deep/a.bin", 95 * MB, 10)
+            .file("~/Big/b.bin", 5 * MB, 10)
+            .file("~/Mix/A/x.bin", 30 * MB, 10)
+            .file("~/Mix/B/y.bin", 20 * MB, 10)
+            .file("~/Mix/B/tax.pdf", 500 * MB, 10)
+            .file("~/loose.bin", 3 * MB, 10)
+            .file("~/Code/app/Cargo.toml", MB, 10)
+            .file("~/Code/app/blob/z.bin", 8 * MB, 10)
+            .package("~/Kit.bundlex")
+            .file("~/Kit.bundlex/inside/k.bin", 9 * MB, 10);
+        let index = t.finish();
+        let r = other_report(&index, 20, HOME);
+        let names = folder_names(&index, &r);
+        // Big/Inner/Deep holds 95 % of Big: it is listed in Big's place (and
+        // Inner, holding the same, isn't). Mix is listed, and so are its
+        // smaller folders. Documents' bytes don't count; the home, the
+        // root and the package are never listed.
+        assert_eq!(
+            names,
+            vec![
+                ("~/Big/Inner/Deep".to_string(), 95 * MB),
+                ("~/Mix".to_string(), 50 * MB),
+                ("~/Mix/A".to_string(), 30 * MB),
+                ("~/Mix/B".to_string(), 20 * MB),
+            ],
+            "{r:?}"
+        );
+        // No folder is listed with an ancestor it repeats.
+        for (a, ab) in &names {
+            for (d, db) in &names {
+                if d.starts_with(&format!("{a}/")) {
+                    assert!(db * 10 < ab * 9, "{d} repeats {a}");
+                }
+            }
+        }
+        // The project's files are shown in Projects.
+        let other: u64 = 95 + 5 + 30 + 20 + 3 + 9;
+        assert_eq!(r.other_bytes, other * MB, "{r:?}");
+        assert_eq!(r.used_bytes, (other + 500 + 1 + 8) * MB);
+        // The limit keeps the biggest.
+        let r = other_report(&index, 2, HOME);
+        assert_eq!(
+            folder_names(&index, &r),
+            vec![
+                ("~/Big/Inner/Deep".to_string(), 95 * MB),
+                ("~/Mix".to_string(), 50 * MB)
+            ]
+        );
+        // Shown values count: a rule moving Big leaves Mix first.
+        let mut index = index;
+        apply_overlay(
+            &mut index,
+            &rules(vec![folder("big", "~/Big", Category::Documents)]),
+            HOME,
+        );
+        let r = other_report(&index, 1, HOME);
+        assert_eq!(
+            folder_names(&index, &r),
+            vec![("~/Mix".to_string(), 50 * MB)]
+        );
+        assert_eq!(r.other_bytes, (other - 100) * MB);
+    }
+
+    #[test]
+    fn other_report_extensions() {
+        let _names = names_lock();
+        let mut t = VirtualTree::new(NOW);
+        t.file("~/A/one.bin", 6 * MB, 10)
+            .file("~/A/TWO.BIN", 4 * MB, 10)
+            .file("~/B/x.dat", 3 * MB, 10)
+            .file("~/B/noext", 20 * MB, 10)
+            .file("~/B/.hidden", 20 * MB, 10)
+            .file("~/B/tax.pdf", 50 * MB, 10)
+            .file("~/Code/app/Cargo.toml", MB, 10)
+            .file("~/Code/app/blob/z.zzz", 8 * MB, 10)
+            .package("~/Kit.bundlex")
+            .file("~/Kit.bundlex/inside/k.qqq", 5 * MB, 10);
+        let mut index = t.finish();
+        let r = other_report(&index, 20, HOME);
+        // Packages count by their own extension; files inside packages and
+        // projects, and names without an extension, don't.
+        assert_eq!(
+            r.extensions,
+            vec![
+                ("bin".to_string(), 10 * MB),
+                ("bundlex".to_string(), 5 * MB),
+                ("dat".to_string(), 3 * MB),
+            ],
+            "{r:?}"
+        );
+        let r = other_report(&index, 1, HOME);
+        assert_eq!(r.extensions, vec![("bin".to_string(), 10 * MB)]);
+        // After "Put in…" on bin the extension leaves the report.
+        apply_overlay(
+            &mut index,
+            &rules(vec![ext("bin", &["bin"], Category::Documents)]),
+            HOME,
+        );
+        let r = other_report(&index, 20, HOME);
+        assert_eq!(
+            r.extensions,
+            vec![("bundlex".to_string(), 5 * MB), ("dat".to_string(), 3 * MB)]
+        );
+    }
+
+    #[test]
+    fn all_user_subgroups_show_in_the_lens() {
+        use crate::lens::{children, testing::World, View};
+        let _names = names_lock();
+        let mut t = VirtualTree::new(NOW);
+        for i in 0..MAX_SUBGROUPS {
+            t.file(&format!("~/Sorted/g{i:02}/f.bin"), (i as u64 + 1) * MB, 10);
+        }
+        let mut index = t.finish();
+        let list = (0..MAX_SUBGROUPS)
+            .map(|i| {
+                let target = if i % 2 == 0 {
+                    Category::Documents
+                } else {
+                    Category::Videos
+                };
+                let mut r = folder(&format!("r{i}"), &format!("~/Sorted/g{i:02}"), target);
+                r.subgroup = Some(format!("Sub {i:02}"));
+                r
+            })
+            .collect();
+        let stats = apply_overlay(&mut index, &rules(list), HOME);
+        assert_eq!(stats.subgroups.len(), MAX_SUBGROUPS);
+        assert!(stats.refused_subgroups.is_empty());
+        let w = World::new(index);
+        let ctx = w.ctx();
+        for (c, parity) in [(Category::Documents, 0), (Category::Videos, 1)] {
+            let level = children(&ctx, &View::Category(c));
+            let mut want: Vec<(View, String, u64)> = (0..MAX_SUBGROUPS)
+                .filter(|i| i % 2 == parity)
+                .map(|i| {
+                    let g = (groups::COUNT + i) as u8;
+                    (
+                        View::Group(c, g),
+                        format!("Sub {i:02}"),
+                        (i as u64 + 1) * MB,
+                    )
+                })
+                .collect();
+            want.sort_by_key(|w| Reverse(w.2));
+            let got: Vec<(View, String, u64)> = level
+                .entries
+                .iter()
+                .filter(|e| e.bytes > 0)
+                .map(|e| (e.view.clone().unwrap(), e.name.clone(), e.bytes))
+                .collect();
+            assert_eq!(got, want, "{c:?}");
+            // Each block opens on its own folder.
+            for (view, name, _) in &want {
+                let inner = children(&ctx, view);
+                assert_eq!(inner.entries.len(), 1, "{name}");
+            }
         }
     }
 }

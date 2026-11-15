@@ -401,7 +401,7 @@ impl FileTable {
         let mut slots = Vec::new();
         for c in scope.categories() {
             let mask = scope.groups[c.index()];
-            for g in (0..GROUP_SLOTS).filter(|g| mask & (1 << g) != 0) {
+            for g in (0..GROUP_SLOTS).filter(|&g| mask & super::group_bit(g as u8) != 0) {
                 let slot = c.index() * SLOT_GROUPS + g;
                 slots.push(self.starts[slot] as usize..self.starts[slot + 1] as usize);
             }
@@ -666,7 +666,7 @@ mod tests {
     fn scopes() -> Vec<Scope> {
         let mut mixed = Scope::none();
         mixed.groups[Category::Apps.index()] = 0b1011;
-        mixed.groups[Category::Videos.index()] = u32::MAX;
+        mixed.groups[Category::Videos.index()] = crate::lens::ALL_GROUPS;
         vec![
             Scope::all(),
             Scope::none(),

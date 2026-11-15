@@ -52,11 +52,16 @@ use std::sync::Arc;
 /// Seconds in a month, for ages: the mean Gregorian month (365.2425 / 12 days).
 pub const MONTH_SECS: i64 = 2_629_746;
 
-/// A [`Scope`] group mask with every group.
-pub const ALL_GROUPS: u32 = u32::MAX;
+/// A [`Scope`] group mask: bit `g` for group id `g`. 128 bits hold every
+/// built-in group and every user sub-group (ids up to
+/// `groups::COUNT + user_rules::MAX_SUBGROUPS - 1` = 91).
+pub type GroupMask = u128;
 
-/// Group-id slots per category in the internal sums (a `u32` mask's bits).
-const GROUP_SLOTS: usize = 32;
+/// A [`Scope`] group mask with every group.
+pub const ALL_GROUPS: GroupMask = GroupMask::MAX;
+
+/// Group-id slots per category in the internal sums (a [`GroupMask`]'s bits).
+const GROUP_SLOTS: usize = GroupMask::BITS as usize;
 
 /// Per category (by [`Category::index`]), per group id: file bytes.
 pub(crate) type GroupSums = [[u64; GROUP_SLOTS]; 17];
@@ -105,7 +110,7 @@ impl Lens {
 /// "ungrouped"), and optionally one age bucket ([`age_bucket`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Scope {
-    pub groups: [u32; 17],
+    pub groups: [GroupMask; 17],
     pub age: Option<u8>,
 }
 
@@ -175,8 +180,8 @@ pub fn category_bit(c: Category) -> u32 {
 }
 
 /// The mask bit of group id `g`; 0 for an id no mask can hold.
-fn group_bit(g: u8) -> u32 {
-    1u32.checked_shl(u32::from(g)).unwrap_or(0)
+pub(crate) fn group_bit(g: u8) -> GroupMask {
+    GroupMask::from(1u8).checked_shl(u32::from(g)).unwrap_or(0)
 }
 
 /// The age bucket of a file modified at `mtime`, seen at `now`: 0 under one
@@ -194,6 +199,11 @@ pub fn age_bucket(now: i64, mtime: i64) -> u8 {
 }
 
 /// A level of the map, or one entry of a level.
+///
+/// `Folder` carries its [`Scope`] inline (17 × 128-bit group masks, so a
+/// `View` is about 300 bytes): views live per listed entry and in small
+/// caches, never per node, and boxing would allocate once per folder entry.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum View {
     /// The top of a lens.
@@ -544,7 +554,7 @@ impl<'c, 'a> Sums<'c, 'a> {
         for c in scope.categories() {
             let mask = scope.groups[c.index()];
             for (g, bytes) in sums[c.index()].iter().enumerate() {
-                if mask & (1 << g) != 0 {
+                if mask & group_bit(g as u8) != 0 {
                     total = total.saturating_add(*bytes);
                 }
             }

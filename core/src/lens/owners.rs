@@ -14,7 +14,7 @@
 use super::apps::{self, AppSet};
 use super::{
     entry_with, finish, finish_as, frontier, node_name, projected, virtual_entry, Children, Entry,
-    Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
+    GroupMask, Names, Scope, Sums, Synthetic, View, ALL_GROUPS,
 };
 use crate::classify::{groups, Category};
 use crate::index::NodeId;
@@ -81,8 +81,8 @@ impl Owner {
 }
 
 /// Mask of group ids `gs`.
-fn bits(gs: &[u8]) -> u32 {
-    gs.iter().fold(0, |m, &g| m | (1 << g))
+fn bits(gs: &[u8]) -> GroupMask {
+    gs.iter().fold(0, |m, &g| m | super::group_bit(g))
 }
 
 /// The files an owner holds. `None` for [`Owner::App`] (it lists its parts,
@@ -91,7 +91,7 @@ fn bits(gs: &[u8]) -> u32 {
 /// the volumes it also holds are not files.
 pub fn owner_scope(o: &Owner) -> Option<Scope> {
     let mut s = Scope::none();
-    let mut set = |c: Category, mask: u32| s.groups[c.index()] = mask;
+    let mut set = |c: Category, mask: GroupMask| s.groups[c.index()] = mask;
     let docker = bits(&[groups::DOCKER]);
     let xcode = bits(&[groups::XCODE, groups::SIMULATORS]);
     let ai = bits(&[groups::AI_MODELS]);
@@ -378,7 +378,9 @@ mod tests {
             for g in 0..groups::COUNT as u8 {
                 let claims = fixed
                     .iter()
-                    .filter(|o| owner_scope(o).unwrap().groups[c.index()] & (1 << g) != 0)
+                    .filter(|o| {
+                        owner_scope(o).unwrap().groups[c.index()] & crate::lens::group_bit(g) != 0
+                    })
                     .count();
                 let expect = usize::from(c != Category::Apps);
                 assert_eq!(claims, expect, "{c:?} group {g}");

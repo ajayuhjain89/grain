@@ -513,3 +513,139 @@ fn smart_budget() {
         "smart scoring added {delta_median:.0} ms > {SMART_BUDGET_MS} ms"
     );
 }
+
+/// The reclassify budget (spec §B4, §B5): on this Mac's snapshot, applying
+/// a three-rule set (a folder, an extension and a name rule) takes at most
+/// 1,000 ms, and a rule's live preview at most 200 ms. Prints both, the
+/// Other report's time and Other's share before and after the rules.
+/// Read-only: the snapshot is copied and loaded in this process; nothing
+/// is saved.
+///
+/// Not ignored: without `GRAIN_REAL_DISK=1` it returns at once, and with it
+/// `cargo test --release -p grain-ffi --features test-hooks --test level_load
+/// reclassify_budget -- --nocapture` runs it alone.
+#[test]
+fn reclassify_budget() {
+    use grain_core::classify::user_rules::{
+        apply_overlay, other_report, preview, RuleMatch, UserRule, UserRules,
+    };
+    use grain_core::classify::Category;
+    const APPLY_BUDGET_MS: f64 = 1_000.0;
+    const PREVIEW_BUDGET_MS: f64 = 200.0;
+    if !real_disk() {
+        eprintln!("skipped: needs this Mac's real snapshot (GRAIN_REAL_DISK=1)");
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    assert!(copy_snapshots(data.path()) > 0, "no snapshot to copy");
+    let file = std::fs::read_dir(data.path().join("snapshots"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "bin"))
+        .unwrap();
+    let mut index = grain_core::store::load_classified(&file).unwrap().index;
+    let home = std::env::var("HOME").expect("HOME");
+    let home = Some(home.as_str());
+    let rule = |id: &str, matcher: RuleMatch, target: Category, sub: Option<&str>| UserRule {
+        id: id.into(),
+        matcher,
+        target,
+        subgroup: sub.map(Into::into),
+    };
+    let rules = UserRules {
+        rules: vec![
+            rule(
+                "downloads",
+                RuleMatch::FolderIs("~/Downloads".into()),
+                Category::Documents,
+                Some("From Downloads"),
+            ),
+            rule(
+                "video",
+                RuleMatch::ExtensionIs(vec!["mov".into(), "MP4".into(), ".mkv".into()]),
+                Category::Videos,
+                None,
+            ),
+            rule(
+                "course",
+                RuleMatch::NameContains("course".into()),
+                Category::Documents,
+                Some("Courses"),
+            ),
+        ],
+        ..UserRules::default()
+    };
+    let (before, report_ms) = timed(|| other_report(&index, 20, home));
+    let share = |r: &grain_core::classify::user_rules::OtherReport| {
+        100.0 * r.other_bytes as f64 / r.used_bytes.max(1) as f64
+    };
+    eprintln!(
+        "other_report_ms {report_ms:.0} ({} nodes): Other {:.1} % · {} of {}",
+        index.len(),
+        share(&before),
+        grain_core::units::fmt_bytes(before.other_bytes),
+        grain_core::units::fmt_bytes(before.used_bytes)
+    );
+    let mut apply = Vec::new();
+    for run in 0..5 {
+        let (stats, ms) = timed(|| apply_overlay(&mut index, &rules, home));
+        eprintln!(
+            "reclassify_ms {ms:.0} (run {run}; moves {:?})",
+            stats
+                .moves
+                .iter()
+                .map(|&b| grain_core::units::fmt_bytes(b))
+                .collect::<Vec<_>>()
+        );
+        apply.push(ms);
+    }
+    let after = other_report(&index, 20, home);
+    eprintln!(
+        "Other after the rules: {:.1} % · {}",
+        share(&after),
+        grain_core::units::fmt_bytes(after.other_bytes)
+    );
+    let candidate = rule(
+        "documents",
+        RuleMatch::FolderIs("~/Documents".into()),
+        Category::Archives,
+        None,
+    );
+    let edit = rule(
+        "video",
+        RuleMatch::ExtensionIs(vec!["mov".into(), "mp4".into(), "m4v".into(), "zip".into()]),
+        Category::Videos,
+        None,
+    );
+    let mut previews = Vec::new();
+    for (what, cand) in [
+        ("new folder rule", &candidate),
+        ("edited extension rule", &edit),
+    ] {
+        for run in 0..3 {
+            let (p, ms) = timed(|| preview(&index, &rules, cand, home));
+            eprintln!(
+                "preview_ms {ms:.0} ({what}, run {run}): moves {} · {} files, from {:?}",
+                grain_core::units::fmt_bytes(p.bytes),
+                p.files,
+                p.from
+                    .iter()
+                    .take(3)
+                    .map(|&(c, b)| format!("{} {}", grain_core::units::fmt_bytes(b), c.label()))
+                    .collect::<Vec<_>>()
+            );
+            previews.push(ms);
+        }
+    }
+    let worst_apply = apply.iter().cloned().fold(0.0, f64::max);
+    let worst_preview = previews.iter().cloned().fold(0.0, f64::max);
+    eprintln!("reclassify_ms worst {worst_apply:.0}; preview_ms worst {worst_preview:.0}");
+    assert!(
+        worst_apply <= APPLY_BUDGET_MS,
+        "reclassify {worst_apply:.0} ms > {APPLY_BUDGET_MS} ms"
+    );
+    assert!(
+        worst_preview <= PREVIEW_BUDGET_MS,
+        "preview {worst_preview:.0} ms > {PREVIEW_BUDGET_MS} ms"
+    );
+}
