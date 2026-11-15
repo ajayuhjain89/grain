@@ -35,7 +35,7 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
-    case general, scanning, appearance, cleanup
+    case general, scanning, appearance, cleanup, categories
 }
 
 /// What one audited state shows.
@@ -64,6 +64,8 @@ enum AuditSurface: Hashable, Sendable {
     case suggestions(AuditSuggestions)
     /// Free up space › Junk files.
     case junk(AuditJunk)
+    /// Free up space › Duplicates.
+    case duplicates(AuditDuplicates)
     /// Your Mac › System Data or macOS.
     case yourMac(AuditYourMac)
     /// A screen while the snapshot loads (follow-ups, 2026-11-14).
@@ -122,6 +124,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
         surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
         surfaces += AuditJunk.allCases.map(AuditSurface.junk)
+        surfaces += AuditDuplicates.allCases.map(AuditSurface.duplicates)
         surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         surfaces += AuditLaunching.allCases.map(AuditSurface.launching)
         var out: [AuditState] = []
@@ -156,6 +159,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .partialAccess: return "partial-access\(w)"
         case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
         case let .junk(kind): return "junk-\(kind.rawValue)\(w)"
+        case let .duplicates(kind): return "\(kind.rawValue)\(w)"
         case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         case let .launching(kind): return "launching-\(kind.rawValue)\(w)"
         }
@@ -294,6 +298,7 @@ final class AuditScene {
             case .scanning: AnyView(ScanningSettings(settings: settings, toasts: app.toasts))
             case .appearance: AnyView(AppearanceSettings(settings: settings))
             case .cleanup: AnyView(CleanupSettings(model: AuditReclaim.cleanup(app)))
+            case .categories: AnyView(CategoriesSettings(model: AuditReclaim.categories(app)))
             }
             return AnyView(page.frame(width: 520, height: 380, alignment: .top).background(Tokens.sheet))
         case .onboarding:
@@ -324,6 +329,12 @@ final class AuditScene {
             AuditReclaim.prepareJunk(model, kind)
             return AnyView(AuditWindow(sidebar: sidebar) {
                 JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
+            })
+        case let .duplicates(kind):
+            let model = DuplicatesModel(app: app, reclaim: ReclaimModel(app: app))
+            model.auditSeed(AuditReclaim.duplicatesPage(kind))
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                DuplicatesScreen(model: model, windowWidth: width)
             })
         case let .launching(kind):
             let sidebar = SidebarModel(app: launching)
@@ -404,6 +415,8 @@ final class AuditScene {
             sidebar.selection = .suggestions
         case .junk:
             sidebar.selection = .junk
+        case .duplicates:
+            sidebar.selection = .duplicates
         case .yourMac(.systemData), .yourMac(.systemDataLoading):
             sidebar.selection = .systemData
         case .yourMac(.macOS):

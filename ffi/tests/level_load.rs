@@ -662,3 +662,115 @@ fn reclassify_budget() {
         "preview {worst_preview:.0} ms > {PREVIEW_BUDGET_MS} ms"
     );
 }
+
+/// `Engine.set_category_rules` on this Mac's snapshot (stage 3c Task 14):
+/// saving a three-rule set (a folder, an extension and a name rule) through
+/// the FFI, file write and reload of the map's data included, takes at most
+/// 1,000 ms; so does clearing them again. Prints each save's time and the
+/// bytes each rule moves. The engine's support folder is a scratch copy:
+/// the snapshot is copied there and the rules file is written there, never
+/// in Grain's own Application Support folder.
+///
+/// Not ignored: without `GRAIN_REAL_DISK=1` it returns at once, and with it
+/// `cargo test --release -p grain-ffi --features test-hooks --test level_load
+/// set_category_rules_budget -- --nocapture` runs it alone.
+#[test]
+fn set_category_rules_budget() {
+    use grain_core::classify::Category;
+    use grain_ffi::{CategoryRuleRec, RuleKindRec};
+    const SAVE_BUDGET_MS: f64 = 1_000.0;
+    if !real_disk() {
+        eprintln!("skipped: needs this Mac's real snapshot (GRAIN_REAL_DISK=1)");
+        return;
+    }
+    as_the_app_asks();
+    let data = tempfile::tempdir().unwrap();
+    assert!(copy_snapshots(data.path()) > 0, "no snapshot to copy");
+    let rules_file = data.path().join(grain_core::classify::user_rules::FILE);
+    assert!(!rules_file.exists());
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: None,
+        ..Default::default()
+    })
+    .unwrap();
+    engine.debug_set_warm(false).unwrap();
+    let info = engine.load_snapshot().unwrap().expect("a snapshot");
+    assert!(engine.category_rules().unwrap().rules.is_empty());
+    let rule =
+        |kind: RuleKindRec, value: &str, target: Category, sub: Option<&str>| CategoryRuleRec {
+            id: String::new(),
+            kind,
+            value: value.into(),
+            target: target as u8,
+            subgroup: sub.map(Into::into),
+            moves: 0,
+        };
+    let three = vec![
+        rule(
+            RuleKindRec::FolderIs,
+            "~/Downloads",
+            Category::Documents,
+            Some("From Downloads"),
+        ),
+        rule(
+            RuleKindRec::ExtensionIs,
+            "mov, MP4, .mkv",
+            Category::Videos,
+            None,
+        ),
+        rule(
+            RuleKindRec::NameContains,
+            "course",
+            Category::Documents,
+            Some("Courses"),
+        ),
+    ];
+    let other = |engine: &Engine| engine.disk().unwrap().category_bytes[Category::Other.index()];
+    let before = other(engine.as_ref());
+    let mut saves = Vec::new();
+    for run in 0..3 {
+        let (page, ms) = timed(|| engine.set_category_rules(three.clone()).unwrap());
+        eprintln!(
+            "set_category_rules_ms {ms:.0} (save 3 rules, run {run}, {} nodes; moves {:?})",
+            info.nodes,
+            page.rules
+                .iter()
+                .map(|r| grain_core::units::fmt_bytes(r.moves))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(page.rules.len(), 3);
+        saves.push(ms);
+        let after = other(engine.as_ref());
+        let (_, ms) = timed(|| engine.set_category_rules(Vec::new()).unwrap());
+        eprintln!(
+            "set_category_rules_ms {ms:.0} (clear, run {run}); Other {} with the rules, {} without",
+            grain_core::units::fmt_bytes(after),
+            grain_core::units::fmt_bytes(before)
+        );
+        saves.push(ms);
+    }
+    // The same saves once the duplicate check has finished: a save while
+    // it runs first stops it (at most 500 ms), so this shows that share.
+    for run in 0..2 {
+        wait_for("the duplicate check", || engine.debug_wait_dupes().unwrap());
+        let (_, ms) = timed(|| engine.set_category_rules(three.clone()).unwrap());
+        eprintln!("set_category_rules_ms {ms:.0} (save 3 rules, duplicate check idle, run {run})");
+        saves.push(ms);
+        wait_for("the duplicate check", || engine.debug_wait_dupes().unwrap());
+        let (_, ms) = timed(|| engine.set_category_rules(Vec::new()).unwrap());
+        eprintln!("set_category_rules_ms {ms:.0} (clear, duplicate check idle, run {run})");
+        saves.push(ms);
+    }
+    // The rules were written to the scratch folder only.
+    assert!(
+        rules_file.exists(),
+        "the rules file is in the scratch folder"
+    );
+    let worst = saves.iter().cloned().fold(0.0, f64::max);
+    eprintln!("set_category_rules_ms worst {worst:.0}");
+    assert!(
+        worst <= SAVE_BUDGET_MS,
+        "set_category_rules {worst:.0} ms > {SAVE_BUDGET_MS} ms"
+    );
+}

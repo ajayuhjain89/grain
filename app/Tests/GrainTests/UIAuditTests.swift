@@ -335,6 +335,44 @@ import Testing
         }
     }
 
+    /// Stage 3c's states: Duplicates (the groups, a check running, none
+    /// left) at every window size, and Settings › Categories.
+    @Test @MainActor func duplicatesAndCategoriesStatesShowTheirContent() async throws {
+        let expected: [(AuditState, String)] = [
+            (AuditState(surface: .duplicates(.list), width: 1280), DuplicatesText.keeps),
+            (AuditState(surface: .duplicates(.list), width: 1280), "Tokyo trip export.mov"),
+            (AuditState(surface: .duplicates(.checking), width: 1280), DuplicatesText.checking(40)),
+            (AuditState(surface: .duplicates(.empty), width: 1280), DuplicatesText.emptyTitle),
+            (AuditState(surface: .settings(.categories), width: 520), CategoriesSettings.rulesHeading),
+            (AuditState(surface: .settings(.categories), width: 520), "Folder is"),
+        ]
+        for kind in AuditDuplicates.allCases {
+            let names = AuditState.all.filter { $0.surface == .duplicates(kind) }.map(\.name)
+            #expect(names.count == AuditState.windowSizes.count, "\(kind) at every window size")
+        }
+        #expect(AuditState.all.map(\.name).contains("duplicates@1280"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-checking@1000"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-empty@1728"))
+        #expect(AuditState.all.map(\.name).contains("settings-categories"))
+        let scene = try await AuditFixture.scene()
+        for (state, marker) in expected {
+            let audit = UIAudit.shared
+            audit.isEnabled = true
+            audit.screen = state.name
+            audit.clear(screen: state.name)
+            try await scene.setUp(state)
+            let host = OffscreenHost(scene.view(for: state), size: state.size)
+            try await scene.prepare(state) { await host.settle() }
+            await host.settle()
+            let strings = audit.shownStrings(screen: state.name)
+            #expect(strings.contains(marker), "\(state.name) shows \(marker)")
+            _ = audit.drain(screen: state.name)
+            audit.clear(screen: state.name)
+            host.close()
+            scene.tearDown(state)
+        }
+    }
+
     @Test func auditCoversAtLeast300Views() {
         #expect(AuditState.all.count * 3 >= 300)
         // Every window-wide state at the three window sizes.
