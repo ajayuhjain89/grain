@@ -320,6 +320,8 @@ pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
         .validate()
         .map_err(|msg| invalid(path, format!("invalid snapshot: {msg}")))?;
     let mut index = payload.index;
+    // Device numbers don't survive a restart.
+    index.refresh_root_dev();
     // `set_bundle` drops ids out of range: the file is untrusted.
     for (id, info) in payload.bundles {
         index.set_bundle(NodeId(id), info);
@@ -570,6 +572,38 @@ mod tests {
         assert_eq!(back.index.bundles().count(), 0);
         assert!(reads_version(2) && reads_version(3));
         assert!(!reads_version(1) && !reads_version(4));
+    }
+
+    #[test]
+    fn load_takes_the_root_device_from_the_disk_after_a_restart() {
+        let mut f = Fixture::new();
+        f.file("a/x.bin", 10_000);
+        let mut idx = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        let real = idx.root_dev();
+        let x = idx.find(&idx.root_path().join("a/x.bin")).unwrap();
+        // A restart renumbered the device the scan saw.
+        idx.set_root_dev(real.wrapping_add(1));
+        assert!(crate::safety::recheck(&idx, x).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.bin");
+        save(&idx, 1, &path).unwrap();
+        let (back, _) = load(&path).unwrap();
+        assert_eq!(back.root_dev(), real);
+        assert!(crate::safety::recheck(&back, x).is_ok());
+
+        // A root that is another folder now keeps the stored number.
+        std::fs::rename(f.root(), tmp.path().join("moved")).unwrap();
+        std::fs::create_dir(f.root()).unwrap();
+        let (other, _) = load(&path).unwrap();
+        assert_eq!(other.root_dev(), real.wrapping_add(1));
+        std::fs::remove_dir(f.root()).unwrap();
+        std::fs::rename(tmp.path().join("moved"), f.root()).unwrap();
     }
 
     #[test]

@@ -420,6 +420,23 @@ impl Index {
         self.root_dev
     }
 
+    /// Take the scan root's device number from the disk now, when the root
+    /// is still the folder the scan saw (same inode, a folder). macOS
+    /// numbers devices at mount time, so after a restart a saved index's
+    /// [`Index::root_dev`] can name no device at all, and every recheck
+    /// would refuse every item as changed. Another volume mounted at the
+    /// root, a replaced root or an unreadable one keeps the stored number,
+    /// so rechecks still refuse. Called by [`snapshot::load_with_meta`].
+    pub(crate) fn refresh_root_dev(&mut self) {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(m) = std::fs::symlink_metadata(self.root_path()) else {
+            return;
+        };
+        if m.is_dir() && m.ino() == self.node(self.root()).inode {
+            self.root_dev = m.dev() as i32;
+        }
+    }
+
     /// Overwrite [`Index::root_dev`], so tests can fake another device.
     #[cfg(test)]
     pub(crate) fn set_root_dev(&mut self, dev: i32) {

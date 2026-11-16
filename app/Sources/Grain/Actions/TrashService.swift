@@ -285,7 +285,9 @@ final class TrashService {
                     verified = try await engine.verifyTarget(node: item.node)
                 }
             } catch {
-                out.skipped.append(TrashSkip(name: item.name, reason: Self.reason(error)))
+                let reason = Self.reason(error)
+                log.notice("trash: item \(at + 1) of \(total): refused: \(reason, privacy: .public) (\(Self.kind(error), privacy: .public)): \(String(describing: error), privacy: .private)")
+                out.skipped.append(TrashSkip(name: item.name, reason: reason))
                 continue
             }
             let original = URL(filePath: verified.path)
@@ -499,6 +501,21 @@ final class TrashService {
         // A check with its own reason (a duplicate's kept copy changed).
         case .Invalid(let message)?: message
         default: changedReason
+        }
+    }
+
+    /// The error's kind for the log, without its path.
+    static func kind(_ error: any Error) -> String {
+        switch error as? FfiError {
+        case .PermissionDenied?: "permission denied"
+        case .NotFound?: "not found"
+        case .Changed?: "changed"
+        case .Protected?: "protected"
+        case .Cancelled?: "cancelled"
+        case .RescanNeeded?: "rescan needed"
+        case .Io(_, let message)?: "I/O: \(message)"
+        case .Invalid?: "invalid"
+        case nil: "\(type(of: error))"
         }
     }
 
