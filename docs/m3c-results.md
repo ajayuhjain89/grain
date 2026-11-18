@@ -1,6 +1,6 @@
-# Milestone 3c results: duplicates and your categories (DRAFT)
+# Milestone 3c results: duplicates and your categories
 
-Branch `m3c-duplicates-categories`. **Draft** written at Task 14 part A (audit, full test run, read-only timing), 2026-11-15. The controller fills in "On this Mac (screen checks)" after part B.
+Branch `m3c-duplicates-categories`. Part A (audit, full test run, read-only timing) 2026-11-15; part B (screen checks on this Mac) 2026-11-16 to 2026-11-18.
 
 ## What 3c adds
 
@@ -47,13 +47,24 @@ Branch `m3c-duplicates-categories`. **Draft** written at Task 14 part A (audit, 
 
 ## On this Mac (screen checks)
 
-**TODO (controller, Task 14 part B, with the user's OK):**
+Run through the real app, launched with `open`, with the user off the Mac. Only Grain's windows were captured.
 
-- Duplicates fills in after launch without the UI stalling. To record: first-run and warm re-run times, number of groups, reclaimable bytes.
-- Trash one real extra copy from Duplicates, then Put back from Cleanup history; the group comes back.
-- Add one rule from "What's still in Other". To record: Other's share before and after, and the reclassify time as seen in the app. Delete the rule afterwards if the user wants.
+- **Duplicates loads after launch** without stalling the UI: 88 extra copies, 306 MB to free, 69 ticked (248 MB) once the personal-file reads finish, "Couldn't read 7 files". `grain dupes` timings are in the table above (cold 7.4 s, warm 4.0 s).
+- **Trash one copy, then Put back (2026-11-16):** one extra copy of a release .dmg, 7 MB, from a group of 3. Move took 30 ms: plan, then verify, then move to the Trash. The footer went to "0 of 87 ticked" and the copy showed in Cleanup history, "from Duplicates". Put back returned it: Trash empty again, 3 copies on disk, the group back with 88 extra copies.
+- **One category rule (2026-11-18):** "Put in… › Developer" on a 147 MB speech-model folder from "What's still in Other". Other went from 0.4 % · 976 MB to 0.4 % · 830 MB, and the rule row showed 147 MB. The change showed within the 2 s screenshot wait (the FFI save takes 220–894 ms, table above). After the rule was removed, Other was 976 MB again.
+
+### Found during the screen checks, all fixed
+
+- **F1, Duplicates footer below the window** (Move unreachable at 1280 × 800). AppKit worked out the window's minimum size at zero width, where the header wrapped one word per line (1,099 pt). Fixed by giving the header a minimum width (f58cf01).
+- **F2, Grain's own build output pre-ticked.** Fixed in the fix pass (I2).
+- **F3, a rules save over 1 s while the check runs.** Fixed in the fix pass (I3; worst now 894 ms).
+- **F4, Move did nothing on the real disk.** There were three causes, one after another:
+  1. The footer was a safe-area inset, so the scroll view under it took the clicks (31bbb4b).
+  2. Planning waited in the reclaim queue behind slow listings with 10 s timeouts. It now uses the interactive queue, and `os.Logger` lines (subsystem `app.grain`, categories `duplicates` and `trash`) record each step (e0ed4a4).
+  3. Those log lines then showed every item refused as "Changed since the scan". **The saved scan stores the root's `st_dev`, and macOS renumbers devices at mount, so after a restart every recheck failed.** This was a 3a bug: Suggestions and Junk trashes failed the same way until a rescan. A loaded snapshot now takes the root's device from the disk when the root is still the folder the scan saw (same inode). Test: `load_takes_the_root_device_from_the_disk_after_a_restart` (a956a03). The trash log now names the refusal reason and the error kind.
+- **F5, Settings › Cleanup and Categories opened only 243 pt tall,** cutting off "What's still in Other". A scroll view has no height of its own. Both tabs now take a 480 pt minimum and open at 560 pt.
 
 ## Not verified
 
-- Everything under "On this Mac (screen checks)" until part B runs.
-- The real duplicate groups' contents were not looked at (part A reads only counts and times).
+- The real duplicate groups' contents were not read; only counts and sizes were. The one group that was acted on is the user's own release .dmg.
+- The in-app reclassify time is bounded by the screenshot wait (≤ 2 s). The measured figure is the FFI timing above.
