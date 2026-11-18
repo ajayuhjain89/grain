@@ -1,7 +1,7 @@
 Continue building Grain, my native macOS storage manager (Rust core + SwiftUI app). Repo: /Users/ayushjain/grain (private GitHub repo ajayuhjain89/grain).
 
-STATE (last updated: 2026-11-18 — milestones 1, 2, 3a, 3b and the post-3b follow-ups are merged; 3c is complete on its branch, screen checks done, ready to merge)
-- main = origin/main = 5b759b8. Merges: 3a c11964b, 3b c4e8968, follow-ups 5b759b8.
+STATE (last updated: 2026-11-18 — milestones 1, 2, 3a, 3b, the post-3b follow-ups and 3c are merged)
+- main = origin/main = 995a660 (plus this prompt's docs commit). Merges: 3a c11964b, 3b c4e8968, follow-ups 5b759b8, 3c 995a660.
 - **3b Smart suggestions** (inside Suggestions, no new screen): usage baselines per kind/folder, a content check protecting sensitive/personal files ("Probably important to you" page), learning from Keep/Not now/trash/Put back, a last-opened fallback when Spotlight indexing is off, Suggestions opens instantly. Results: docs/m3b-results.md. Ledger (git-ignored): .superpowers/sdd/2026-11-13-smart-suggestions/progress.md.
 - **Follow-ups (5b759b8):** suggestions() 296 → 117 ms worst; launch shows placeholders instead of a blank screen; fewer false alarms (schemas, diagrams, lecture names, faces on document pages); smart row and detail always agree (list reloads on suggestions_stamp); row help once; sidebar works during load.
 - **Spotlight:** the user turned indexing ON on 2026-11-15. While it re-indexes, apps have no kMDItemLastUsedDate, so 3a's unused-app rows sit on the "Couldn't tell" line (correct). App bundles never carry com.apple.lastuseddate#PS on this macOS (0/126) — app dates come only from Spotlight's index; a fallback for that was built and dropped. Executable atime and knowledgeC.db were rejected as unreliable/private. Re-check unused apps once indexing finishes.
@@ -10,10 +10,10 @@ STATE (last updated: 2026-11-18 — milestones 1, 2, 3a, 3b and the post-3b foll
 
 NEXT
 1. Once Spotlight finishes indexing: quick re-check that unused-app rows return and smart rows can reach "Sure" (≈2 min of screen, user's OK).
-2. **3c complete** on branch `m3c-duplicates-categories`. Spec: docs/superpowers/specs/2026-11-15-m3c-duplicates-categories-design.md. Plan: docs/superpowers/plans/2026-11-15-m3c-duplicates-categories.md. Results: docs/m3c-results.md. Ledger (git-ignored): .superpowers/sdd/2026-11-15-m3c-duplicates-categories/ (progress.md with the rulings, final-review.md, fix-pass-report.md). All 14 tasks are done, plus the final review and the fix pass. Screen checks were done on this Mac: trash one copy and Put back, and one category rule (Other 976 → 830 MB, then removed).
+2. **3c merged** (995a660, from branch `m3c-duplicates-categories`). Spec: docs/superpowers/specs/2026-11-15-m3c-duplicates-categories-design.md. Plan: docs/superpowers/plans/2026-11-15-m3c-duplicates-categories.md. Results: docs/m3c-results.md. Ledger (git-ignored): .superpowers/sdd/2026-11-15-m3c-duplicates-categories/ (progress.md with the rulings, final-review.md, fix-pass-report.md). All 14 tasks are done, plus the final review and the fix pass. Screen checks were done on this Mac: trash one copy and Put back, and one category rule (Other 976 → 830 MB, then removed).
    - Fixed after the fix pass: F1, the footer off-window (f58cf01). F4, Move did nothing (31bbb4b hit-test; e0ed4a4 interactive queue plus `os.Logger` lines, subsystem app.grain; **a956a03 a saved snapshot's root `st_dev` is re-read on load**, because macOS renumbers devices after a restart and every recheck refused every item, in Suggestions and Junk too). F5, Settings › Cleanup and Categories opened 243 pt tall (now a 480 pt minimum).
    - Left as-is from the review: M6 (Keep entries never pruned), M13 (the clone root commit needs git objects).
-   - **Next:** merge to main only with the user's OK.
+   - **Next:** pick the next milestone from the spec (milestone 4) with the user, starting with brainstorming.
    - Read Grain's logs with `/usr/bin/log show --predicate 'subsystem == "app.grain"' --info` (in zsh, plain `log` is a built-in).
 - Optional, ask the user: `cargo clean` (target/ is large); delete ~401 empty ~/Library/Preferences/grain-test-*.plist.
 
