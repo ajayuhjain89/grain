@@ -329,3 +329,9 @@ struct SettingsDivider: View {
         Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.leading, 14)
     }
 }
+
+/// Sizes shared by the Settings tabs.
+enum SettingsLayout {
+    /// The height a scrolling tab (Cleanup, Categories) opens at.
+    static let scrollingPageHeight: CGFloat = 480
+}

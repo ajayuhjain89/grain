@@ -354,6 +354,9 @@ struct CategoriesSettings: View {
                 builtInSection
             }
         }
+        // A scroll view has no height of its own: without this the Settings
+        // window shrinks to its minimum and the page is cut off.
+        .frame(minHeight: SettingsLayout.scrollingPageHeight)
         .task { if model.loadsOnAppear { await model.load() } }
     }
 
