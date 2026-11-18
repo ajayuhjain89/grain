@@ -410,14 +410,17 @@ struct SpotlightNote: View {
         _showing = State(initialValue: open)
     }
 
+    /// One sentence, always shown.
     static func text(fallback: Bool) -> String {
-        if fallback {
-            return "Spotlight isn't indexing this Mac, so Grain is going by the last-opened dates your files keep "
-                + "themselves. Suggestions from them go no higher than \u{201C}Fairly sure\u{201D}. Turning Spotlight "
-                + "on gives better ones."
-        }
-        return "Spotlight isn't indexing this Mac, so Grain can't tell which of your files you've stopped using. "
-            + "Turning Spotlight on lets it suggest them."
+        fallback ? "Spotlight is off, so Grain goes by the dates files keep themselves."
+            : "Spotlight is off, so Grain can't tell which files you've stopped using."
+    }
+
+    /// The rest, behind "Show how", before how to turn Spotlight on.
+    static func more(fallback: Bool) -> String {
+        fallback ? "Suggestions from them go no higher than \u{201C}Fairly sure\u{201D}. Turning Spotlight on gives "
+            + "better ones."
+            : "Turning Spotlight on lets it suggest them."
     }
 
     static let showHow = "Show how"
@@ -445,6 +448,9 @@ struct SpotlightNote: View {
             .accessibilityValue(showing ? "expanded" : "collapsed")
             if showing {
                 VStack(alignment: .leading, spacing: 6) {
+                    Text(Self.more(fallback: fallback)).auditText()
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(Self.how).auditText()
                         .foregroundStyle(Tokens.ink2)
                         .textSelection(.enabled)

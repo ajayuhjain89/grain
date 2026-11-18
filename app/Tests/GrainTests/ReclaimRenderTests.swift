@@ -1445,7 +1445,8 @@ extension WindowRenderTests.ReclaimRenderTests {
                                                                 windowWidth: 1280, model: r.model),
                                               size: CGSize(width: 1052, height: 1800), name: "suggestions-spotlight-off")
         #expect(strings.contains(SpotlightNote.text(fallback: true)))
-        #expect(SpotlightNote.text(fallback: true).contains("Fairly sure"))
+        #expect(SpotlightNote.more(fallback: true).contains("Fairly sure"))
+        #expect(strings.contains(SpotlightNote.more(fallback: true)))
         #expect(strings.contains(SpotlightNote.showHow))
         #expect(strings.contains(SpotlightNote.how))
         #expect(strings.contains("Still reading 788 images"))
