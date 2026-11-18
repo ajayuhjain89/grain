@@ -52,5 +52,10 @@ safe group to its top few rows.
   across the detail view.
 - **Bigger group first:** the group that frees more comes first (safe first on a tie).
 - Checks: `make test-swift` passes (326 + 90 window-render + perf + audit suites). `scripts/app-lint.sh` is clean, and
-  `scripts/ui-audit.sh` reports `audit-done 861 views, 0 issues`. The screen check of round 2 is **still to do**: the Mac's screen was locked,
-  so Grain had no window to capture.
+  `scripts/ui-audit.sh` reports `audit-done 861 views, 0 issues`. Screen check on this Mac at 1280×800,
+  Grain's window only: dark (the system appearance) and light (Grain's own theme, set back afterwards) look right. Review
+  first (31 GB) is on top with 4 rows and "Show 24 more · 9.8 GB", then Safe to clean, and the footer is visible without
+  scrolling. Pressing "Show more" through AXPress opens the group in place. The pointer happened to rest on a row
+  during one capture, which showed the hover fill and the Review button replacing the confidence word.
+- Observation: with Spotlight off, almost every rule-based row is capped at "Fairly sure", so the word shows on most
+  rows on this Mac (apps from Spotlight dates show nothing). Once Spotlight finishes indexing it should become the exception.
