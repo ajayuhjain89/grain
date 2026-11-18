@@ -1,0 +1,43 @@
+# Suggestions, refined — results (2026-11-18)
+
+Branch `suggestions-refined` (from main db42062). Spec: `docs/superpowers/specs/2026-11-18-suggestions-refined-design.md`.
+Plan: `docs/superpowers/plans/2026-11-18-suggestions-refined.md`. Mockups: `docs/mockups/suggestions-refined.html`
+(the user picked option B).
+
+## What changed
+- **Header (Suggestions only):** "You could free / 39 GB / of 42 GB on disk", plus one quiet line, "Also 3.6 GB purgeable · 143 KB
+  in the Trash  Show Trash". The shared amount and the pill explanations moved into tooltips. `ReclaimHeader` gained
+  `style: .compact`, and Junk files and Duplicates keep `.pills`.
+- **Groups:** "Safe to clean · 7.3 GB" (with a small **Clean all** button; its tooltip and VoiceOver label are the full
+  "Clean N safe items · X GB") and "Review first · 31 GB". Each heading has a swatch in the ring's colours. "Couldn't tell" is a third,
+  one-line heading.
+- **Rows:** two lines, the title over a one-line reason (the full reason is on hover). Each row keeps its confidence dots and size, and
+  ends in a chevron. The safety tag and the evidence line are gone from rows: the group heading says the safety, and the
+  detail's "Why Grain suggests this" shows the evidence. The action ("Move to Trash" / "Review") appears when you point at the row,
+  when it has keyboard focus, or always with VoiceOver on. It is always in the accessibility tree, a hidden one takes no clicks,
+  and clicking the empty slot opens the row.
+- **Notes:** the Spotlight note is now one sentence, with the rest (including the "Fairly sure" ceiling) behind "Show how". The
+  protected link gained a shield icon. Loading placeholders now take the new row and header shape.
+- Unchanged: the engine, ordering, confidence, Keep / Not now, the detail view, "Probably important to you", trash with Undo,
+  Put back, and the inspector rings.
+
+## Checks
+- `make test`: Rust passed, and all Swift suites passed (326 + 87 window-render + perf + audit suites). `make lint` and `scripts/app-lint.sh` are clean.
+- `scripts/ui-audit.sh`: `audit-done 861 views, 0 issues`, both before and after the fix pass.
+- Final review (Opus) found no critical defects. The fix pass covered all 9 findings: the hidden action no longer catches clicks, VoiceOver
+  always shows the action, the icon tile no longer disappears on hover, the error, placeholder and "Couldn't tell" alignment is fixed, the placeholder
+  header is compact, the compact header falls back to a stacked layout when narrow, there are no empty tooltips, and hover resets when a row disappears.
+- On this Mac at 1280×800, capturing Grain's window only: dark mode (the system appearance) and light mode (Grain's own theme
+  set to light for the check, then removed). The list, both groups, Clean all, the end of the list (admin note, Spotlight
+  note, protected link) all look right. Pressing a "Review" action through AXPress opens the detail with its evidence in the
+  inspector, and Esc goes back.
+
+## Not checked by hand
+- The pointer-hover reveal itself: the check didn't move the user's pointer. It is covered by the code review, and the button's
+  presence and press by tests and AX.
+- Trash + Undo and Put back were not run on the real disk this time. Their code paths are unchanged, and the render and flow tests pass.
+
+## Note for later
+With grouping, many small safe rows can push the biggest review rows below the fold (here 9 safe rows sit above a
+12 GB review row). If that bothers the user, an option is to put the group with the biggest total first, or to collapse the
+safe group to its top few rows.
