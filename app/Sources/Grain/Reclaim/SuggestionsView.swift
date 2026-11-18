@@ -146,8 +146,9 @@ struct SuggestionsList: View {
     }
     /// The line of apps Spotlight has no date for (user decision, I3).
     static let couldntTellTitle = "Couldn't tell"
-    static let couldntTellText = "Spotlight has no date for these apps, so Grain can't say whether you use them. "
-        + "They aren't in what you could free, and nothing in them is ticked."
+    static let couldntTellText = "Spotlight has no date for these apps yet."
+    static let couldntTellHelp = "Grain can't say whether you use them. They aren't in what you could free, and "
+        + "nothing in them is ticked."
 
     private var reclaim: ReclaimModel { model.reclaim }
     private var binary: Bool { reclaim.app.settings.binary }
@@ -157,7 +158,7 @@ struct SuggestionsList: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 header
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 6)
                     .id(Self.top)
                 if let error = reclaim.error {
                     Text(error).auditText()
@@ -169,37 +170,43 @@ struct SuggestionsList: View {
                 switch reclaim.suggestionsState {
                 case .loading:
                     PlaceholderRows(style: .suggestion, label: Self.loadingText)
+                        .padding(.top, 20)
                         .transition(.opacity)
                 case .empty:
                     Text(Self.emptyText).auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink2)
+                        .padding(.horizontal, 8)
                         .padding(.top, 18)
                         .transition(.opacity)
                 case .failed, .ready:
                     EmptyView()
                 }
-                ForEach(rows, id: \.id) { row in
-                    SuggestionRowView(row: row, binary: binary,
-                                      open: { Task { await model.open(row) } },
-                                      act: { Task { await model.open(row, act: row.safety == .safe) } })
-                        .id(row.id)
-                        .transition(Motion.Rows.transition)
+                let groups = SuggestionGroups(rows: rows)
+                if !groups.safe.isEmpty {
+                    groupHeading(.safe, rows: groups.safe) { cleanAll }
+                    rowList(groups.safe)
+                }
+                if !groups.review.isEmpty {
+                    groupHeading(.review, rows: groups.review) { EmptyView() }
+                    rowList(groups.review)
                 }
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
                         Text(Self.couldntTellTitle).auditText()
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Tokens.ink)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Tokens.ink2)
                             .accessibilityAddTraits(.isHeader)
-                        Text(Self.couldntTellText).auditText()
+                        Text(Self.couldntTellText).auditText(allowsTruncation: true)
                             .font(.system(size: 12))
                             .foregroundStyle(Tokens.ink3)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .help(Self.couldntTellHelp)
                     }
+                    .padding(.horizontal, 8)
                     .padding(.top, 22)
-                    .padding(.bottom, 2)
+                    .padding(.bottom, 4)
                     ForEach(unsure, id: \.id) { row in
                         SuggestionRowView(row: row, binary: binary,
                                           open: { Task { await model.open(row) } },
@@ -212,21 +219,25 @@ struct SuggestionsList: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
                         .padding(.top, 14)
                 }
                 if let reading = Self.readingLine(reclaim.page?.pendingImages ?? 0) {
                     Text(reading).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
+                        .padding(.horizontal, 8)
                         .padding(.top, 10)
                 }
                 if let relevance, relevance.spotlightOff {
                     SpotlightNote(fallback: relevance.fallback, open: model.howStartsOpen)
+                        .padding(.horizontal, 8)
                         .padding(.top, 10)
                 }
                 if let line = Self.protectedLine(reclaim.page?.protectedCount ?? 0) {
                     Button { Task { await model.openProtected() } } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "lock.shield").font(.system(size: 11))
                             Text(line).auditText()
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                         }
@@ -237,7 +248,8 @@ struct SuggestionsList: View {
                     .font(.system(size: 12))
                     .help("See the files Grain kept out of suggestions")
                     .accessibilityLabel(line)
-                    .padding(.top, 10)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 14)
                 }
             }
             .scrollTargetLayout()
@@ -257,18 +269,64 @@ struct SuggestionsList: View {
         if let page = reclaim.page {
             let numbers = ReclaimNumbers(totals: page.totals, purgeable: page.purgeable, inTrash: page.inTrash,
                                          binary: binary)
-            ReclaimHeader(numbers: numbers) {
-                let safe = reclaim.safe
-                Button { Task { await model.cleanSafe() } } label: {
-                    Text(safe?.title(binary: binary) ?? "Clean safe items").auditText()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .disabled((safe?.count ?? 0) == 0 || model.trashing)
-                .fixedSize()
-            }
+            ReclaimHeader(numbers: numbers, style: .compact) { EmptyView() }
+                .padding(.horizontal, 8)
         } else if reclaim.error == nil {
-            PlaceholderHeader()
+            PlaceholderHeader().padding(.horizontal, 8)
+        }
+    }
+
+    /// The safe group's action: cleans every safe item (`SafeClean`); its
+    /// tooltip and VoiceOver label say how many and how much.
+    static let cleanAllTitle = "Clean all"
+
+    private var cleanAll: some View {
+        let safe = reclaim.safe
+        let full = safe?.title(binary: binary) ?? "Clean safe items"
+        return Button { Task { await model.cleanSafe() } } label: {
+            Text(Self.cleanAllTitle).auditText()
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .disabled((safe?.count ?? 0) == 0 || model.trashing)
+        .fixedSize()
+        .help(full)
+        .accessibilityLabel(full)
+    }
+
+    /// A group's heading: its safety's swatch, "Safe to clean · 7.3 GB",
+    /// and an optional action at the right.
+    private func groupHeading<A: View>(_ safety: SafetyLevel, rows: [SuggestionRow],
+                                       @ViewBuilder action: () -> A) -> some View {
+        let bytes = rows.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        return HStack(spacing: 8) {
+            SafetySwatch(safety: safety.grain)
+            HStack(spacing: 0) {
+                Text(SuggestionGroups.title(safety)).auditText()
+                    .foregroundStyle(Tokens.ink2)
+                Text(" · " + ByteFormat.string(bytes, binary: binary)).auditText()
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink3)
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            action()
+        }
+        .frame(minHeight: 24)
+        .padding(.horizontal, 8)
+        .padding(.top, 20)
+        .padding(.bottom, 4)
+    }
+
+    private func rowList(_ rows: [SuggestionRow]) -> some View {
+        ForEach(rows, id: \.id) { row in
+            SuggestionRowView(row: row, binary: binary,
+                              open: { Task { await model.open(row) } },
+                              act: { Task { await model.open(row, act: row.safety == .safe) } })
+                .id(row.id)
+                .transition(Motion.Rows.transition)
         }
     }
 
@@ -299,6 +357,44 @@ struct SuggestionsList: View {
         let names = SafeClean.list(rows.map(\.title))
         return "\(names) \(rows.count == 1 ? "needs" : "need") an administrator · Comes with the admin helper "
             + "(milestone 4)"
+    }
+}
+
+/// The rows split by safety, in their order (design 2026-11-18, B).
+struct SuggestionGroups {
+    var safe: [SuggestionRow]
+    var review: [SuggestionRow]
+
+    init(rows: [SuggestionRow]) {
+        safe = rows.filter { $0.safety == .safe }
+        review = rows.filter { $0.safety == .review }
+    }
+
+    static func title(_ safety: SafetyLevel) -> String {
+        switch safety {
+        case .safe: "Safe to clean"
+        case .review: "Review first"
+        }
+    }
+
+    /// "Safe to clean · 7.3 GB"
+    static func heading(_ safety: SafetyLevel, bytes: UInt64, binary: Bool = false) -> String {
+        "\(title(safety)) · \(ByteFormat.string(bytes, binary: binary))"
+    }
+}
+
+/// An 8 pt rounded square in a safety level's chart colour (the
+/// inspector ring's).
+struct SafetySwatch: View {
+    let safety: GrainSafety
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let theme: ThemeID = colorScheme == .dark ? .dark : .light
+        RoundedRectangle(cornerRadius: 2)
+            .fill(Color(nsColor: Palette.chartSafety(safety, theme: theme).nsColor))
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
     }
 }
 

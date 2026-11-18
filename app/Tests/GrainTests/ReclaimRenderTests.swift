@@ -191,27 +191,72 @@ extension WindowRenderTests {
 
         // MARK: - rows
 
-        @Test func rowShowsEvidenceLineAndDots() async {
+        @Test func rowIsTwoLinesWithoutTagOrEvidence() async {
             let text = SuggestionRowText(row: Self.row)
             #expect(text.evidence == "No container uses them · docker")
             #expect(text.sizeHelp == "15 GB on disk · 14 GB freed")
             #expect(text.actionTitle == "Review")
+            // VoiceOver still reads safety, confidence and the evidence.
+            #expect(text.accessibilityLabel.contains("review"))
+            #expect(text.accessibilityLabel.contains("No container uses them"))
             #expect(ConfidenceDots(confidence: .medium).dots == [true, true, false])
-            #expect(ConfidenceDots(confidence: .medium).dots.filter { $0 }.count == 2)
             #expect(ConfidenceDots(confidence: .high).dots == [true, true, true])
             #expect(ConfidenceDots(confidence: .low).dots == [true, false, false])
             #expect(ConfidenceLevel.medium.help == "Medium confidence: 1 signal")
             #expect(ConfidenceLevel.high.help == "High confidence: 3 signals agree")
             let view = SuggestionRowView(row: Self.row, open: {}, act: {})
                 .padding(.horizontal, 20).frame(width: 860).background(Tokens.sheet)
-            let (strings, rep) = await shownStrings(view, size: CGSize(width: 860, height: 90), name: "suggestion-row")
-            #expect(strings.contains("No container uses them"))
-            #expect(strings.contains(" · docker"))
+            let (strings, rep) = await shownStrings(view, size: CGSize(width: 860, height: 60), name: "suggestion-row")
             #expect(strings.contains("Docker images not used by any container"))
+            #expect(strings.contains("Downloaded again with docker pull"))
             #expect(strings.contains("14 GB"))
-            #expect(strings.contains("review"))
-            // The three dots sit just left of the tag: something is drawn there.
+            #expect(!strings.contains("review"))
+            #expect(!strings.contains("No container uses them"))
             #expect(rep.drawnSamples(pointWidth: 860, step: 2) > 200)
+        }
+
+        @Test func groupsSplitBySafetyKeepingOrder() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let rows = r.reclaim.rows
+            let groups = SuggestionGroups(rows: rows)
+            #expect(groups.safe.map(\.id) == rows.filter { $0.safety == .safe }.map(\.id))
+            #expect(groups.review.map(\.id) == rows.filter { $0.safety == .review }.map(\.id))
+            #expect(!groups.safe.isEmpty && !groups.review.isEmpty)
+            // Couldn't-tell rows sit only under their own line.
+            let unsure = Set(r.reclaim.couldntTellRows.map(\.id))
+            #expect(!unsure.isEmpty)
+            #expect(groups.review.allSatisfy { !unsure.contains($0.id) })
+            #expect(SuggestionGroups.heading(.safe, bytes: 7_300_000_000) == "Safe to clean · 7.3 GB")
+            #expect(SuggestionGroups.heading(.review, bytes: 31 * gb) == "Review first · 31 GB")
+        }
+
+        @Test func suggestionsDrawsGroupHeadings() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, windowWidth: 1280, model: r.model),
+                                                  size: CGSize(width: 1052, height: 1400), name: "suggestions-groups")
+            #expect(strings.contains("Safe to clean"))
+            #expect(strings.contains("Review first"))
+            #expect(strings.contains(SuggestionsList.cleanAllTitle))
+            #expect(!strings.contains { $0.hasPrefix("Clean ") && $0.contains("safe items") })
+            #expect(!strings.contains("safe"))
+            #expect(!strings.contains("review"))
+        }
+
+        @Test func allReviewRowsShowNoSafeHeading() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            guard let page = r.reclaim.page else { Issue.record("no page"); return }
+            var reviewOnly = page
+            reviewOnly.rows = page.rows.filter { $0.safety == .review }
+            r.reclaim.auditSeed(page: reviewOnly, safe: nil, detail: nil, protected: nil)
+            // The list alone: the inspector's legend names both groups.
+            let (strings, _) = await shownStrings(SuggestionsList(model: r.model).background(Tokens.sheet),
+                                                  size: CGSize(width: 760, height: 1200), name: "suggestions-review-only")
+            #expect(!strings.contains("Safe to clean"))
+            #expect(!strings.contains(SuggestionsList.cleanAllTitle))
+            #expect(strings.contains("Review first"))
         }
 
         // MARK: - the confirmation

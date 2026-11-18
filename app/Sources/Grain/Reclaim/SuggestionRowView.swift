@@ -65,12 +65,14 @@ struct SuggestionRowText: Equatable {
     }
 }
 
-/// One suggestion (mockup `confidence-on-rows.html`, C): a 34 pt icon
-/// tile; the title (13 pt semibold), the reason (12 pt `ink3`) and the
-/// evidence line (11 pt `ink3`, the claim in `ink2` 500 · its source);
-/// the confidence dots and the safety tag; the size (15 pt semibold, its
-/// on-disk size on hover); and the action. A click anywhere but the action
-/// opens it.
+/// One suggestion (design 2026-11-18, option B): a 28 pt icon tile; the
+/// title (13 pt semibold) over the reason (12 pt `ink3`, one line, the whole
+/// reason on hover); the confidence dots; the size (14 pt semibold, its
+/// on-disk size on hover); and a trailing slot: a chevron, or the action
+/// while the row is hovered or the action has focus. The action is always
+/// in the accessibility tree. The group heading says safe or review, so
+/// the row carries no tag; the evidence is in the detail's inspector. A
+/// click anywhere but the action opens it.
 struct SuggestionRowView: View {
     let row: SuggestionRow
     var binary = false
@@ -79,9 +81,15 @@ struct SuggestionRowView: View {
     /// The action button: "Move to Trash" opens the detail and asks to move
     /// it at once; "Review" opens the detail.
     let act: () -> Void
+    @State private var hovered = false
+    @FocusState private var actionFocused: Bool
+
+    /// The trailing slot's width: the small action button's.
+    static let actionWidth: CGFloat = 104
 
     var body: some View {
         let text = SuggestionRowText(row: row, binary: binary)
+        let showAction = hovered || actionFocused
         HStack(spacing: 12) {
             // A press anywhere but the action opens the row, never more
             // (a VoiceOver press too: the action is an element of its own).
@@ -95,71 +103,61 @@ struct SuggestionRowView: View {
             // replace the children's tooltips (final review M1).
             .accessibilityLabel(text.accessibilityLabel)
             .accessibilityIdentifier(row.id)
-            Button(action: act) {
-                Text(text.actionTitle).auditText()
-                    .frame(minWidth: 92)
+            ZStack(alignment: .trailing) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Tokens.ink3)
+                    .opacity(showAction ? 0 : 1)
+                    .accessibilityHidden(true)
+                Button(action: act) {
+                    Text(text.actionTitle).auditText()
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .focused($actionFocused)
+                .opacity(showAction ? 1 : 0)
+                .accessibilityLabel("\(text.actionTitle): \(row.title)")
             }
-            .controlSize(.regular)
-            .fixedSize()
-            .accessibilityLabel("\(text.actionTitle): \(row.title)")
+            .frame(width: Self.actionWidth, alignment: .trailing)
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 9)
+        .padding(.horizontal, 8)
+        .background(hovered ? Tokens.hover : Color.clear, in: RoundedRectangle(cornerRadius: 8))
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.line).frame(height: 0.5)
+            Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.horizontal, 8)
         }
+        .onHover { hovered = $0 }
+        .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: showAction)
     }
 
     private func summary(_ text: SuggestionRowText) -> some View {
         HStack(spacing: 12) {
             Image(systemName: text.symbol)
                 .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 16))
+                .font(.system(size: 14))
                 .foregroundStyle(Tokens.ink2)
-                .frame(width: 34, height: 34)
-                .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 9))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.title).auditText()
+                .frame(width: 28, height: 28)
+                .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(row.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Tokens.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(row.reason).auditText()
+                    .lineLimit(1)
+                Text(row.reason).auditText(allowsTruncation: true)
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if text.showsEvidence {
-                    HStack(spacing: 0) {
-                        Text(text.claim).auditText(allowsTruncation: true)
-                            .fontWeight(.medium)
-                            .foregroundStyle(Tokens.ink2)
-                            .layoutPriority(1)
-                        if !text.source.isEmpty {
-                            Text(text.source).auditText(allowsTruncation: true)
-                                .foregroundStyle(Tokens.ink3)
-                        }
-                    }
-                    .font(.system(size: 11))
                     .lineLimit(1)
-                    // One element, so its tooltip reaches the row's AXHelp
-                    // once, not once per Text (hand check 2026-11-15).
-                    .accessibilityElement(children: .combine)
-                    .help(text.evidence)
-                    .padding(.top, 1)
-                }
+                    .help(row.reason)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 6) {
-                ConfidenceDots(confidence: row.confidence)
-                SafetyTag(text: row.safety.tag, safety: row.safety.grain)
-            }
-            .fixedSize()
-            .frame(width: 84, alignment: .trailing)
+            ConfidenceDots(confidence: row.confidence)
             Text(text.size).auditText()
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
                 .fixedSize()
-                .frame(minWidth: 64, alignment: .trailing)
+                .frame(minWidth: 60, alignment: .trailing)
                 .help(text.sizeHelp ?? "")
         }
     }
