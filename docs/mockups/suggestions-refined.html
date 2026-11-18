@@ -71,6 +71,25 @@ button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
 #A .t{flex:none;max-width:45%}
 /* B */
 #B .r{height:50px;padding:0 6px}
+/* B2: more refined */
+#B2 .r{height:46px;padding:0 8px;border-bottom:none;border-radius:8px}
+#B2 .ic2{width:18px;text-align:center;color:var(--ink3);font-size:15px;flex:none}
+#B2 .t{font-weight:500}
+#B2 .why{font-size:11.5px}
+#B2 .sz{font-weight:500;font-size:13px;min-width:56px;color:var(--ink)}
+#B2 .unsure{font-size:11px;color:var(--ink3);white-space:nowrap}
+#B2 .gh{margin:22px 0 2px;padding:0 8px;font-size:11px;letter-spacing:.02em;text-transform:none;color:var(--ink3)}
+#B2 .gh .t2{color:var(--ink);font-weight:600;font-size:12px}
+#B2 .gh button{font-size:12px;padding:3px 10px;border-radius:6px;background:var(--accent);color:#fff}
+#B2 .more{display:flex;align-items:center;gap:6px;height:34px;padding:0 8px 0 38px;font-size:12px;color:var(--ink3)}
+#B2 .more b{font-weight:500;color:var(--accent)}
+#B2 .chev{width:14px;text-align:right}
+#B2 .r.hov{background:var(--hover)}
+#B2 .r.hov .chev{display:none}
+#B2 .act{display:none;font-size:12px;padding:3px 10px;border-radius:6px;box-shadow:inset 0 0 0 .5px var(--line2)}
+#B2 .r.hov .act{display:inline-block}
+@media (max-width:900px){.insp{display:none}.main{padding:18px 16px}.win{height:auto}}
+.tx{min-width:140px}
 /* C */
 #C .tb{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:16px}
 #C th{text-align:left;font-weight:500;color:var(--ink3);font-size:11px;padding:6px 8px;border-bottom:.5px solid var(--line)}
@@ -92,8 +111,34 @@ button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
 </style>
 </head>
 <body>
-<div class="top"><h1>Suggestions, refined: three directions</h1>
+<div class="top"><h1>Suggestions, refined</h1>
  <div class="seg"><button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="" class="on">Auto</button></div></div>
+
+<section class="opt" id="B2">
+ <h2>B, more refined (proposal)</h2>
+ <p class="d">Same groups, quieter rows. <b>1</b> No line between rows; a row lights up only when you point at it. <b>2</b> A plain grey icon instead of a grey tile. <b>3</b> Confidence shows only when Grain is <i>not</i> sure ("Fairly sure", "Not sure"); "Sure" rows show nothing. <b>4</b> Each group shows its 4 biggest rows, then "Show 6 more · 1.0 GB". <b>5</b> The bigger group comes first, so the 12 GB items are at the top. <b>6</b> Lighter weights: titles 500, sizes 500, and the chevron sits right after the size.</p>
+ <div class="win"><div class="main">
+  <div class="lab">You could free</div>
+  <div class="hl"><span class="big num">39 GB</span><span class="sub num">of 42 GB on disk</span></div>
+  <div class="hrow"><span class="quiet num" style="margin-left:0">Also 3.6 GB purgeable · 143 KB in the Trash <a href="#">Show Trash</a></span></div>
+  <div class="gh"><span class="sw" style="background:var(--review)"></span><span class="t2">Review first</span><span class="n num">31 GB</span></div>
+  <div class="r"><i class="ti ti-box ic2"></i><div class="tx"><div class="t">Claude's virtual machine image</div><div class="why">A virtual machine image the Claude app downloads to run tools</div></div><span class="unsure">Fairly sure</span><span class="sz num">12 GB</span><i class="ti ti-chevron-right chev"></i><button class="act">Review</button></div>
+  <div class="r hov"><i class="ti ti-cpu ic2"></i><div class="tx"><div class="t">Downloaded AI models</div><div class="why">Models a program downloaded into its cache folder</div></div><span class="sz num">4.2 GB</span><i class="ti ti-chevron-right chev"></i><button class="act">Review</button></div>
+  <div class="r"><i class="ti ti-app-window ic2"></i><div class="tx"><div class="t">Google Chrome</div><div class="why">Not opened in 25 months</div></div><span class="unsure">Fairly sure</span><span class="sz num">3.1 GB</span><i class="ti ti-chevron-right chev"></i><button class="act">Review</button></div>
+  <div class="r"><i class="ti ti-tool ic2"></i><div class="tx"><div class="t">Browser test binaries</div><div class="why">Browsers Playwright and Puppeteer downloaded to run tests</div></div><span class="sz num">2.3 GB</span><i class="ti ti-chevron-right chev"></i><button class="act">Review</button></div>
+  <div class="more">Show 26 more · 9.4 GB <i class="ti ti-chevron-down"></i></div>
+  <div class="gh"><span class="sw" style="background:var(--safe)"></span><span class="t2">Safe to clean</span><span class="n num">7.3 GB</span><button>Clean all</button></div>
+  <div class="r"><i class="ti ti-archive ic2"></i><div class="tx"><div class="t">App caches</div><div class="why">Files apps keep to start faster; each app makes them again</div></div><span class="sz num">4.0 GB</span><i class="ti ti-chevron-right chev"></i><button class="act">Move to Trash</button></div>
+  <div class="r"><i class="ti ti-package ic2"></i><div class="tx"><div class="t">npm download cache</div><div class="why">Copies of packages npm downloaded, kept so the next install is faster</div></div><span class="sz num">1.6 GB</span><i class="ti ti-chevron-right chev"></i><button class="act">Move to Trash</button></div>
+  <div class="r"><i class="ti ti-package ic2"></i><div class="tx"><div class="t">Homebrew download cache</div><div class="why">Installers Homebrew downloaded for packages you already installed</div></div><span class="sz num">704 MB</span><i class="ti ti-chevron-right chev"></i><button class="act">Move to Trash</button></div>
+  <div class="r"><i class="ti ti-refresh ic2"></i><div class="tx"><div class="t">App updater leftovers</div><div class="why">Updates apps downloaded and already installed</div></div><span class="sz num">406 MB</span><i class="ti ti-chevron-right chev"></i><button class="act">Move to Trash</button></div>
+  <div class="more">Show 5 more · 670 MB <i class="ti ti-chevron-down"></i></div>
+ </div>
+ <div class="insp"><div class="k">Suggestions</div><div class="rw"><div class="ring"></div><div class="rc"><div><b class="num">39 GB</b><span>frees</span></div></div></div>
+  <div class="lg"><span class="sw" style="background:var(--safe)"></span>Safe to clean<span class="v num">7.3 GB</span></div>
+  <div class="lg"><span class="sw" style="background:var(--review)"></span>Review first<span class="v num">31 GB</span></div></div>
+ </div>
+</section>
 
 <!-- ============ A ============ -->
 <section class="opt" id="A">

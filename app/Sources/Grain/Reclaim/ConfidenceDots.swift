@@ -20,6 +20,16 @@ extension ConfidenceLevel {
         }
     }
 
+    /// The word a suggestion row shows (design 2026-11-18, refined): none
+    /// when Grain is sure, so only the exceptions draw the eye.
+    var rowWord: String? {
+        switch self {
+        case .high: nil
+        case .medium: "Fairly sure"
+        case .low: "Not sure"
+        }
+    }
+
     /// The dots' hover text (design §34).
     var help: String {
         switch self {

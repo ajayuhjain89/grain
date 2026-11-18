@@ -183,14 +183,11 @@ struct SuggestionsList: View {
                 case .failed, .ready:
                     EmptyView()
                 }
-                let groups = SuggestionGroups(rows: rows)
-                if !groups.safe.isEmpty {
-                    groupHeading(.safe, rows: groups.safe) { cleanAll }
-                    rowList(groups.safe)
-                }
-                if !groups.review.isEmpty {
-                    groupHeading(.review, rows: groups.review) { EmptyView() }
-                    rowList(groups.review)
+                ForEach(SuggestionGroups(rows: rows).ordered, id: \.safety) { group in
+                    groupHeading(group.safety, bytes: group.bytes) {
+                        if group.safety == .safe { cleanAll }
+                    }
+                    groupRows(group.rows, key: group.key)
                 }
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
@@ -198,7 +195,7 @@ struct SuggestionsList: View {
                         SafetySwatch(safety: .protected)
                         Text(Self.couldntTellTitle).auditText()
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Tokens.ink2)
+                            .foregroundStyle(Tokens.ink)
                             .accessibilityAddTraits(.isHeader)
                         Text(Self.couldntTellText).auditText(allowsTruncation: true)
                             .font(.system(size: 12))
@@ -209,12 +206,9 @@ struct SuggestionsList: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 22)
                     .padding(.bottom, 4)
-                    ForEach(unsure, id: \.id) { row in
-                        SuggestionRowView(row: row, binary: binary,
-                                          open: { Task { await model.open(row) } },
-                                          act: { Task { await model.open(row) } })
-                            .id(row.id)
-                    }
+                    groupRows(unsure, key: SuggestionGroups.couldntTellKey, act: { row in
+                        Task { await model.open(row) }
+                    })
                 }
                 if let note = Self.adminNote(reclaim.adminOnlyRows) {
                     Text(note).auditText()
@@ -298,19 +292,19 @@ struct SuggestionsList: View {
 
     /// A group's heading: its safety's swatch, "Safe to clean · 7.3 GB",
     /// and an optional action at the right.
-    private func groupHeading<A: View>(_ safety: SafetyLevel, rows: [SuggestionRow],
+    private func groupHeading<A: View>(_ safety: SafetyLevel, bytes: UInt64,
                                        @ViewBuilder action: () -> A) -> some View {
-        let bytes = rows.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             SafetySwatch(safety: safety.grain)
-            HStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(SuggestionGroups.title(safety)).auditText()
-                    .foregroundStyle(Tokens.ink2)
-                Text(" · " + ByteFormat.string(bytes, binary: binary)).auditText()
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Tokens.ink)
+                Text(ByteFormat.string(bytes, binary: binary)).auditText()
+                    .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(Tokens.ink3)
             }
-            .font(.system(size: 12, weight: .semibold))
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -322,13 +316,42 @@ struct SuggestionsList: View {
         .padding(.bottom, 4)
     }
 
-    private func rowList(_ rows: [SuggestionRow]) -> some View {
-        ForEach(rows, id: \.id) { row in
+    /// A group's rows: its first `SuggestionGroups.shown`, then "Show 26
+    /// more · 9.4 GB" (or "Show fewer" once open). `act` defaults to the
+    /// row's action: a safe row goes straight to the confirmation.
+    @ViewBuilder private func groupRows(_ rows: [SuggestionRow], key: String,
+                                        act: ((SuggestionRow) -> Void)? = nil) -> some View {
+        let expanded = model.expandedGroups.contains(key)
+        let shown = SuggestionGroups.visible(rows, expanded: expanded)
+        ForEach(shown, id: \.id) { row in
             SuggestionRowView(row: row, binary: binary,
                               open: { Task { await model.open(row) } },
-                              act: { Task { await model.open(row, act: row.safety == .safe) } })
+                              act: {
+                                  if let act { act(row) } else {
+                                      Task { await model.open(row, act: row.safety == .safe) }
+                                  }
+                              })
                 .id(row.id)
                 .transition(Motion.Rows.transition)
+        }
+        if let line = SuggestionGroups.toggleLine(rows, expanded: expanded, binary: binary) {
+            Button {
+                if expanded { model.expandedGroups.remove(key) } else { model.expandedGroups.insert(key) }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(line).auditText()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink3)
+                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 38)
+            .accessibilityValue(expanded ? "expanded" : "collapsed")
         }
     }
 
@@ -362,14 +385,50 @@ struct SuggestionsList: View {
     }
 }
 
-/// The rows split by safety, in their order (design 2026-11-18, B).
+/// The rows split by safety, in their order (design 2026-11-18, B,
+/// refined): the group that frees more first (safe first on a tie), each
+/// showing its first `shown` rows until opened.
 struct SuggestionGroups {
+    struct Group {
+        var safety: SafetyLevel
+        var rows: [SuggestionRow]
+        var bytes: UInt64 { rows.reduce(0) { $0.saturatingAdd($1.reclaimable) } }
+        var key: String { safety == .safe ? "safe" : "review" }
+    }
+
     var safe: [SuggestionRow]
     var review: [SuggestionRow]
+
+    /// "Couldn't tell"'s key in `SuggestionsModel.expandedGroups`.
+    static let couldntTellKey = "couldntTell"
+    /// How many rows a closed group shows.
+    static let shown = 4
 
     init(rows: [SuggestionRow]) {
         safe = rows.filter { $0.safety == .safe }
         review = rows.filter { $0.safety == .review }
+    }
+
+    /// The non-empty groups, the one that frees more first.
+    var ordered: [Group] {
+        let s = Group(safety: .safe, rows: safe), r = Group(safety: .review, rows: review)
+        return (r.bytes > s.bytes ? [r, s] : [s, r]).filter { !$0.rows.isEmpty }
+    }
+
+    /// The rows a group shows: all when open, or when hiding would leave
+    /// just one row behind "Show 1 more".
+    static func visible(_ rows: [SuggestionRow], expanded: Bool) -> [SuggestionRow] {
+        expanded || rows.count <= shown + 1 ? rows : Array(rows.prefix(shown))
+    }
+
+    /// "Show 26 more · 9.4 GB" while closed, "Show fewer" while open; none
+    /// when the group shows everything anyway.
+    static func toggleLine(_ rows: [SuggestionRow], expanded: Bool, binary: Bool = false) -> String? {
+        guard rows.count > shown + 1 else { return nil }
+        if expanded { return "Show fewer" }
+        let hidden = rows.dropFirst(shown)
+        let bytes = hidden.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        return "Show \(hidden.count) more · \(ByteFormat.string(bytes, binary: binary))"
     }
 
     static func title(_ safety: SafetyLevel) -> String {

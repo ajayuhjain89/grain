@@ -65,14 +65,16 @@ struct SuggestionRowText: Equatable {
     }
 }
 
-/// One suggestion (design 2026-11-18, option B): a 28 pt icon tile; the
-/// title (13 pt semibold) over the reason (12 pt `ink3`, one line, the whole
-/// reason on hover); the confidence dots; the size (14 pt semibold, its
-/// on-disk size on hover); and a trailing slot: a chevron, or the action
-/// while the row is hovered or the action has focus. The action is always
-/// in the accessibility tree. The group heading says safe or review, so
-/// the row carries no tag; the evidence is in the detail's inspector. A
-/// click anywhere but the action opens it.
+/// One suggestion (design 2026-11-18, option B, refined): a plain 15 pt
+/// `ink3` icon; the title (13 pt medium) over the reason (12 pt `ink3`, one
+/// line, the whole reason on hover); a slot with the confidence word when
+/// Grain isn't sure ("Fairly sure", "Not sure"), or the action while the row
+/// is hovered or the action has focus; the size (13 pt medium, its on-disk
+/// size on hover); and a chevron. No lines between rows: a hovered row
+/// takes the `hover` fill. The action is always in the accessibility tree;
+/// a hidden one takes no clicks. The group heading says safe or review;
+/// the evidence is in the detail's inspector. A click anywhere but the
+/// action opens it.
 struct SuggestionRowView: View {
     let row: SuggestionRow
     var binary = false
@@ -87,7 +89,7 @@ struct SuggestionRowView: View {
     /// hover nor focus.
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
-    /// The trailing slot's width: the small action button's.
+    /// The slot's width: the small "Move to Trash" button's.
     static let actionWidth: CGFloat = 104
 
     var body: some View {
@@ -97,7 +99,7 @@ struct SuggestionRowView: View {
             // A press anywhere but the action opens the row, never more
             // (a VoiceOver press too: the action is an element of its own).
             Button(action: open) {
-                summary(text)
+                lead(text)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -108,17 +110,22 @@ struct SuggestionRowView: View {
             .accessibilityIdentifier(row.id)
             ZStack(alignment: .trailing) {
                 // The slot itself opens the row, like the rest of it; only
-                // the shown action acts (a hidden one never takes a click).
+                // the shown action acts.
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture(perform: open)
                     .accessibilityHidden(true)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Tokens.ink3)
-                    .opacity(showAction ? 0 : 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                if let word = row.confidence.rowWord {
+                    Text(word).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize()
+                        .opacity(showAction ? 0 : 1)
+                        .allowsHitTesting(false)
+                        .help(row.confidence.help)
+                        // VoiceOver reads it in the row's label already.
+                        .accessibilityHidden(true)
+                }
                 Button(action: act) {
                     Text(text.actionTitle).auditText()
                 }
@@ -131,32 +138,44 @@ struct SuggestionRowView: View {
                 .allowsHitTesting(showAction)
                 .accessibilityLabel("\(text.actionTitle): \(row.title)")
             }
-            .frame(width: Self.actionWidth, alignment: .trailing)
+            .frame(width: Self.actionWidth, height: 24, alignment: .trailing)
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    Text(text.size).auditText()
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.ink)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(minWidth: 56, alignment: .trailing)
+                        .help(text.sizeHelp ?? "")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Tokens.ink3)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .padding(.horizontal, 8)
         .background(hovered ? Tokens.hover : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.horizontal, 8)
-        }
         .onHover { hovered = $0 }
         .onDisappear { hovered = false }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: showAction)
     }
 
-    private func summary(_ text: SuggestionRowText) -> some View {
+    private func lead(_ text: SuggestionRowText) -> some View {
         HStack(spacing: 12) {
             Image(systemName: text.symbol)
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 14))
-                .foregroundStyle(Tokens.ink2)
-                .frame(width: 28, height: 28)
-                // On the hovered row's own `hover` fill the tile would
-                // vanish: it takes the sheet there.
-                .background(hovered ? Tokens.sheet : Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
+                .font(.system(size: 15))
+                .foregroundStyle(Tokens.ink3)
+                .frame(width: 18)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).auditText(allowsTruncation: true)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
                 Text(row.reason).auditText(allowsTruncation: true)
@@ -166,15 +185,6 @@ struct SuggestionRowView: View {
                     .help(row.reason)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            ConfidenceDots(confidence: row.confidence)
-            Text(text.size).auditText()
-                .font(.system(size: 14, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(minWidth: 60, alignment: .trailing)
-                .help(text.sizeHelp ?? "")
         }
     }
 }

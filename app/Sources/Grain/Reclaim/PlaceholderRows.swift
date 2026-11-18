@@ -33,7 +33,7 @@ struct PlaceholderRows: View {
         HStack(spacing: 12) {
             switch style {
             case .suggestion:
-                RoundedRectangle(cornerRadius: 8).fill(Tokens.hover).frame(width: 28, height: 28)
+                RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 18, height: 18)
             case .junk:
                 Color.clear.frame(width: 14, height: 14)
                 RoundedRectangle(cornerRadius: 3).fill(Tokens.hover).frame(width: 14, height: 14)
@@ -49,17 +49,20 @@ struct PlaceholderRows: View {
             }
             .frame(height: 32)
             if style == .suggestion {
-                Self.bar(width: 19, height: 5)
+                Color.clear.frame(width: SuggestionRowView.actionWidth, height: 1)
             }
             Self.bar(width: 52, height: 14).frame(minWidth: 64, alignment: .trailing)
             if style == .suggestion {
-                Color.clear.frame(width: SuggestionRowView.actionWidth, height: 1)
+                Color.clear.frame(width: 10, height: 1)
             }
         }
-        .padding(.vertical, style == .suggestion ? 9 : 6)
+        .padding(.vertical, style == .suggestion ? 8 : 6)
         .padding(.horizontal, style == .suggestion ? 8 : 0)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.horizontal, style == .suggestion ? 8 : 0)
+            // Suggestion rows have no lines between them.
+            if style != .suggestion {
+                Rectangle().fill(Tokens.line).frame(height: 0.5)
+            }
         }
     }
 

@@ -212,7 +212,61 @@ extension WindowRenderTests {
             #expect(strings.contains("14 GB"))
             #expect(!strings.contains("review"))
             #expect(!strings.contains("No container uses them"))
+            // Not sure enough to stay quiet: the word, not dots.
+            #expect(strings.contains("Fairly sure"))
             #expect(rep.drawnSamples(pointWidth: 860, step: 2) > 200)
+            #expect(ConfidenceLevel.high.rowWord == nil)
+            #expect(ConfidenceLevel.medium.rowWord == "Fairly sure")
+            #expect(ConfidenceLevel.low.rowWord == "Not sure")
+        }
+
+        private static func rows(_ n: Int, safety: SafetyLevel, each: UInt64) -> [SuggestionRow] {
+            (0..<n).map { i in
+                var r = Self.row
+                r.id = "\(safety)-\(i):x"
+                r.safety = safety
+                r.reclaimable = each
+                return r
+            }
+        }
+
+        @Test func biggerGroupComesFirst() {
+            let small = Self.rows(9, safety: .safe, each: gb)
+            let big = Self.rows(3, safety: .review, each: 10 * gb)
+            #expect(SuggestionGroups(rows: small + big).ordered.map(\.safety) == [.review, .safe])
+            #expect(SuggestionGroups(rows: Self.rows(2, safety: .safe, each: 20 * gb) + big).ordered.map(\.safety)
+                == [.safe, .review])
+            // A tie: safe first. One group: only it.
+            #expect(SuggestionGroups(rows: Self.rows(1, safety: .safe, each: gb) + Self.rows(1, safety: .review, each: gb))
+                .ordered.map(\.safety) == [.safe, .review])
+            #expect(SuggestionGroups(rows: big).ordered.map(\.safety) == [.review])
+        }
+
+        @Test func groupsShowFourThenMore() {
+            let ten = Self.rows(10, safety: .review, each: gb)
+            #expect(SuggestionGroups.visible(ten, expanded: false).map(\.id) == ten.prefix(4).map(\.id))
+            #expect(SuggestionGroups.visible(ten, expanded: true).count == 10)
+            #expect(SuggestionGroups.toggleLine(ten, expanded: false) == "Show 6 more · 6.0 GB")
+            #expect(SuggestionGroups.toggleLine(ten, expanded: true) == "Show fewer")
+            // Never "Show 1 more": five rows all show.
+            let five = Self.rows(5, safety: .review, each: gb)
+            #expect(SuggestionGroups.visible(five, expanded: false).count == 5)
+            #expect(SuggestionGroups.toggleLine(five, expanded: false) == nil)
+        }
+
+        @Test @MainActor func moreLineOpensTheGroupAndItStaysOpen() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            guard var page = r.reclaim.page else { Issue.record("no page"); return }
+            page.rows = Self.rows(10, safety: .review, each: gb)
+            r.reclaim.auditSeed(page: page, safe: nil, detail: nil, protected: nil)
+            let list = SuggestionsList(model: r.model).background(Tokens.sheet)
+            let (closed, _) = await shownStrings(list, size: CGSize(width: 760, height: 1200), name: "suggestions-more")
+            #expect(closed.contains("Show 6 more · 6.0 GB"))
+            r.model.expandedGroups.insert("review")
+            let (open, _) = await shownStrings(list, size: CGSize(width: 760, height: 1200), name: "suggestions-fewer")
+            #expect(open.contains("Show fewer"))
+            #expect(!open.contains("Show 6 more · 6.0 GB"))
         }
 
         @Test func groupsSplitBySafetyKeepingOrder() async {

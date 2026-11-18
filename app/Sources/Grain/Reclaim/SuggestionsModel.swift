@@ -34,6 +34,10 @@ final class SuggestionsModel {
     /// The row at the top of the list: the list comes back there after the
     /// detail view.
     var listAnchor: String?
+    /// The list's groups opened past their first rows ("Show N more"), by
+    /// `SuggestionGroups.Group.key`; kept here so they stay open across the
+    /// detail view.
+    var expandedGroups: Set<String> = []
     /// How far the list is scrolled, in points (what it last reported).
     @ObservationIgnored var listOffset: CGFloat = 0
     /// The command the detail view asks to run; the command sheet shows
