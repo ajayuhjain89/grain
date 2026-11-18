@@ -40,6 +40,36 @@ struct ReclaimNumbers: Equatable {
     var trashPill: String? {
         inTrash == 0 ? nil : "\(format(inTrash)) in the Trash · empty it to free the space"
     }
+
+    // MARK: the compact style (Suggestions, design 2026-11-18)
+
+    /// "of 61 GB on disk", only when the on-disk size differs.
+    var onDiskShort: String? {
+        totals.onDisk == totals.reclaimable ? nil : "of \(format(totals.onDisk)) on disk"
+    }
+
+    /// "3.0 GB is shared with other files": the short line's tooltip.
+    var sharedHelp: String? {
+        let shared = totals.onDisk.saturatingSubtract(totals.reclaimable)
+        return shared == 0 ? nil : "\(format(shared)) is shared with other files"
+    }
+
+    /// "Also 4.0 GB purgeable · 6.2 GB in the Trash": one quiet line for
+    /// both pills, either part alone; none when both are zero.
+    var quietLine: String? {
+        var parts: [String] = []
+        if purgeable > 0 { parts.append("\(format(purgeable)) purgeable") }
+        if inTrash > 0 { parts.append("\(format(inTrash)) in the Trash") }
+        return parts.isEmpty ? nil : "Also " + parts.joined(separator: " · ")
+    }
+
+    /// The quiet line's tooltip: what the pills explained.
+    var quietHelp: String {
+        var parts: [String] = []
+        if purgeable > 0 { parts.append("macOS frees purgeable space by itself.") }
+        if inTrash > 0 { parts.append("Empty the Trash to free its space.") }
+        return parts.joined(separator: " ")
+    }
 }
 
 /// The header of Suggestions and Junk files (mockup `three-numbers.html`,
@@ -47,12 +77,70 @@ struct ReclaimNumbers: Equatable {
 /// tabular with the on-disk line beside it in 12 pt `ink3`, then the
 /// primary action and, apart from it, the grey purgeable and Trash pills.
 struct ReclaimHeader<Action: View>: View {
+    /// `.pills`: the three-numbers layout (Junk files). `.compact`: the
+    /// number, a short on-disk line and one quiet line for purgeable and the
+    /// Trash; the action is drawn elsewhere (Suggestions, design 2026-11-18).
+    enum Style { case pills, compact }
+
     let numbers: ReclaimNumbers
+    var style: Style = .pills
     @ViewBuilder let action: () -> Action
     /// "Show Trash": opens `~/.Trash` in Finder.
     var showTrash: @MainActor () -> Void = { ReclaimHeaderActions.showTrash() }
 
+    init(numbers: ReclaimNumbers, style: Style = .pills, @ViewBuilder action: @escaping () -> Action,
+         showTrash: @escaping @MainActor () -> Void = { ReclaimHeaderActions.showTrash() }) {
+        self.numbers = numbers
+        self.style = style
+        self.action = action
+        self.showTrash = showTrash
+    }
+
     var body: some View {
+        switch style {
+        case .pills: pills
+        case .compact: compact
+        }
+    }
+
+    private var compact: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(ReclaimNumbers.label).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                headline
+                if let line = numbers.onDiskShort {
+                    Text(line).auditText()
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.ink3)
+                        .help(numbers.sharedHelp ?? "")
+                }
+            }
+            if let quiet = numbers.quietLine {
+                HStack(spacing: 8) {
+                    Text(quiet).auditText()
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(Tokens.ink3)
+                        .help(numbers.quietHelp)
+                    if numbers.inTrash > 0 {
+                        Button(action: showTrash) {
+                            Text("Show Trash").auditText()
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Tokens.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open the Trash in Finder")
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    private var pills: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(ReclaimNumbers.label).auditText()
                 .font(.system(size: 12))

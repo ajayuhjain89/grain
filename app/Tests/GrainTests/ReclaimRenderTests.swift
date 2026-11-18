@@ -167,6 +167,28 @@ extension WindowRenderTests {
             #expect(strings.contains("58 GB"))
         }
 
+        @Test func compactHeaderIsOneQuietLine() async {
+            let totals = TotalsRec(onDisk: 61 * gb, reclaimable: 58 * gb, shared: 3 * gb)
+            let n = ReclaimNumbers(totals: totals, purgeable: 4 * gb, inTrash: 6_200_000_000)
+            #expect(n.onDiskShort == "of 61 GB on disk")
+            #expect(n.sharedHelp == "3.0 GB is shared with other files")
+            #expect(n.quietLine == "Also 4.0 GB purgeable · 6.2 GB in the Trash")
+            #expect(ReclaimNumbers(totals: totals, purgeable: 4 * gb).quietLine == "Also 4.0 GB purgeable")
+            #expect(ReclaimNumbers(totals: totals, inTrash: 6_200_000_000).quietLine == "Also 6.2 GB in the Trash")
+            #expect(ReclaimNumbers(totals: totals).quietLine == nil)
+            #expect(ReclaimNumbers(totals: TotalsRec(onDisk: gb, reclaimable: gb, shared: 0)).onDiskShort == nil)
+            let (strings, _) = await shownStrings(ReclaimHeader(numbers: n, style: .compact) { Button("Clean") {} }
+                .padding(20).frame(width: 900, alignment: .leading).background(Tokens.sheet),
+                size: CGSize(width: 900, height: 140), name: "reclaim-header-compact")
+            #expect(strings.contains("58 GB"))
+            #expect(strings.contains("of 61 GB on disk"))
+            #expect(strings.contains("Also 4.0 GB purgeable · 6.2 GB in the Trash"))
+            #expect(strings.contains("Show Trash"))
+            #expect(!strings.contains(n.purgeablePill ?? "-"))
+            #expect(!strings.contains(n.trashPill ?? "-"))
+            #expect(!strings.contains("Clean"))
+        }
+
         // MARK: - rows
 
         @Test func rowShowsEvidenceLineAndDots() async {
