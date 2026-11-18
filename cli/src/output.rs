@@ -243,6 +243,111 @@ pub fn render_junk(r: &JunkReport) -> String {
     out
 }
 
+/// One copy in a group of `grain dupes`.
+#[derive(Debug, Serialize)]
+pub struct DupeCopy {
+    /// The path as Finder shows it.
+    pub path: String,
+    /// The copy Grain keeps.
+    pub keeps: bool,
+}
+
+/// One group of `grain dupes`.
+#[derive(Debug, Serialize)]
+pub struct DupeGroupRow {
+    /// `file`, `folder` or `clone`.
+    pub kind: &'static str,
+    /// Logical bytes of one copy.
+    pub bytes_each: u64,
+    /// Every copy, in index order.
+    pub copies: Vec<DupeCopy>,
+    /// Bytes removing every copy but the keeper would free.
+    pub frees: u64,
+}
+
+/// Two sibling projects that look like versions of one another.
+#[derive(Debug, Serialize)]
+pub struct SimilarRow {
+    pub folders: Vec<String>,
+    /// The one most recently worked on.
+    pub newest: String,
+    /// `root_commit`, `remote` or `source_overlap`.
+    pub reason: &'static str,
+    /// For `source_overlap`: the share of identical source files, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlap_percent: Option<u8>,
+}
+
+/// `grain dupes`.
+#[derive(Debug, Serialize)]
+pub struct DupesReport {
+    pub root: String,
+    /// Smallest file looked at, in bytes.
+    pub min_size: u64,
+    /// Largest `frees` first.
+    pub groups: Vec<DupeGroupRow>,
+    pub similar_projects: Vec<SimilarRow>,
+    /// Files that couldn't be read.
+    pub unreadable: u32,
+    /// What removing every copy but the keepers would free, each file
+    /// counted once.
+    pub total_reclaimable: u64,
+}
+
+pub fn render_dupes(r: &DupesReport) -> String {
+    let mut out = String::new();
+    if r.groups.is_empty() {
+        out.push_str("No duplicates.\n");
+    } else {
+        let _ = writeln!(
+            out,
+            "You could free {} · {} group{}",
+            fmt_bytes(r.total_reclaimable),
+            fmt_count(r.groups.len() as u64),
+            if r.groups.len() == 1 { "" } else { "s" }
+        );
+        for g in &r.groups {
+            let what = match g.kind {
+                "folder" => "folder",
+                "clone" => "clone",
+                _ => "file",
+            };
+            let _ = writeln!(
+                out,
+                "\n{:>10}  {} copies of a {} {what}",
+                fmt_bytes(g.frees),
+                g.copies.len(),
+                fmt_bytes(g.bytes_each)
+            );
+            for c in &g.copies {
+                let mark = if c.keeps { "keeps" } else { "" };
+                let _ = writeln!(out, "  {mark:<5}  {}", printable(&c.path));
+            }
+        }
+    }
+    if !r.similar_projects.is_empty() {
+        out.push_str("\nSimilar projects\n");
+        for s in &r.similar_projects {
+            let names: Vec<String> = s
+                .folders
+                .iter()
+                .map(|f| printable(f).into_owned())
+                .collect();
+            let _ = writeln!(out, "  {}", names.join("  ·  "));
+        }
+    }
+    if r.unreadable > 0 {
+        let n = r.unreadable;
+        let _ = writeln!(
+            out,
+            "Couldn't read {} file{}",
+            fmt_count(u64::from(n)),
+            if n == 1 { "" } else { "s" }
+        );
+    }
+    out
+}
+
 /// `s` with control characters escaped (`\n`, `\t`, `\u{1b}`), for one-line
 /// human output.
 pub fn printable(s: &str) -> Cow<'_, str> {

@@ -5,11 +5,14 @@
 //! id, the [`RULES_VERSION`] the index was classified with, the index, and
 //! the index's bundle infos ([`super::BundleInfo`]) by node id. Format 2,
 //! the same without the bundle infos, still loads (with none).
+//! The index is stored with its built-in classification
+//! ([`Index::builtin_category`]): a user-rules overlay is never saved, and
+//! the caller applies it again after loading.
 //! A snapshot comes from disk, so [`load`] treats it as untrusted:
 //! anything corrupt, truncated, from another version or structurally invalid
 //! is an error (`Io` with `InvalidData`), never a panic.
 
-use super::{BundleInfo, Index, NodeId};
+use super::{BuiltinView, BundleInfo, Index, NodeId};
 use crate::classify::RULES_VERSION;
 use crate::error::io_error;
 use crate::{GrainError, Result};
@@ -47,7 +50,9 @@ struct Payload {
 struct PayloadRef<'a> {
     fsevents_id: u64,
     rules_version: u32,
-    index: &'a Index,
+    /// The index with its built-in classification: user rules are never
+    /// saved (they are applied again after every load).
+    index: BuiltinView<'a>,
     bundles: Vec<(u32, &'a BundleInfo)>,
 }
 
@@ -242,7 +247,7 @@ fn write_file(
         let payload = PayloadRef {
             fsevents_id,
             rules_version,
-            index,
+            index: BuiltinView(index),
             bundles: index.bundles().map(|(id, b)| (id.0, b)).collect(),
         };
         bincode::serialize_into(&mut body, &payload).map_err(|e| match *e {
@@ -315,6 +320,8 @@ pub fn load_with_meta(path: &Path) -> Result<LoadedSnapshot> {
         .validate()
         .map_err(|msg| invalid(path, format!("invalid snapshot: {msg}")))?;
     let mut index = payload.index;
+    // Device numbers don't survive a restart.
+    index.refresh_root_dev();
     // `set_bundle` drops ids out of range: the file is untrusted.
     for (id, info) in payload.bundles {
         index.set_bundle(NodeId(id), info);
@@ -565,6 +572,38 @@ mod tests {
         assert_eq!(back.index.bundles().count(), 0);
         assert!(reads_version(2) && reads_version(3));
         assert!(!reads_version(1) && !reads_version(4));
+    }
+
+    #[test]
+    fn load_takes_the_root_device_from_the_disk_after_a_restart() {
+        let mut f = Fixture::new();
+        f.file("a/x.bin", 10_000);
+        let mut idx = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        let real = idx.root_dev();
+        let x = idx.find(&idx.root_path().join("a/x.bin")).unwrap();
+        // A restart renumbered the device the scan saw.
+        idx.set_root_dev(real.wrapping_add(1));
+        assert!(crate::safety::recheck(&idx, x).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.bin");
+        save(&idx, 1, &path).unwrap();
+        let (back, _) = load(&path).unwrap();
+        assert_eq!(back.root_dev(), real);
+        assert!(crate::safety::recheck(&back, x).is_ok());
+
+        // A root that is another folder now keeps the stored number.
+        std::fs::rename(f.root(), tmp.path().join("moved")).unwrap();
+        std::fs::create_dir(f.root()).unwrap();
+        let (other, _) = load(&path).unwrap();
+        assert_eq!(other.root_dev(), real.wrapping_add(1));
+        std::fs::remove_dir(f.root()).unwrap();
+        std::fs::rename(tmp.path().join("moved"), f.root()).unwrap();
     }
 
     #[test]

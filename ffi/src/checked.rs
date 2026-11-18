@@ -115,13 +115,22 @@ pub(crate) fn protects_only_itself(index: &Index, id: NodeId) -> bool {
         && node.safety == Safety::Protected as u8
         && node.flags & (flags::IN_PACKAGE | flags::PROTECTED) == 0
         && !matches!(
-            grain_core::classify::Category::from_u8(node.category),
+            // The built-in category: a category rule never changes a lock.
+            grain_core::classify::Category::from_u8(index.builtin_category(id)),
             Some(
                 grain_core::classify::Category::OtherAccounts
                     | grain_core::classify::Category::MacOS
             )
         )
         && grain_core::safety::protects_only_itself(&display(index, id))
+}
+
+/// Whether live `id` lies inside a package (an app bundle and the like).
+pub(crate) fn in_package(index: &Index, id: NodeId) -> bool {
+    index.is_live(id)
+        && index
+            .try_node(id)
+            .is_some_and(|n| n.has(grain_core::index::flags::IN_PACKAGE))
 }
 
 /// Whether `id` is a live folder.
@@ -372,4 +381,68 @@ pub(crate) fn user_files(index: &Index, home: &str) -> Vec<(NodeId, String)> {
         }
     }
     out
+}
+
+/// What the Duplicates screen reads about one live copy.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CopyFacts {
+    pub(crate) inode: u64,
+    pub(crate) mtime: i64,
+    pub(crate) logical: u64,
+    pub(crate) allocated: u64,
+    /// The shown category (a user rule's when one applies).
+    pub(crate) category: u8,
+    pub(crate) protected: bool,
+}
+
+/// [`CopyFacts`] of `id`, `None` unless it is live.
+pub(crate) fn copy_facts(index: &Index, id: NodeId) -> Option<CopyFacts> {
+    if !index.is_live(id) {
+        return None;
+    }
+    let n = index.try_node(id)?;
+    Some(CopyFacts {
+        inode: n.inode,
+        mtime: n.mtime,
+        logical: n.logical,
+        allocated: n.allocated,
+        category: n.category,
+        protected: n.safety == Safety::Protected as u8,
+    })
+}
+
+/// Every live regular file below live folder `dir`, with its path relative
+/// to `dir` (`/`-separated bytes); `None` when there are more than `max`.
+pub(crate) fn files_below(
+    index: &Index,
+    dir: NodeId,
+    max: usize,
+) -> Option<Vec<(Vec<u8>, NodeId)>> {
+    let mut out = Vec::new();
+    if !is_dir(index, dir) {
+        return Some(out);
+    }
+    let mut stack: Vec<(NodeId, Vec<u8>)> = vec![(dir, Vec::new())];
+    while let Some((d, rel)) = stack.pop() {
+        for c in index.children(d) {
+            if !index.is_live(c) {
+                continue;
+            }
+            let Some(n) = index.try_node(c) else { continue };
+            let mut path = rel.clone();
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(index.try_name(c).unwrap_or_default());
+            if n.is_dir() {
+                stack.push((c, path));
+            } else if n.is_file() {
+                if out.len() == max {
+                    return None;
+                }
+                out.push((path, c));
+            }
+        }
+    }
+    Some(out)
 }

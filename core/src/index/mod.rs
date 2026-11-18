@@ -333,7 +333,52 @@ impl IndexBuilder {
             root_path: self.root_path,
             root_dev: self.root_dev,
             bundles: BTreeMap::new(),
+            builtin: Vec::new(),
         }
+    }
+}
+
+/// An [`Index`] encoded as its own `Serialize` encodes it, but with every
+/// node's built-in category and group ([`Index::builtin_category`]) in place
+/// of the shown ones: what a snapshot stores. Same fields, same order, so the
+/// bytes decode as an [`Index`].
+pub(crate) struct BuiltinView<'a>(pub(crate) &'a Index);
+
+struct BuiltinNodes<'a>(&'a Index);
+
+impl Serialize for BuiltinNodes<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let index = self.0;
+        let mut seq = s.serialize_seq(Some(index.nodes.len()))?;
+        for (i, n) in index.nodes.iter().enumerate() {
+            match index.builtin.get(i) {
+                Some(&(category, group)) if (category, group) != (n.category, n.group) => {
+                    seq.serialize_element(&Node {
+                        category,
+                        group,
+                        ..n.clone()
+                    })?;
+                }
+                _ => seq.serialize_element(n)?,
+            }
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for BuiltinView<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let index = self.0;
+        // The fields `#[derive(Serialize)]` writes for `Index`, in order
+        // (`bundles` and `builtin` are skipped there too).
+        let mut st = s.serialize_struct("Index", 4)?;
+        st.serialize_field("nodes", &BuiltinNodes(index))?;
+        st.serialize_field("names", &index.names)?;
+        st.serialize_field("root_path", &index.root_path)?;
+        st.serialize_field("root_dev", &index.root_dev)?;
+        st.end()
     }
 }
 
@@ -352,6 +397,16 @@ pub struct Index {
     /// snapshot still decodes, with none.
     #[serde(skip)]
     bundles: BTreeMap<u32, BundleInfo>,
+    /// The built-in `(category, group)` of every node while a user-rules
+    /// overlay is applied ([`crate::classify::user_rules::apply_overlay`]):
+    /// `Node.category` / `Node.group` then hold what is *shown*, and every
+    /// decision reads these through [`Index::builtin_category`] /
+    /// [`Index::builtin_group`]. Empty when no overlay was ever applied. May
+    /// be shorter than the arena (nodes appended since): those nodes' own
+    /// values are built-in. Never saved: a snapshot stores the built-in
+    /// values ([`snapshot`]).
+    #[serde(skip)]
+    builtin: Vec<(u8, u8)>,
 }
 
 impl Index {
@@ -363,6 +418,23 @@ impl Index {
     /// [`IndexBuilder::set_root_dev`] recorded it; 0 when nothing did.
     pub fn root_dev(&self) -> i32 {
         self.root_dev
+    }
+
+    /// Take the scan root's device number from the disk now, when the root
+    /// is still the folder the scan saw (same inode, a folder). macOS
+    /// numbers devices at mount time, so after a restart a saved index's
+    /// [`Index::root_dev`] can name no device at all, and every recheck
+    /// would refuse every item as changed. Another volume mounted at the
+    /// root, a replaced root or an unreadable one keeps the stored number,
+    /// so rechecks still refuse. Called by [`snapshot::load_with_meta`].
+    pub(crate) fn refresh_root_dev(&mut self) {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(m) = std::fs::symlink_metadata(self.root_path()) else {
+            return;
+        };
+        if m.is_dir() && m.ino() == self.node(self.root()).inode {
+            self.root_dev = m.dev() as i32;
+        }
     }
 
     /// Overwrite [`Index::root_dev`], so tests can fake another device.
@@ -448,6 +520,7 @@ impl Index {
             .map(|b| 64 + b.id.capacity() + b.name.capacity() + b.display_name.capacity())
             .sum();
         self.nodes.capacity() * std::mem::size_of::<Node>()
+            + self.builtin.capacity() * 2
             + self.names.heap_bytes()
             + self.root_path.capacity()
             + bundles
@@ -505,6 +578,70 @@ impl Index {
     /// `group`, `part` and flag bits. Same validity rule as [`Index::node`].
     pub fn node_mut(&mut self, id: NodeId) -> &mut Node {
         &mut self.nodes[id.index()]
+    }
+
+    /// The built-in category of `id` (a [`crate::classify::Category`]
+    /// discriminant), whatever user rules show: what every decision (safety,
+    /// junk, suggestions, System Data) reads. The node's own
+    /// `Node.category` when no overlay is applied.
+    pub fn builtin_category(&self, id: NodeId) -> u8 {
+        match self.builtin.get(id.index()) {
+            Some(&(c, _)) => c,
+            None => self.node(id).category,
+        }
+    }
+
+    /// The built-in group id of `id`, like [`Index::builtin_category`].
+    pub fn builtin_group(&self, id: NodeId) -> u8 {
+        match self.builtin.get(id.index()) {
+            Some(&(_, g)) => g,
+            None => self.node(id).group,
+        }
+    }
+
+    /// Whether a user-rules overlay is applied (the side array exists).
+    pub fn has_overlay(&self) -> bool {
+        !self.builtin.is_empty()
+    }
+
+    /// Write the built-in classification of `id`: `Node.category`,
+    /// `Node.group` and `Node.part`, and the side array when it holds `id`,
+    /// so a later overlay restores the new values. For
+    /// [`crate::classify::apply`]; the overlay must be applied again after.
+    pub(crate) fn set_builtin(&mut self, id: NodeId, category: u8, group: u8, part: u8) {
+        let node = &mut self.nodes[id.index()];
+        node.category = category;
+        node.group = group;
+        node.part = part;
+        if let Some(slot) = self.builtin.get_mut(id.index()) {
+            *slot = (category, group);
+        }
+    }
+
+    /// Start an overlay: make the side array cover every node (created from
+    /// the nodes' values on first use, appended nodes taken as they are),
+    /// then put every node back to its built-in category and group.
+    pub(crate) fn restore_builtin(&mut self) {
+        let have = self.builtin.len();
+        if have < self.nodes.len() {
+            self.builtin.reserve(self.nodes.len() - have);
+            for n in &self.nodes[have..] {
+                self.builtin.push((n.category, n.group));
+            }
+        }
+        for (n, &(c, g)) in self.nodes.iter_mut().zip(&self.builtin) {
+            n.category = c;
+            n.group = g;
+        }
+    }
+
+    /// Set what `id` is *shown* as (`Node.category` / `Node.group`), leaving
+    /// its built-in values in the side array. Only after
+    /// [`Index::restore_builtin`].
+    pub(crate) fn set_shown(&mut self, id: NodeId, category: u8, group: u8) {
+        let node = &mut self.nodes[id.index()];
+        node.category = category;
+        node.group = group;
     }
 
     /// Every node id, in creation order (parents before children).

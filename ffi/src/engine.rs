@@ -75,6 +75,10 @@ pub(crate) struct Shared {
     /// isn't the index: the rules, the overrides, the tools and Spotlight
     /// (see `crate::reclaim`).
     pub(crate) reclaim: crate::reclaim::ReclaimShared,
+    /// The duplicate check and its hash cache (see `crate::dupes`).
+    pub(crate) dupes: crate::dupes::DupesShared,
+    /// Your category rules (see `crate::categories`).
+    pub(crate) rules: crate::categories::RulesShared,
 }
 
 /// [`EngineConfig`] with paths.
@@ -120,6 +124,9 @@ pub(crate) struct Loaded {
     /// versions, so a build after a trash uses the last one while a new one
     /// is computed.
     pub(crate) smart: Mutex<Option<Arc<crate::relevance::Smart>>>,
+    /// The last complete duplicate check of this generation (see
+    /// `crate::dupes`); `None` until one is done.
+    pub(crate) dupes: Mutex<Option<Arc<crate::dupes::DupesState>>>,
 }
 
 /// The views waiting to be prefetched, and whether a thread works on them.
@@ -358,7 +365,10 @@ pub(crate) struct Source {
 /// The index of a generation and the facts derived from it, which always
 /// change together.
 pub(crate) struct Content {
-    pub(crate) index: Index,
+    /// Shared with a running duplicate check, which reads it without the
+    /// content lock (see `crate::dupes`); a writer goes through
+    /// [`Content::index_mut`], copying it only if a check still holds it.
+    pub(crate) index: Arc<Index>,
     pub(crate) derived: Derived,
     pub(crate) disk: DiskTotals,
     pub(crate) accounting: Accounting,
@@ -374,6 +384,8 @@ pub(crate) struct Content {
     /// A new index (scan, snapshot) reads the container again and starts
     /// empty.
     pub(crate) trashed: HashMap<String, u64>,
+    /// The category rules `index` shows (see `crate::categories`).
+    pub(crate) overlay: crate::categories::Overlay,
 }
 
 impl Content {
@@ -382,7 +394,7 @@ impl Content {
         let disk = DiskTotals::from_accounting(&accounting, &index);
         let info = disk_info(&index, &derived, &disk, &accounting, name);
         Content {
-            index,
+            index: Arc::new(index),
             derived,
             disk,
             accounting,
@@ -391,11 +403,18 @@ impl Content {
             now: now_secs(),
             info,
             trashed: HashMap::new(),
+            overlay: crate::categories::Overlay::default(),
         }
     }
 }
 
 impl Content {
+    /// The index for changing in place (a trash, a refresh), under the
+    /// content's write lock.
+    pub(crate) fn index_mut(&mut self) -> &mut Index {
+        Arc::make_mut(&mut self.index)
+    }
+
     /// After `index` changed in place (a trash, a Put back, a folder
     /// refresh): derive the folder facts and the disk totals again and bump
     /// the version. The container isn't read again; what the trashes in
@@ -419,6 +438,20 @@ impl Content {
             name,
         );
         self.version += 1;
+    }
+
+    /// After the shown categories changed (a category rules overlay):
+    /// count the sidebar's totals again. The folder facts and the disk's
+    /// numbers read no category and stay.
+    pub(crate) fn shown_changed(&mut self) {
+        let name = std::mem::take(&mut self.info.name);
+        self.info = disk_info(
+            &self.index,
+            &self.derived,
+            &self.disk,
+            &self.accounting,
+            name,
+        );
     }
 }
 
@@ -565,10 +598,20 @@ impl Shared {
     /// Swap `content` in as the next generation. Its name index is not
     /// built yet: the caller starts that ([`crate::search::start_build`])
     /// once the new generation is announced.
-    pub(crate) fn install(&self, content: Content) -> Arc<Loaded> {
+    pub(crate) fn install(&self, mut content: Content) -> Arc<Loaded> {
+        // Shown with your category rules before anything reads it.
+        crate::categories::overlay(self, &mut content);
         let projections = ProjectionCache::default();
         warm(self, &projections, &content);
         let mut state = write(&self.state);
+        // Rules saved since were applied to the generation this replaces:
+        // overlay again with them (rare), under the state lock, so a save
+        // after this point finds the new generation.
+        if content.overlay.epoch != self.rules.epoch() {
+            crate::categories::overlay(self, &mut content);
+            projections.clear();
+            warm(self, &projections, &content);
+        }
         // Read under the state lock, so ids handed out by the old generation
         // after this point are still below every id of the new one... except
         // those registered concurrently, which read as NotFound (never as
@@ -586,6 +629,7 @@ impl Shared {
             reclaim_base: Mutex::new(None),
             reclaim: Mutex::new(None),
             smart: Mutex::new(None),
+            dupes: Mutex::new(None),
         });
         *state = Some(Arc::clone(&loaded));
         loaded
@@ -699,6 +743,7 @@ impl Shared {
         let installed = self.install(content);
         crate::search::start_build(self, &installed);
         crate::reclaim::prefetch(self, &installed);
+        crate::dupes::start(self, &installed);
         let generation = installed.generation;
         Ok(Some(LoadInfo {
             generation,
@@ -800,6 +845,12 @@ impl Engine {
                 &config.support_dir(),
                 config_tool_path.as_deref(),
             );
+            let dupes = crate::dupes::DupesShared::new(
+                &config
+                    .support_dir()
+                    .unwrap_or_else(|| PathBuf::from("/nonexistent-grain-support")),
+            );
+            let rules = crate::categories::RulesShared::new(&config.support_dir());
             let engine = Arc::new(Engine {
                 shared: Arc::new(Shared {
                     config,
@@ -815,6 +866,8 @@ impl Engine {
                     #[cfg(feature = "test-hooks")]
                     hold_search: AtomicBool::new(false),
                     reclaim,
+                    dupes,
+                    rules,
                 }),
             });
             let _ = engine
@@ -843,12 +896,13 @@ impl Engine {
 
 impl Drop for Engine {
     /// The app is done with the engine (its window closed, or it quits): a
-    /// running scan is cancelled. Background threads keep what they need
-    /// alive and end on their own.
+    /// running scan and duplicate check are cancelled. Background threads
+    /// keep what they need alive and end on their own.
     fn drop(&mut self) {
         if let Some(cancel) = lock(&self.shared.scan).as_ref() {
             cancel.cancel();
         }
+        crate::dupes::cancel(&self.shared);
     }
 }
 

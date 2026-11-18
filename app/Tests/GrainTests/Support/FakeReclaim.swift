@@ -139,7 +139,9 @@ final class FakeReclaim: @unchecked Sendable {
                                safeCount: UInt32(safe.filter { !$0.needsAdmin }.count), purgeable: 4 * Self.gb,
                                inTrash: 6_200_000_000, needsAdmin: admin,
                                junkTicked: Self.sums(junkTicked), protectedCount: 0, pendingImages: 0,
-                               refreshing: refreshing, stamp: 0)
+                               refreshing: refreshing, stamp: 0,
+                               duplicates: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                               combined: Self.sums(all))
     }
 
     func detail(_ id: String) throws -> SuggestionDetail {

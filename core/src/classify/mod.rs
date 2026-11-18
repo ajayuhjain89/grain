@@ -37,6 +37,7 @@
 //! they come from disk accounting.
 
 mod rules;
+pub mod user_rules;
 
 use crate::index::{flags, Index, NodeId};
 use std::cmp::Reverse;
@@ -206,11 +207,19 @@ pub mod groups {
 }
 
 /// The label of group id `g` as stored in `Node.group`; `None` for 0 and for
-/// an unknown id.
+/// an unknown id. Ids from [`groups::COUNT`] on are the user's sub-groups
+/// ([`user_rules`]), named by the overlay applied last.
+/// Folder names that are build output when a direct child of a project
+/// root (the duplicate finder reads them at any depth).
+pub(crate) fn build_dirs() -> &'static [&'static str] {
+    &rules::BUILD_DIRS
+}
+
 pub fn group_name(g: u8) -> Option<&'static str> {
     match g {
         rules::NONE => None,
-        _ => rules::GROUPS.get(g as usize).copied(),
+        _ if usize::from(g) < rules::GROUPS.len() => rules::GROUPS.get(g as usize).copied(),
+        _ => user_rules::subgroup_name(g),
     }
 }
 
@@ -1021,10 +1030,7 @@ fn run_pass(
         let ctx = decide(&info, &parent, home, || {
             index.children(id).any(|c| is_marker(index.name(c)))
         });
-        let node = index.node_mut(id);
-        node.category = ctx.category as u8;
-        node.group = ctx.group;
-        node.part = ctx.part;
+        index.set_builtin(id, ctx.category as u8, ctx.group, ctx.part);
         stack.extend(index.children(id).map(|id| Frame {
             id,
             depth: depth + 1,
@@ -1045,12 +1051,24 @@ fn counts_in_totals(index: &Index, id: NodeId) -> bool {
 /// duplicates excluded), largest first, ties by category order. Categories
 /// with no bytes are left out, and so are nodes not classified yet. After
 /// [`apply`] the sum equals the root's `allocated`.
+///
+/// These are the *shown* categories (user rules included); decisions use
+/// [`builtin_category_totals`].
 pub fn category_totals(index: &Index) -> Vec<(Category, u64)> {
+    category_totals_by(index, |id| index.node(id).category)
+}
+
+/// [`category_totals`] by built-in category ([`Index::builtin_category`]):
+/// what System Data and the System Settings mapping read.
+pub fn builtin_category_totals(index: &Index) -> Vec<(Category, u64)> {
+    category_totals_by(index, |id| index.builtin_category(id))
+}
+
+fn category_totals_by(index: &Index, category_of: impl Fn(NodeId) -> u8) -> Vec<(Category, u64)> {
     let mut sums = [0u64; Category::ALL.len()];
     for id in index.ids().filter(|&id| counts_in_totals(index, id)) {
-        let node = index.node(id);
-        if let Some(c) = Category::from_u8(node.category) {
-            sums[c.index()] = sums[c.index()].saturating_add(node.allocated);
+        if let Some(c) = Category::from_u8(category_of(id)) {
+            sums[c.index()] = sums[c.index()].saturating_add(index.node(id).allocated);
         }
     }
     let mut totals: Vec<(Category, u64)> = Category::ALL
@@ -1065,13 +1083,32 @@ pub fn category_totals(index: &Index) -> Vec<(Category, u64)> {
 
 /// Allocated bytes per (category, group) over the same nodes as
 /// [`category_totals`], largest first. Nodes without a group are left out.
+/// Shown groups, like [`category_totals`]; decisions use
+/// [`builtin_group_totals`].
 pub fn group_totals(index: &Index) -> Vec<(Category, &'static str, u64)> {
+    group_totals_by(index, |id| {
+        let n = index.node(id);
+        (n.category, n.group)
+    })
+}
+
+/// [`group_totals`] by built-in category and group.
+pub fn builtin_group_totals(index: &Index) -> Vec<(Category, &'static str, u64)> {
+    group_totals_by(index, |id| {
+        (index.builtin_category(id), index.builtin_group(id))
+    })
+}
+
+fn group_totals_by(
+    index: &Index,
+    class_of: impl Fn(NodeId) -> (u8, u8),
+) -> Vec<(Category, &'static str, u64)> {
     let mut sums: HashMap<(u8, u8), u64> = HashMap::new();
     for id in index.ids().filter(|&id| counts_in_totals(index, id)) {
-        let node = index.node(id);
-        if node.group != rules::NONE {
-            let sum = sums.entry((node.category, node.group)).or_default();
-            *sum = sum.saturating_add(node.allocated);
+        let (category, group) = class_of(id);
+        if group != rules::NONE {
+            let sum = sums.entry((category, group)).or_default();
+            *sum = sum.saturating_add(index.node(id).allocated);
         }
     }
     let mut totals: Vec<(Category, &'static str, u64)> = sums

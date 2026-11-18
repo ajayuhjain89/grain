@@ -357,15 +357,17 @@ fn name(category: Category, group: Option<&str>) -> String {
 /// System Data of `index` (classified and with safety levels), item by
 /// item, against the container of `acc`.
 pub fn system_data(index: &Index, acc: &Accounting) -> SystemData {
-    let part = partition(index, |_, node, admin| {
-        let Some(category) = Category::from_u8(node.category) else {
+    // Built-in classification: user category rules change no System Data.
+    let part = partition(index, |id, node, admin| {
+        let (c, g) = (index.builtin_category(id), index.builtin_group(id));
+        let Some(category) = Category::from_u8(c) else {
             return OUT;
         };
-        let group = group_name(node.group);
+        let group = group_name(g);
         if !in_system_data(category, group) {
             return OUT;
         }
-        key(node.category, node.group, group_of(node, category, admin))
+        key(c, g, group_of(node, category, admin))
     });
     let mut items: Vec<SystemItem> = part
         .bytes
@@ -471,9 +473,9 @@ pub fn macos_items(index: &Index, c: &Container) -> Vec<SystemItem> {
             }
         })
         .collect();
-    let ai = partition(index, |_, node, _| {
-        let ok = Category::from_u8(node.category) == Some(Category::SystemInternals)
-            && group_name(node.group) == Some(MACOS_GROUP);
+    let ai = partition(index, |id, _, _| {
+        let ok = Category::from_u8(index.builtin_category(id)) == Some(Category::SystemInternals)
+            && group_name(index.builtin_group(id)) == Some(MACOS_GROUP);
         if ok {
             1
         } else {

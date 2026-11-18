@@ -16,8 +16,15 @@ final class AuditHooks {
     /// The map canvas's frame in its window's content view (top-left
     /// origin), for the pixel checks.
     var canvasFrame: CGRect = .zero
+    /// The Duplicates footer's frame in its window's content view (top-left
+    /// origin), checked to lie inside the window.
+    var dupesFooter: CGRect?
+    /// The Duplicates header's frame, likewise.
+    var dupesHeader: CGRect?
 
     func reset() {
+        dupesFooter = nil
+        dupesHeader = nil
         map = nil
         inspector = nil
         search = nil
@@ -35,7 +42,7 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
-    case general, scanning, appearance, cleanup
+    case general, scanning, appearance, cleanup, categories
 }
 
 /// What one audited state shows.
@@ -64,6 +71,8 @@ enum AuditSurface: Hashable, Sendable {
     case suggestions(AuditSuggestions)
     /// Free up space › Junk files.
     case junk(AuditJunk)
+    /// Free up space › Duplicates.
+    case duplicates(AuditDuplicates)
     /// Your Mac › System Data or macOS.
     case yourMac(AuditYourMac)
     /// A screen while the snapshot loads (follow-ups, 2026-11-14).
@@ -106,6 +115,8 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
     /// The fixture's Type root has 7 blocks that open (Other, Photos,
     /// Videos, Projects, Archives, Documents, Audio) at every width.
     static let rootBlocks = 7
+    /// The main window's minimum height (`GrainApp`).
+    static let minHeight: CGFloat = 620
     /// A query with no hits.
     static let noMatches = "zzqxv"
 
@@ -122,11 +133,17 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
                      .history(entries: false), .history(entries: true), .onboarding, .partialAccess]
         surfaces += AuditSuggestions.allCases.map(AuditSurface.suggestions)
         surfaces += AuditJunk.allCases.map(AuditSurface.junk)
+        surfaces += AuditDuplicates.allCases.map(AuditSurface.duplicates)
         surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         surfaces += AuditLaunching.allCases.map(AuditSurface.launching)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
+        }
+        // Every header line at the smallest window height (620 pt): the
+        // footer must still show.
+        for width in [1000.0, 1280.0] {
+            out.append(AuditState(surface: .duplicates(.tallHeader), width: width, height: minHeight))
         }
         out.append(AuditState(surface: .filterPopover, width: 360))
         out += AuditSettingsTab.allCases.map { AuditState(surface: .settings($0), width: 520) }
@@ -134,7 +151,8 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
     }()
 
     var name: String {
-        let w = "@\(Int(width))"
+        let standard = Self.windowSizes.contains { $0.width == width && $0.height == height }
+        let w = "@\(Int(width))" + (standard ? "" : "x\(Int(height))")
         switch surface {
         case let .mapRoot(lens, mode): return "map-\(lens)-\(mode)\(w)"
         case let .inside(n): return "inside-\(n)\(w)"
@@ -156,6 +174,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .partialAccess: return "partial-access\(w)"
         case let .suggestions(kind): return "suggestions-\(kind.rawValue)\(w)"
         case let .junk(kind): return "junk-\(kind.rawValue)\(w)"
+        case let .duplicates(kind): return "\(kind.rawValue)\(w)"
         case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         case let .launching(kind): return "launching-\(kind.rawValue)\(w)"
         }
@@ -294,6 +313,7 @@ final class AuditScene {
             case .scanning: AnyView(ScanningSettings(settings: settings, toasts: app.toasts))
             case .appearance: AnyView(AppearanceSettings(settings: settings))
             case .cleanup: AnyView(CleanupSettings(model: AuditReclaim.cleanup(app)))
+            case .categories: AnyView(CategoriesSettings(model: AuditReclaim.categories(app)))
             }
             return AnyView(page.frame(width: 520, height: 380, alignment: .top).background(Tokens.sheet))
         case .onboarding:
@@ -324,6 +344,17 @@ final class AuditScene {
             AuditReclaim.prepareJunk(model, kind)
             return AnyView(AuditWindow(sidebar: sidebar) {
                 JunkScreen(reclaim: reclaim, windowWidth: width, model: model)
+            })
+        case let .duplicates(kind):
+            let reclaim = ReclaimModel(app: app)
+            if kind == .tallHeader {
+                // Purgeable space and the Trash pill: every header line.
+                reclaim.auditSeed(page: AuditReclaim.page(empty: false), safe: nil, detail: nil)
+            }
+            let model = DuplicatesModel(app: app, reclaim: reclaim)
+            model.auditSeed(AuditReclaim.duplicatesPage(kind))
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                DuplicatesScreen(model: model, windowWidth: width)
             })
         case let .launching(kind):
             let sidebar = SidebarModel(app: launching)
@@ -404,6 +435,8 @@ final class AuditScene {
             sidebar.selection = .suggestions
         case .junk:
             sidebar.selection = .junk
+        case .duplicates:
+            sidebar.selection = .duplicates
         case .yourMac(.systemData), .yourMac(.systemDataLoading):
             sidebar.selection = .systemData
         case .yourMac(.macOS):

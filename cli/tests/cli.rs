@@ -332,3 +332,76 @@ fn junk_json_groups_findings_by_safety_and_rule() {
     assert!(rule["totals"]["reclaimable"].as_u64().unwrap() >= 2_000_000);
     assert!(safe["totals"]["on_disk"].as_u64().unwrap() >= 2_000_000);
 }
+
+/// `grain` with `home` as its home folder (the duplicate finder only looks
+/// below home) and its own empty Grain folder.
+fn grain_at_home(home: &Path, args: &[&str]) -> Output {
+    // As the scan sees it (`/var` is `/private/var`).
+    let home = std::fs::canonicalize(home).expect("canonical home");
+    let support = tempfile::tempdir().expect("temp dir");
+    Command::new(env!("CARGO_BIN_EXE_grain"))
+        .args(args)
+        .env("HOME", &home)
+        .env_remove("SUDO_USER")
+        .env("GRAIN_SUPPORT_DIR", support.path())
+        .output()
+        .expect("run grain")
+}
+
+#[test]
+fn dupes_json_lists_a_fixture_group_with_one_keeper() {
+    // Not under `/Users`: with HOME pointed at the fixture, the developer's
+    // own home there would be another account's, which is never looked at.
+    let mut f = Fixture::new();
+    // `Fixture` writes the same bytes for the same size. The Documents copy
+    // is also the older one, so it is kept by place and by age alike.
+    f.file_aged("Documents/report.bin", 2_000_000, 30);
+    f.file("Downloads/report copy.bin", 2_000_000)
+        .file("Documents/other.bin", 1_500_000);
+    let json = stdout_json(&grain_at_home(f.root(), &["dupes", root(&f), "--json"]));
+    let groups = json["groups"].as_array().expect("groups array");
+    assert_eq!(groups.len(), 1, "{json}");
+    let g = &groups[0];
+    assert_eq!(g["kind"], "file");
+    assert_eq!(g["bytes_each"], 2_000_000);
+    let copies = g["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 2);
+    let keepers: Vec<&Value> = copies.iter().filter(|c| c["keeps"] == true).collect();
+    assert_eq!(keepers.len(), 1, "{json}");
+    // Documents is more "home" than Downloads.
+    assert!(keepers[0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("/Documents/report.bin"));
+    assert!(g["frees"].as_u64().unwrap() >= 2_000_000);
+    assert_eq!(json["total_reclaimable"], g["frees"]);
+    assert_eq!(json["unreadable"], 0);
+    assert_eq!(json["similar_projects"], Value::Array(vec![]));
+
+    // Over 10 MB nothing is looked at.
+    let json = stdout_json(&grain_at_home(
+        f.root(),
+        &["dupes", root(&f), "--min-size", "10mb", "--json"],
+    ));
+    assert_eq!(json["groups"], Value::Array(vec![]), "{json}");
+    assert_eq!(json["total_reclaimable"], 0);
+
+    // The text form marks the keeper and says the personal check is the app's.
+    let out = grain_at_home(f.root(), &["dupes", root(&f)]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("keeps"), "{text}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("personal-file check runs in the app"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn dupes_rejects_other_min_sizes() {
+    let out = grain(&["dupes", "--min-size", "5mb"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("1mb, 10mb, 100mb"), "{err}");
+}

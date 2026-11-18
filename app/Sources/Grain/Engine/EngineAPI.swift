@@ -140,4 +140,42 @@ protocol EngineAPI: Sendable {
     /// Moves whenever the engine installs a Suggestions page in the
     /// background (no `suggestions()` call asked for it).
     func suggestionsStamp() async throws -> UInt64
+
+    // MARK: - duplicates (stage 3c)
+
+    /// Where the duplicate check is; `stamp` moves whenever the page would
+    /// change (reload `duplicates()` then).
+    func dupesStatus() async throws -> DupesStatus
+    /// The Duplicates page: groups, similar projects and their totals.
+    func duplicates() async throws -> DupesPage
+    /// Which copy every group keeps (forgets hand-picked keepers).
+    func setDupeStrategy(strategy: DupeStrategyRec) async throws
+    /// Keep `node` in group `group`, remembered.
+    func setKeeper(group: String, node: NodeRef) async throws
+    /// Never show group `group` again.
+    func keepGroup(group: String) async throws
+    /// Hide group `group` for 30 days.
+    func notNowGroup(group: String) async throws
+    /// "Check duplicates for files over": 1,000,000, 10,000,000 or
+    /// 100,000,000 bytes; anything else is refused.
+    func setDupesMinSize(bytes: UInt64) async throws
+    /// What trashing the ticked copies `targets` would do; groups whose
+    /// copies changed since the check are skipped with their reason.
+    func planDuplicates(targets: [NodeRef]) async throws -> DupePlan
+    /// `verifyTarget` for a duplicate copy, right before it moves: its
+    /// group's kept copy is checked on disk again first. A kept copy that
+    /// changed throws `FfiError.Invalid` with the reason to show.
+    func verifyDuplicate(node: NodeRef) async throws -> VerifiedTarget
+
+    // MARK: - category rules (stage 3c)
+
+    /// Settings › Categories: the user's rules and the allowed targets.
+    func categoryRules() async throws -> CategoryRulesPage
+    /// Save the whole rule list; the map, sidebar and search follow.
+    func setCategoryRules(rules: [CategoryRuleRec]) async throws -> CategoryRulesPage
+    /// What `rule` would move. Only the latest call answers: one superseded
+    /// by a newer call throws `CancellationError` (dropped, or never run).
+    func previewRule(rule: CategoryRuleRec) async throws -> RulePreviewRec
+    /// "What's still in Other".
+    func otherReport() async throws -> OtherReportRec
 }

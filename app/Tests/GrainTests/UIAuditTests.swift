@@ -53,6 +53,11 @@ import Testing
             if case .inspector = state.surface, let inspector = scene.shownInspector {
                 audit.recordInspector(empty: inspector.isEmpty, screen: state.name)
             }
+            if case let .duplicates(kind) = state.surface, kind != .empty {
+                // The screen's one action is always in the window.
+                audit.recordInWindow("the Duplicates footer", frame: AuditHooks.shared.dupesFooter,
+                                     size: state.size, screen: state.name)
+            }
             let texts = audit.textIDs(screen: state.name)
             let issues = audit.drain(screen: state.name)
             #expect(issues.isEmpty, "\(state.name) \(theme): \(issues.map { "\($0.kind): \($0.detail)" })")
@@ -335,6 +340,49 @@ import Testing
         }
     }
 
+    /// Stage 3c's states: Duplicates (the groups, a check running, none
+    /// left) at every window size, and Settings › Categories.
+    @Test @MainActor func duplicatesAndCategoriesStatesShowTheirContent() async throws {
+        let expected: [(AuditState, String)] = [
+            (AuditState(surface: .duplicates(.list), width: 1280), DuplicatesText.keeps),
+            (AuditState(surface: .duplicates(.list), width: 1280), "Tokyo trip export.mov"),
+            (AuditState(surface: .duplicates(.checking), width: 1280), DuplicatesText.checking(40)),
+            (AuditState(surface: .duplicates(.empty), width: 1280), DuplicatesText.emptyTitle),
+            (AuditState(surface: .settings(.categories), width: 520), CategoriesSettings.rulesHeading),
+            (AuditState(surface: .settings(.categories), width: 520), "Folder is"),
+        ]
+        for kind in AuditDuplicates.allCases {
+            let names = AuditState.all.filter { $0.surface == .duplicates(kind) }.map(\.name)
+            // Every header line also at the smallest window height.
+            let extra = kind == .tallHeader ? 2 : 0
+            #expect(names.count == AuditState.windowSizes.count + extra, "\(kind) at every window size")
+        }
+        #expect(AuditState.all.map(\.name).contains("duplicates-tall-header@1280"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-tall-header@1000x620"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-tall-header@1280x620"))
+        #expect(AuditState.all.map(\.name).contains("duplicates@1280"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-checking@1000"))
+        #expect(AuditState.all.map(\.name).contains("duplicates-empty@1728"))
+        #expect(AuditState.all.map(\.name).contains("settings-categories"))
+        let scene = try await AuditFixture.scene()
+        for (state, marker) in expected {
+            let audit = UIAudit.shared
+            audit.isEnabled = true
+            audit.screen = state.name
+            audit.clear(screen: state.name)
+            try await scene.setUp(state)
+            let host = OffscreenHost(scene.view(for: state), size: state.size)
+            try await scene.prepare(state) { await host.settle() }
+            await host.settle()
+            let strings = audit.shownStrings(screen: state.name)
+            #expect(strings.contains(marker), "\(state.name) shows \(marker)")
+            _ = audit.drain(screen: state.name)
+            audit.clear(screen: state.name)
+            host.close()
+            scene.tearDown(state)
+        }
+    }
+
     @Test func auditCoversAtLeast300Views() {
         #expect(AuditState.all.count * 3 >= 300)
         // Every window-wide state at the three window sizes.
@@ -477,4 +525,19 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func learningEnabled() throws -> Bool { try real.learningEnabled() }
     func resetLearning() throws { try real.resetLearning() }
     func suggestionsStamp() throws -> UInt64 { try real.suggestionsStamp() }
+    func dupesStatus() throws -> DupesStatus { try real.dupesStatus() }
+    func duplicates() throws -> DupesPage { try real.duplicates() }
+    func setDupeStrategy(strategy: DupeStrategyRec) throws { try real.setDupeStrategy(strategy: strategy) }
+    func setKeeper(group: String, node: NodeRef) throws { try real.setKeeper(group: group, node: node) }
+    func keepGroup(group: String) throws { try real.keepGroup(group: group) }
+    func notNowGroup(group: String) throws { try real.notNowGroup(group: group) }
+    func setDupesMinSize(bytes: UInt64) throws { try real.setDupesMinSize(bytes: bytes) }
+    func planDuplicates(targets: [NodeRef]) throws -> DupePlan { try real.planDuplicates(targets: targets) }
+    func verifyDuplicate(node: NodeRef) throws -> VerifiedTarget { try real.verifyDuplicate(node: node) }
+    func categoryRules() throws -> CategoryRulesPage { try real.categoryRules() }
+    func setCategoryRules(rules: [CategoryRuleRec]) throws -> CategoryRulesPage {
+        try real.setCategoryRules(rules: rules)
+    }
+    func previewRule(rule: CategoryRuleRec) throws -> RulePreviewRec { try real.previewRule(rule: rule) }
+    func otherReport() throws -> OtherReportRec { try real.otherReport() }
 }

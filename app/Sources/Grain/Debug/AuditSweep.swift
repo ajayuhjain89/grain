@@ -102,6 +102,10 @@ enum AuditSweep {
                                       screen: state.name)
                 }
             }
+            if case let .duplicates(kind) = state.surface, kind != .empty {
+                audit.recordInWindow("the Duplicates footer (Move N copies to Trash)",
+                                     frame: AuditHooks.shared.dupesFooter, size: state.size, screen: state.name)
+            }
             if case .inspector = state.surface, let inspector = scene.shownInspector {
                 audit.recordInspector(empty: inspector.isEmpty, screen: state.name)
             }

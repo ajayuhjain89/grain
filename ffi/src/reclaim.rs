@@ -212,6 +212,10 @@ pub(crate) struct Reclaim {
     /// Per suggestion: over its items that don't need an administrator.
     pub(crate) row_totals: Vec<Totals>,
     totals: Totals,
+    /// What `totals` is over: its nodes, and the command items' bytes (for
+    /// the combined total with duplicates).
+    total_nodes: Vec<NodeId>,
+    total_extra: u64,
     /// Over the Junk items ticked by default.
     junk_ticked: Totals,
     safe_totals: Totals,
@@ -584,7 +588,8 @@ fn build(
         .iter()
         .zip(admin.iter().map(Vec::as_slice))
         .filter(|(s, _)| !s.couldnt_tell);
-    let totals = combine(index, all.clone());
+    let (total_nodes, total_extra) = combine_parts(all.clone());
+    let totals = with_extra(totals::of(index, &total_nodes), total_extra);
     // Junk's default ticks: an item ticked by default and not needing an
     // administrator (masked as if it did).
     let unticked: Vec<Vec<bool>> = suggestions
@@ -648,6 +653,8 @@ fn build(
         admin,
         row_totals,
         totals,
+        total_nodes,
+        total_extra,
         junk_ticked,
         safe_totals,
         safe_count: count(safe_count),
@@ -679,6 +686,24 @@ fn combine<'a>(
     index: &Index,
     parts: impl IntoIterator<Item = (&'a Suggestion, &'a [bool])>,
 ) -> Totals {
+    let (nodes, extra) = combine_parts(parts);
+    with_extra(totals::of(index, &nodes), extra)
+}
+
+/// `t` plus `extra` bytes that are in no file (command items).
+fn with_extra(t: Totals, extra: u64) -> Totals {
+    Totals {
+        on_disk: t.on_disk.saturating_add(extra),
+        reclaimable: t.reclaimable.saturating_add(extra),
+        shared: t.shared,
+    }
+}
+
+/// What [`combine`] sums: the nodes of the items of `parts` that don't need
+/// an administrator, and the command items' bytes (once per key).
+fn combine_parts<'a>(
+    parts: impl IntoIterator<Item = (&'a Suggestion, &'a [bool])>,
+) -> (Vec<NodeId>, u64) {
     let mut nodes = Vec::new();
     let mut commands: HashMap<&ItemKey, u64> = HashMap::new();
     for (s, admin) in parts {
@@ -694,13 +719,7 @@ fn combine<'a>(
             }
         }
     }
-    let t = totals::of(index, &nodes);
-    let extra: u64 = commands.values().sum();
-    Totals {
-        on_disk: t.on_disk.saturating_add(extra),
-        reclaimable: t.reclaimable.saturating_add(extra),
-        shared: t.shared,
-    }
+    (nodes, commands.values().sum())
 }
 
 pub(crate) fn totals_rec(t: Totals) -> TotalsRec {
@@ -826,6 +845,22 @@ impl Reclaim {
     pub(crate) fn position(&self, id: &str) -> Option<usize> {
         self.suggestions.iter().position(|s| s.id == id)
     }
+
+    /// What this build is of: content version, overrides epoch, command
+    /// listing and smart layer.
+    pub(crate) fn stamp_key(&self) -> (u64, u64, u64, u64) {
+        (
+            self.version,
+            self.epoch,
+            self.commands_stamp,
+            self.smart.stamp,
+        )
+    }
+
+    /// The nodes and command bytes "You could free" is over.
+    pub(crate) fn total_parts(&self) -> (Vec<NodeId>, u64) {
+        (self.total_nodes.clone(), self.total_extra)
+    }
 }
 
 /// The size of `~/.Trash` in the index.
@@ -839,6 +874,8 @@ fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
     // Read first: a page a refresh installs from here on moves it past this.
     let stamp = shared.reclaim.relevance.page_stamp.load(Ordering::SeqCst);
     with_reclaim(shared, |cx, r| {
+        let (duplicates, combined) =
+            crate::dupes::suggestions_totals(shared, cx.loaded, cx.content, r, r.totals);
         Ok(SuggestionsPage {
             rows: (0..r.suggestions.len()).map(|at| r.row(at)).collect(),
             totals: totals_rec(r.totals),
@@ -852,6 +889,8 @@ fn suggestions(shared: &Shared) -> Result<SuggestionsPage, FfiError> {
             pending_images: count(r.smart.out.pending_images),
             refreshing: crate::relevance::refreshing(shared, &r.smart, cx.content.version),
             stamp,
+            duplicates: totals_rec(duplicates),
+            combined: totals_rec(combined),
         })
     })
 }

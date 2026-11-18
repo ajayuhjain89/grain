@@ -40,10 +40,13 @@ use grain_core::suggest::{self, Suggestion};
 use grain_core::usage::{self, spotlight::MdItemSource, Usage};
 use std::sync::Arc;
 
+use grain_core::dupes::{self, cache::HashCache, find::FindProgress, keep, scope::DupeScope};
+use grain_core::totals;
+
 use output::{
-    fmt_count, printable, CategoriesReport, CategoryRow, EvidenceRow, JunkGroup, JunkItem,
-    JunkReport, JunkRule, LargeFile, LargeReport, ScanSummary, SkippedRule, SuggestionRow,
-    SuggestionsReport,
+    fmt_count, printable, CategoriesReport, CategoryRow, DupeCopy, DupeGroupRow, DupesReport,
+    EvidenceRow, JunkGroup, JunkItem, JunkReport, JunkRule, LargeFile, LargeReport, ScanSummary,
+    SkippedRule, SuggestionRow, SuggestionsReport,
 };
 
 #[derive(Parser)]
@@ -88,6 +91,14 @@ enum Cmd {
     Junk {
         /// Folder to scan [default: the latest Data volume snapshot]
         path: Option<PathBuf>,
+    },
+    /// Files and folders with identical content, and similar projects.
+    Dupes {
+        /// Folder to scan [default: the latest Data volume snapshot]
+        path: Option<PathBuf>,
+        /// Leave out files smaller than this: 1mb, 10mb or 100mb.
+        #[arg(long, default_value = "1mb", value_parser = parse_min_size)]
+        min_size: u64,
     },
     /// What Grain suggests removing, ranked, with how sure it is.
     Suggestions {
@@ -134,6 +145,17 @@ fn parse_size(s: &str) -> Result<u64, String> {
         return Err(format!("`{t}` is too large"));
     }
     Ok(bytes.round() as u64)
+}
+
+/// The duplicate finder's minimum size: one of the spec's three choices
+/// (decimal, like Finder).
+fn parse_min_size(s: &str) -> Result<u64, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "1mb" => Ok(1_000_000),
+        "10mb" => Ok(10_000_000),
+        "100mb" => Ok(100_000_000),
+        _ => Err(format!("`{s}` is not one of 1mb, 10mb, 100mb")),
+    }
 }
 
 /// Why a command failed, and so its exit code.
@@ -223,6 +245,7 @@ fn main() -> ExitCode {
         Cmd::Categories { path } => cmd_categories(&ctx, path),
         Cmd::Large { path, min, top } => cmd_large(&ctx, path, min, top),
         Cmd::Junk { path } => cmd_junk(&ctx, path),
+        Cmd::Dupes { path, min_size } => cmd_dupes(&ctx, path, min_size),
         Cmd::Suggestions { path } => cmd_suggestions(&ctx, path),
         Cmd::Bench { files, keep } => bench::run(&ctx, files, keep),
         Cmd::BenchLoad { snapshot } => bench::load_child(&snapshot),
@@ -825,6 +848,146 @@ fn cmd_junk(ctx: &Ctx, path: Option<PathBuf>) -> Result<(), Failure> {
         skipped: found.skipped,
     };
     emit(ctx, &report, output::render_junk)
+}
+
+/// Run the duplicate check on `index` and save the hash cache to Grain's
+/// folder, keeping only entries of files still in the index. Reads files,
+/// never changes them. Personal-file states come from the app's content
+/// check, which the CLI doesn't run: every copy is taken as not personal.
+fn cmd_dupes(ctx: &Ctx, path: Option<PathBuf>, min_size: u64) -> Result<(), Failure> {
+    let index = report_index(ctx, path)?;
+    let home = classify::home_from_env()
+        .map(|h| h.trim_end_matches('/').to_string())
+        .ok_or_else(|| Failure::Other("no home directory".into()))?;
+    let support = store::app_support_dir().ok();
+    let (mut cache, notice) = match support.as_deref() {
+        Some(dir) => HashCache::load(dir),
+        None => (HashCache::default(), None),
+    };
+    if let Some(n) = notice {
+        warn(&n);
+    }
+    let scope = DupeScope {
+        home,
+        min_size,
+        excluded: Vec::new(),
+        screenshot_dir: None,
+    };
+    let progress = DupeProgress::new(!ctx.json && io::stderr().is_terminal());
+    let report = dupes::run(
+        &index,
+        &scope,
+        &mut cache,
+        &ctx.cancel,
+        &|p| progress.show(p),
+        &|_| keep::CopyPersonal::No,
+    );
+    progress.clear();
+    ctx.check()?;
+    if support.is_some() {
+        dupes::retain_live(&mut cache, &index, &ctx.cancel);
+        if let Err(e) = cache.save() {
+            warn(&format!("couldn't save the duplicate hash cache: {e}"));
+        }
+    }
+    ctx.note("The personal-file check runs in the app: every copy is listed here as not personal.");
+
+    let mut groups: Vec<DupeGroupRow> = report
+        .groups
+        .iter()
+        .map(|g| {
+            let removable: Vec<_> = g.removable().collect();
+            DupeGroupRow {
+                kind: match g.kind {
+                    keep::GroupKind::File => "file",
+                    keep::GroupKind::Folder => "folder",
+                    keep::GroupKind::Clone => "clone",
+                },
+                bytes_each: index.node(g.keeper).logical,
+                copies: g
+                    .members
+                    .iter()
+                    .map(|&m| DupeCopy {
+                        path: index.display_path(m),
+                        keeps: m == g.keeper,
+                    })
+                    .collect(),
+                frees: totals::of(&index, &removable).reclaimable,
+            }
+        })
+        .collect();
+    // Stable: equal groups keep the finder's order (largest size first).
+    groups.sort_by_key(|g| std::cmp::Reverse(g.frees));
+    let similar_projects = report
+        .similar
+        .iter()
+        .map(|s| {
+            let (reason, overlap_percent) = match s.reason {
+                dupes::projects::SimilarReason::RootCommit => ("root_commit", None),
+                dupes::projects::SimilarReason::Remote => ("remote", None),
+                dupes::projects::SimilarReason::SourceOverlap(p) => ("source_overlap", Some(p)),
+            };
+            output::SimilarRow {
+                folders: s.folders.iter().map(|&f| index.display_path(f)).collect(),
+                newest: index.display_path(s.newest),
+                reason,
+                overlap_percent,
+            }
+        })
+        .collect();
+    let out = DupesReport {
+        root: lossy(&index.root_path()),
+        min_size,
+        groups,
+        similar_projects,
+        unreadable: report.unreadable,
+        total_reclaimable: report.total.reclaimable,
+    };
+    emit(ctx, &out, output::render_dupes)
+}
+
+/// "Checking for duplicates… N %" on stderr, at most 10 times a second.
+struct DupeProgress {
+    on: bool,
+    last: std::cell::Cell<Option<Instant>>,
+}
+
+impl DupeProgress {
+    fn new(on: bool) -> Self {
+        DupeProgress {
+            on,
+            last: std::cell::Cell::new(None),
+        }
+    }
+
+    fn show(&self, p: FindProgress) {
+        if !self.on {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last
+            .get()
+            .is_some_and(|t| now.duration_since(t) < TerminalProgress::INTERVAL)
+        {
+            return;
+        }
+        self.last.set(Some(now));
+        let pct = if p.total_bytes == 0 {
+            0
+        } else {
+            (u128::from(p.done_bytes) * 100 / u128::from(p.total_bytes)).min(100)
+        };
+        let mut err = io::stderr().lock();
+        let _ = write!(err, "\r\x1b[2KChecking for duplicates… {pct} %");
+        let _ = err.flush();
+    }
+
+    fn clear(&self) {
+        if self.on && self.last.get().is_some() {
+            eprint!("\r\x1b[2K");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -19,6 +19,9 @@ struct AuditIssue: Codable, Equatable, Sendable {
         case brokenWord
         /// A frame drawn in the other theme's colours after a switch.
         case staleColour
+        /// Something that must always show (a screen's action) lies outside
+        /// the window.
+        case offWindow
     }
 
     var kind: Kind
@@ -134,6 +137,20 @@ final class UIAudit {
     func recordTheme(expected: ThemeID, drawn: ThemeID, screen: String) {
         guard isEnabled, expected != drawn else { return }
         add(.staleColour, screen, "a \(drawn) frame drawn while the app is \(expected)")
+    }
+
+    /// `what` must lie inside a window of `size` (its content view, top-left
+    /// origin); `frame` is `nil` when it never showed.
+    func recordInWindow(_ what: String, frame: CGRect?, size: CGSize, screen: String) {
+        guard isEnabled else { return }
+        guard let frame else {
+            add(.offWindow, screen, "\(what) never showed")
+            return
+        }
+        let window = CGRect(origin: .zero, size: size).insetBy(dx: -0.5, dy: -0.5)
+        if !window.contains(frame) {
+            add(.offWindow, screen, "\(what) at \(frame) leaves the \(Int(size.width))×\(Int(size.height)) window")
+        }
     }
 
     /// Record a colour sampled off screen against the one wanted.

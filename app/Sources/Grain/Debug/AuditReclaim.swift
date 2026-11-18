@@ -82,6 +82,22 @@ enum AuditYourMac: String, CaseIterable, Sendable {
     case macOS = "macos"
 }
 
+/// A Duplicates state the UI audit shows (stage 3c).
+enum AuditDuplicates: String, CaseIterable, Sendable {
+    /// Files, Folders, Similar projects and Clones (collapsed), the first
+    /// group selected: the keeper, ticked copies, a personal group.
+    case list = "duplicates"
+    /// A check still running: "Checking for duplicates… 40 %" over the
+    /// groups confirmed so far.
+    case checking = "duplicates-checking"
+    /// No duplicates left.
+    case empty = "duplicates-empty"
+    /// Every header line at once (purgeable space, the Trash pill,
+    /// "Couldn't read N files") over many groups: the footer stays in the
+    /// window, at the smallest window height too.
+    case tallHeader = "duplicates-tall-header"
+}
+
 /// The audit's suggestions: the m3a mockups' rows (with the real disk's
 /// long titles), seeded into a `ReclaimModel` without an engine that has
 /// them.
@@ -157,7 +173,10 @@ enum AuditReclaim {
                                inTrash: empty ? 0 : 6_200_000_000, needsAdmin: empty ? 0 : 1_700_000_000,
                                junkTicked: TotalsRec(onDisk: safeD, reclaimable: safeR, shared: safeD - safeR),
                                protectedCount: smart ? 312 : 0, pendingImages: smart ? 788 : 0,
-                               refreshing: false, stamp: 0)
+                               refreshing: false, stamp: 0,
+                               duplicates: TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
+                               combined: TotalsRec(onDisk: onDisk, reclaimable: reclaimable,
+                                                   shared: onDisk - reclaimable))
     }
 
     /// "Probably important to you": two categories, the first with more
@@ -540,6 +559,136 @@ enum AuditReclaim {
             model.commandSheet?.auditSeed(.done(plan, CommandResult(exit: 0, freed: 2_900_000_000,
                                                                     output: output.joined(separator: "\n"))))
         }
+    }
+}
+
+// MARK: - Duplicates and Settings › Categories (stage 3c)
+
+extension AuditReclaim {
+    private static func dupeCopy(_ id: UInt32, _ path: String, keeps: Bool = false, ticked: Bool? = nil,
+                                 daysAgo: Double) -> DupeCopy {
+        DupeCopy(node: NodeRef(generation: 1, id: id), path: path, keeps: keeps, ticked: ticked ?? !keeps,
+                 canRemove: !keeps, modified: Int64(Date().timeIntervalSince1970 - daysAgo * 86_400))
+    }
+
+    private static func dupeGroup(_ key: String, _ kind: DupeKindRec, _ name: String, _ each: Double,
+                                  _ category: GrainCategory, personal: PersonalRec = .clear,
+                                  _ copies: [DupeCopy]) -> DupeGroupRow {
+        let bytes = UInt64(each * Double(gb))
+        let removable = UInt64(copies.filter { !$0.keeps }.count)
+        // A clone frees only its private bytes.
+        let frees = kind == .clone ? bytes / 20 : bytes * removable
+        return DupeGroupRow(key: key, kind: kind, name: name, bytesEach: bytes, copies: copies, frees: frees,
+                            personal: personal, category: category.rawValue)
+    }
+
+    /// The mockup's groups, with the real disk's long names and deep paths.
+    static func duplicateGroups() -> [DupeGroupRow] {
+        [
+            dupeGroup("f:tokyo", .file, "Tokyo trip export.mov", 2.1, .videos, [
+                dupeCopy(101, "~/Movies/Exports/Tokyo trip export.mov", keeps: true, daysAgo: 40),
+                dupeCopy(102, "~/Desktop/Tokyo trip export.mov", daysAgo: 38),
+                dupeCopy(103, "~/Downloads/Tokyo trip export.mov", daysAgo: 38),
+            ]),
+            dupeGroup("f:xcode", .file, "Xcode_26.dmg", 4.1, .archives, [
+                dupeCopy(104, "~/Downloads/Xcode_26.dmg", keeps: true, daysAgo: 90),
+                dupeCopy(105, "~/Library/Mobile Documents/com~apple~CloudDocs/Installers/Xcode_26.dmg",
+                         daysAgo: 120),
+            ]),
+            dupeGroup("f:passport", .file, "Passport scan 2026 (front and back, high resolution).pdf", 0.012,
+                      .documents, personal: .personal, [
+                          dupeCopy(106, "~/Documents/Personal/Travel/Passport scan 2026 (front and back, high "
+                              + "resolution).pdf", keeps: true, ticked: false, daysAgo: 300),
+                          dupeCopy(107, "~/Downloads/Passport scan 2026 (front and back, high resolution).pdf",
+                                   ticked: false, daysAgo: 300),
+                      ]),
+            dupeGroup("d:wedding", .folder, "Wedding photos – originals", 6.8, .photos, [
+                dupeCopy(108, "~/Pictures/Wedding photos – originals", keeps: true, daysAgo: 700),
+                dupeCopy(109, "/Volumes/Backup/Pictures/Wedding photos – originals", daysAgo: 690),
+            ]),
+            dupeGroup("c:matlab", .clone, "toolbox_cache_R2026b_maci64_full_index.db", 3.4, .developer, [
+                dupeCopy(110, "~/Library/Application Support/MathWorks/MATLAB/R2026b/toolbox_cache/maci64/"
+                    + "toolbox_cache_R2026b_maci64_full_index.db", keeps: true, ticked: false, daysAgo: 20),
+                dupeCopy(111, "~/Library/Application Support/MathWorks/MATLAB/R2026a/toolbox_cache/maci64/"
+                    + "toolbox_cache_R2026b_maci64_full_index.db", ticked: false, daysAgo: 200),
+            ]),
+        ]
+    }
+
+    static func similarProjects() -> [SimilarProjectsRow] {
+        [
+            SimilarProjectsRow(key: "s:storefront", folders: [
+                dupeCopy(120, "~/Developer/Storefront", ticked: false, daysAgo: 3),
+                dupeCopy(121, "~/Developer/old/Storefront copy (before the 2026 redesign)", ticked: false,
+                         daysAgo: 400),
+            ], newestPath: "~/Developer/Storefront", reason: "Same first commit"),
+        ]
+    }
+
+    /// The Duplicates page `kind` shows.
+    static func duplicatesPage(_ kind: AuditDuplicates) -> DupesPage {
+        let groups: [DupeGroupRow] = switch kind {
+        case .list: duplicateGroups()
+        case .tallHeader: [eightCopies()] + (0..<8).flatMap { _ in duplicateGroups() }.enumerated().map { i, g in
+                var g = g
+                g.key = "\(g.key)-\(i)"
+                return g
+            }
+        case .checking: Array(duplicateGroups().prefix(2))
+        case .empty: []
+        }
+        let similar = kind == .list || kind == .tallHeader ? similarProjects() : []
+        let frees = groups.reduce(UInt64(0)) { $0 + $1.frees }
+        let status = DupesStatus(checking: kind == .checking, percent: kind == .checking ? 40 : 100,
+                                 unreadable: kind == .list || kind == .tallHeader ? 34 : 0, stamp: 1)
+        // The real disk's header: part of what the copies use is shared
+        // with other files, so the on-disk line shows too.
+        let shared = kind == .tallHeader ? frees / 3 : 0
+        return DupesPage(groups: groups, similar: similar,
+                         totals: TotalsRec(onDisk: frees + shared, reclaimable: frees, shared: shared), status: status,
+                         strategy: .recommended)
+    }
+
+    /// A group of eight copies still being checked for personal files
+    /// (its line over the copies), first in the list so it shows.
+    private static func eightCopies() -> DupeGroupRow {
+        let name = "IMG_4521 (edited, exported for the family album).heic"
+        let places = ["Pictures/Exports", "Desktop", "Downloads", "Documents/Family", "Pictures/Album/2026",
+                      "Library/Mobile Documents/com~apple~CloudDocs/Photos", "Documents/Old Mac/Pictures", "Movies"]
+        let copies = places.enumerated().map { i, place in
+            dupeCopy(140 + UInt32(i), "~/\(place)/\(name)", keeps: i == 0, daysAgo: 30 + Double(i))
+        }
+        return dupeGroup("f:img4521", .file, name, 0.009, .photos, personal: .checking, copies)
+    }
+
+    /// The Categories tab: three rules (one with a long folder path), the
+    /// report of what's still in Other.
+    static func categories(_ app: AppModel) -> CategoriesSettingsModel {
+        let model = CategoriesSettingsModel(app: app)
+        let rules = [
+            CategoryRuleRec(id: "r1", kind: .folderIs, value: "~/Library/Application Support/MathWorks/MATLAB/R2026b",
+                            target: GrainCategory.developer.rawValue, subgroup: "MATLAB", moves: 18 * gb),
+            CategoryRuleRec(id: "r2", kind: .extensionIs, value: "braw, r3d", target: GrainCategory.videos.rawValue,
+                            subgroup: "Renders", moves: 4_200_000_000),
+            CategoryRuleRec(id: "r3", kind: .nameContains, value: "invoice", target: GrainCategory.documents.rawValue,
+                            subgroup: nil, moves: 120_000_000),
+        ]
+        let targets = GrainCategory.allCases.filter {
+            ![.macOS, .systemInternals, .otherAccounts, .unattributed].contains($0)
+        }
+        let report = OtherReportRec(otherBytes: 31 * gb, usedBytes: 846 * gb, folders: [
+            OtherFolder(node: NodeRef(generation: 1, id: 130), path: "~/Library/Containers/com.docker.docker/Data",
+                        bytes: 9_400_000_000),
+            OtherFolder(node: NodeRef(generation: 1, id: 131),
+                        path: "~/Library/Application Support/Antigravity IDE/User/workspaceStorage",
+                        bytes: 3_100_000_000),
+            OtherFolder(node: NodeRef(generation: 1, id: 132), path: "~/Downloads", bytes: 1_200_000_000),
+        ], extensions: [
+            OtherExt(ext: "vmdk", bytes: 6_400_000_000), OtherExt(ext: "bin", bytes: 2_100_000_000),
+            OtherExt(ext: "dat", bytes: 900_000_000),
+        ])
+        model.auditSeed(rules: rules, targets: targets, notice: nil, report: report)
+        return model
     }
 }
 #endif

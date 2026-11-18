@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The sidebar (mockup `.side`): Storage › the disk card, Free up space ›
-/// Suggestions and Junk files, Your Mac › macOS and System Data, Over time
+/// Suggestions, Duplicates and Junk files, Your Mac › macOS and System Data, Over time
 /// › Cleanup history, and the footer with Rescan and Settings.
 struct SidebarView: View {
     let model: SidebarModel
@@ -83,11 +83,25 @@ struct SidebarRow: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
             if let value = model.value(for: item) {
-                Text(value).auditText()
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-                    .fixedSize()
+                HStack(spacing: 5) {
+                    if model.isChecking(item) {
+                        // A re-check: the last total stays beside it.
+                        ProgressView()
+                            .controlSize(.mini)
+                            .help(model.checkingText(for: item) ?? "")
+                    }
+                    Text(value).auditText()
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Tokens.ink3)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .transition(.opacity)
+            } else if model.isChecking(item) {
+                // Duplicates' check runs (spec §A6).
+                ProgressView()
+                    .controlSize(.mini)
+                    .help(model.checkingText(for: item) ?? "")
                     .transition(.opacity)
             } else if model.valuePending(for: item) {
                 // Where the value will be, until it is known.
@@ -111,7 +125,8 @@ struct SidebarRow: View {
         // does nothing and has no name: name it and make pressing select.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(model.value(for: item) ?? (model.valuePending(for: item) ? "Loading" : ""))
+        .accessibilityValue(model.value(for: item) ?? model.checkingText(for: item)
+            ?? (model.valuePending(for: item) ? "Loading" : ""))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { model.selection = item }
     }

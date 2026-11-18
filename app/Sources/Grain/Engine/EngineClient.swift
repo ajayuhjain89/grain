@@ -1,4 +1,5 @@
 import Dispatch
+import Foundation
 // The UniFFI records are plain values but carry no `Sendable` conformance
 // (the bindings compile in Swift 5 mode).
 @preconcurrency import GrainFFI
@@ -18,6 +19,10 @@ import Dispatch
 ///   `reclaim` beside Suggestions, and "Not sensitive", the learning
 ///   switches and `suggestionsStamp` on `interactive`, so a UI call never
 ///   waits behind a 2,000-file batch.
+/// - Duplicates and category rules (stage 3c) run on `reclaim` beside
+///   Suggestions, except the trash's `planDuplicates` and
+///   `verifyDuplicate` (`interactive`). `previewRule` lets only the latest
+///   call answer.
 final class EngineClient: EngineAPI {
     /// The engine (the UniFFI `Engine`, or a fake in tests). Its methods
     /// are thread-safe; it is only reached through the queues below and
@@ -28,6 +33,12 @@ final class EngineClient: EngineAPI {
     private let refreshQueue = DispatchQueue(label: "dev.grain.engine.refresh", qos: .utility)
     private let reclaimQueue = DispatchQueue(label: "dev.grain.engine.reclaim", qos: .userInitiated)
     private let relevanceQueue = DispatchQueue(label: "dev.grain.engine.relevance", qos: .utility)
+
+    /// How many `previewRule` calls were made; a call answers only while it
+    /// is still the latest.
+    private let previewLock = NSLock()
+    nonisolated(unsafe) private var _previewsAsked = 0
+    var previewsAsked: Int { previewLock.withLock { _previewsAsked } }
 
     init(engine: any EngineProtocol) {
         self.engine = engine
@@ -293,5 +304,75 @@ final class EngineClient: EngineAPI {
 
     func suggestionsStamp() async throws -> UInt64 {
         try await call { try $0.suggestionsStamp() }
+    }
+
+    // MARK: - duplicates
+
+    func dupesStatus() async throws -> DupesStatus {
+        try await reclaim { try $0.dupesStatus() }
+    }
+
+    func duplicates() async throws -> DupesPage {
+        try await reclaim { try $0.duplicates() }
+    }
+
+    func setDupeStrategy(strategy: DupeStrategyRec) async throws {
+        try await reclaim { try $0.setDupeStrategy(strategy: strategy) }
+    }
+
+    func setKeeper(group: String, node: NodeRef) async throws {
+        try await reclaim { try $0.setKeeper(group: group, node: node) }
+    }
+
+    func keepGroup(group: String) async throws {
+        try await reclaim { try $0.keepGroup(group: group) }
+    }
+
+    func notNowGroup(group: String) async throws {
+        try await reclaim { try $0.notNowGroup(group: group) }
+    }
+
+    func setDupesMinSize(bytes: UInt64) async throws {
+        try await reclaim { try $0.setDupesMinSize(bytes: bytes) }
+    }
+
+    /// On `interactive` beside `planTrash`: the user's "Move N copies to
+    /// Trash" never waits behind Suggestions or a tool listing.
+    func planDuplicates(targets: [NodeRef]) async throws -> DupePlan {
+        try await call { try $0.planDuplicates(targets: targets) }
+    }
+
+    func verifyDuplicate(node: NodeRef) async throws -> VerifiedTarget {
+        try await call { try $0.verifyDuplicate(node: node) }
+    }
+
+    // MARK: - category rules
+
+    func categoryRules() async throws -> CategoryRulesPage {
+        try await reclaim { try $0.categoryRules() }
+    }
+
+    func setCategoryRules(rules: [CategoryRuleRec]) async throws -> CategoryRulesPage {
+        try await reclaim { try $0.setCategoryRules(rules: rules) }
+    }
+
+    func previewRule(rule: CategoryRuleRec) async throws -> RulePreviewRec {
+        let ticket = previewLock.withLock { () -> Int in
+            _previewsAsked += 1
+            return _previewsAsked
+        }
+        let isLatest: @Sendable () -> Bool = { [self] in previewsAsked == ticket }
+        let answer = try await reclaim { engine -> RulePreviewRec? in
+            // Superseded while it waited its turn: never reaches the engine.
+            guard isLatest() else { return nil }
+            return try engine.previewRule(rule: rule)
+        }
+        // Superseded while the engine worked, or the caller gave up.
+        guard let answer, isLatest(), !Task.isCancelled else { throw CancellationError() }
+        return answer
+    }
+
+    func otherReport() async throws -> OtherReportRec {
+        try await reclaim { try $0.otherReport() }
     }
 }

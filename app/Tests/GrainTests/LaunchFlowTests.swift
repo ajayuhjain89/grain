@@ -75,7 +75,8 @@ private func everything() -> FilterSpec {
     #expect(model.phase == .ready)
     #expect(model.disk == disk())
     #expect(model.snapshotAgeLine(now: Date()) == "Last scanned 2 days ago")
-    #expect(fake.calls.map(\.method) == ["loadSnapshot"])
+    // Besides the duplicates minimum size (pushed at launch, not awaited).
+    #expect(fake.calls.map(\.method).filter { $0 != "setDupesMinSize" } == ["loadSnapshot"])
     // Ready: no poll was started, the probe isn't asked, and no scan starts.
     #expect(model.accessPollTask == nil)
     #expect(sleeper.requested.isEmpty)
@@ -111,7 +112,8 @@ private func everything() -> FilterSpec {
     #expect(model.phase == .onboarding)
     #expect(model.disk == nil)
     #expect(model.snapshotAgeLine(now: Date()) == nil)
-    #expect(fake.calls.map(\.method) == ["loadSnapshot"])
+    // Besides the duplicates minimum size (pushed at launch, not awaited).
+    #expect(fake.calls.map(\.method).filter { $0 != "setDupesMinSize" } == ["loadSnapshot"])
 }
 
 @Test @MainActor func accessGrantedStartsTheScanAutomatically() async throws {
@@ -297,6 +299,15 @@ private func everything() -> FilterSpec {
     #expect(odd.unicodeScalars.contains { $0.properties.isEmojiPresentation })
     let oddFolder = try fm.contentsOfDirectory(atPath: path(FixtureBuilder.oddNameFolder))
     #expect(oddFolder.contains { $0.unicodeScalars.elementsEqual(odd.unicodeScalars) })
+
+    // A duplicate group: distinct files, byte for byte the same.
+    let copies = try FixtureBuilder.duplicateCopies.map { try Data(contentsOf: root.appending(path: $0)) }
+    #expect(copies.count == 2 && Set(copies).count == 1)
+    #expect(copies[0].count == FixtureBuilder.duplicateBytes && FixtureBuilder.duplicateBytes >= 1_000_000)
+    let inodes = try FixtureBuilder.duplicateCopies.map {
+        try fm.attributesOfItem(atPath: path($0))[.systemFileNumber] as? Int
+    }
+    #expect(Set(inodes).count == 2)
 
     // About 36 MB (1 mockup GB = 40 KB), in real bytes.
     let total = byteCount(at: root)

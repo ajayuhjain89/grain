@@ -59,3 +59,8 @@ required-features = ["test-hooks"]
 name = "relevance"
 path = "tests/relevance.rs"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "dupes"
+path = "tests/dupes.rs"
+required-features = ["test-hooks"]

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Observation
+import os
 @preconcurrency import GrainFFI
 
 /// How the app moves files: to the Trash, back, and what they are on disk.
@@ -137,6 +138,9 @@ final class TrashService {
     @ObservationIgnored private var pending: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var stopRequested = false
 
+    /// Breadcrumbs (`log show --predicate 'subsystem == "app.grain"'`).
+    nonisolated static let log = Logger(subsystem: "app.grain", category: "trash")
+
     static let unavailableText = "Couldn't move to the Trash on this disk. Nothing was changed."
     /// An item skipped because its disk has no Trash.
     static let noTrashReason = "Its disk has no Trash"
@@ -208,18 +212,24 @@ final class TrashService {
     /// `ask` (a reclaim screen) always asks, with its numbers and "Stays".
     /// `progress` hears "item n of m" as each starts; `stop` is read before
     /// each item, and when it (or Stop in the sheet) says so the item in
-    /// progress finishes and the rest are `notStarted`.
+    /// progress finishes and the rest are `notStarted`. `verify` is the
+    /// check right before each move (default `verifyTarget`; Duplicates
+    /// passes `verifyDuplicate`, which re-checks the kept copy too).
     @discardableResult
     func trash(_ nodes: [NodeRef], source: String, shown: UInt64? = nil, ask: TrashAsk? = nil,
                progress onProgress: (@MainActor (_ current: Int, _ total: Int) -> Void)? = nil,
-               stop shouldStop: (@MainActor () -> Bool)? = nil) async -> TrashOutcome {
+               stop shouldStop: (@MainActor () -> Bool)? = nil,
+               verify: (@MainActor (NodeRef) async throws -> VerifiedTarget)? = nil) async -> TrashOutcome {
         var out = TrashOutcome()
         guard !nodes.isEmpty else { return out }
+        let log = Self.log
+        log.notice("trash: \(nodes.count) asked from \(source, privacy: .public)")
         nonisolated(unsafe) let asked = nodes
         let plan: TrashPlan
         do {
             plan = try await engine.planTrash(nodes: asked)
         } catch {
+            log.error("trash: plan failed: \(String(describing: error), privacy: .public)")
             report("couldn't plan the trash", error)
             toasts.info("Couldn't move to the Trash. Nothing was changed.")
             return out
@@ -242,7 +252,9 @@ final class TrashService {
                 sheet.leftOut = ask.leftOut
             }
             sheetID = sheet.id
+            log.notice("trash: asking first (\(plan.bytes) bytes)")
             guard await confirm(sheet) else {
+                log.notice("trash: cancelled")
                 out.cancelled = true
                 out.skipped = []
                 return out
@@ -263,15 +275,23 @@ final class TrashService {
             }
             progress?.current = at + 1
             onProgress?(at + 1, total)
+            log.notice("trash: item \(at + 1) of \(total): verifying")
             // Checked on disk immediately before the move.
             let verified: VerifiedTarget
             do {
-                verified = try await engine.verifyTarget(node: item.node)
+                if let verify {
+                    verified = try await verify(item.node)
+                } else {
+                    verified = try await engine.verifyTarget(node: item.node)
+                }
             } catch {
-                out.skipped.append(TrashSkip(name: item.name, reason: Self.reason(error)))
+                let reason = Self.reason(error)
+                log.notice("trash: item \(at + 1) of \(total): refused: \(reason, privacy: .public) (\(Self.kind(error), privacy: .public)): \(String(describing: error), privacy: .private)")
+                out.skipped.append(TrashSkip(name: item.name, reason: reason))
                 continue
             }
             let original = URL(filePath: verified.path)
+            log.notice("trash: item \(at + 1) of \(total): moving")
             let resulting: URL
             do {
                 resulting = try await Task.detached { try mover.trash(original) }.value
@@ -301,6 +321,7 @@ final class TrashService {
                                          reclaimable: item.reclaimable, dev: verified.dev, inode: verified.inode,
                                          source: source))
         }
+        log.notice("trash: moved \(out.moved.count), skipped \(out.skipped.count)")
         if out.moved.isEmpty {
             if out.unavailable, out.skipped.allSatisfy({ $0.reason == Self.noTrashReason }) {
                 toasts.info(Self.unavailableText)
@@ -477,7 +498,24 @@ final class TrashService {
         switch error as? FfiError {
         case .NotFound?: "No longer there"
         case .Protected?: "Grain never touches this"
+        // A check with its own reason (a duplicate's kept copy changed).
+        case .Invalid(let message)?: message
         default: changedReason
+        }
+    }
+
+    /// The error's kind for the log, without its path.
+    static func kind(_ error: any Error) -> String {
+        switch error as? FfiError {
+        case .PermissionDenied?: "permission denied"
+        case .NotFound?: "not found"
+        case .Changed?: "changed"
+        case .Protected?: "protected"
+        case .Cancelled?: "cancelled"
+        case .RescanNeeded?: "rescan needed"
+        case .Io(_, let message)?: "I/O: \(message)"
+        case .Invalid?: "invalid"
+        case nil: "\(type(of: error))"
         }
     }
 

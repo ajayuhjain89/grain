@@ -155,6 +155,48 @@ impl RelevanceShared {
     fn store_now(&self) -> Option<Arc<FeatureStore>> {
         lock(&self.store).clone()
     }
+
+    /// The screenshot folder Swift last said (may start with `~`).
+    pub(crate) fn screenshot_dir(&self) -> String {
+        lock(&self.dirs).0.clone()
+    }
+
+    /// The usage, content and "Not sensitive" generations added up: moves
+    /// whenever what is known about the files' content may have changed.
+    pub(crate) fn generations(&self) -> u64 {
+        self.usage_gen
+            .load(Ordering::SeqCst)
+            .wrapping_add(self.content_gen.load(Ordering::SeqCst))
+            .wrapping_add(self.ns_epoch.load(Ordering::SeqCst))
+    }
+}
+
+/// Add stub records (duplicate copies 3b never collected, see
+/// `crate::dupes`) that the store doesn't hold yet, so what pass 2 reads
+/// from them is kept. Nothing is re-evaluated: a stub has nothing to judge
+/// until its content lands.
+pub(crate) fn put_stubs(shared: &Shared, stubs: Vec<FileFeatures>) {
+    ensure_store(shared);
+    let rel = &shared.reclaim.relevance;
+    let mut slot = lock(&rel.store);
+    let Some(store) = slot.as_mut() else {
+        return;
+    };
+    let missing: Vec<FileFeatures> = stubs
+        .into_iter()
+        .filter(|f| {
+            store
+                .find_live(f.key.inode, f.key.mtime, f.key.size)
+                .is_none()
+        })
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let store = Arc::make_mut(store);
+    for f in missing {
+        store.put(f);
+    }
 }
 
 /// What a [`Smart`] layer was computed from.
@@ -913,6 +955,29 @@ fn put_usage(shared: &Shared, batch: Vec<FileUsageRec>) -> Result<(), FfiError> 
     Ok(())
 }
 
+/// Which of `stubs`' `(inode, mtime, size)` a live file of the current
+/// index still has; `None` without an index (every stub is then kept).
+fn live_stamps(
+    shared: &Shared,
+    stubs: &[&FileFeatures],
+) -> Option<std::collections::HashSet<(u64, i64, u64)>> {
+    let wanted: std::collections::HashSet<(u64, i64, u64)> = stubs
+        .iter()
+        .map(|f| (f.key.inode, f.key.mtime, f.key.size))
+        .collect();
+    let loaded = shared.loaded()?;
+    let content = read(&loaded.content);
+    let index = &content.index;
+    Some(
+        index
+            .ids()
+            .filter_map(|id| crate::checked::file_stamp(index, id))
+            .map(|s| (s.inode, s.mtime, s.size))
+            .filter(|k| wanted.contains(k))
+            .collect(),
+    )
+}
+
 /// Swap the pass's records in as the store (keeping what pass 2 read from
 /// files that haven't changed), save it once, and bring the suggestions up
 /// to date (ruling F28).
@@ -931,6 +996,27 @@ fn end_usage_pass(shared: &Shared) -> Result<(), FfiError> {
             f.meta.ai_source |= o.meta.ai_source;
         }
         next.put(f);
+    }
+    // Duplicate copies' stub records (and what was read from them) stay
+    // while pass 1 didn't collect the file and some live file of the index
+    // is still that very file (inode, mtime, size): a stub of a trashed or
+    // edited copy goes, with its path.
+    let stubs: Vec<&FileFeatures> = old
+        .iter()
+        .filter(|f| crate::dupes::is_stub(f))
+        .filter(|f| {
+            next.find_live(f.key.inode, f.key.mtime, f.key.size)
+                .is_none()
+        })
+        .collect();
+    if !stubs.is_empty() {
+        let live = live_stamps(shared, &stubs);
+        for f in stubs {
+            let key = (f.key.inode, f.key.mtime, f.key.size);
+            if live.as_ref().is_none_or(|l| l.contains(&key)) {
+                next.put(f.clone());
+            }
+        }
     }
     drop(old);
     let saved = next.save();
@@ -968,7 +1054,7 @@ fn needs_content(shared: &Shared, limit: u32) -> Result<Vec<ContentRequest>, Ffi
             .then(b.key.mtime.cmp(&a.key.mtime))
             .then(a.path.cmp(&b.path))
     });
-    Ok(asked
+    let mut out: Vec<ContentRequest> = asked
         .into_iter()
         .take(limit as usize)
         .map(|(f, k)| ContentRequest {
@@ -976,7 +1062,13 @@ fn needs_content(shared: &Shared, limit: u32) -> Result<Vec<ContentRequest>, Ffi
             path: f.path.clone(),
             kind: kind_rec(k),
         })
-        .collect())
+        .collect();
+    // Then duplicate copies not read yet (spec §A3), after smart's own.
+    let mine: HashSet<FileKey> = out.iter().map(|r| file_key(r.key)).collect();
+    let room = (limit as usize).saturating_sub(out.len());
+    drop(store);
+    out.extend(crate::dupes::content_requests(shared, &loaded, room, &mine));
+    Ok(out)
 }
 
 /// Save (and apply) pass-2 results a few seconds after the last one.

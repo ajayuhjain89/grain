@@ -4,6 +4,7 @@
 pub mod accounting;
 pub mod actions;
 pub mod classify;
+pub mod dupes;
 pub mod error;
 pub mod explain;
 pub mod index;
