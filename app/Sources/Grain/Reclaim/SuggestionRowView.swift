@@ -83,13 +83,16 @@ struct SuggestionRowView: View {
     let act: () -> Void
     @State private var hovered = false
     @FocusState private var actionFocused: Bool
+    /// With VoiceOver on the action always shows: its cursor sets neither
+    /// hover nor focus.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     /// The trailing slot's width: the small action button's.
     static let actionWidth: CGFloat = 104
 
     var body: some View {
         let text = SuggestionRowText(row: row, binary: binary)
-        let showAction = hovered || actionFocused
+        let showAction = hovered || actionFocused || voiceOver
         HStack(spacing: 12) {
             // A press anywhere but the action opens the row, never more
             // (a VoiceOver press too: the action is an element of its own).
@@ -104,10 +107,17 @@ struct SuggestionRowView: View {
             .accessibilityLabel(text.accessibilityLabel)
             .accessibilityIdentifier(row.id)
             ZStack(alignment: .trailing) {
+                // The slot itself opens the row, like the rest of it; only
+                // the shown action acts (a hidden one never takes a click).
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: open)
+                    .accessibilityHidden(true)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Tokens.ink3)
                     .opacity(showAction ? 0 : 1)
+                    .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 Button(action: act) {
                     Text(text.actionTitle).auditText()
@@ -115,7 +125,10 @@ struct SuggestionRowView: View {
                 .controlSize(.small)
                 .fixedSize()
                 .focused($actionFocused)
-                .opacity(showAction ? 1 : 0)
+                // Not 0: a fully clear view can drop out of the
+                // accessibility tree; 0.001 is invisible but stays in it.
+                .opacity(showAction ? 1 : 0.001)
+                .allowsHitTesting(showAction)
                 .accessibilityLabel("\(text.actionTitle): \(row.title)")
             }
             .frame(width: Self.actionWidth, alignment: .trailing)
@@ -127,6 +140,7 @@ struct SuggestionRowView: View {
             Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.horizontal, 8)
         }
         .onHover { hovered = $0 }
+        .onDisappear { hovered = false }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: showAction)
     }
 
@@ -137,7 +151,9 @@ struct SuggestionRowView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(Tokens.ink2)
                 .frame(width: 28, height: 28)
-                .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
+                // On the hovered row's own `hover` fill the tile would
+                // vanish: it takes the sheet there.
+                .background(hovered ? Tokens.sheet : Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .semibold))

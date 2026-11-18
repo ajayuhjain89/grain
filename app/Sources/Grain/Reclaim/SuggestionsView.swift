@@ -164,6 +164,7 @@ struct SuggestionsList: View {
                     Text(error).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 12)
                 }
                 let rows = reclaim.rows
@@ -194,6 +195,7 @@ struct SuggestionsList: View {
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
                     HStack(spacing: 8) {
+                        SafetySwatch(safety: .protected)
                         Text(Self.couldntTellTitle).auditText()
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Tokens.ink2)
@@ -272,7 +274,7 @@ struct SuggestionsList: View {
             ReclaimHeader(numbers: numbers, style: .compact) { EmptyView() }
                 .padding(.horizontal, 8)
         } else if reclaim.error == nil {
-            PlaceholderHeader().padding(.horizontal, 8)
+            PlaceholderHeader(compact: true).padding(.horizontal, 8)
         }
     }
 
@@ -282,7 +284,7 @@ struct SuggestionsList: View {
 
     private var cleanAll: some View {
         let safe = reclaim.safe
-        let full = safe?.title(binary: binary) ?? "Clean safe items"
+        let full = safe?.title(binary: binary) ?? "Clean all safe items"
         return Button { Task { await model.cleanSafe() } } label: {
             Text(Self.cleanAllTitle).auditText()
         }

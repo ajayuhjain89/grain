@@ -108,35 +108,57 @@ struct ReclaimHeader<Action: View>: View {
             Text(ReclaimNumbers.label).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                headline
-                if let line = numbers.onDiskShort {
-                    Text(line).auditText()
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                        .foregroundStyle(Tokens.ink3)
-                        .help(numbers.sharedHelp ?? "")
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    headline
+                    onDiskShort
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    headline
+                    onDiskShort
                 }
             }
-            if let quiet = numbers.quietLine {
-                HStack(spacing: 8) {
-                    Text(quiet).auditText()
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                        .foregroundStyle(Tokens.ink3)
-                        .help(numbers.quietHelp)
-                    if numbers.inTrash > 0 {
-                        Button(action: showTrash) {
-                            Text("Show Trash").auditText()
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Tokens.accent)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Open the Trash in Finder")
-                    }
+            if numbers.quietLine != nil {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { quiet; showTrashLink }
+                    VStack(alignment: .leading, spacing: 4) { quiet; showTrashLink }
                 }
                 .padding(.top, 4)
             }
+        }
+    }
+
+    @ViewBuilder private var onDiskShort: some View {
+        if let line = numbers.onDiskShort {
+            let text = Text(line).auditText()
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+            if let help = numbers.sharedHelp { text.help(help) } else { text }
+        }
+    }
+
+    @ViewBuilder private var quiet: some View {
+        if let line = numbers.quietLine {
+            Text(line).auditText()
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink3)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(numbers.quietHelp)
+        }
+    }
+
+    @ViewBuilder private var showTrashLink: some View {
+        if numbers.inTrash > 0 {
+            Button(action: showTrash) {
+                Text("Show Trash").auditText()
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Tokens.accent)
+            }
+            .buttonStyle(.plain)
+            .help("Open the Trash in Finder")
         }
     }
 

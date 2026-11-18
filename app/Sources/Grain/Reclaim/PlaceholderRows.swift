@@ -59,7 +59,7 @@ struct PlaceholderRows: View {
         .padding(.vertical, style == .suggestion ? 9 : 6)
         .padding(.horizontal, style == .suggestion ? 8 : 0)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.line).frame(height: 0.5)
+            Rectangle().fill(Tokens.line).frame(height: 0.5).padding(.horizontal, style == .suggestion ? 8 : 0)
         }
     }
 
@@ -71,11 +71,16 @@ struct PlaceholderRows: View {
 /// The header's place before the first page: the hero number's bar and
 /// the line under it.
 struct PlaceholderHeader: View {
+    /// The compact header's shape (Suggestions): label and number only.
+    var compact = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 96, height: 10)
             RoundedRectangle(cornerRadius: 8).fill(Tokens.hover).frame(width: 180, height: 28)
-            RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 260, height: 10)
+            if !compact {
+                RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 260, height: 10)
+            }
         }
         .padding(.vertical, 4)
         .accessibilityHidden(true)
