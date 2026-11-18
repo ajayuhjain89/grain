@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suggestions, refined</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+:root{
+ --sheet:#FFFFFF;--ink:#1d1d1b;--ink2:#5c5a55;--ink3:#7f7c75;--line:rgba(28,25,20,.08);--line2:rgba(28,25,20,.14);
+ --hover:rgba(28,25,20,.045);--active:rgba(28,25,20,.08);--accent:#007AFF;--accent-soft:rgba(0,122,255,.11);
+ --safe:#3E9C7A;--review:#C28A2E;--bg:#efe8df;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+ --sheet:#232220;--ink:#f2f0ec;--ink2:#bcb9b1;--ink3:#8f8c85;--line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.13);
+ --hover:rgba(255,255,255,.05);--active:rgba(255,255,255,.09);--accent:#0A84FF;--accent-soft:rgba(10,132,255,.18);--bg:#141312;
+}}
+:root[data-theme="dark"]{
+ --sheet:#232220;--ink:#f2f0ec;--ink2:#bcb9b1;--ink3:#8f8c85;--line:rgba(255,255,255,.07);--line2:rgba(255,255,255,.13);
+ --hover:rgba(255,255,255,.05);--active:rgba(255,255,255,.09);--accent:#0A84FF;--accent-soft:rgba(10,132,255,.18);--bg:#141312;
+}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;-webkit-font-smoothing:antialiased;padding:24px 16px 60px}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+.num{font-variant-numeric:tabular-nums}
+.top{max-width:1040px;margin:0 auto 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.top h1{font-size:17px;font-weight:600;margin-right:auto}
+.seg{display:flex;padding:2px;border-radius:9px;background:var(--hover);box-shadow:inset 0 0 0 .5px var(--line)}
+.seg button{font-size:12px;padding:4px 12px;border-radius:7px;color:var(--ink2)}
+.seg button.on{background:var(--sheet);color:var(--ink);font-weight:500;box-shadow:0 0 0 .5px var(--line2),0 1px 2px rgba(0,0,0,.08)}
+.opt{max-width:1040px;margin:0 auto 34px}
+.opt h2{font-size:14px;font-weight:600;margin-bottom:3px}
+.opt p.d{font-size:12px;color:var(--ink2);margin-bottom:10px;max-width:760px}
+.win{display:flex;border-radius:14px;background:var(--sheet);box-shadow:0 0 0 .5px var(--line2),0 6px 20px rgba(0,0,0,.07);overflow:hidden;height:560px}
+.main{flex:1;min-width:0;padding:22px 36px;overflow:hidden}
+.insp{width:250px;flex:none;border-left:.5px solid var(--line);padding:22px 22px}
+.k{font-size:11px;font-weight:600;color:var(--ink3);margin:0 0 10px}
+/* header */
+.lab{font-size:12px;color:var(--ink2)}
+.hl{display:flex;align-items:baseline;gap:10px}
+.big{font-size:30px;font-weight:600;letter-spacing:-.3px}
+.sub{font-size:12px;color:var(--ink3)}
+.hrow{display:flex;align-items:center;gap:10px;margin-top:10px}
+.pri{padding:5px 12px;border-radius:7px;background:var(--accent);color:#fff;font-size:12px;font-weight:500}
+.quiet{font-size:11.5px;color:var(--ink3);margin-left:auto}
+.quiet a{color:var(--accent);text-decoration:none}
+/* rows */
+.r{display:flex;align-items:center;gap:12px;border-bottom:.5px solid var(--line);position:relative}
+.r:hover{background:var(--hover)}
+.ic{width:28px;height:28px;border-radius:8px;background:var(--hover);display:grid;place-items:center;color:var(--ink2);font-size:15px;flex:none}
+.tx{flex:1;min-width:0}
+.t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.why{font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dots{display:flex;gap:2px}.dots i{width:5px;height:5px;border-radius:50%;background:var(--ink3);opacity:.25}.dots i.on{opacity:.9}
+.sz{font-size:14px;font-weight:600;min-width:58px;text-align:right}
+.tag{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:5px}
+.tag.s{color:var(--safe);background:color-mix(in srgb,var(--safe) 15%,transparent)}
+.tag.v{color:var(--review);background:color-mix(in srgb,var(--review) 15%,transparent)}
+.ghost{font-size:12px;padding:3px 10px;border-radius:6px;box-shadow:inset 0 0 0 .5px var(--line2);color:var(--ink);opacity:0;transition:opacity .12s;white-space:nowrap}
+.r:hover .ghost{opacity:1}
+.chev{color:var(--ink3);font-size:14px}
+.gh{display:flex;align-items:center;gap:8px;margin:20px 0 4px;font-size:12px;font-weight:600;color:var(--ink2)}
+.gh .sw{width:8px;height:8px;border-radius:2px}
+.gh .n{color:var(--ink3);font-weight:500}
+.gh button{margin-left:auto;font-size:12px;font-weight:500;color:var(--accent)}
+.foot{margin-top:14px;display:flex;gap:16px;font-size:11.5px;color:var(--ink3)}
+.foot span{display:flex;align-items:center;gap:4px}
+/* A */
+#A .r{height:42px;padding:0 6px}
+#A .tx{display:flex;align-items:baseline;gap:8px}
+#A .t{flex:none;max-width:45%}
+/* B */
+#B .r{height:50px;padding:0 6px}
+/* C */
+#C .tb{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:16px}
+#C th{text-align:left;font-weight:500;color:var(--ink3);font-size:11px;padding:6px 8px;border-bottom:.5px solid var(--line)}
+#C td{padding:0 8px;height:34px;border-bottom:.5px solid var(--line);white-space:nowrap}
+#C tr.sel td{background:var(--accent-soft)}
+#C th.r2,#C td.r2{text-align:right}
+.ring{width:120px;height:120px;border-radius:50%;margin:4px auto 14px;display:grid;place-items:center;
+ background:conic-gradient(var(--safe) 0 19%,var(--review) 19% 100%);-webkit-mask:radial-gradient(circle,transparent 47px,#000 48px);mask:radial-gradient(circle,transparent 47px,#000 48px)}
+.rw{position:relative}
+.rc{position:absolute;inset:0;display:grid;place-items:center;text-align:center}
+.rc b{display:block;font-size:20px}.rc span{font-size:11px;color:var(--ink3)}
+.lg{display:flex;align-items:center;gap:8px;font-size:12px;padding:3px 0}
+.lg .sw{width:8px;height:8px;border-radius:2px}.lg .v{margin-left:auto;color:var(--ink2)}
+.ev{font-size:12px;color:var(--ink2);line-height:1.45}
+.ev b{color:var(--ink);font-weight:600}
+.acts{display:flex;gap:6px;margin-top:12px}
+.b2{padding:4px 10px;border-radius:7px;box-shadow:inset 0 0 0 .5px var(--line2);font-size:12px;font-weight:500}
+.b2.p{background:var(--accent);color:#fff;box-shadow:none}
+</style>
+</head>
+<body>
+<div class="top"><h1>Suggestions, refined: three directions</h1>
+ <div class="seg"><button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="" class="on">Auto</button></div></div>
+
+<!-- ============ A ============ -->
+<section class="opt" id="A">
+ <h2>A · One line per row</h2>
+ <p class="d">Each row is one line: the title, then the reason in grey, cut off with "…". The safe/review tag stays. The button only shows when you point at the row. The evidence line moves to the detail. The purgeable and Trash amounts sit in one small grey line at the right of the button.</p>
+ <div class="win"><div class="main">
+  <div class="lab">You could free</div>
+  <div class="hl"><span class="big num">39 GB</span><span class="sub num">of 42 GB on disk</span></div>
+  <div class="hrow"><button class="pri">Clean 203 safe items · 7.3 GB</button>
+   <span class="quiet num">4.4 GB purgeable · 143 KB in the Trash <a href="#">Show</a></span></div>
+  <div style="margin-top:14px">
+   <div class="r"><div class="ic"><i class="ti ti-sparkles"></i></div><div class="tx"><span class="t">Claude's virtual machine image</span><span class="why">A virtual machine image the Claude app downloads to run tools</span></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="tag v">review</span><span class="sz num">12 GB</span><button class="ghost">Review</button></div>
+   <div class="r"><div class="ic"><i class="ti ti-archive"></i></div><div class="tx"><span class="t">App caches</span><span class="why">Files apps keep to start faster; each app makes them again</span></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="tag s">safe</span><span class="sz num">4.0 GB</span><button class="ghost" style="opacity:1">Move to Trash</button></div>
+   <div class="r"><div class="ic"><i class="ti ti-cpu"></i></div><div class="tx"><span class="t">Downloaded AI models</span><span class="why">Models a program downloaded into its cache folder</span></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="tag v">review</span><span class="sz num">4.2 GB</span><button class="ghost">Review</button></div>
+   <div class="r"><div class="ic"><i class="ti ti-app-window"></i></div><div class="tx"><span class="t">Google Chrome</span><span class="why">Not opened in 25 months</span></div><div class="dots"><i class="on"></i><i class="on"></i><i></i></div><span class="tag v">review</span><span class="sz num">3.1 GB</span><button class="ghost">Review</button></div>
+   <div class="r"><div class="ic"><i class="ti ti-sparkles"></i></div><div class="tx"><span class="t">npm download cache</span><span class="why">Copies of packages npm downloaded, kept so the next install is faster</span></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="tag s">safe</span><span class="sz num">1.6 GB</span><button class="ghost">Move to Trash</button></div>
+   <div class="r"><div class="ic"><i class="ti ti-archive"></i></div><div class="tx"><span class="t">Browser test binaries</span><span class="why">Browsers Playwright and Puppeteer downloaded to run tests</span></div><div class="dots"><i class="on"></i><i class="on"></i><i></i></div><span class="tag v">review</span><span class="sz num">2.3 GB</span><button class="ghost">Review</button></div>
+   <div class="r"><div class="ic"><i class="ti ti-app-window"></i></div><div class="tx"><span class="t">Discord</span><span class="why">Not opened in 8 months</span></div><div class="dots"><i class="on"></i><i class="on"></i><i></i></div><span class="tag v">review</span><span class="sz num">1.5 GB</span><button class="ghost">Review</button></div>
+  </div>
+  <div class="foot"><span><i class="ti ti-shield-lock"></i>147 files kept out because they look personal ›</span></div>
+ </div>
+ <div class="insp"><div class="k">Suggestions</div><div class="rw"><div class="ring"></div><div class="rc"><div><b class="num">39 GB</b><span>frees</span></div></div></div>
+  <div class="lg"><span class="sw" style="background:var(--safe)"></span>Safe to clean<span class="v num">7.3 GB</span></div>
+  <div class="lg"><span class="sw" style="background:var(--review)"></span>Review first<span class="v num">31 GB</span></div></div>
+ </div>
+</section>
+
+<!-- ============ B ============ -->
+<section class="opt" id="B">
+ <h2>B · Two groups, two lines (recommended)</h2>
+ <p class="d">The rows are split under two headings: <b>Safe to clean</b>, with its "Clean all" button in the heading, and <b>Review first</b>. The heading says safe or review, so the tag leaves the rows. Each row has two lines: the title and a reason that fits on one line. The confidence dots and the size stay. The button only shows when you point at the row, and a chevron sits in its place otherwise. The evidence line moves to the detail and its inspector.</p>
+ <div class="win"><div class="main">
+  <div class="lab">You could free</div>
+  <div class="hl"><span class="big num">39 GB</span><span class="sub num">of 42 GB on disk</span></div>
+  <div class="hrow"><span class="quiet num" style="margin-left:0">Also 4.4 GB purgeable · 143 KB in the Trash <a href="#">Show</a></span></div>
+  <div class="gh"><span class="sw" style="background:var(--safe)"></span>Safe to clean <span class="n num">· 7.3 GB</span><button>Clean all 203 items</button></div>
+  <div class="r"><div class="ic"><i class="ti ti-archive"></i></div><div class="tx"><div class="t">App caches</div><div class="why">Apps make these again when they need them</div></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="sz num">4.0 GB</span><button class="ghost" style="opacity:1">Move to Trash</button></div>
+  <div class="r"><div class="ic"><i class="ti ti-sparkles"></i></div><div class="tx"><div class="t">npm download cache</div><div class="why">Copies of packages npm downloaded, kept so the next install is faster</div></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="sz num">1.6 GB</span><i class="ti ti-chevron-right chev"></i></div>
+  <div class="gh"><span class="sw" style="background:var(--review)"></span>Review first <span class="n num">· 31 GB</span></div>
+  <div class="r"><div class="ic"><i class="ti ti-sparkles"></i></div><div class="tx"><div class="t">Claude's virtual machine image</div><div class="why">A virtual machine image the Claude app downloads to run tools</div></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="sz num">12 GB</span><i class="ti ti-chevron-right chev"></i></div>
+  <div class="r"><div class="ic"><i class="ti ti-cpu"></i></div><div class="tx"><div class="t">Downloaded AI models</div><div class="why">Models a program downloaded into its cache folder</div></div><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div><span class="sz num">4.2 GB</span><i class="ti ti-chevron-right chev"></i></div>
+  <div class="r"><div class="ic"><i class="ti ti-app-window"></i></div><div class="tx"><div class="t">Google Chrome</div><div class="why">Not opened in 25 months</div></div><div class="dots"><i class="on"></i><i class="on"></i><i></i></div><span class="sz num">3.1 GB</span><i class="ti ti-chevron-right chev"></i></div>
+  <div class="r"><div class="ic"><i class="ti ti-archive"></i></div><div class="tx"><div class="t">Browser test binaries</div><div class="why">Browsers Playwright and Puppeteer downloaded to run tests</div></div><div class="dots"><i class="on"></i><i class="on"></i><i></i></div><span class="sz num">2.3 GB</span><i class="ti ti-chevron-right chev"></i></div>
+  <div class="foot"><span><i class="ti ti-shield-lock"></i>147 files kept out because they look personal ›</span></div>
+ </div>
+ <div class="insp"><div class="k">Suggestions</div><div class="rw"><div class="ring"></div><div class="rc"><div><b class="num">39 GB</b><span>frees</span></div></div></div>
+  <div class="lg"><span class="sw" style="background:var(--safe)"></span>Safe to clean<span class="v num">7.3 GB</span></div>
+  <div class="lg"><span class="sw" style="background:var(--review)"></span>Review first<span class="v num">31 GB</span></div>
+  <div class="k" style="margin-top:24px">Biggest wins</div><div class="ev">Same rings as today.</div></div>
+ </div>
+</section>
+
+<!-- ============ C ============ -->
+<section class="opt" id="C">
+ <h2>C · A table, with the reason in the inspector</h2>
+ <p class="d">A compact table like the map's list view: name, confidence, safety and size, all on one line. Clicking a row selects it, and the inspector shows the reason, the evidence and the buttons. Opening the row (double-click or Return) goes to the detail. This shows the most rows, but you can't read why without selecting a row.</p>
+ <div class="win"><div class="main">
+  <div class="lab">You could free</div>
+  <div class="hl"><span class="big num">39 GB</span><span class="sub num">of 42 GB on disk</span></div>
+  <div class="hrow"><button class="pri">Clean 203 safe items · 7.3 GB</button><span class="quiet num">4.4 GB purgeable · 143 KB in the Trash <a href="#">Show</a></span></div>
+  <table class="tb"><tr><th>Suggestion</th><th>Confidence</th><th>Safety</th><th class="r2">Frees</th></tr>
+   <tr class="sel"><td><b>Claude's virtual machine image</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div></td><td><span class="tag v">review</span></td><td class="r2 num">12 GB</td></tr>
+   <tr><td><b>Downloaded AI models</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div></td><td><span class="tag v">review</span></td><td class="r2 num">4.2 GB</td></tr>
+   <tr><td><b>App caches</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div></td><td><span class="tag s">safe</span></td><td class="r2 num">4.0 GB</td></tr>
+   <tr><td><b>Google Chrome</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i></i></div></td><td><span class="tag v">review</span></td><td class="r2 num">3.1 GB</td></tr>
+   <tr><td><b>Browser test binaries</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i></i></div></td><td><span class="tag v">review</span></td><td class="r2 num">2.3 GB</td></tr>
+   <tr><td><b>npm download cache</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i class="on"></i></div></td><td><span class="tag s">safe</span></td><td class="r2 num">1.6 GB</td></tr>
+   <tr><td><b>Discord</b></td><td><div class="dots"><i class="on"></i><i class="on"></i><i></i></div></td><td><span class="tag v">review</span></td><td class="r2 num">1.5 GB</td></tr>
+  </table>
+  <div class="foot"><span><i class="ti ti-shield-lock"></i>147 files kept out because they look personal ›</span></div>
+ </div>
+ <div class="insp"><div class="k">Claude's virtual machine image</div>
+  <div class="ev">A virtual machine image the Claude app downloads to run tools on your Mac.<br><br><b>Sure</b> · 3 signals<br>Virtual machines rule</div>
+  <div class="acts"><button class="b2 p">Review</button><button class="b2">Keep</button></div></div>
+ </div>
+</section>
+<script>
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('.seg button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+ if(b.dataset.t)document.documentElement.dataset.theme=b.dataset.t;else delete document.documentElement.dataset.theme;});
+</script>
+</body>
+</html>
