@@ -41,3 +41,16 @@ Plan: `docs/superpowers/plans/2026-11-18-suggestions-refined.md`. Mockups: `docs
 With grouping, many small safe rows can push the biggest review rows below the fold (here 9 safe rows sit above a
 12 GB review row). If that bothers the user, an option is to put the group with the biggest total first, or to collapse the
 safe group to its top few rows.
+
+## Round 2: "more refined" (user's picks: all four)
+- **Quieter rows:** no lines between rows (a row lights up on hover), a plain 15 pt grey icon instead of a tile, title and
+  size in medium weight, the chevron right after the size. The action appears in a slot before the size.
+- **Confidence only when unsure:** "Sure" rows show nothing; others show a small grey "Fairly sure" or "Not sure" in
+  the slot, with the dots' explanation as its tooltip. VoiceOver and the detail still give every row's confidence.
+- **Show 4, then more:** each group (and "Couldn't tell") shows its first 4 rows, then "Show 26 more · 9.4 GB" or "Show
+  fewer". A group of 5 shows all 5. The open groups are kept in `SuggestionsModel.expandedGroups`, so they stay open
+  across the detail view.
+- **Bigger group first:** the group that frees more comes first (safe first on a tie).
+- Checks: `make test-swift` passes (326 + 90 window-render + perf + audit suites). `scripts/app-lint.sh` is clean, and
+  `scripts/ui-audit.sh` reports `audit-done 861 views, 0 issues`. The screen check of round 2 is **still to do**: the Mac's screen was locked,
+  so Grain had no window to capture.
