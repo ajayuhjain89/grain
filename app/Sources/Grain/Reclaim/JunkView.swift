@@ -23,6 +23,24 @@ extension JunkTier {
         }
     }
 
+    /// The card's note beside its title (design 2026-11-19).
+    var note: String {
+        switch self {
+        case .nothingBreaks: "Rebuilt automatically"
+        case .comesBack: "A download brings it back"
+        case .goneForGood: "Check before removing"
+        }
+    }
+
+    /// The card's symbol, in its safety's colour.
+    var symbol: String {
+        switch self {
+        case .nothingBreaks: "checkmark.circle"
+        case .comesBack: "arrow.down.circle"
+        case .goneForGood: "exclamationmark.circle"
+        }
+    }
+
     /// Only "Nothing breaks" is safe; the tiers only group rows.
     var safety: GrainSafety { self == .nothingBreaks ? .safe : .review }
 
@@ -165,6 +183,21 @@ final class JunkModel {
         seen = fresh
         tickedItems.formIntersection(fresh)
         expanded.formIntersection(rules)
+    }
+
+    /// A tier's box: on when every rule in it is ticked, mixed when some are.
+    enum TierTick: Equatable { case all, some, none }
+
+    func tierTick(_ group: JunkGroup) -> TierTick {
+        let n = group.rules.filter(isTicked).count
+        return n == 0 ? .none : n == group.rules.count ? .all : .some
+    }
+
+    /// A tier's box: unticks every rule while all are ticked, else ticks
+    /// every rule's tickable items.
+    func toggleTier(_ group: JunkGroup) {
+        let keys = group.rules.flatMap { $0.tickable.map(\.key) }
+        if tierTick(group) == .all { tickedItems.subtract(keys) } else { tickedItems.formUnion(keys) }
     }
 
     /// A rule's box: unticks every item while any is ticked, else ticks
@@ -368,6 +401,7 @@ struct JunkList: View {
 
     private var reclaim: ReclaimModel { model.reclaim }
     private var binary: Bool { reclaim.app.settings.binary }
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ScrollView {
@@ -377,13 +411,9 @@ struct JunkList: View {
                     empty
                 } else {
                     header
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 18)
                     ForEach(groups, id: \.tier) { group in
-                        tierHeader(group.tier)
-                        ForEach(group.rules, id: \.id) { rule in
-                            JunkRuleRow(model: model, rule: rule, binary: binary)
-                                .transition(Motion.Rows.transition)
-                        }
+                        tierCard(group)
                     }
                 }
                 if let note = model.adminNote {
@@ -431,7 +461,23 @@ struct JunkList: View {
         let page = reclaim.page
         let numbers = ReclaimNumbers(totals: model.totals, purgeable: page?.purgeable ?? 0,
                                      inTrash: page?.inTrash ?? 0, binary: binary)
-        return ReclaimHeader(numbers: numbers) {
+        let shares = model.groups.enumerated().map { i, g in
+            Ring.Share(key: i, category: nil, bytes: Self.bytes(g), safety: g.tier.safety)
+        }
+        return ReclaimHero(shares: shares, label: Self.heroLabel, headline: numbers.headline,
+                           line: SuggestionsList.heroLine(numbers),
+                           lineHelp: [numbers.sharedHelp, numbers.quietLine.map { _ in numbers.quietHelp }]
+                               .compactMap { $0 }.joined(separator: " ")) {
+            if numbers.inTrash > 0 {
+                Button(action: ReclaimHeaderActions.showTrash) {
+                    Text("Show Trash").auditText()
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Tokens.accent)
+                }
+                .buttonStyle(.plain)
+                .help("Open the Trash in Finder")
+            }
+        } action: {
             Button { Task { await model.moveTicked() } } label: {
                 Text(model.actionTitle).auditText()
             }
@@ -442,21 +488,34 @@ struct JunkList: View {
         }
     }
 
-    private func tierHeader(_ tier: JunkTier) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            TierSquare(safety: tier.safety)
-            Text(tier.title).auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
-                .fixedSize()
-            Text(tier.subtitle).auditText(allowsTruncation: true)
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink3)
-                .lineLimit(1)
-                .truncationMode(.tail)
+    /// The hero's label: what the number is.
+    static let heroLabel = "Selected to remove"
+
+    /// What a tier's rules free together.
+    static func bytes(_ group: JunkGroup) -> UInt64 {
+        group.rules.reduce(UInt64(0)) { $0.saturatingAdd($1.totals.reclaimable) }
+    }
+
+    private func tierCard(_ group: JunkGroup) -> some View {
+        let tick = model.tierTick(group)
+        return GroupCard(symbol: group.tier.symbol, tint: SafetyTint.color(group.tier.safety, scheme),
+                         title: group.tier.title, note: group.tier.note,
+                         size: ByteFormat.string(Self.bytes(group), binary: binary)) {
+            Toggle(group.tier.title, isOn: Binding(get: { tick == .all }, set: { _ in model.toggleTier(group) }))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help(tick == .all ? "Untick everything in \(group.tier.title)" : "Tick everything in \(group.tier.title)")
+                .accessibilityLabel("All of \(group.tier.title)")
+                .accessibilityValue(tick == .some ? "mixed" : tick == .all ? "on" : "off")
+        } content: {
+            ForEach(Array(group.rules.enumerated()), id: \.element.id) { i, rule in
+                if i > 0 { CardDivider() }
+                JunkRuleRow(model: model, rule: rule, binary: binary)
+                    .transition(Motion.Rows.transition)
+            }
         }
-        .padding(.top, 18)
-        .padding(.bottom, 4)
+        .help(group.tier.subtitle)
+        .padding(.bottom, 14)
     }
 }
 
@@ -500,22 +559,16 @@ struct JunkRuleRow: View {
                 Toggle(rule.title, isOn: Binding(get: { ticked }, set: { _ in model.toggle(rule) }))
                     .toggleStyle(.checkbox)
                     .labelsHidden()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(rule.title).auditText(allowsTruncation: true)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(ticked ? Tokens.ink : Tokens.ink2)
-                        .lineLimit(1)
-                    Text(rule.explanation).auditText(allowsTruncation: true)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Tokens.ink3)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(rule.title).auditText(allowsTruncation: true)
+                    .font(.system(size: 13))
+                    .foregroundStyle(ticked ? Tokens.ink : Tokens.ink2)
+                    .lineLimit(1)
+                    .help(rule.explanation)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .onTapGesture { model.toggleExpanded(rule) }
                 Text(format(rule.totals.reclaimable)).auditText()
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(ticked ? Tokens.ink : Tokens.ink3)
                     .help(rule.totals.onDisk != rule.totals.reclaimable
@@ -535,7 +588,8 @@ struct JunkRuleRow: View {
                 }
                 .frame(width: 64, alignment: .trailing)
             }
-            .padding(.vertical, 10)
+            .padding(.vertical, 9)
+            .padding(.horizontal, 14)
             if open {
                 VStack(alignment: .leading, spacing: 0) {
                     if let stays = rule.stays {
@@ -551,11 +605,11 @@ struct JunkRuleRow: View {
                         }
                     }
                 }
-                .padding(.leading, 26)
+                .padding(.leading, 40)
+                .padding(.trailing, 14)
                 .padding(.bottom, 8)
             }
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 }
 

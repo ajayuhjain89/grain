@@ -108,9 +108,12 @@ struct SuggestionsInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Suggestions").auditText()
+                // The safe / review split is the page's hero ring; the
+                // inspector shows what the page can't (design 2026-11-19).
+                Text("Biggest wins").auditText()
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Tokens.ink3)
+                    .accessibilityAddTraits(.isHeader)
                 if let status = Self.status(loading: loading, rows: rows) {
                     Text(status).auditText()
                         .font(.system(size: 12))
@@ -125,12 +128,9 @@ struct SuggestionsInspector: View {
                             .transition(.opacity)
                     }
                 } else {
-                    Group {
-                        donut
-                        InspectorHeading("Biggest wins")
-                        winsDonut
-                    }
-                    .transition(.opacity)
+                    winsDonut
+                        .padding(.top, 12)
+                        .transition(.opacity)
                 }
                 InspectorAbout(title: "How suggestions work", text: Self.howItWorks, heading: Self.decidesTitle,
                                sections: Self.decides, open: aboutOpen)
@@ -142,19 +142,6 @@ struct SuggestionsInspector: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Inspector")
-    }
-
-    private var donut: some View {
-        let shares = [Ring.Share(key: 0, category: nil, bytes: safeBytes, safety: .safe),
-                      Ring.Share(key: 1, category: nil, bytes: reviewBytes, safety: .review)]
-        let legend = [Ring.LegendItem(name: "Safe to clean", bytes: safeBytes, safety: .safe),
-                      Ring.LegendItem(name: "Review first", bytes: reviewBytes, safety: .review)]
-            .filter { $0.bytes > 0 }
-        return DonutChart(arcs: Ring.arcs(shares, total: total, style: .donut), value: format(total), caption: "frees",
-                          legend: legend,
-                          accessibilityLabel: "Frees \(format(total)): \(format(safeBytes)) safe to clean, "
-                              + "\(format(reviewBytes)) to review first",
-                          binary: binary)
     }
 
     private var winsDonut: some View {

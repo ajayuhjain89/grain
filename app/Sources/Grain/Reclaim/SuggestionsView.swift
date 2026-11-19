@@ -146,12 +146,13 @@ struct SuggestionsList: View {
     }
     /// The line of apps Spotlight has no date for (user decision, I3).
     static let couldntTellTitle = "Couldn't tell"
-    static let couldntTellText = "Spotlight has no date for these apps yet."
-    static let couldntTellHelp = "Grain can't say whether you use them. They aren't in what you could free, and "
+    static let couldntTellText = "No Spotlight date yet"
+    static let couldntTellHelp = "Spotlight has no date for these apps yet, so Grain can't say whether you use them. They aren't in what you could free, and "
         + "nothing in them is ticked."
 
     private var reclaim: ReclaimModel { model.reclaim }
     private var binary: Bool { reclaim.app.settings.binary }
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         @Bindable var model = model
@@ -184,50 +185,42 @@ struct SuggestionsList: View {
                     EmptyView()
                 }
                 ForEach(SuggestionGroups(rows: rows).ordered, id: \.safety) { group in
-                    groupHeading(group.safety, bytes: group.bytes) {
+                    card(symbol: SuggestionGroups.symbol(group.safety), tint: SafetyTint.color(group.safety.grain, scheme),
+                         title: SuggestionGroups.title(group.safety), note: SuggestionGroups.note(group.safety),
+                         rows: group.rows, key: group.key) {
                         if group.safety == .safe { cleanAll }
                     }
-                    groupRows(group.rows, key: group.key)
                 }
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
-                    HStack(spacing: 8) {
-                        SafetySwatch(safety: .protected)
-                        Text(Self.couldntTellTitle).auditText()
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Tokens.ink)
-                            .accessibilityAddTraits(.isHeader)
-                        Text(Self.couldntTellText).auditText(allowsTruncation: true)
+                    card(symbol: "questionmark.circle", tint: Tokens.ink3, title: Self.couldntTellTitle,
+                         note: Self.couldntTellText, rows: unsure, key: SuggestionGroups.couldntTellKey,
+                         act: { row in Task { await model.open(row) } }) {
+                        Image(systemName: "info.circle")
                             .font(.system(size: 12))
                             .foregroundStyle(Tokens.ink3)
-                            .lineLimit(1)
                             .help(Self.couldntTellHelp)
+                            .accessibilityLabel(Self.couldntTellHelp)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 22)
-                    .padding(.bottom, 4)
-                    groupRows(unsure, key: SuggestionGroups.couldntTellKey, act: { row in
-                        Task { await model.open(row) }
-                    })
                 }
                 if let note = Self.adminNote(reclaim.adminOnlyRows) {
                     Text(note).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 4)
                         .padding(.top, 14)
                 }
                 if let reading = Self.readingLine(reclaim.page?.pendingImages ?? 0) {
                     Text(reading).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 4)
                         .padding(.top, 10)
                 }
                 if let relevance, relevance.spotlightOff {
                     SpotlightNote(fallback: relevance.fallback, open: model.howStartsOpen)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 4)
                         .padding(.top, 10)
                 }
                 if let line = Self.protectedLine(reclaim.page?.protectedCount ?? 0) {
@@ -244,7 +237,7 @@ struct SuggestionsList: View {
                     .font(.system(size: 12))
                     .help("See the files Grain kept out of suggestions")
                     .accessibilityLabel(line)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 4)
                     .padding(.top, 14)
                 }
             }
@@ -265,11 +258,39 @@ struct SuggestionsList: View {
         if let page = reclaim.page {
             let numbers = ReclaimNumbers(totals: page.totals, purgeable: page.purgeable, inTrash: page.inTrash,
                                          binary: binary)
-            ReclaimHeader(numbers: numbers, style: .compact) { EmptyView() }
-                .padding(.horizontal, 8)
+            let groups = SuggestionGroups(rows: reclaim.rows)
+            ReclaimHero(shares: [Ring.Share(key: 0, category: nil, bytes: groups.ordered.first { $0.safety == .safe }?.bytes ?? 0,
+                                            safety: .safe),
+                                 Ring.Share(key: 1, category: nil, bytes: groups.ordered.first { $0.safety == .review }?.bytes ?? 0,
+                                            safety: .review)],
+                        label: ReclaimNumbers.label, headline: numbers.headline,
+                        line: Self.heroLine(numbers), lineHelp: [numbers.sharedHelp, numbers.quietLine.map { _ in numbers.quietHelp }]
+                            .compactMap { $0 }.joined(separator: " ")) {
+                if numbers.inTrash > 0 {
+                    Button(action: ReclaimHeaderActions.showTrash) {
+                        Text("Show Trash").auditText()
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Tokens.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open the Trash in Finder")
+                }
+            } action: {
+                EmptyView()
+            }
+            .padding(.bottom, 18)
         } else if reclaim.error == nil {
-            PlaceholderHeader(compact: true).padding(.horizontal, 8)
+            PlaceholderHeader(compact: true)
         }
+    }
+
+    /// "of 42 GB on disk · 3.6 GB purgeable · 143 KB in the Trash": the
+    /// hero's one line (parts only when they say something).
+    static func heroLine(_ n: ReclaimNumbers) -> String? {
+        var parts: [String] = []
+        if let d = n.onDiskShort { parts.append(d) }
+        if let q = n.quietLine { parts.append(String(q.dropFirst("Also ".count))) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// The safe group's action: cleans every safe item (`SafeClean`); its
@@ -290,40 +311,24 @@ struct SuggestionsList: View {
         .accessibilityLabel(full)
     }
 
-    /// A group's heading: its safety's swatch, "Safe to clean · 7.3 GB",
-    /// and an optional action at the right.
-    private func groupHeading<A: View>(_ safety: SafetyLevel, bytes: UInt64,
-                                       @ViewBuilder action: () -> A) -> some View {
-        HStack(spacing: 8) {
-            SafetySwatch(safety: safety.grain)
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(SuggestionGroups.title(safety)).auditText()
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Tokens.ink)
-                Text(ByteFormat.string(bytes, binary: binary)).auditText()
-                    .font(.system(size: 12))
-                    .monospacedDigit()
-                    .foregroundStyle(Tokens.ink3)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 8)
-            action()
-        }
-        .frame(minHeight: 24)
-        .padding(.horizontal, 8)
-        .padding(.top, 20)
-        .padding(.bottom, 4)
-    }
-
-    /// A group's rows: its first `SuggestionGroups.shown`, then "Show 26
-    /// more · 9.4 GB" (or "Show fewer" once open). `act` defaults to the
-    /// row's action: a safe row goes straight to the confirmation.
-    @ViewBuilder private func groupRows(_ rows: [SuggestionRow], key: String,
-                                        act: ((SuggestionRow) -> Void)? = nil) -> some View {
+    /// A group's card, drawn as segments so each row stays a direct child
+    /// of the lazy stack (the scroll anchor finds it): the header, its rows
+    /// (the first `SuggestionGroups.shown`, then "Show 26 more · 9.4 GB" or
+    /// "Show fewer"). `act` defaults to the row's action: a safe row goes
+    /// straight to the confirmation.
+    @ViewBuilder private func card<A: View>(symbol: String, tint: Color, title: String, note: String?,
+                                            rows: [SuggestionRow], key: String,
+                                            act: ((SuggestionRow) -> Void)? = nil,
+                                            @ViewBuilder action: @escaping () -> A) -> some View {
+        let bytes = rows.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
         let expanded = model.expandedGroups.contains(key)
         let shown = SuggestionGroups.visible(rows, expanded: expanded)
-        ForEach(shown, id: \.id) { row in
+        let toggle = SuggestionGroups.toggleLine(rows, expanded: expanded, binary: binary)
+        CardHeader(symbol: symbol, tint: tint, title: title, note: note,
+                   size: ByteFormat.string(bytes, binary: binary), trailing: action)
+            .cardPart(.top)
+        ForEach(Array(shown.enumerated()), id: \.element.id) { i, row in
+            let last = i == shown.count - 1 && toggle == nil
             SuggestionRowView(row: row, binary: binary,
                               open: { Task { await model.open(row) } },
                               act: {
@@ -331,27 +336,20 @@ struct SuggestionsList: View {
                                       Task { await model.open(row, act: row.safety == .safe) }
                                   }
                               })
+                .overlay(alignment: .top) { if i > 0 { CardDivider() } }
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: last ? GroupCardStyle.radius : 0,
+                                                  bottomTrailingRadius: last ? GroupCardStyle.radius : 0))
+                .cardPart(last ? .bottom : .middle)
+                .padding(.bottom, last ? 14 : 0)
                 .id(row.id)
                 .transition(Motion.Rows.transition)
         }
-        if let line = SuggestionGroups.toggleLine(rows, expanded: expanded, binary: binary) {
-            Button {
+        if let toggle {
+            CardFooterButton(title: toggle, expanded: expanded) {
                 if expanded { model.expandedGroups.remove(key) } else { model.expandedGroups.insert(key) }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(line).auditText()
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink3)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .padding(.leading, 38)
-            .accessibilityValue(expanded ? "expanded" : "collapsed")
+            .cardPart(.bottom)
+            .padding(.bottom, 14)
         }
     }
 
@@ -435,6 +433,22 @@ struct SuggestionGroups {
         switch safety {
         case .safe: "Safe to clean"
         case .review: "Review first"
+        }
+    }
+
+    /// The card's note beside its title.
+    static func note(_ safety: SafetyLevel) -> String {
+        switch safety {
+        case .safe: "Nothing breaks"
+        case .review: "You decide"
+        }
+    }
+
+    /// The card's symbol, in its safety's colour.
+    static func symbol(_ safety: SafetyLevel) -> String {
+        switch safety {
+        case .safe: "checkmark.circle"
+        case .review: "eye"
         }
     }
 

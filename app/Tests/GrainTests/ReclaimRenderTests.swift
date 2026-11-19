@@ -466,12 +466,14 @@ extension WindowRenderTests {
                                                     name: "suggestions-list")
             #expect(strings.contains("You could free"))
             #expect(strings.contains("58 GB"))
-            #expect(strings.contains("of 61 GB on disk"))
+            #expect(strings.contains { $0.hasPrefix("of 61 GB on disk") })
             #expect(strings.contains(SuggestionsList.cleanAllTitle))
             #expect(r.reclaim.safe?.title() == "Clean 6 safe items · 41 GB")
             #expect(strings.contains("Xcode DerivedData"))
             #expect(strings.contains("Biggest wins"))
-            #expect(strings.contains("frees"))
+            #expect(strings.contains("the biggest"))
+            // The safe / review split is the hero ring, not an inspector donut.
+            #expect(!strings.contains("frees"))
             #expect(strings.contains(SuggestionsList.adminNote(r.reclaim.adminOnlyRows) ?? "-"))
             #expect(rep.drawnSamples(pointWidth: 1052) > 500)
         }
@@ -785,6 +787,41 @@ extension WindowRenderTests {
             #expect(!two.contains("Gone for good"))
         }
 
+        @Test func tierBoxTicksTheWholeTier() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let model = JunkModel(reclaim: r.reclaim)
+            guard let tier = model.groups.first(where: { $0.rules.count > 1 }) else {
+                Issue.record("no tier with two rules"); return
+            }
+            #expect(model.tierTick(tier) == .all)
+            model.toggleTier(tier)
+            #expect(model.tierTick(tier) == .none)
+            #expect(tier.rules.allSatisfy { !model.isTicked($0) })
+            model.toggle(tier.rules[0])
+            #expect(model.tierTick(tier) == .some)
+            model.toggleTier(tier)
+            #expect(model.tierTick(tier) == .all)
+        }
+
+        @Test func junkRowsAreOneLineInCards() async {
+            let r = ReclaimRig()
+            await r.reclaim.reload()
+            let model = JunkModel(reclaim: r.reclaim)
+            let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 800),
+                                                  name: "junk-cards")
+            for tier in model.groups.map(\.tier) {
+                #expect(strings.contains(tier.title))
+                #expect(strings.contains(tier.note))
+                #expect(!strings.contains(tier.subtitle))
+            }
+            for rule in model.rules {
+                #expect(strings.contains(rule.title))
+                #expect(!strings.contains(rule.explanation), "\(rule.id) explanation is a tooltip now")
+            }
+            #expect(!strings.contains("By rule"))
+        }
+
         @Test func untickingARuleUpdatesTheHeader() async {
             let r = ReclaimRig()
             await r.reclaim.reload()
@@ -810,7 +847,8 @@ extension WindowRenderTests {
             let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 800),
                                                   name: "junk-unticked")
             #expect(strings.contains("41 GB"))
-            #expect(strings.contains("of 42 GB on disk · 1.0 GB is shared with other files"))
+            #expect(strings.contains { $0.hasPrefix("of 42 GB on disk") })
+            #expect(strings.contains(JunkList.heroLabel))
             // Nothing ticked: nothing to move, and the header says so.
             for id in ["xcode.derived_data", "docker.unused_images", "docker.build_cache"] {
                 model.toggle(model.rules.first { $0.id == id }!)

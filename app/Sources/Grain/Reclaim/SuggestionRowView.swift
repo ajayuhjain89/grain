@@ -158,9 +158,9 @@ struct SuggestionRowView: View {
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 8)
-        .background(hovered ? Tokens.hover : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        .padding(.vertical, 7)
+        .padding(.horizontal, 14)
+        .background(hovered ? Tokens.hover : Color.clear)
         .onHover { hovered = $0 }
         .onDisappear { hovered = false }
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: showAction)

@@ -4,7 +4,7 @@ import SwiftUI
 /// Junk files' inspector (mockup `refinedInsp` "junk"): a donut of the
 /// selected safe and review rules over all the junk (what isn't selected
 /// stays the bare track), the selection in its centre labelled "selected",
-/// "By rule" bars, and what counts as junk.
+/// and what counts as junk.
 struct JunkInspector: View {
     let model: JunkModel
     var binary = false
@@ -71,9 +71,9 @@ struct JunkInspector: View {
                             .accessibilityHidden(true)
                     }
                 } else {
+                    // The rules are the page's cards; no "By rule" list here
+                    // (design 2026-11-19: the inspector never repeats the page).
                     donut(shares)
-                    InspectorHeading("By rule")
-                    RuleBars(shares: shares.sorted { $0.bytes > $1.bytes }, binary: binary)
                 }
                 InspectorAbout(title: "What counts as junk", text: Self.about)
                     .padding(.top, 30)
