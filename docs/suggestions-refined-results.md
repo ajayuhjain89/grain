@@ -59,3 +59,17 @@ safe group to its top few rows.
   during one capture, which showed the hover fill and the Review button replacing the confidence word.
 - Observation: with Spotlight off, almost every rule-based row is capped at "Fairly sure", so the word shows on most
   rows on this Mac (apps from Spotlight dates show nothing). Once Spotlight finishes indexing it should become the exception.
+
+## Grouped cards — slice 1 (Suggestions and Junk files)
+
+Checked on this Mac at 1280×800, Grain's window only, dark and light (Grain's own theme setting).
+
+- **Suggestions:** hero ring (review vs safe) beside "You could free 38 GB" and one quiet line with Show Trash; a
+  "Review first · You decide" card first (the bigger group), then "Safe to clean · Nothing breaks" with Clean all;
+  4 rows each, then "Show N more · size". Inspector: Biggest wins and How suggestions work only.
+- **Junk files:** hero ring of tiers, "Selected to remove 29 GB", Move 229 items to Trash; one card per tier with a
+  tier tick box; one-line rule rows, explanation as tooltip.
+- **Fixed on screen:** at this width the hero's action didn't fit beside the text and dropped under the ring; it now
+  sits under the text, in the text's column. Junk's sizes sat ~50 pt left of the card total because of an empty
+  "Run…" slot; the slot is now only as wide as the card needs, and sizes line up with the total.
+- Checks: ReclaimRenderTests 62/62, app lint ok, UI audit ok, 0 issues.

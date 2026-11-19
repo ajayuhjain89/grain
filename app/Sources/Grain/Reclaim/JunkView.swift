@@ -498,6 +498,7 @@ struct JunkList: View {
 
     private func tierCard(_ group: JunkGroup) -> some View {
         let tick = model.tierTick(group)
+        let slot = group.rules.contains(where: \.isCommand) ? JunkRuleRow.runSlot : JunkRuleRow.tickSlot
         return GroupCard(symbol: group.tier.symbol, tint: SafetyTint.color(group.tier.safety, scheme),
                          title: group.tier.title, note: group.tier.note,
                          size: ByteFormat.string(Self.bytes(group), binary: binary)) {
@@ -507,10 +508,13 @@ struct JunkList: View {
                 .help(tick == .all ? "Untick everything in \(group.tier.title)" : "Tick everything in \(group.tier.title)")
                 .accessibilityLabel("All of \(group.tier.title)")
                 .accessibilityValue(tick == .some ? "mixed" : tick == .all ? "on" : "off")
+                // The header's spacing is 10 and the row's 12: this lines
+                // the total up with the rows' sizes.
+                .frame(width: slot + 2, alignment: .trailing)
         } content: {
             ForEach(Array(group.rules.enumerated()), id: \.element.id) { i, rule in
                 if i > 0 { CardDivider() }
-                JunkRuleRow(model: model, rule: rule, binary: binary)
+                JunkRuleRow(model: model, rule: rule, binary: binary, slotWidth: slot)
                     .transition(Motion.Rows.transition)
             }
         }
@@ -537,6 +541,12 @@ struct JunkRuleRow: View {
     let model: JunkModel
     let rule: JunkRule
     var binary = false
+    /// The trailing slot: room for "Run…" when the card has a command,
+    /// else just enough that sizes line up with the card's total.
+    var slotWidth: CGFloat = JunkRuleRow.runSlot
+
+    static let runSlot: CGFloat = 64
+    static let tickSlot: CGFloat = 12
 
     private func format(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
 
@@ -586,7 +596,7 @@ struct JunkRuleRow: View {
                         Color.clear.frame(height: 1)
                     }
                 }
-                .frame(width: 64, alignment: .trailing)
+                .frame(width: slotWidth, alignment: .trailing)
             }
             .padding(.vertical, 9)
             .padding(.horizontal, 14)

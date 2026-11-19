@@ -12,8 +12,7 @@ extension Ring.Style {
 
 /// A page's hero: the ring of its groups, then the label (12 pt `ink2`), the
 /// number (30 pt semibold) and one quiet line (12 pt `ink3`); the page's
-/// primary action at the right. Stacks the action under the text when the
-/// row doesn't fit.
+/// primary action at the right, or under the text when the row doesn't fit.
 struct ReclaimHero<Trailing: View, Action: View>: View {
     var shares: [Ring.Share]
     var label: String
@@ -33,12 +32,14 @@ struct ReclaimHero<Trailing: View, Action: View>: View {
                 Spacer(minLength: 12)
                 action()
             }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 18) {
-                    ring
+            // Too narrow for the action beside the text: it goes under
+            // the text, in the text's column, not under the ring.
+            HStack(alignment: .center, spacing: 18) {
+                ring
+                VStack(alignment: .leading, spacing: 10) {
                     text
+                    action()
                 }
-                action()
             }
         }
     }
