@@ -15,6 +15,8 @@ struct SuggestionsScreen: View {
     var windowWidth: CGFloat = 1280
     /// Fly to an item in the map (the window switches to the map first).
     var fly: (NodeRef) -> Void = { _ in }
+    /// "See cleanup history" in the inspector.
+    var openHistory: () -> Void = {}
     @State private var model: SuggestionsModel
     @State private var commandsOwner: UUID?
     /// In a narrow window the inspector would cover the rows' sizes and
@@ -23,7 +25,9 @@ struct SuggestionsScreen: View {
     @Environment(\.openSettings) private var openSettings
 
     init(reclaim: ReclaimModel, relevance: RelevanceScheduler? = nil, windowWidth: CGFloat = 1280,
-         model: SuggestionsModel? = nil, fly: @escaping (NodeRef) -> Void = { _ in }) {
+         model: SuggestionsModel? = nil, openHistory: @escaping () -> Void = {},
+         fly: @escaping (NodeRef) -> Void = { _ in }) {
+        self.openHistory = openHistory
         self.reclaim = reclaim
         self.relevance = relevance
         self.windowWidth = windowWidth
@@ -56,7 +60,7 @@ struct SuggestionsScreen: View {
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
         .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: reclaim.detail?.detail.row.id)
         .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: reclaim.protected != nil)
         .overlay {
@@ -119,7 +123,9 @@ struct SuggestionsScreen: View {
                     .id(state.detail.row.id)
             } else {
                 SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary,
-                                     loading: reclaim.suggestionsState == .loading, aboutOpen: model.aboutStartsOpen)
+                                     loading: reclaim.suggestionsState == .loading, aboutOpen: model.aboutStartsOpen,
+                                     purgeable: reclaim.page?.purgeable ?? 0, inTrash: reclaim.page?.inTrash ?? 0,
+                                     engine: app.engine, openHistory: openHistory)
             }
         }
     }
@@ -185,15 +191,14 @@ struct SuggestionsList: View {
                     EmptyView()
                 }
                 ForEach(SuggestionGroups(rows: rows).ordered, id: \.safety) { group in
-                    card(symbol: SuggestionGroups.symbol(group.safety), tint: SafetyTint.color(group.safety.grain, scheme),
-                         title: SuggestionGroups.title(group.safety), note: SuggestionGroups.note(group.safety),
+                    card(title: SuggestionGroups.title(group.safety), note: SuggestionGroups.note(group.safety),
                          rows: group.rows, key: group.key) {
                         if group.safety == .safe { cleanAll }
                     }
                 }
                 let unsure = reclaim.couldntTellRows
                 if !unsure.isEmpty {
-                    card(symbol: "questionmark.circle", tint: Tokens.ink3, title: Self.couldntTellTitle,
+                    card(title: Self.couldntTellTitle,
                          note: Self.couldntTellText, rows: unsure, key: SuggestionGroups.couldntTellKey,
                          act: { row in Task { await model.open(row) } }) {
                         Image(systemName: "info.circle")
@@ -208,19 +213,19 @@ struct SuggestionsList: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 4)
-                        .padding(.top, 14)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
                 }
                 if let reading = Self.readingLine(reclaim.page?.pendingImages ?? 0) {
                     Text(reading).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 16)
                         .padding(.top, 10)
                 }
                 if let relevance, relevance.spotlightOff {
                     SpotlightNote(fallback: relevance.fallback, open: model.howStartsOpen)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 16)
                         .padding(.top, 10)
                 }
                 if let line = Self.protectedLine(reclaim.page?.protectedCount ?? 0) {
@@ -237,7 +242,7 @@ struct SuggestionsList: View {
                     .font(.system(size: 12))
                     .help("See the files Grain kept out of suggestions")
                     .accessibilityLabel(line)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 16)
                     .padding(.top, 14)
                 }
             }
@@ -259,39 +264,30 @@ struct SuggestionsList: View {
             let numbers = ReclaimNumbers(totals: page.totals, purgeable: page.purgeable, inTrash: page.inTrash,
                                          binary: binary)
             let groups = SuggestionGroups(rows: reclaim.rows)
-            ReclaimHero(shares: [Ring.Share(key: 0, category: nil, bytes: groups.ordered.first { $0.safety == .safe }?.bytes ?? 0,
-                                            safety: .safe),
-                                 Ring.Share(key: 1, category: nil, bytes: groups.ordered.first { $0.safety == .review }?.bytes ?? 0,
-                                            safety: .review)],
-                        label: ReclaimNumbers.label, headline: numbers.headline,
-                        line: Self.heroLine(numbers), lineHelp: [numbers.sharedHelp, numbers.quietLine.map { _ in numbers.quietHelp }]
-                            .compactMap { $0 }.joined(separator: " ")) {
-                if numbers.inTrash > 0 {
-                    Button(action: ReclaimHeaderActions.showTrash) {
-                        Text("Show Trash").auditText()
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Tokens.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open the Trash in Finder")
+            let review = groups.ordered.first { $0.safety == .review }?.bytes ?? 0
+            let safe = groups.ordered.first { $0.safety == .safe }?.bytes ?? 0
+            ReclaimHero(shares: [HeroShare(bytes: review, safety: .review), HeroShare(bytes: safe, safety: .safe)],
+                        label: ReclaimNumbers.label, headline: numbers.headline) {
+                if review > 0 {
+                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(.review, scheme)), title: Self.reviewKey,
+                            value: ByteFormat.string(review, binary: binary))
                 }
-            } action: {
-                EmptyView()
+                if safe > 0 {
+                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(.safe, scheme)), title: Self.safeKey,
+                            value: ByteFormat.string(safe, binary: binary))
+                }
+            } side: {
+                ScanStatus(app: reclaim.app)
             }
-            .padding(.bottom, 18)
+            .help(numbers.sharedHelp ?? "")
+            .padding(.bottom, 28)
         } else if reclaim.error == nil {
             PlaceholderHeader(compact: true)
         }
     }
 
-    /// "of 42 GB on disk · 3.6 GB purgeable · 143 KB in the Trash": the
-    /// hero's one line (parts only when they say something).
-    static func heroLine(_ n: ReclaimNumbers) -> String? {
-        var parts: [String] = []
-        if let d = n.onDiskShort { parts.append(d) }
-        if let q = n.quietLine { parts.append(String(q.dropFirst("Also ".count))) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
+    static let reviewKey = "Review"
+    static let safeKey = "Safe to clean"
 
     /// The safe group's action: cleans every safe item (`SafeClean`); its
     /// tooltip and VoiceOver label say how many and how much.
@@ -311,23 +307,22 @@ struct SuggestionsList: View {
         .accessibilityLabel(full)
     }
 
-    /// A group's card, drawn as segments so each row stays a direct child
-    /// of the lazy stack (the scroll anchor finds it): the header, its rows
-    /// (the first `SuggestionGroups.shown`, then "Show 26 more · 9.4 GB" or
-    /// "Show fewer"). `act` defaults to the row's action: a safe row goes
-    /// straight to the confirmation.
-    @ViewBuilder private func card<A: View>(symbol: String, tint: Color, title: String, note: String?,
+    /// A group: its header above a well drawn as segments, so each row
+    /// stays a direct child of the lazy stack (the scroll anchor finds it):
+    /// the rows (the first `SuggestionGroups.shown`, then "Show 26 more"
+    /// with its size, or "Show fewer"). `act` defaults to the row's
+    /// action: a safe row goes straight to the confirmation.
+    @ViewBuilder private func card<A: View>(title: String, note: String?,
                                             rows: [SuggestionRow], key: String,
                                             act: ((SuggestionRow) -> Void)? = nil,
                                             @ViewBuilder action: @escaping () -> A) -> some View {
         let bytes = rows.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
         let expanded = model.expandedGroups.contains(key)
         let shown = SuggestionGroups.visible(rows, expanded: expanded)
-        let toggle = SuggestionGroups.toggleLine(rows, expanded: expanded, binary: binary)
-        CardHeader(symbol: symbol, tint: tint, title: title, note: note,
-                   size: ByteFormat.string(bytes, binary: binary), trailing: action)
-            .cardPart(.top)
+        let toggle = SuggestionGroups.toggle(rows, expanded: expanded, binary: binary)
+        GroupHeader(title: title, note: note, size: ByteFormat.string(bytes, binary: binary), trailing: action)
         ForEach(Array(shown.enumerated()), id: \.element.id) { i, row in
+            let first = i == 0
             let last = i == shown.count - 1 && toggle == nil
             SuggestionRowView(row: row, binary: binary,
                               open: { Task { await model.open(row) } },
@@ -336,20 +331,23 @@ struct SuggestionsList: View {
                                       Task { await model.open(row, act: row.safety == .safe) }
                                   }
                               })
-                .overlay(alignment: .top) { if i > 0 { CardDivider() } }
-                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: last ? GroupCardStyle.radius : 0,
-                                                  bottomTrailingRadius: last ? GroupCardStyle.radius : 0))
-                .cardPart(last ? .bottom : .middle)
-                .padding(.bottom, last ? 14 : 0)
+                .overlay(alignment: .top) { if !first { CardDivider() } }
+                .clipShape(UnevenRoundedRectangle(
+                    topLeadingRadius: first ? ReclaimStyle.wellRadius : 0,
+                    bottomLeadingRadius: last ? ReclaimStyle.wellRadius : 0,
+                    bottomTrailingRadius: last ? ReclaimStyle.wellRadius : 0,
+                    topTrailingRadius: first ? ReclaimStyle.wellRadius : 0, style: .continuous))
+                .cardPart(first && last ? .whole : first ? .top : last ? .bottom : .middle)
+                .padding(.bottom, last ? 28 : 0)
                 .id(row.id)
                 .transition(Motion.Rows.transition)
         }
         if let toggle {
-            CardFooterButton(title: toggle, expanded: expanded) {
+            CardFooterButton(title: toggle.title, size: toggle.size, expanded: expanded) {
                 if expanded { model.expandedGroups.remove(key) } else { model.expandedGroups.insert(key) }
             }
             .cardPart(.bottom)
-            .padding(.bottom, 14)
+            .padding(.bottom, 28)
         }
     }
 
@@ -373,13 +371,12 @@ struct SuggestionsList: View {
         }
     }
 
-    /// "Slim GarageBand needs an administrator · Comes with the admin
-    /// helper (milestone 4)": rows that free nothing without one.
+    /// "Slim GarageBand needs an administrator, which comes with the admin
+    /// helper.": rows that free nothing without one.
     static func adminNote(_ rows: [SuggestionRow]) -> String? {
         guard !rows.isEmpty else { return nil }
         let names = SafeClean.list(rows.map(\.title))
-        return "\(names) \(rows.count == 1 ? "needs" : "need") an administrator · Comes with the admin helper "
-            + "(milestone 4)"
+        return "\(names) \(rows.count == 1 ? "needs" : "need") an administrator, which comes with the admin helper."
     }
 }
 
@@ -421,6 +418,16 @@ struct SuggestionGroups {
 
     /// "Show 26 more · 9.4 GB" while closed, "Show fewer" while open; none
     /// when the group shows everything anyway.
+    /// The footer's two parts: "Show 23 more" and the hidden rows' size.
+    static func toggle(_ rows: [SuggestionRow], expanded: Bool,
+                       binary: Bool = false) -> (title: String, size: String?)? {
+        guard rows.count > shown + 1 else { return nil }
+        if expanded { return ("Show fewer", nil) }
+        let hidden = rows.dropFirst(shown)
+        let bytes = hidden.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        return ("Show \(hidden.count) more", ByteFormat.string(bytes, binary: binary))
+    }
+
     static func toggleLine(_ rows: [SuggestionRow], expanded: Bool, binary: Bool = false) -> String? {
         guard rows.count > shown + 1 else { return nil }
         if expanded { return "Show fewer" }
@@ -440,7 +447,7 @@ struct SuggestionGroups {
     static func note(_ safety: SafetyLevel) -> String {
         switch safety {
         case .safe: "Nothing breaks"
-        case .review: "You decide"
+        case .review: "You decide what goes"
         }
     }
 
@@ -540,5 +547,37 @@ struct SpotlightNote: View {
         }
         .font(.system(size: 12))
         .animation(Motion.reduceMotion ? Motion.reduced : Motion.snap, value: showing)
+    }
+}
+
+/// The hero's quiet side on Suggestions: when the disk was last scanned
+/// and "Scan again".
+struct ScanStatus: View {
+    let app: AppModel
+
+    var body: some View {
+        if let line = Self.line(app.lastScanned, now: Date()) {
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
+                    Text(line).auditText()
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
+                Button { Task { await app.scanTapped() } } label: { Text(Self.again).auditText() }
+                    .controlSize(.small)
+                    .disabled({ if case .scanning = app.phase { true } else { false } }())
+                    .help("Scans the disk again, so suggestions reflect what's there now")
+            }
+            .fixedSize()
+        }
+    }
+
+    static let again = "Scan again"
+
+    /// "Scanned 2 minutes ago"
+    static func line(_ last: Date?, now: Date) -> String? {
+        guard let last else { return nil }
+        return "Scanned \(ScanAge.ago(seconds: now.timeIntervalSince(last)))"
     }
 }

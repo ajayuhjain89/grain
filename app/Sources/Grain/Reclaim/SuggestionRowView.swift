@@ -33,6 +33,16 @@ struct SuggestionRowText: Equatable {
         return out
     }
 
+    /// The row's short note under its title: the reason's first short
+    /// clause that isn't the title, else the evidence's claim when short.
+    /// None rather than a sentence cut off mid-word: the reason is the
+    /// note's tooltip, the detail and what VoiceOver reads.
+    var note: String? {
+        if let short = SystemDataItem.shortNote(row.reason, besides: row.title, maxWords: 9) { return short }
+        if showsEvidence, let short = SystemDataItem.shortNote(claim, besides: row.title, maxWords: 9) { return short }
+        return nil
+    }
+
     /// What it frees: the size the row shows.
     var size: String { format(row.reclaimable) }
 
@@ -140,26 +150,23 @@ struct SuggestionRowView: View {
             }
             .frame(width: Self.actionWidth, height: 24, alignment: .trailing)
             Button(action: open) {
-                HStack(spacing: 10) {
-                    Text(text.size).auditText()
-                        .font(.system(size: 13, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(Tokens.ink)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .frame(minWidth: 56, alignment: .trailing)
+                HStack(spacing: 12) {
+                    SizeText(text: text.size)
+                        .frame(width: 64, alignment: .trailing)
                         .help(text.sizeHelp ?? "")
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Tokens.ink3)
+                        .frame(width: 8)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHidden(true)
         }
-        .padding(.vertical, 7)
-        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
         .background(hovered ? Tokens.hover : Color.clear)
         .onHover { hovered = $0 }
         .onDisappear { hovered = false }
@@ -168,21 +175,19 @@ struct SuggestionRowView: View {
 
     private func lead(_ text: SuggestionRowText) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: text.symbol)
-                .font(.system(size: 15))
-                .foregroundStyle(Tokens.ink3)
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
+            ItemIconView(id: row.id, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
-                Text(row.reason).auditText(allowsTruncation: true)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-                    .help(row.reason)
+                if let note = text.note {
+                    Text(note).auditText(allowsTruncation: true)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                        .lineLimit(1)
+                        .help(row.reason)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

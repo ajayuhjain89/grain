@@ -25,6 +25,26 @@ extension SystemGroup {
         }
     }
 
+    /// The group's name in the hero's colour key.
+    var keyTitle: String {
+        switch self {
+        case .shrinksOnItsOwn: "Shrinks on its own"
+        case .safeToClear: "Safe"
+        case .worthReviewing: "Review"
+        case .needsAdmin: "Administrator"
+        }
+    }
+
+    /// The card header's 2–4 word note; `subtitle` is its tooltip.
+    var note: String {
+        switch self {
+        case .shrinksOnItsOwn: "macOS frees these"
+        case .safeToClear: "Rebuilt when needed"
+        case .worthReviewing: "Yours to decide"
+        case .needsAdmin: "Administrator only"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .shrinksOnItsOwn: "arrow.triangle.2.circlepath"
@@ -61,6 +81,34 @@ extension SystemGroup {
 extension SystemDataItem {
     /// A row's identity in a list.
     var rowID: String { "\(name)\u{0}\(path)" }
+
+    /// The row's short note: the explanation's first clause when it is
+    /// short (up to 7 words), else none; the whole explanation is the
+    /// row's tooltip and is in Details.
+    var shortNote: String? { Self.shortNote(explanation, besides: name) }
+
+    static func shortNote(_ explanation: String, besides title: String? = nil, maxWords: Int = 7) -> String? {
+        clauses(explanation).first { clause in
+            let words = clause.split(separator: " ").count
+            guard words > 0, words <= maxWords else { return false }
+            // Never the title again ("App caches" under "App caches").
+            guard let title else { return true }
+            return clause.lowercased() != title.lowercased() && !title.lowercased().hasPrefix(clause.lowercased())
+        }
+    }
+
+    /// The explanation's clauses, in order, without their stops.
+    static func clauses(_ text: String) -> [String] {
+        var parts = [text]
+        for stop in [". ", "; ", ", ", " — ", " ("] {
+            parts = parts.flatMap { $0.components(separatedBy: stop) }
+        }
+        return parts.map { part in
+            var c = part.trimmingCharacters(in: .whitespaces)
+            while c.hasSuffix(".") || c.hasSuffix(")") { c.removeLast() }
+            return c
+        }.filter { !$0.isEmpty }
+    }
 }
 
 /// What a System Data or macOS row's one button says and does.
@@ -224,7 +272,7 @@ struct SystemDataScreen: View {
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
         .overlay {
             if let trash = app.trash, let ask = trash.confirmation {
                 ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
@@ -249,8 +297,8 @@ struct SystemDataScreen: View {
     }
 }
 
-/// The list: the header (System Settings' figure, the item count, the
-/// bar by group), the four groups and the unattributed line.
+/// The list: the hero (System Settings' figure beside a ring of the
+/// groups), a card per group and the unattributed line.
 struct SystemDataList: View {
     let model: SystemDataModel
 
@@ -260,20 +308,16 @@ struct SystemDataList: View {
 
     private var binary: Bool { model.reclaim.app.settings.binary }
     private func format(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let page = model.page {
-                    header(page)
-                        .padding(.bottom, 6)
+                    hero(page)
+                        .padding(.bottom, 28)
                     ForEach(model.groups, id: \.group) { entry in
-                        groupHeader(entry.group)
-                        ForEach(entry.items, id: \.rowID) { item in
-                            SystemItemRow(item: item, binary: binary, trashing: model.trashing,
-                                          trash: { await model.trash(item) }, show: { model.show(item) })
-                                .transition(Motion.Rows.transition)
-                        }
+                        card(entry.group, entry.items)
                     }
                     if page.unattributed > 0 {
                         Text("Plus \(format(page.unattributed)) unattributed · space the disk reports as used that "
@@ -281,7 +325,8 @@ struct SystemDataList: View {
                             .font(.system(size: 12))
                             .foregroundStyle(Tokens.ink3)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 14)
+                            .padding(.horizontal, 4)
+                            .padding(.top, 2)
                     }
                 } else {
                     PlaceholderHeader()
@@ -297,107 +342,50 @@ struct SystemDataList: View {
         }
     }
 
-    private func header(_ page: SystemDataPage) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(Self.label).auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink3)
-            Text(format(page.total)).auditText()
-                .font(.system(size: 30, weight: .semibold))
-                .monospacedDigit()
-                .tracking(-0.3)
-                .foregroundStyle(Tokens.ink)
-                .fixedSize()
-            Text(SystemDataModel.countLine(page.items.count)).auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink2)
-            GroupBar(items: page.items, binary: binary)
-                .padding(.top, 16)
-        }
-    }
-
-    private func groupHeader(_ group: SystemGroup) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: group.symbol)
-                .font(.system(size: 13))
-                .foregroundStyle(Tokens.ink2)
-            Text(group.title).auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
-                .fixedSize()
-            Text(group.subtitle).auditText(allowsTruncation: true)
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink3)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .padding(.top, 20)
-        .padding(.bottom, 4)
-    }
-}
-
-/// The header's bar of the groups' shares, with a legend of their sizes
-/// (mockup `drawSysData`).
-private struct GroupBar: View {
-    let items: [SystemDataItem]
-    var binary = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let theme: ThemeID = colorScheme == .dark ? .dark : .light
-        let shares = SystemGroup.ordered.map { ($0, SystemDataModel.bytes(items, in: $0)) }.filter { $0.1 > 0 }
-        let total = max(1, shares.reduce(UInt64(0)) { $0.saturatingAdd($1.1) })
-        VStack(alignment: .leading, spacing: 8) {
-            GeometryReader { geo in
-                let room = geo.size.width - CGFloat(max(0, shares.count - 1)) * 2
-                HStack(spacing: 2) {
-                    ForEach(shares, id: \.0) { group, bytes in
-                        Rectangle()
-                            .fill(Color(nsColor: Palette.chartSafety(group.safety, theme: theme).nsColor))
-                            .frame(width: max(2, room * CGFloat(Double(bytes) / Double(total))))
-                            .help(group.title)
-                    }
+    /// The ring of the groups over System Settings' figure (unattributed
+    /// stays the bare track), and their colour key.
+    private func hero(_ page: SystemDataPage) -> some View {
+        let groups = model.groups.map { ($0.group, SystemDataModel.bytes(page.items, in: $0.group)) }
+        return ReclaimHero(shares: groups.map { HeroShare(bytes: $0.1, safety: $0.0.safety) }, total: page.total,
+                           label: Self.label, headline: format(page.total)) {
+            ForEach(groups, id: \.0) { group, bytes in
+                if group != .needsAdmin {
+                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(group.safety, scheme)), title: group.keyTitle,
+                            value: format(bytes))
                 }
             }
-            .frame(height: 10)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .accessibilityHidden(true)
-            FlowLegend(entries: shares.map { group, bytes in
-                (Palette.chartSafety(group.safety, theme: theme),
-                 "\(group.title) · \(ByteFormat.string(bytes, binary: binary))")
-            })
         }
-    }
-}
-
-/// Legend entries in rows that wrap.
-private struct FlowLegend: View {
-    let entries: [(RGBA, String)]
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { items }
-            VStack(alignment: .leading, spacing: 4) { items }
-        }
+        .help(SystemDataModel.countLine(page.items.count))
     }
 
-    @ViewBuilder private var items: some View {
-        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-            HStack(spacing: 5) {
-                InspectorSwatch(colour: entry.0).frame(width: 8, height: 8)
-                Text(entry.1).auditText()
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(Tokens.ink2)
-                    .fixedSize()
+    private func card(_ group: SystemGroup, _ items: [SystemDataItem]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            GroupHeader(title: group.title, note: group.note,
+                          size: format(items.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) })) {
+                SymbolTile(symbol: group.symbol, fill: AnyShapeStyle(SafetyTint.gradient(group.safety, scheme)))
+            } trailing: {
+                EmptyView()
             }
+            .help(group.subtitle)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.rowID) { i, item in
+                    if i > 0 { CardDivider(leading: SystemItemRow.dividerInset) }
+                    SystemItemRow(item: item, binary: binary, trashing: model.trashing,
+                                  trash: { await model.trash(item) }, show: { model.show(item) })
+                        .transition(Motion.Rows.transition)
+                }
+            }
+            .well()
         }
+        .padding(.bottom, 28)
     }
 }
 
-/// A System Data or macOS row: icon, name, the one-line explanation, the
-/// mono path, the size ("macOS frees this" under a managed one) and one
-/// action. `readOnly` (macOS): monochrome, Details only.
+/// A System Data or macOS row, one line inside its well: its real icon,
+/// the name and its short note, the size and one action. The whole
+/// explanation and the path are the tooltip, Details and what VoiceOver
+/// reads; the group's header says whether macOS frees it. `readOnly`
+/// (macOS): Details only.
 struct SystemItemRow: View {
     let item: SystemDataItem
     var binary = false
@@ -406,65 +394,42 @@ struct SystemItemRow: View {
     var trash: @MainActor () async -> Void = {}
     var show: @MainActor () -> Void = {}
     @State private var detailsShown = false
-    @Environment(\.colorScheme) private var colorScheme
 
     private var spec: SystemActionSpec { SystemActionSpec.of(item, readOnly: readOnly) }
 
+    /// The icon (20) past the row's 16 pt edge.
+    static let dividerInset: CGFloat = 16 + 20 + 12
+
     var body: some View {
-        let theme: ThemeID = colorScheme == .dark ? .dark : .light
         HStack(alignment: .center, spacing: 12) {
-            tile(theme)
-            VStack(alignment: .leading, spacing: 2) {
+            ItemIconView(path: item.path, size: 20)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(item.name).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
-                Text(item.explanation).auditText(allowsTruncation: true)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(item.path).auditText(allowsTruncation: true)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .help(item.path)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(ByteFormat.string(item.bytes, binary: binary)).auditText()
-                    .font(.system(size: 15, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(Tokens.ink)
-                    .fixedSize()
-                if !readOnly, item.group == .shrinksOnItsOwn {
-                    Text(SystemActionSpec.managedNote).auditText()
-                        .font(.system(size: 11))
+                    .layoutPriority(1)
+                if let note = item.shortNote {
+                    Text(note).auditText(allowsTruncation: true)
+                        .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
-                        .fixedSize()
+                        .lineLimit(1)
                 }
             }
-            .frame(minWidth: 70, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .help("\(item.explanation)\n\(item.path)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.name)
+            .accessibilityValue("\(item.explanation) \(item.path)")
+            SizeText(text: ByteFormat.string(item.bytes, binary: binary))
+                .frame(width: 64, alignment: .trailing)
             action
-                .frame(width: 118, alignment: .trailing)
+                .frame(width: 104, alignment: .trailing)
         }
-        .padding(.vertical, 10)
-        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
-    }
-
-    private func tile(_ theme: ThemeID) -> some View {
-        let fill = readOnly ? Tokens.hover
-            : Color(nsColor: Palette.chartSafety(item.group.safety, theme: theme).nsColor).opacity(0.22)
-        return RoundedRectangle(cornerRadius: 8)
-            .fill(fill)
-            .frame(width: 32, height: 32)
-            .overlay {
-                Image(systemName: readOnly ? "apple.logo" : item.group.symbol)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Tokens.ink2)
-            }
-            .accessibilityHidden(true)
+        .frame(minHeight: 28)
+        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder private var action: some View {

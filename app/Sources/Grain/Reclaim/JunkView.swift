@@ -26,9 +26,18 @@ extension JunkTier {
     /// The card's note beside its title (design 2026-11-19).
     var note: String {
         switch self {
-        case .nothingBreaks: "Rebuilt automatically"
+        case .nothingBreaks: "Apps rebuild these"
         case .comesBack: "A download brings it back"
         case .goneForGood: "Check before removing"
+        }
+    }
+
+    /// The tier's name in the hero's colour key.
+    var keyTitle: String {
+        switch self {
+        case .nothingBreaks: "Rebuilt"
+        case .comesBack: "Downloads again"
+        case .goneForGood: "Gone for good"
         }
     }
 
@@ -157,13 +166,12 @@ final class JunkModel {
         return n == 1 ? "Move 1 item to Trash" : "Move \(n) items to Trash"
     }
 
-    /// "Slim GarageBand needs an administrator · …"
+    /// "Slim GarageBand needs an administrator, which comes with the admin helper."
     var adminNote: String? {
         let rules = adminOnlyRules
         guard !rules.isEmpty else { return nil }
         let names = SafeClean.list(rules.map(\.title))
-        return "\(names) \(rules.count == 1 ? "needs" : "need") an administrator · Comes with the admin helper "
-            + "(milestone 4)"
+        return "\(names) \(rules.count == 1 ? "needs" : "need") an administrator, which comes with the admin helper."
     }
 
     // MARK: - ticks
@@ -187,6 +195,14 @@ final class JunkModel {
 
     /// A tier's box: on when every rule in it is ticked, mixed when some are.
     enum TierTick: Equatable { case all, some, none }
+
+    /// What a tier's ticked items free (the colour key; each item's own
+    /// size, so shared files can count twice, unlike `totals`).
+    func tickedBytes(_ group: JunkGroup) -> UInt64 {
+        group.rules.reduce(UInt64(0)) { sum, rule in
+            ticked(in: rule).reduce(sum) { $0.saturatingAdd($1.reclaimable) }
+        }
+    }
 
     func tierTick(_ group: JunkGroup) -> TierTick {
         let n = group.rules.filter(isTicked).count
@@ -350,7 +366,7 @@ struct JunkScreen: View {
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
         .overlay {
             if let trash = app.trash, let ask = trash.confirmation {
                 ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
@@ -411,7 +427,7 @@ struct JunkList: View {
                     empty
                 } else {
                     header
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 28)
                     ForEach(groups, id: \.tier) { group in
                         tierCard(group)
                     }
@@ -421,7 +437,7 @@ struct JunkList: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 14)
+                        .padding(.horizontal, 16)
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
@@ -461,23 +477,18 @@ struct JunkList: View {
         let page = reclaim.page
         let numbers = ReclaimNumbers(totals: model.totals, purgeable: page?.purgeable ?? 0,
                                      inTrash: page?.inTrash ?? 0, binary: binary)
-        let shares = model.groups.enumerated().map { i, g in
-            Ring.Share(key: i, category: nil, bytes: Self.bytes(g), safety: g.tier.safety)
-        }
-        return ReclaimHero(shares: shares, label: Self.heroLabel, headline: numbers.headline,
-                           line: SuggestionsList.heroLine(numbers),
-                           lineHelp: [numbers.sharedHelp, numbers.quietLine.map { _ in numbers.quietHelp }]
-                               .compactMap { $0 }.joined(separator: " ")) {
-            if numbers.inTrash > 0 {
-                Button(action: ReclaimHeaderActions.showTrash) {
-                    Text("Show Trash").auditText()
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Tokens.accent)
+        let groups = model.groups
+        let all = groups.reduce(UInt64(0)) { $0.saturatingAdd(Self.bytes($1)) }
+        return ReclaimHero(shares: groups.map { HeroShare(bytes: model.tickedBytes($0), safety: $0.tier.safety) },
+                           total: all, label: Self.heroLabel, headline: numbers.headline) {
+            ForEach(groups, id: \.tier) { g in
+                let ticked = model.tickedBytes(g)
+                if ticked > 0 {
+                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(g.tier.safety, scheme)), title: g.tier.keyTitle,
+                            value: ByteFormat.string(ticked, binary: binary))
                 }
-                .buttonStyle(.plain)
-                .help("Open the Trash in Finder")
             }
-        } action: {
+        } side: {
             Button { Task { await model.moveTicked() } } label: {
                 Text(model.actionTitle).auditText()
             }
@@ -486,6 +497,7 @@ struct JunkList: View {
             .disabled(model.movable.isEmpty || model.trashing)
             .fixedSize()
         }
+        .help(numbers.sharedHelp ?? "")
     }
 
     /// The hero's label: what the number is.
@@ -498,40 +510,30 @@ struct JunkList: View {
 
     private func tierCard(_ group: JunkGroup) -> some View {
         let tick = model.tierTick(group)
-        let slot = group.rules.contains(where: \.isCommand) ? JunkRuleRow.runSlot : JunkRuleRow.tickSlot
-        return GroupCard(symbol: group.tier.symbol, tint: SafetyTint.color(group.tier.safety, scheme),
-                         title: group.tier.title, note: group.tier.note,
-                         size: ByteFormat.string(Self.bytes(group), binary: binary)) {
-            Toggle(group.tier.title, isOn: Binding(get: { tick == .all }, set: { _ in model.toggleTier(group) }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .help(tick == .all ? "Untick everything in \(group.tier.title)" : "Tick everything in \(group.tier.title)")
-                .accessibilityLabel("All of \(group.tier.title)")
-                .accessibilityValue(tick == .some ? "mixed" : tick == .all ? "on" : "off")
-                // The header's spacing is 10 and the row's 12: this lines
-                // the total up with the rows' sizes.
-                .frame(width: slot + 2, alignment: .trailing)
-        } content: {
-            ForEach(Array(group.rules.enumerated()), id: \.element.id) { i, rule in
-                if i > 0 { CardDivider() }
-                JunkRuleRow(model: model, rule: rule, binary: binary, slotWidth: slot)
-                    .transition(Motion.Rows.transition)
+        return VStack(alignment: .leading, spacing: 0) {
+            GroupHeader(title: group.tier.title, note: group.tier.note,
+                          size: ByteFormat.string(Self.bytes(group), binary: binary)) {
+                Toggle(group.tier.title, isOn: Binding(get: { tick == .all }, set: { _ in model.toggleTier(group) }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .help(tick == .all ? "Untick everything in \(group.tier.title)"
+                        : "Tick everything in \(group.tier.title)")
+                    .accessibilityLabel("All of \(group.tier.title)")
+                    .accessibilityValue(tick == .some ? "mixed" : tick == .all ? "on" : "off")
+            } trailing: {
+                EmptyView()
             }
+            .help(group.tier.subtitle)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(group.rules.enumerated()), id: \.element.id) { i, rule in
+                    if i > 0 { CardDivider(leading: JunkRuleRow.dividerInset) }
+                    JunkRuleRow(model: model, rule: rule, binary: binary)
+                        .transition(Motion.Rows.transition)
+                }
+            }
+            .well()
         }
-        .help(group.tier.subtitle)
-        .padding(.bottom, 14)
-    }
-}
-
-/// A tier's square, in its safety's chart colour.
-private struct TierSquare: View {
-    let safety: GrainSafety
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 3)
-            .fill(Color(nsColor: Palette.chartSafety(safety, theme: colorScheme == .dark ? .dark : .light).nsColor))
-            .frame(width: 9, height: 9)
+        .padding(.bottom, 28)
     }
 }
 
@@ -541,12 +543,9 @@ struct JunkRuleRow: View {
     let model: JunkModel
     let rule: JunkRule
     var binary = false
-    /// The trailing slot: room for "Run…" when the card has a command,
-    /// else just enough that sizes line up with the card's total.
-    var slotWidth: CGFloat = JunkRuleRow.runSlot
 
-    static let runSlot: CGFloat = 64
-    static let tickSlot: CGFloat = 12
+    /// Tick box (16) and icon (20) past the row's 16 pt edge.
+    static let dividerInset: CGFloat = 16 + 16 + 12 + 20 + 12
 
     private func format(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
 
@@ -555,51 +554,45 @@ struct JunkRuleRow: View {
         let ticked = model.isTicked(rule)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
+                Toggle(rule.title, isOn: Binding(get: { ticked }, set: { _ in model.toggle(rule) }))
+                    .toggleStyle(.checkbox)
+                    .labelsHidden()
+                    .frame(width: 16)
+                ItemIconView(id: rule.id, path: rule.items.first?.path, size: 20, dimmed: !ticked)
+                Text(rule.title).auditText(allowsTruncation: true)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(ticked ? Tokens.ink : Tokens.ink3)
+                    .lineLimit(1)
+                    .help(rule.explanation)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.toggleExpanded(rule) }
+                if rule.isCommand {
+                    Button { model.run(rule) } label: { Text("Run…").auditText() }
+                        .controlSize(.small)
+                        .disabled(!model.canRun(rule))
+                        .help("Shows the exact command first")
+                        .accessibilityLabel("Run \(rule.title)…")
+                }
+                SizeText(text: format(rule.totals.reclaimable), colour: ticked ? Tokens.ink : Tokens.ink3)
+                    .frame(width: 64, alignment: .trailing)
+                    .help(rule.totals.onDisk != rule.totals.reclaimable
+                        ? "\(format(rule.totals.onDisk)) on disk · \(format(rule.totals.reclaimable)) freed" : "")
                 Button { model.toggleExpanded(rule) } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Tokens.ink3)
                         .rotationEffect(.degrees(open ? 90 : 0))
-                        .frame(width: 14, height: 14)
-                        .contentShape(Rectangle())
+                        .frame(width: 8, height: 14)
+                        .contentShape(Rectangle().inset(by: -6))
                 }
                 .buttonStyle(.plain)
                 .help(open ? "Hide its items" : "Show its items")
                 .accessibilityLabel(open ? "Hide items of \(rule.title)" : "Show items of \(rule.title)")
-                Toggle(rule.title, isOn: Binding(get: { ticked }, set: { _ in model.toggle(rule) }))
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                Text(rule.title).auditText(allowsTruncation: true)
-                    .font(.system(size: 13))
-                    .foregroundStyle(ticked ? Tokens.ink : Tokens.ink2)
-                    .lineLimit(1)
-                    .help(rule.explanation)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture { model.toggleExpanded(rule) }
-                Text(format(rule.totals.reclaimable)).auditText()
-                    .font(.system(size: 13, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(ticked ? Tokens.ink : Tokens.ink3)
-                    .help(rule.totals.onDisk != rule.totals.reclaimable
-                        ? "\(format(rule.totals.onDisk)) on disk · \(format(rule.totals.reclaimable)) freed" : "")
-                    .frame(minWidth: 70, alignment: .trailing)
-                    .fixedSize()
-                Group {
-                    if rule.isCommand {
-                        Button { model.run(rule) } label: { Text("Run…").auditText() }
-                            .controlSize(.small)
-                            .disabled(!model.canRun(rule))
-                            .help("Shows the exact command first")
-                            .accessibilityLabel("Run \(rule.title)…")
-                    } else {
-                        Color.clear.frame(height: 1)
-                    }
-                }
-                .frame(width: slotWidth, alignment: .trailing)
             }
+            .frame(minHeight: 26)
             .padding(.vertical, 9)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             if open {
                 VStack(alignment: .leading, spacing: 0) {
                     if let stays = rule.stays {
@@ -615,8 +608,8 @@ struct JunkRuleRow: View {
                         }
                     }
                 }
-                .padding(.leading, 40)
-                .padding(.trailing, 14)
+                .padding(.leading, Self.dividerInset)
+                .padding(.trailing, 16)
                 .padding(.bottom, 8)
             }
         }

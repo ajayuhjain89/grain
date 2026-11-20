@@ -17,6 +17,19 @@ extension View {
     }
 }
 
+extension View {
+    /// The clip probe on a view that shows `string` across several texts
+    /// (a size set as number and unit): the audit and the tests read it
+    /// whole.
+    func auditText(string: String, fileID: StaticString = #fileID, line: UInt = #line) -> some View {
+        #if DEBUG
+        modifier(TextClipProbe(id: "\(fileID):\(line)", allowsTruncation: false, string: string))
+        #else
+        self
+        #endif
+    }
+}
+
 extension Text {
     /// The clip probe on this text (see `View.auditText`), which also
     /// knows its words: a text that wraps with a word wider than its frame

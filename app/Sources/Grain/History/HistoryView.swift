@@ -46,7 +46,7 @@ struct HistoryScreen: View {
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
         .toasts(app.toasts)
         .task(id: app.contentVersion) { await reload() }
     }
@@ -78,41 +78,58 @@ struct HistoryPage: View {
     var binary = false
     let putBack: (HistoryEntry) -> Void
 
+    @Environment(\.colorScheme) private var scheme
+
+    /// A source's colour in the ring and its key.
+    static func colour(_ source: String) -> Color {
+        switch source {
+        case SuggestionsModel.source: Tokens.accent
+        case JunkModel.source: Color(nsColor: Palette.chartSafety(.safe, theme: .light).nsColor)
+        case DuplicatesModel.source: Color(nsColor: Palette.chartSafety(.review, theme: .light).nsColor)
+        default: Color(white: 0.6)
+        }
+    }
+
+    static let label = "Freed with Grain"
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(ByteFormat.string(model.freedTotal, binary: binary)).auditText()
-                    .font(.system(size: 36, weight: .semibold))
-                    .monospacedDigit()
-                    .tracking(-0.72)
-                    .foregroundStyle(Tokens.ink)
-                Text("freed since you started using Grain").auditText()
-                    .font(.system(size: 13))
-                    .foregroundStyle(Tokens.ink2)
-                    .padding(.top, 2)
+                let sources = model.bySource
+                ReclaimHero(shares: sources.map { HeroShare(bytes: $0.1, colour: Self.colour($0.0)) },
+                            label: Self.label, headline: ByteFormat.string(model.freedTotal, binary: binary)) {
+                    ForEach(Array(sources.prefix(3).enumerated()), id: \.offset) { _, s in
+                        KeyChip(dot: AnyShapeStyle(Self.colour(s.0)), title: s.0,
+                                value: ByteFormat.string(s.1, binary: binary))
+                    }
+                }
+                .help(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups")
+                .padding(.bottom, 28)
                 if let error = model.error {
                     Text(error).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
-                        .padding(.top, 32)
+                        .padding(.horizontal, 16)
                 }
                 let days = model.days
                 if days.isEmpty, model.error == nil {
                     Text("Nothing cleaned yet. Everything Grain moves to the Trash shows up here.").auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink2)
-                        .padding(.top, 32)
+                        .padding(.horizontal, 16)
                 }
                 ForEach(days) { day in
-                    Text(day.title).auditText()
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Tokens.ink)
-                        .padding(.top, 32)
-                        .padding(.bottom, 4)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(day.entries, id: \.id) { e in
-                        HistoryRow(model: model, entry: e, binary: binary, putBack: putBack)
+                    GroupHeader(title: day.title, note: nil,
+                                size: ByteFormat.string(day.entries.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) },
+                                                        binary: binary))
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(day.entries.enumerated()), id: \.element.id) { i, e in
+                            if i > 0 { CardDivider() }
+                            HistoryRow(model: model, entry: e, binary: binary, putBack: putBack)
+                        }
                     }
+                    .well()
+                    .padding(.bottom, 28)
                 }
             }
             .frame(maxWidth: 860, alignment: .leading)
@@ -134,12 +151,10 @@ struct HistoryRow: View {
     var body: some View {
         let state = HistoryRowState(model, entry)
         HStack(spacing: 12) {
-            Image(systemName: HistoryRow.symbol(entry))
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 15))
-                .foregroundStyle(Tokens.ink2)
-                .frame(width: 32, height: 32)
-                .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 8))
+            ItemIconView(id: entry.kind == .command ? "command:\(entry.source)" : nil,
+                         path: entry.kind == .command ? nil
+                             : FileManager.default.fileExists(atPath: entry.trashPath) ? entry.trashPath : entry.originalPath,
+                         size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(HistoryModel.name(entry)).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
@@ -151,29 +166,25 @@ struct HistoryRow: View {
                 // on a line of its own (never a line starting with "·").
                 let (when, from) = model.line(entry)
                 ViewThatFits(in: .horizontal) {
-                    Text("\(when) · \(from)").auditText()
+                    Text("\(when) \(from)").auditText()
                         .lineLimit(1)
                         .fixedSize()
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(when).auditText()
-                        Text(from).auditText()
+                        Text(when).auditText(allowsTruncation: true).lineLimit(1)
+                        Text(from).auditText(allowsTruncation: true).lineLimit(1)
                     }
-                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink3)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(ByteFormat.string(entry.bytes, binary: binary)).auditText()
-                .font(.system(size: 15, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink)
-                .frame(width: 70, alignment: .trailing)
+            SizeText(text: ByteFormat.string(entry.bytes, binary: binary))
+                .frame(width: 64, alignment: .trailing)
             Group {
                 switch state {
                 case .inTrash:
                     Button("Put back") { putBack(entry) }
-                        .controlSize(.regular)
+                        .controlSize(.small)
                         .accessibilityLabel("Put back \(HistoryModel.name(entry))")
                 case .putBack:
                     Text("Put back").auditText()
@@ -194,12 +205,10 @@ struct HistoryRow: View {
             }
             .frame(width: 96, alignment: .trailing)
         }
-        .padding(.vertical, 14)
-        .padding(.horizontal, 4)
+        .padding(.vertical, 9)
+        .padding(.leading, 12)
+        .padding(.trailing, 16)
         .opacity(state == .putBack ? 0.5 : 1)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Tokens.line).frame(height: 0.5)
-        }
         .contentShape(Rectangle())
         .onHover { inside in
             if inside {
@@ -251,26 +260,14 @@ struct HistoryInspector: View {
     }
 
     private var summary: some View {
+        // The total and the sources are the page's hero: the inspector
+        // shows what the page can't.
         VStack(alignment: .leading, spacing: 0) {
-            Text("Freed with Grain").auditText()
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Tokens.ink3)
-            Text(ByteFormat.string(model.freedTotal, binary: binary)).auditText()
-                .font(.system(size: 32, weight: .semibold))
-                .monospacedDigit()
-                .tracking(-0.64)
-                .foregroundStyle(Tokens.ink)
-                .padding(.top, 4)
             Text(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups").auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink2)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
             InspectorHeading("By month")
             MonthColumns(months: model.byMonth)
-            let sources = model.bySource
-            if !sources.isEmpty {
-                InspectorHeading("By source")
-                SourceBars(sources: sources, binary: binary)
-            }
             HowItWorks()
                 .padding(.top, 30)
         }

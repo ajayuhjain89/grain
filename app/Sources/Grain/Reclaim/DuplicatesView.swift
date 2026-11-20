@@ -42,7 +42,7 @@ struct DuplicatesScreen: View {
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
         .overlay {
             if let trash = app.trash, let ask = trash.confirmation {
                 ConfirmSheet(confirmation: ask, progress: trash.progress) { trash.answer($0) }
@@ -102,6 +102,7 @@ struct DuplicatesList: View {
     static let headerMinWidth: CGFloat = 540
 
     private var binary: Bool { model.app.settings.binary }
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -141,8 +142,10 @@ struct DuplicatesList: View {
                         .frame(maxWidth: .infinity)
                 }
                 .frame(minHeight: 0, maxHeight: .infinity)
-                .clipped()
-                .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+                .clipShape(RoundedRectangle(cornerRadius: ReclaimStyle.wellRadius, style: .continuous))
+                .well()
+                .padding(.horizontal, 44)
+                .padding(.bottom, 4)
                 .layoutPriority(-1)
                 footer
                     .fixedSize(horizontal: false, vertical: true)
@@ -153,16 +156,26 @@ struct DuplicatesList: View {
 
     private var header: some View {
         let page = model.reclaim.page
-        let numbers = ReclaimNumbers(totals: model.page?.totals ?? TotalsRec(onDisk: 0, reclaimable: 0, shared: 0),
-                                     purgeable: page?.purgeable ?? 0, inTrash: page?.inTrash ?? 0, binary: binary)
-        // The check's line sits beside the strategy menu, so it adds no
-        // height to the header.
-        return ReclaimHeader(numbers: numbers) {
-            HStack(spacing: 14) {
-                strategyMenu
+        let totals = model.page?.totals ?? TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
+        let numbers = ReclaimNumbers(totals: totals, purgeable: page?.purgeable ?? 0, inTrash: page?.inTrash ?? 0,
+                                     binary: binary)
+        // The ring: what the ticked copies free, of every spare copy.
+        let spare = model.groups.reduce(UInt64(0)) {
+            $0.saturatingAdd($1.bytesEach.multipliedReportingOverflow(by: UInt64(max(0, $1.copies.count - 1))).partialValue)
+        }
+        return ReclaimHero(shares: [HeroShare(bytes: totals.reclaimable, safety: .review)], total: spare,
+                           label: ReclaimNumbers.label, headline: numbers.headline) {
+            KeyChip(dot: AnyShapeStyle(SafetyTint.color(.review, scheme)), title: Self.tickedKey,
+                    value: ByteFormat.string(totals.reclaimable, binary: binary))
+            KeyChip(dot: AnyShapeStyle(Tokens.line2), title: Self.groupsKey(model.groups.count),
+                    value: ByteFormat.string(spare, binary: binary))
+        } side: {
+            VStack(alignment: .trailing, spacing: 6) {
                 inlineStatus
+                strategyMenu
             }
         }
+        .help(numbers.sharedHelp ?? "")
         .frame(maxWidth: 860, alignment: .leading)
         #if DEBUG
         .background {
@@ -174,6 +187,10 @@ struct DuplicatesList: View {
         }
         #endif
     }
+
+    static let tickedKey = "Ticked copies"
+    /// "12 groups" (the spare copies' size beside it).
+    static func groupsKey(_ n: Int) -> String { n == 1 ? "1 group" : "\(n) groups" }
 
     /// "Checking for duplicates… 40 %" or "Couldn't read 3 files", on the
     /// header's action row.
@@ -258,10 +275,9 @@ struct DuplicatesList: View {
             .disabled(!model.canAct)
             .fixedSize()
         }
-        .padding(.horizontal, 44)
+        .padding(.horizontal, 60)
         .padding(.vertical, 12)
-        .background(Tokens.sheet)
-        .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+        .background(ReclaimStyle.page)
         #if DEBUG
         .background {
             GeometryReader { geo in

@@ -311,7 +311,7 @@ import Testing
     @Test @MainActor func launchingStatesShowALoadingState() async throws {
         let expected: [AuditLaunching: String] = [
             .map: MapPlaceholder.text,
-            .history: "freed since you started using Grain",
+            .history: HistoryPage.label,
             .suggestions: SuggestionsInspector.loadingText,
             .junk: SidebarModel.loadingText,
         ]

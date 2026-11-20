@@ -4,7 +4,7 @@ import SwiftUI
 /// What the detail view says, apart from its view (tests read it).
 enum DetailText {
     /// A disabled tick box's hover text.
-    static let adminHelp = "Needs an administrator · comes with the admin helper (milestone 4)"
+    static let adminHelp = "Needs an administrator, which comes with the admin helper"
     /// The header tick box's name and hover text.
     static let tickAll = "Tick all items"
     static let untickAll = "Untick all items"

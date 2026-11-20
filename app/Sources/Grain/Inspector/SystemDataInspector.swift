@@ -30,22 +30,25 @@ struct SystemDataInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("System Data").auditText()
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Tokens.ink3)
                 if let page {
-                    donut(page)
-                    InspectorHeading("Biggest items")
-                    RuleBars(shares: page.items.sorted { $0.bytes > $1.bytes }.prefix(5).map {
-                        JunkInspector.Share(title: $0.name, bytes: $0.bytes, safety: $0.group.safety, selected: true)
-                    }, binary: binary)
-                    InspectorHeading("Why System Data is big")
+                    // The groups are the page's hero ring and its rows the
+                    // biggest items; here, the whole disk (design 2026-11-20).
+                    Text("Whole disk").auditText()
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 10)
+                    container(page.container)
+                    Text("Why System Data is big").auditText()
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, 28)
+                        .padding(.bottom, 8)
                     Text(Self.why).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink2)
                         .fixedSize(horizontal: false, vertical: true)
-                    InspectorHeading("Whole disk · APFS container")
-                    container(page.container)
                 } else {
                     Text("Measuring…").auditText()
                         .font(.system(size: 12))
@@ -154,34 +157,6 @@ struct MacOSInspector: View {
                             Text("Build \(build)").auditText()
                                 .font(.system(size: 11))
                                 .foregroundStyle(Tokens.ink3)
-                        }
-                    }
-                }
-                HStack(spacing: 8) {
-                    Text("sealed").auditText()
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Tokens.ink2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 5))
-                    Text("Verified at every start").auditText()
-                        .font(.system(size: 12))
-                        .foregroundStyle(Tokens.ink2)
-                }
-                .padding(.top, 12)
-                if !items.isEmpty {
-                    InspectorHeading("What each part is")
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.name).auditText()
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Tokens.ink)
-                                Text(item.explanation).auditText()
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Tokens.ink3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
                         }
                     }
                 }

@@ -82,9 +82,9 @@ struct DuplicatesInspector: View {
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 8)
                 } else {
+                    // The groups are the page's file list, largest first;
+                    // no "Largest groups" here (design 2026-11-20).
                     categories(groups)
-                    InspectorHeading("Largest groups")
-                    largest(groups)
                 }
                 InspectorAbout(title: DuplicatesText.howFound, text: Self.always, heading: nil,
                                sections: Self.steps, open: true)

@@ -14,6 +14,14 @@ struct SuggestionsInspector: View {
     var loading = false
     /// "How suggestions work" starts open.
     var aboutOpen = false
+    /// What macOS can free by itself, and what sits in the Trash.
+    var purgeable: UInt64 = 0
+    var inTrash: UInt64 = 0
+    /// Reads the latest cleanup from the history.
+    var engine: (any EngineAPI)? = nil
+    /// Cleanup history, from "See cleanup history".
+    var openHistory: () -> Void = {}
+    @State private var last: LastCleanup?
 
     static let loadingText = "Finding suggestions…"
     static let emptyText = "Nothing to suggest right now."
@@ -108,33 +116,44 @@ struct SuggestionsInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // The safe / review split is the page's hero ring; the
-                // inspector shows what the page can't (design 2026-11-19).
-                Text("Biggest wins").auditText()
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Tokens.ink3)
-                    .accessibilityAddTraits(.isHeader)
+                // The split and the biggest rows are on the page; the
+                // inspector shows what the page can't (design 2026-11-20).
                 if let status = Self.status(loading: loading, rows: rows) {
                     Text(status).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink2)
-                        .padding(.top, 8)
-                    if loading {
-                        Circle()
-                            .stroke(Tokens.hover, lineWidth: Ring.Style.donut.lineWidth)
-                            .frame(width: Ring.Style.donut.frame, height: Ring.Style.donut.frame)
-                            .padding(.top, 18)
-                            .accessibilityHidden(true)
-                            .transition(.opacity)
-                    }
-                } else {
-                    winsDonut
-                        .padding(.top, 12)
-                        .transition(.opacity)
+                        .padding(.bottom, 8)
+                }
+                Text("Last cleanup").auditText()
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tokens.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 10)
+                LastCleanupCard(last: last, binary: binary)
+                Button(action: openHistory) { Text("See cleanup history").auditText() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Tokens.accentInk)
+                    .padding(.top, 8)
+                Text("On this disk").auditText()
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tokens.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 28)
+                    .padding(.bottom, 8)
+                InspectorFact(title: "Purgeable", note: "macOS frees it by itself", value: format(purgeable))
+                InspectorFact(title: "In the Trash", note: "Empty it to get the space back", value: format(inTrash))
+                if inTrash > 0 {
+                    Button(action: ReclaimHeaderActions.showTrash) { Text("Show Trash").auditText() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Tokens.accentInk)
+                        .help("Open the Trash in Finder")
+                        .padding(.top, 6)
                 }
                 InspectorAbout(title: "How suggestions work", text: Self.howItWorks, heading: Self.decidesTitle,
                                sections: Self.decides, open: aboutOpen)
-                    .padding(.top, 30)
+                    .padding(.top, 28)
             }
             .padding(EdgeInsets(top: 26, leading: 26, bottom: 30, trailing: 26))
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,6 +161,10 @@ struct SuggestionsInspector: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Inspector")
+        .task(id: purgeable &+ inTrash) {
+            guard let engine, let entries = try? await engine.history() else { return }
+            last = LastCleanup(entries)
+        }
     }
 
     private var winsDonut: some View {
@@ -203,5 +226,89 @@ struct InspectorAbout: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Tokens.ink3)
         }
+    }
+}
+
+/// The latest cleanup: what one trash freed, when, and from where.
+struct LastCleanup: Equatable {
+    var bytes: UInt64
+    var date: Date
+    var source: String
+
+    /// The newest trash not put back, with everything trashed in the same
+    /// second from the same place (one action).
+    init?(_ entries: [HistoryEntry]) {
+        let trashes = entries.filter { $0.kind == .trash && $0.putBackAt == nil }
+        guard let newest = trashes.max(by: { $0.time < $1.time }) else { return nil }
+        let same = trashes.filter { $0.time == newest.time && $0.source == newest.source }
+        bytes = same.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+        date = Date(timeIntervalSince1970: TimeInterval(newest.time))
+        source = newest.source
+    }
+
+    /// "14 November, from Junk files"
+    var line: String {
+        "\(date.formatted(.dateTime.day().month(.wide))), from \(source)"
+    }
+}
+
+/// The last cleanup as a small panel: a green tick, what it freed and when;
+/// "Nothing cleaned yet" before the first.
+struct LastCleanupCard: View {
+    let last: LastCleanup?
+    var binary = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SymbolTile(symbol: last == nil ? "sparkles" : "checkmark",
+                       fill: AnyShapeStyle(SafetyTint.gradient(.safe, scheme)), size: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(last.map { "\(ByteFormat.string($0.bytes, binary: binary)) freed" } ?? "Nothing cleaned yet")
+                    .auditText()
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Tokens.ink)
+                Text(last?.line ?? "Your first cleanup shows up here").auditText()
+                    .font(.system(size: 11))
+                    .foregroundStyle(Tokens.ink3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Tokens.line, lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A fact in an inspector: a name over a quiet note, its value at the right.
+struct InspectorFact: View {
+    let title: String
+    var note: String? = nil
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).auditText()
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink)
+                if let note {
+                    Text(note).auditText()
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            Text(value).auditText()
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink)
+                .fixedSize()
+        }
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -262,11 +262,14 @@ extension WindowRenderTests {
             r.reclaim.auditSeed(page: page, safe: nil, detail: nil, protected: nil)
             let list = SuggestionsList(model: r.model).background(Tokens.sheet)
             let (closed, _) = await shownStrings(list, size: CGSize(width: 760, height: 1200), name: "suggestions-more")
-            #expect(closed.contains("Show 6 more · 6.0 GB"))
+            // The count in the accent, the hidden rows' size in the size
+            // column.
+            #expect(closed.contains("Show 6 more"))
+            #expect(closed.contains("6.0 GB"))
             r.model.expandedGroups.insert("review")
             let (open, _) = await shownStrings(list, size: CGSize(width: 760, height: 1200), name: "suggestions-fewer")
             #expect(open.contains("Show fewer"))
-            #expect(!open.contains("Show 6 more · 6.0 GB"))
+            #expect(!open.contains("Show 6 more"))
         }
 
         @Test func groupsSplitBySafetyKeepingOrder() async {
@@ -466,13 +469,17 @@ extension WindowRenderTests {
                                                     name: "suggestions-list")
             #expect(strings.contains("You could free"))
             #expect(strings.contains("58 GB"))
-            #expect(strings.contains { $0.hasPrefix("of 61 GB on disk") })
+            // The hero's colour key, not a line of numbers joined by dots.
+            #expect(strings.contains(SuggestionsList.safeKey))
+            #expect(strings.contains(SuggestionsList.reviewKey))
+            #expect(!strings.contains { $0.hasPrefix("of 61 GB on disk") })
             #expect(strings.contains(SuggestionsList.cleanAllTitle))
             #expect(r.reclaim.safe?.title() == "Clean 6 safe items · 41 GB")
             #expect(strings.contains("Xcode DerivedData"))
-            #expect(strings.contains("Biggest wins"))
-            #expect(strings.contains("the biggest"))
-            // The safe / review split is the hero ring, not an inspector donut.
+            // The inspector shows what the page can't (design 2026-11-20).
+            #expect(strings.contains("Last cleanup"))
+            #expect(strings.contains("On this disk"))
+            #expect(!strings.contains("Biggest wins"))
             #expect(!strings.contains("frees"))
             #expect(strings.contains(SuggestionsList.adminNote(r.reclaim.adminOnlyRows) ?? "-"))
             #expect(rep.drawnSamples(pointWidth: 1052) > 500)
@@ -493,9 +500,13 @@ extension WindowRenderTests {
             #expect(w.legend[0].tone != w.legend[1].tone)
             let (strings, _) = await shownStrings(inspector.frame(width: 300, height: 800).background(Tokens.sheet),
                                                   size: CGSize(width: 300, height: 800), name: "suggestions-inspector")
-            #expect(strings.contains("Biggest wins"))
-            #expect(strings.contains("the biggest"))
-            #expect(strings.contains("47%"))
+            // The biggest rows lead the page's wells; the inspector doesn't
+            // repeat them.
+            #expect(!strings.contains("Biggest wins"))
+            #expect(strings.contains("Last cleanup"))
+            #expect(strings.contains("Nothing cleaned yet"))
+            #expect(strings.contains("Purgeable"))
+            #expect(strings.contains("In the Trash"))
         }
 
         @Test @MainActor func emptyListSaysAllCaughtUp() async {
@@ -664,7 +675,7 @@ extension WindowRenderTests {
             #expect(!d.ticked.contains(icon.key))
             r.reclaim.toggle(icon.key)
             #expect(r.reclaim.detail?.ticked.contains(icon.key) == false)
-            #expect(DetailText.adminHelp == "Needs an administrator · comes with the admin helper (milestone 4)")
+            #expect(DetailText.adminHelp == "Needs an administrator, which comes with the admin helper")
             let f = DetailFooter(state: d)
             #expect(f.adminLine == "500 MB needs an administrator")
             #expect(f.tickedLine == "3 of 4 ticked")
@@ -769,8 +780,7 @@ extension WindowRenderTests {
             #expect(JunkModel.tiers(noGone).map(\.tier) == [.nothingBreaks, .comesBack])
             #expect(JunkModel.tiers([]).isEmpty)
             let (r, model) = seededJunk()
-            #expect(model.adminNote == "Slim GarageBand needs an administrator · Comes with the admin helper "
-                + "(milestone 4)")
+            #expect(model.adminNote == "Slim GarageBand needs an administrator, which comes with the admin helper.")
             let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 900),
                                                   name: "junk-tiers")
             #expect(strings.contains("Nothing breaks"))
@@ -847,8 +857,8 @@ extension WindowRenderTests {
             let (strings, _) = await shownStrings(junkView(r, model), size: CGSize(width: 1280, height: 800),
                                                   name: "junk-unticked")
             #expect(strings.contains("41 GB"))
-            #expect(strings.contains { $0.hasPrefix("of 42 GB on disk") })
             #expect(strings.contains(JunkList.heroLabel))
+            #expect(strings.contains(JunkTier.nothingBreaks.keyTitle))
             // Nothing ticked: nothing to move, and the header says so.
             for id in ["xcode.derived_data", "docker.unused_images", "docker.build_cache"] {
                 model.toggle(model.rules.first { $0.id == id }!)
@@ -980,19 +990,20 @@ extension WindowRenderTests {
             let (strings, _) = await shownStrings(SystemDataScreen(reclaim: r.reclaim, windowWidth: 1280, model: model),
                                                   size: CGSize(width: 1280, height: 900), name: "system-data")
             #expect(strings.contains("22 GB"), "System Settings' figure")
-            #expect(strings.contains("4 items, each measured and explained"))
             for g in SystemGroup.ordered { #expect(strings.contains(g.title)) }
             for item in page.items {
                 #expect(strings.contains(item.name))
-                #expect(strings.contains(item.explanation))
-                #expect(strings.contains(item.path))
+                // One line: the short note shows, the explanation and the
+                // path are the tooltip and Details.
+                if let note = item.shortNote { #expect(strings.contains(note)) }
+                #expect(!strings.contains(item.path))
             }
             for title in ["Details", SystemActionSpec.trashTitle, "Show in map", "Unlock"] {
                 #expect(strings.contains(title))
             }
             #expect(strings.contains { $0.hasPrefix("Plus 1.0 GB unattributed") })
             #expect(strings.contains("Why System Data is big"))
-            #expect(strings.contains("Whole disk · APFS container"))
+            #expect(strings.contains("Whole disk"))
 
             // Move to Trash… never trashes at once: it opens the items'
             // suggestion in Suggestions (per-item ticks, the open-app guard,
@@ -1026,7 +1037,9 @@ extension WindowRenderTests {
             await r.reclaim.reload()
             let (strings, _) = await shownStrings(SystemDataScreen(reclaim: r.reclaim, windowWidth: 1280),
                                                   size: CGSize(width: 1280, height: 900), name: "system-data-managed")
-            #expect(strings.contains("macOS frees this"))
+            // Once, on the group, not on every row.
+            #expect(strings.contains(SystemGroup.shrinksOnItsOwn.note))
+            #expect(!strings.contains("macOS frees this"))
             #expect(strings.contains("Swap"))
             // Only beside the managed item, and never a "you could free".
             #expect(!strings.contains(ReclaimNumbers.label))
@@ -1378,7 +1391,7 @@ extension WindowRenderTests.ReclaimRenderTests {
                                            size: CGSize(width: 1052, height: 800), name: "protected-open")
         #expect(page.contains(ProtectedText.title))
         #expect(page.contains("Suggestions"), "the breadcrumb back")
-        #expect(page.contains("Biggest wins"), "the inspector stays Suggestions'")
+        #expect(page.contains("Last cleanup"), "the inspector stays Suggestions'")
         #expect(r.model.perform(.back))
         #expect(r.reclaim.protected == nil)
         await r.model.openProtected()

@@ -40,6 +40,9 @@ struct JunkInspector: View {
         return out
     }
 
+    static let after = "Everything goes to the Trash first. Put anything back from Cleanup history until you "
+        + "empty it."
+
     static let loadingText = "Finding junk…"
     static let emptyText = "No junk right now."
 
@@ -55,25 +58,36 @@ struct JunkInspector: View {
         let loading = model.reclaim.junkState == .loading
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Junk files").auditText()
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Tokens.ink3)
                 if let status = Self.status(loading: loading, empty: shares.isEmpty) {
                     Text(status).auditText()
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink2)
-                        .padding(.top, 8)
-                    if loading {
-                        Circle()
-                            .stroke(Tokens.hover, lineWidth: Ring.Style.donut.lineWidth)
-                            .frame(width: Ring.Style.donut.frame, height: Ring.Style.donut.frame)
-                            .padding(.top, 18)
-                            .accessibilityHidden(true)
-                    }
+                        .padding(.bottom, 8)
                 } else {
-                    // The rules are the page's cards; no "By rule" list here
-                    // (design 2026-11-19: the inspector never repeats the page).
-                    donut(shares)
+                    // The selection by tier is the page's hero ring; the
+                    // inspector says what is left out (design 2026-11-20).
+                    let off = Self.split(shares).off
+                    let admin = model.adminOnlyRules.count
+                    Text("Left out").auditText()
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 8)
+                    InspectorFact(title: "Not selected", note: "Untick a rule to leave it", value: format(off))
+                    if admin > 0 {
+                        InspectorFact(title: "Needs an administrator", note: "Comes with the admin helper",
+                                      value: admin == 1 ? "1 rule" : "\(admin) rules")
+                    }
+                    Text("After you move them").auditText()
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.top, 28)
+                        .padding(.bottom, 8)
+                    Text(Self.after).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 InspectorAbout(title: "What counts as junk", text: Self.about)
                     .padding(.top, 30)

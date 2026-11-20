@@ -58,3 +58,22 @@ up to about 6 words); the greys for the macOS ring (the `gray` ramp tones).
 ## Done
 `make test` + `scripts/ui-audit.sh` (0 issues); every page checked on this Mac at 1280×800, light and dark, capturing Grain's window only;
 results appended to `docs/suggestions-refined-results.md`; branch pushed.
+
+## Revision 2026-11-20: polished (mockup `docs/mockups/reclaim-polished.html`)
+The user asked for a result that looks made by a professional designer. Changes from the grouped-cards design:
+- **Hero:** a 112 pt ring with round caps and a gradient per group, with a soft shadow. Beside it: the label, a 48 pt number with
+  the unit at 22 pt `ink3`, and a colour key of pills (dot, name, size) in place of the dotted quiet line. Purgeable space and
+  the Trash move to the inspector. At the right: the page's primary action (Junk), or "Scanned N ago" and "Scan again"
+  (Suggestions).
+- **Groups:** the header sits above its well (name 15 semibold, a 2–4 word note, the size at 15 with a split unit, one action).
+  The well is white on a page a touch greyer than the sheet in light (`ReclaimStyle`), and a step lighter than the page in dark.
+  Radius 14.
+- **Rows:** the item's real icon (`ItemIcon`: the app, or the app owning a support or cache folder, else the folder itself), the
+  name and a short note that fits, a faint confidence word that crossfades with the hover action, the size with a split unit,
+  and a chevron. Junk: tick box, 20 pt icon, name, size, chevron. System Data: 20 pt icon, name and note, size, action.
+  "macOS frees this" is said once, by the group.
+- **Inspectors** show what the page can't. Suggestions: Last cleanup, On this disk (purgeable, Trash, Show Trash), How
+  suggestions work. Junk: Left out, After you move them, What counts as junk. System Data: Whole disk, Why. History: cleanups
+  and By month; the total and the sources are the hero.
+- **Sidebar:** the disk card's capacity bar becomes a 34 pt ring (the rings rule).
+- **Copy:** no "(milestone 4)"; no strings joined with middle dots in the new parts.

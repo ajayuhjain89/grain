@@ -141,12 +141,20 @@ struct HistoryPlaceholder: View {
         let placement = InspectorPlacement(windowWidth: windowWidth)
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                RoundedRectangle(cornerRadius: 8).fill(Tokens.hover).frame(width: 150, height: 36)
-                    .accessibilityHidden(true)
-                Text("freed since you started using Grain").auditText()
-                    .font(.system(size: 13))
-                    .foregroundStyle(Tokens.ink2)
-                    .padding(.top, 2)
+                // The hero's place (design 2026-11-20): the ring, the label
+                // and the number's place.
+                HStack(spacing: 26) {
+                    Circle().stroke(Tokens.hover, lineWidth: Ring.Style.hero.lineWidth)
+                        .frame(width: Ring.Style.hero.radius * 2, height: Ring.Style.hero.radius * 2)
+                        .frame(width: Ring.Style.hero.size, height: Ring.Style.hero.size)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(HistoryPage.label).auditText()
+                            .font(.system(size: 13))
+                            .foregroundStyle(Tokens.ink2)
+                        RoundedRectangle(cornerRadius: 8).fill(Tokens.hover).frame(width: 150, height: 44)
+                    }
+                }
+                .accessibilityElement(children: .combine)
                 PlaceholderRows(style: .system, label: Self.text)
                     .padding(.top, 32)
             }
@@ -158,6 +166,6 @@ struct HistoryPlaceholder: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
     }
 }

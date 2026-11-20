@@ -87,7 +87,8 @@ struct MainWindow: View {
         case .map:
             MapArea(model: model, windowWidth: width)
         case .suggestions:
-            SuggestionsScreen(reclaim: sidebar.reclaim, relevance: sidebar.relevance, windowWidth: width) { node in
+            SuggestionsScreen(reclaim: sidebar.reclaim, relevance: sidebar.relevance, windowWidth: width,
+                              openHistory: { sidebar.selection = .history }) { node in
                 // Clicking an item's name flies to it in the map.
                 model.requestFly(to: node)
                 sidebar.selection = .disk

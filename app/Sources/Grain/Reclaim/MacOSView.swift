@@ -16,8 +16,8 @@ enum MacOSVersion {
         return String(s[r.upperBound...].prefix { $0 != ")" })
     }
 
-    /// "Sealed and read-only · macOS 26.1 · verified at every start"
-    static var sealedLine: String { "Sealed and read-only · macOS \(version) · verified at every start" }
+    /// "Sealed and read-only, verified at every start"
+    static let sealedLine = "Sealed and read-only, verified at every start"
 }
 
 /// Your Mac › macOS (design §27): the sealed system, read-only. The same
@@ -53,7 +53,7 @@ struct MacOSScreen: View {
             if case .docked = placement { panel(placement) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Tokens.sheet)
+        .background(ReclaimStyle.page)
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
@@ -63,8 +63,9 @@ struct MacOSScreen: View {
     }
 }
 
-/// The macOS list: the sealed line, the total, the parts (Details only)
-/// and the way to System Data.
+/// The macOS list: the hero (a grey ring of the parts beside their sum,
+/// sealed), one well of the parts (Details only) and the way to System
+/// Data.
 struct MacOSList: View {
     let reclaim: ReclaimModel
     var openSystemData: () -> Void = {}
@@ -76,50 +77,52 @@ struct MacOSList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Tokens.ok)
-                    Text(MacOSVersion.sealedLine).auditText(allowsTruncation: true)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Tokens.ink2)
-                        .lineLimit(1)
-                }
-                .padding(.bottom, 12)
-                let items = reclaim.macos
+                let items = reclaim.macos.sorted { $0.bytes > $1.bytes }
                 if items.isEmpty {
                     Text("Reading macOS…").auditText()
                         .font(.system(size: 13))
                         .foregroundStyle(Tokens.ink2)
                 } else {
-                    Text("macOS").auditText()
-                        .font(.system(size: 12))
-                        .foregroundStyle(Tokens.ink3)
-                    Text(ByteFormat.string(items.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }, binary: binary))
-                        .auditText()
-                        .font(.system(size: 30, weight: .semibold))
-                        .monospacedDigit()
-                        .tracking(-0.3)
-                        .foregroundStyle(Tokens.ink)
+                    let total = items.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }
+                    ReclaimHero(shares: items.enumerated().map { HeroShare(bytes: $0.element.bytes, grey: $0.offset) },
+                                label: "macOS \(MacOSVersion.version)",
+                                headline: ByteFormat.string(total, binary: binary)) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Tokens.ok)
+                            Text(MacOSVersion.sealedLine).auditText()
+                                .font(.system(size: 12))
+                                .foregroundStyle(Tokens.ink2)
+                        }
                         .fixedSize()
-                    Text(items.count == 1 ? "1 part, read-only" : "\(items.count) parts, read-only").auditText()
-                        .font(.system(size: 12))
-                        .foregroundStyle(Tokens.ink2)
-                        .padding(.bottom, 12)
-                    ForEach(items.sorted { $0.bytes > $1.bytes }, id: \.rowID) { item in
-                        SystemItemRow(item: item, binary: binary, readOnly: true)
+                        .padding(.leading, 8)
+                        .padding(.trailing, 10)
+                        .padding(.vertical, 4)
+                        .background(Tokens.hover, in: Capsule())
                     }
+                    .padding(.bottom, 28)
+                    GroupHeader(title: items.count == 1 ? "1 part" : "\(items.count) parts",
+                                  note: "Replaced as a whole on every update", size: nil)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.rowID) { i, item in
+                            if i > 0 { CardDivider(leading: SystemItemRow.dividerInset) }
+                            SystemItemRow(item: item, binary: binary, readOnly: true)
+                        }
+                    }
+                    .well()
                 }
                 Button(action: openSystemData) {
                     HStack(spacing: 4) {
                         Text(Self.seeSystemData).auditText()
-                        Image(systemName: "arrow.right").font(.system(size: 11))
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                     }
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.accent)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Tokens.accentInk)
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 16)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
             }
             .frame(maxWidth: 860, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
