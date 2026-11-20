@@ -175,15 +175,13 @@ struct CommandSheet: View {
 
     private var card: some View {
         VStack(spacing: 0) {
-            Image(systemName: icon)
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 22))
-                .foregroundStyle(Tokens.ink2)
-                .frame(width: 52, height: 52)
-                .background(Tokens.hover, in: Circle())
+            // The reclaim pages' tile language (design 2026-11-20): the
+            // tile's colour says how it went.
+            SymbolTile(symbol: icon, fill: AnyShapeStyle(tint.gradient), size: 52)
+                .shadow(color: tint.opacity(0.35), radius: 8, y: 4)
                 .padding(.bottom, 14)
             Text(title).auditText()
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
                 .multilineTextAlignment(.center)
@@ -195,11 +193,11 @@ struct CommandSheet: View {
                 .padding(.top, 4)
             content
         }
-        .padding(24)
+        .padding(26)
         .frame(width: 480)
-        .background(Tokens.pop.opacity(0.94), in: RoundedRectangle(cornerRadius: 16))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Tokens.line2, lineWidth: 0.5))
+        .background(Tokens.pop.opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Tokens.line2, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.3), radius: 40, y: 30)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -207,8 +205,17 @@ struct CommandSheet: View {
 
     private var icon: String {
         switch model.phase {
-        case let .done(_, r): r.succeeded ? "checkmark.circle" : r.stopped ? "stop.circle" : "exclamationmark.triangle"
-        default: "terminal"
+        case let .done(_, r): r.succeeded ? "checkmark" : r.stopped ? "stop.fill" : "exclamationmark.triangle.fill"
+        default: "terminal.fill"
+        }
+    }
+
+    /// Accent while asking and running, green when it worked, orange when
+    /// stopped or failed.
+    private var tint: Color {
+        switch model.phase {
+        case let .done(_, r): r.succeeded ? Color(nsColor: .systemGreen) : Color(nsColor: .systemOrange)
+        default: Tokens.accent
         }
     }
 

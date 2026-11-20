@@ -235,12 +235,12 @@ final class DuplicatesModel {
 
     var canAct: Bool { !tickedCopies.isEmpty && !trashing }
 
-    /// "2 of 5 ticked · Frees 4.2 GB"; "0 of 5 ticked" with nothing
+    /// "2 of 5 ticked, frees 4.2 GB"; "0 of 5 ticked" with nothing
     /// ticked (not "Frees Zero KB").
     var footer: String {
         let ticked = tickedCopies.count
         let line = "\(ticked) of \(tickable.count) ticked"
-        return ticked == 0 ? line : "\(line) · Frees \(format(frees.reclaimable))"
+        return ticked == 0 ? line : "\(line), frees \(format(frees.reclaimable))"
     }
 
     /// "Move 3 copies to Trash"

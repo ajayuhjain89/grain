@@ -402,7 +402,7 @@ struct JunkScreen: View {
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
-        InspectorPanel(placement: placement) {
+        InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
             JunkInspector(model: model, binary: app.settings.binary)
         }
     }
@@ -650,12 +650,11 @@ struct JunkItemRow: View {
                 .monospacedDigit()
                 .foregroundStyle(ink)
                 .frame(width: 76, alignment: .trailing)
-            HStack(spacing: 4) {
+            HStack(spacing: 12) {
                 if item.canKeep {
                     link("Keep", help: "Never suggest this item again", label: "Keep \(item.name)") {
                         await model.reclaim.keep(item.key)
                     }
-                    Text("·").auditText().foregroundStyle(Tokens.ink3).accessibilityHidden(true)
                     link("Not now", help: "Hide it for 30 days", label: "Not now: \(item.name)") {
                         await model.reclaim.notNow(item.key)
                     }

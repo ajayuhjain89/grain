@@ -73,18 +73,18 @@ enum DetailText {
         return n == 0 ? "0" : n.formatted()
     }
 
-    /// "Fairly sure · 2 of 3 signals": the reliable evidence of all of it.
+    /// "Fairly sure, 2 of 3 signals": the reliable evidence of all of it.
     static func confidenceLine(_ d: SuggestionDetail) -> String {
         let reliable = d.evidence.filter(\.reliable).count
         let all = d.evidence.count
-        return "\(d.row.confidence.label) · \(reliable) of \(all) signal\(all == 1 ? "" : "s")"
+        return "\(d.row.confidence.label), \(reliable) of \(all) signal\(all == 1 ? "" : "s")"
     }
 
     /// The mono line under an item's name: its path, or for a command item
     /// the tool that lists it.
     static func path(_ item: DetailItem, action: ActionRec) -> String {
         if !item.path.isEmpty { return item.path }
-        if case let .command(tool, _) = action { return "\(tool) · \(item.commandItem ?? item.name)" }
+        if case let .command(tool, _) = action { return "Listed by \(tool): \(item.commandItem ?? item.name)" }
         return item.name
     }
 }
@@ -140,66 +140,88 @@ struct SuggestionDetailView: View {
     private var binary: Bool { model.reclaim.app.settings.binary }
     private var detail: SuggestionDetail { state.detail }
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 // Lazy: a suggestion can list hundreds of items; only the
-                // rows on screen are built.
+                // rows on screen are built. The well is drawn as segments.
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    breadcrumb
-                    Text(detail.row.title).auditText()
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Tokens.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
-                    HStack(spacing: 8) {
-                        SafetyTag(text: detail.row.safety.tag, safety: detail.row.safety.grain)
-                        ConfidenceDots(confidence: detail.row.confidence)
-                        Text(DetailText.confidenceLine(detail)).auditText()
-                            .font(.system(size: 12))
-                            .foregroundStyle(Tokens.ink3)
-                    }
-                    .padding(.top, 4)
+                    backButton
+                    header
+                        .padding(.top, 18)
+                        .padding(.bottom, 26)
                     tableHeader
-                        .padding(.top, 12)
+                        .cardPart(.top)
                     let habit = smart ? DetailText.sharedHabit(detail.items) : nil
-                    ForEach(detail.items, id: \.key) { item in
+                    ForEach(Array(detail.items.enumerated()), id: \.element.key) { i, item in
+                        let last = i == detail.items.count - 1
                         itemRow(item, habit: habit)
+                            .overlay(alignment: .top) { CardDivider(leading: Self.dividerInset) }
+                            .cardPart(last ? .bottom : .middle)
                     }
                 }
-                .padding(EdgeInsets(top: 16, leading: 44, bottom: 20, trailing: 44))
+                .padding(EdgeInsets(top: 16, leading: 44, bottom: 24, trailing: 44))
                 .frame(maxWidth: 860 + 88, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             footer
                 .frame(maxWidth: 860, alignment: .leading)
-                .padding(EdgeInsets(top: 12, leading: 44, bottom: 16, trailing: 44))
+                .padding(EdgeInsets(top: 12, leading: 60, bottom: 14, trailing: 60))
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ReclaimStyle.page)
                 .overlay(alignment: .top) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
         }
     }
 
-    private var breadcrumb: some View {
-        HStack(spacing: 4) {
-            Button { model.back() } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
-                    Text("Suggestions").auditText()
-                }
-                .foregroundStyle(Tokens.ink2)
-                .contentShape(Rectangle())
+    /// "‹ Suggestions": back to the list (⌘[).
+    private var backButton: some View {
+        Button { model.back() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                Text("Suggestions").auditText()
             }
-            .buttonStyle(.plain)
-            .help("Back to Suggestions (⌘[)")
-            Text("›").auditText().foregroundStyle(Tokens.ink3)
-            Text(detail.row.title).auditText(allowsTruncation: true)
-                .fontWeight(.semibold)
-                .foregroundStyle(Tokens.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help(detail.row.title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Tokens.ink2)
+            .padding(.leading, 8)
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .background(Tokens.hover, in: Capsule())
+            .contentShape(Capsule())
         }
-        .font(.system(size: 12))
+        .buttonStyle(.plain)
+        .help("Back to Suggestions (⌘[)")
+    }
+
+    /// The item's icon, its title, its safety and how sure Grain is; what
+    /// it frees at the right.
+    private var header: some View {
+        HStack(alignment: .center, spacing: 16) {
+            ItemIconView(id: detail.row.id, name: detail.row.title, size: 48)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(detail.row.title).auditText()
+                    .font(.system(size: 22, weight: .semibold))
+                    .tracking(-0.3)
+                    .foregroundStyle(Tokens.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(detail.row.safety.grain, scheme)),
+                            title: detail.row.safety.tag, value: "")
+                    ConfidenceDots(confidence: detail.row.confidence)
+                    Text(DetailText.confidenceLine(detail)).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink3)
+                }
+            }
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 0) {
+                Text("Frees up to").auditText()
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
+                SizeText(text: ByteFormat.string(detail.row.reclaimable, binary: binary), size: 30)
+            }
+        }
     }
 
     // MARK: - the table
@@ -209,13 +231,18 @@ struct SuggestionDetailView: View {
     private var smart: Bool { DetailText.isSmart(detail) }
     private static let freesWidth: CGFloat = 76
     private static let linksWidth: CGFloat = 112
+    /// Tick box (18) and icon (20) past the row's 14 pt edge.
+    private static let dividerInset: CGFloat = 14 + 18 + 10 + 20 + 10
 
-    /// The table's column titles; its rows follow in the lazy stack.
+    /// The table's column titles, the well's first segment; its rows
+    /// follow in the lazy stack.
     private var tableHeader: some View {
         HStack(spacing: 10) {
             tickAllBox
                 .frame(width: 18)
-            Text("Item").auditText().frame(maxWidth: .infinity, alignment: .leading)
+            Text(detail.items.count == 1 ? "1 item" : "\(detail.items.count) items").auditText()
+                .padding(.leading, 30)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text("Last used").auditText().frame(width: Self.lastUsedWidth, alignment: .leading)
             if smart {
                 Text("Times opened").auditText().frame(width: Self.timesWidth, alignment: .trailing)
@@ -225,8 +252,8 @@ struct SuggestionDetailView: View {
         }
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(Tokens.ink3)
-        .padding(.vertical, 6)
-        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
     }
 
     private func itemRow(_ item: DetailItem, habit: String?) -> some View {
@@ -235,10 +262,13 @@ struct SuggestionDetailView: View {
         return HStack(spacing: 10) {
             tickBox(item, ticked: ticked)
                 .frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
+            ItemIconView(path: item.path.isEmpty ? nil : SuggestionsModel.expanded(item.path), name: item.name,
+                         size: 20, dimmed: !(ticked || detail.allOrNothing))
+            VStack(alignment: .leading, spacing: 2) {
                 if let node = item.node {
                     Button { fly(node) } label: {
                         Text(item.name).auditText(allowsTruncation: true)
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(ink)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -247,6 +277,7 @@ struct SuggestionDetailView: View {
                     .help("Show \(item.name) in the map")
                 } else {
                     Text(item.name).auditText(allowsTruncation: true)
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -254,10 +285,10 @@ struct SuggestionDetailView: View {
                 }
                 let path = DetailText.path(item, action: detail.action)
                 Text(path).auditText(allowsTruncation: true)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(Tokens.ink3)
                     .lineLimit(1)
-                    .truncationMode(.head)
+                    .truncationMode(.middle)
                     .help(path)
                 // A smart item's own words ("This one is 4 months old and
                 // was never reopened."); the row's reason describes the
@@ -272,7 +303,7 @@ struct SuggestionDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             let used = DetailText.lastUsed(item)
             Text(used).auditText()
-                .foregroundStyle(item.lastUsed == nil ? Tokens.ink3 : ink)
+                .foregroundStyle(item.lastUsed == nil ? Tokens.ink3 : Tokens.ink2)
                 .frame(width: Self.lastUsedWidth, alignment: .leading)
                 .help(item.timesOpened == 0 ? DetailText.neverOpenedHelp : "")
             if smart {
@@ -281,17 +312,14 @@ struct SuggestionDetailView: View {
                     .foregroundStyle(item.timesOpened == nil ? Tokens.ink3 : ink)
                     .frame(width: Self.timesWidth, alignment: .trailing)
             }
-            Text(ByteFormat.string(item.reclaimable, binary: binary)).auditText()
-                .monospacedDigit()
-                .foregroundStyle(ink)
+            SizeText(text: ByteFormat.string(item.reclaimable, binary: binary), colour: ink)
                 .frame(width: Self.freesWidth, alignment: .trailing)
-            HStack(spacing: 4) {
+            HStack(spacing: 12) {
                 // An all-or-nothing command removes every item anyway.
                 if item.canKeep {
                     link("Keep", help: "Never suggest this item again", label: "Keep \(item.name)") {
                         await model.reclaim.keep(item.key)
                     }
-                    Text("·").auditText().foregroundStyle(Tokens.ink3).accessibilityHidden(true)
                     link("Not now", help: "Hide it for 30 days", label: "Not now: \(item.name)") {
                         await model.reclaim.notNow(item.key)
                     }
@@ -301,12 +329,12 @@ struct SuggestionDetailView: View {
             .frame(width: Self.linksWidth, alignment: .trailing)
         }
         .font(.system(size: 12))
-        .padding(.vertical, 7)
+        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
         .onHover { inside in
             // Space previews the file under the pointer.
             if inside { model.hoveredPath = item.path } else if model.hoveredPath == item.path { model.hoveredPath = nil }
         }
-        .overlay(alignment: .bottom) { Rectangle().fill(Tokens.line).frame(height: 0.5) }
     }
 
     @ViewBuilder private func tickBox(_ item: DetailItem, ticked: Bool) -> some View {
@@ -371,7 +399,7 @@ struct SuggestionDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(f.freesLine).auditText()
-                .fontWeight(.semibold)
+                .font(.system(size: 15, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
                 .fixedSize()

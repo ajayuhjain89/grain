@@ -52,7 +52,7 @@ struct HistoryScreen: View {
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
-        InspectorPanel(placement: placement) {
+        InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
             HistoryInspector(model: model, binary: app.settings.binary)
         }
     }

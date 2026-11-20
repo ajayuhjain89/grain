@@ -244,13 +244,13 @@ private func scriptTrash(_ r: Rig, _ nodes: [(UInt32, String)], bytes: UInt64 = 
 @Test @MainActor func footerCountsTickedAndFrees() async {
     let r = rig(twoGroups())
     await r.model.reload()
-    guard await waitUntil({ r.model.footer == "3 of 3 ticked · Frees 300 MB" }) else {
+    guard await waitUntil({ r.model.footer == "3 of 3 ticked, frees 300 MB" }) else {
         Issue.record("footer: \(r.model.footer)")
         return
     }
     #expect(r.model.actionTitle == "Move 3 copies to Trash")
     r.model.toggle(node(5))
-    guard await waitUntil({ r.model.footer == "2 of 3 ticked · Frees 200 MB" }) else {
+    guard await waitUntil({ r.model.footer == "2 of 3 ticked, frees 200 MB" }) else {
         Issue.record("footer: \(r.model.footer)")
         return
     }

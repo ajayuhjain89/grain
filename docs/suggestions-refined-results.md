@@ -112,3 +112,22 @@ Data and Cleanup history. Checked on this Mac at 1280×800, Grain's window only,
    audit's 1000 pt renders. Motion (hover fade, Show more, pill jump) is animated in code but was not filmed.
 
 Checks: Swift tests pass (the one failing test was updated for the new empty copy); UI audit 861 views, 0 issues; app lint ok.
+
+## The flows behind the pages, and polish (2026-11-20)
+
+1. **Suggestion detail:** a back pill; a header with the item's real icon, a 22 pt title, a safety pill, confidence ("Sure, 2 of
+   3 signals") and "Frees up to" in the hero number style; items in a well with icons, plain paths and sizes in number-plus-unit;
+   the footer on the page tone.
+2. **Sheets and the protected list:** the confirmation, the command sheet and "Not sensitive" use the tile language. Trash is
+   blue; a command's tile turns green when it worked and orange when it stopped or failed. Radius 20, and the confirmation's
+   numbers sit in an inset box. "Probably important to you" has a shield header, groups above wells, file icons,
+   "Not sensitive" as a small button, and "Show 49 more".
+3. **Duplicates thumbnails:** Quick Look previews in the file list, plus a 96 pt preview above the copies.
+4. **No middle dots** in Grain's own strings: "3 identical copies, 14 MB each", "Keep  Not now", "69 of 88 ticked, frees 248 MB",
+   "Listed by docker: postgres:15". Reasons that come from the engine keep theirs.
+5. **"After cleaning"** has a Safe items / Everything choice and starts on Safe items.
+6. **Inspectors** beside the reclaim pages share the page tone.
+7. **Duplicates' person icon** sits on the subtitle's line.
+
+Checks: Swift tests pass; UI audit 861 views, 0 issues; app lint ok. Checked in the audit's fresh renders (detail, confirm,
+command result, protected list, in light and dark) and live (Duplicates, dark).

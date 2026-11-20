@@ -545,7 +545,7 @@ extension WindowRenderTests {
             #expect(strings.contains("unknown"))
             #expect(strings.contains("Suggestions"))
             #expect(strings.contains("Docker build cache"))
-            #expect(strings.contains("Fairly sure · 0 of 1 signal"))
+            #expect(strings.contains("Fairly sure, 0 of 1 signal"))
         }
 
         @Test func footerFollowsTicks() async {
@@ -1434,13 +1434,13 @@ extension WindowRenderTests.ReclaimRenderTests {
         // screen (the list is lazy).
         var shown = p
         shown.categories[0].items = Array(p.categories[0].items.prefix(3))
-        #expect(ProtectedText.more(p.categories[0]) == "Show more · 70 left")
+        #expect(ProtectedText.more(p.categories[0]) == "Show 70 more")
         let (strings, _) = await shownStrings(ProtectedListView(model: r.model, state: shown)
             .frame(width: 760, height: 900).background(Tokens.sheet), size: CGSize(width: 760, height: 900),
             name: "protected-fifty")
         #expect(strings.contains("Identity documents"))
         #expect(strings.contains("120"))
-        #expect(strings.contains("Show more · 117 left"))
+        #expect(strings.contains("Show 117 more"))
         #expect(strings.contains("Not sensitive"))
         #expect(strings.contains("Looks like an identity document · text read on the Mac"))
         await r.reclaim.moreProtected("identity")

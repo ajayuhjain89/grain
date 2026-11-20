@@ -60,6 +60,9 @@ struct InspectorView: View {
 /// narrow window, over it (`pop`, a shadow).
 struct InspectorPanel<Content: View>: View {
     let placement: InspectorPlacement
+    /// The docked panel's surface: the sheet beside the map, the reclaim
+    /// pages' tone beside them (one surface, split by the hairline).
+    var surface: Color = Tokens.sheet
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -67,7 +70,7 @@ struct InspectorPanel<Content: View>: View {
         content()
             .frame(width: placement.width)
             .frame(maxHeight: .infinity)
-            .background(overlay ? Tokens.pop : Tokens.sheet)
+            .background(overlay ? Tokens.pop : surface)
             // The overlay's popover tint over the sheet: opaque, so the map
             // or the list under it never shows through its text.
             .background(overlay ? Tokens.sheet : .clear)

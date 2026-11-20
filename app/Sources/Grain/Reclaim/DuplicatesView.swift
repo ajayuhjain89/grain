@@ -63,7 +63,7 @@ struct DuplicatesScreen: View {
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
-        InspectorPanel(placement: placement) {
+        InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
             DuplicatesInspector(model: model, binary: app.settings.binary)
         }
     }
@@ -422,24 +422,28 @@ struct DupeGroupListRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ItemIconView(path: group.copies.first.map { SuggestionsModel.expanded($0.path) }, size: 28)
+            ThumbnailView(path: group.copies.first.map { SuggestionsModel.expanded($0.path) } ?? "", name: group.name,
+                          size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.name).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(Self.subtitle(group, binary: binary)).auditText(allowsTruncation: true)
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-                    .help(Self.subtitle(group, binary: binary))
-                if model.skipReason(group.key) != nil || group.personal != .clear {
-                    Image(systemName: model.skipReason(group.key) != nil ? "exclamationmark.circle" : "person.crop.circle")
-                        .font(.system(size: 10))
+                // The personal or skipped mark sits on the subtitle's line.
+                HStack(spacing: 4) {
+                    if model.skipReason(group.key) != nil || group.personal != .clear {
+                        Image(systemName: model.skipReason(group.key) != nil ? "exclamationmark.circle" : "person.crop.circle")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Tokens.ink3)
+                            .accessibilityHidden(true)
+                    }
+                    Text(Self.subtitle(group, binary: binary)).auditText(allowsTruncation: true)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
                         .foregroundStyle(Tokens.ink3)
-                        .accessibilityHidden(true)
+                        .lineLimit(1)
+                        .help(Self.subtitle(group, binary: binary))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -473,7 +477,7 @@ struct SimilarListRow: View {
     private var selected: Bool { model.selection == row.key }
 
     static func title(_ row: SimilarProjectsRow) -> String {
-        row.folders.map { URL(filePath: $0.path).lastPathComponent }.joined(separator: " · ")
+        SafeClean.list(row.folders.map { URL(filePath: $0.path).lastPathComponent })
     }
 
     var body: some View {
@@ -539,6 +543,12 @@ struct DupeCopiesPane: View {
     private func groupHeader(_ g: DupeGroupRow) -> some View {
         let what = g.kind == .folder ? "identical folders" : "identical copies"
         return VStack(alignment: .leading, spacing: 4) {
+            if let first = g.copies.first {
+                // A big preview: which picture or document this is, at a
+                // glance, before choosing the copy to keep.
+                ThumbnailView(path: SuggestionsModel.expanded(first.path), name: g.name, size: 96)
+                    .padding(.bottom, 10)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(g.name).auditText(allowsTruncation: true)
                     .font(.system(size: 15, weight: .semibold))
@@ -546,11 +556,10 @@ struct DupeCopiesPane: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
-                HStack(spacing: 4) {
+                HStack(spacing: 14) {
                     link("Keep", help: "Never show this group again", label: "Keep \(g.name)") {
                         await model.keep(g.key)
                     }
-                    Text("·").auditText().foregroundStyle(Tokens.ink3).accessibilityHidden(true)
                     link("Not now", help: "Hide it for 30 days", label: "Not now: \(g.name)") {
                         await model.notNow(g.key)
                     }
@@ -558,7 +567,7 @@ struct DupeCopiesPane: View {
                 .font(.system(size: 12))
                 .fixedSize()
             }
-            Text("\(g.copies.count) \(what) · \(ByteFormat.string(g.bytesEach, binary: binary)) each").auditText()
+            Text("\(g.copies.count) \(what), \(ByteFormat.string(g.bytesEach, binary: binary)) each").auditText()
                 .font(.system(size: 12))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink3)

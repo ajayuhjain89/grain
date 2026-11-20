@@ -94,15 +94,12 @@ struct ConfirmSheet: View {
 
     private var card: some View {
         VStack(spacing: 0) {
-            Image(systemName: "trash")
-                .symbolRenderingMode(.hierarchical)
-                .font(.system(size: 24))
-                .foregroundStyle(Tokens.ink2)
-                .frame(width: 52, height: 52)
-                .background(Tokens.hover, in: Circle())
+            // The reclaim pages' tile language (design 2026-11-20).
+            SymbolTile(symbol: "trash.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 52)
+                .shadow(color: Tokens.accent.opacity(0.35), radius: 8, y: 4)
                 .padding(.bottom, 14)
             Text(confirmation.title).auditText()
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
                 .multilineTextAlignment(.center)
@@ -137,11 +134,11 @@ struct ConfirmSheet: View {
                     .disabled(progress != nil)
             }
         }
-        .padding(24)
+        .padding(26)
         .frame(width: 420)
-        .background(Tokens.pop.opacity(0.94), in: RoundedRectangle(cornerRadius: 16))
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Tokens.line2, lineWidth: 0.5))
+        .background(Tokens.pop.opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Tokens.line2, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.3), radius: 40, y: 30)
         .onAppear { moveFocused = confirmation.returnMoves }
         .accessibilityElement(children: .contain)
@@ -152,11 +149,11 @@ struct ConfirmSheet: View {
     /// the "Stays" lines, and what was left out (three-numbers option A).
     private func numbers(_ frees: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 Text("Frees").auditText().foregroundStyle(Tokens.ink2)
                 Spacer()
                 Text(frees).auditText()
-                    .fontWeight(.semibold)
+                    .font(.system(size: 17, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Tokens.ink)
             }
@@ -188,7 +185,10 @@ struct ConfirmSheet: View {
         }
         .font(.system(size: 12))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 12)
+        .padding(12)
+        .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Tokens.line, lineWidth: 0.5))
+        .padding(.top, 14)
     }
 
     /// While it runs: "Moving 3 of 8…" and Stop.

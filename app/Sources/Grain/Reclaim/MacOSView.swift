@@ -57,7 +57,7 @@ struct MacOSScreen: View {
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
-        InspectorPanel(placement: placement) {
+        InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
             MacOSInspector(items: reclaim.macos, openSystemData: openSystemData)
         }
     }

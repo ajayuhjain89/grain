@@ -25,6 +25,9 @@ struct SuggestionsInspector: View {
     /// Cleanup history, from "See cleanup history".
     var openHistory: () -> Void = {}
     @State private var last: LastCleanup?
+    @State private var scope: CleanScope = .safe
+
+    enum CleanScope: Hashable { case safe, all }
     @State private var freedSoFar: UInt64?
 
     static let loadingText = "Finding suggestions…"
@@ -129,9 +132,23 @@ struct SuggestionsInspector: View {
                         .padding(.bottom, 8)
                 }
                 if let disk, !loading {
-                    AfterCleanupCard(capacity: disk.capacity, free: disk.free, freeing: freeing,
-                                     title: "If you clean everything", binary: binary)
-                        .padding(.bottom, 28)
+                    VStack(alignment: .leading, spacing: 10) {
+                        // Safe items only by default: what people clean
+                        // without a second look; Everything adds Review.
+                        Picker("Clean", selection: $scope) {
+                            Text("Safe items").auditText().tag(CleanScope.safe)
+                            Text("Everything").auditText().tag(CleanScope.all)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .help("What the disk looks like after cleaning only the safe items, or everything")
+                        AfterCleanupCard(capacity: disk.capacity, free: disk.free,
+                                         freeing: scope == .safe ? safeBytes : freeing,
+                                         title: scope == .safe ? "After cleaning the safe items"
+                                             : "After cleaning everything",
+                                         binary: binary)
+                    }
+                    .padding(.bottom, 28)
                 }
                 Text("Last cleanup").auditText()
                     .font(.system(size: 13, weight: .semibold))

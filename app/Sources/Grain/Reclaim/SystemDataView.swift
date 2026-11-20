@@ -292,7 +292,7 @@ struct SystemDataScreen: View {
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
-        InspectorPanel(placement: placement) {
+        InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
             SystemDataInspector(page: reclaim.systemData, binary: app.settings.binary)
         }
     }

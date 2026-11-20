@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 @preconcurrency import GrainFFI
 
@@ -166,10 +167,12 @@ struct KeyChip: View {
             Text(title).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
-            Text(value).auditText()
-                .font(.system(size: 12, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink)
+            if !value.isEmpty {
+                Text(value).auditText()
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Tokens.ink)
+            }
         }
         .fixedSize()
         .padding(.leading, 8)
@@ -593,5 +596,57 @@ struct EmptyStateCard<Action: View>: View {
 extension EmptyStateCard where Action == EmptyView {
     init(symbol: String = "checkmark", title: String, text: String) {
         self.init(symbol: symbol, title: title, text: text, action: { EmptyView() })
+    }
+}
+
+/// A file's Quick Look thumbnail (a photo's own picture, a PDF's first
+/// page), as Finder shows it; its icon until the thumbnail is ready, or
+/// when there is none. Thumbnails are cached per path and size.
+struct ThumbnailView: View {
+    let path: String
+    var name: String = ""
+    var size: CGFloat = 28
+    @State private var image: NSImage?
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous)
+                        .strokeBorder(Tokens.line2, lineWidth: 0.5))
+            } else {
+                ItemIconView(path: path, name: name, size: size)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .task(id: path) { image = await Thumbnails.image(path, size: size, scale: displayScale) }
+    }
+}
+
+/// Quick Look thumbnails, cached.
+@MainActor
+enum Thumbnails {
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(_ path: String, size: CGFloat, scale: CGFloat) async -> NSImage? {
+        let key = "\(path)\u{0}\(Int(size))"
+        if let hit = cache[key] { return hit }
+        let url = URL(filePath: path)
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: size, height: size),
+                                                   scale: max(scale, 1), representationTypes: .thumbnail)
+        guard let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) else {
+            return nil
+        }
+        let image = rep.nsImage
+        cache[key] = image
+        return image
     }
 }

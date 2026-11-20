@@ -114,7 +114,7 @@ struct SuggestionsScreen: View {
     }
 
     private func panel(_ placement: InspectorPlacement) -> some View {
-        InspectorPanel(placement: placement) {
+        InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
             if let state = reclaim.detail {
                 WhyInspector(detail: state.detail, openSettings: {
                     app.settings.tab = .cleanup
