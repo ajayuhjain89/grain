@@ -93,6 +93,9 @@ struct SuggestionRowView: View {
     /// The action button: "Move to Trash" opens the detail and asks to move
     /// it at once; "Review" opens the detail.
     let act: () -> Void
+    /// "Fairly sure" is said once by the group (Spotlight is off, so it is
+    /// every row's): the row shows only "Not sure".
+    var groupSaysFairlySure = false
     @State private var hovered = false
     @FocusState private var actionFocused: Bool
     /// With VoiceOver on the action always shows: its cursor sets neither
@@ -125,7 +128,7 @@ struct SuggestionRowView: View {
                     .contentShape(Rectangle())
                     .onTapGesture(perform: open)
                     .accessibilityHidden(true)
-                if let word = row.confidence.rowWord {
+                if let word = row.confidence.rowWord, !(groupSaysFairlySure && row.confidence == .medium) {
                     Text(word).auditText()
                         .font(.system(size: 11))
                         .foregroundStyle(Tokens.ink3)
@@ -175,7 +178,7 @@ struct SuggestionRowView: View {
 
     private func lead(_ text: SuggestionRowText) -> some View {
         HStack(spacing: 12) {
-            ItemIconView(id: row.id, size: 32)
+            ItemIconView(id: row.id, name: row.title, size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))

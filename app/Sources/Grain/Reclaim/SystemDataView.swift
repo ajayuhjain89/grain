@@ -312,13 +312,19 @@ struct SystemDataList: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if let page = model.page {
-                    hero(page)
-                        .padding(.bottom, 28)
+                    hero(page) { group in
+                        withAnimation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.4)) {
+                            proxy.scrollTo(group, anchor: .top)
+                        }
+                    }
+                    .padding(.bottom, 28)
                     ForEach(model.groups, id: \.group) { entry in
                         card(entry.group, entry.items)
+                            .id(entry.group)
                     }
                     if page.unattributed > 0 {
                         Text("Plus \(format(page.unattributed)) unattributed · space the disk reports as used that "
@@ -341,18 +347,19 @@ struct SystemDataList: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(Motion.Rows.animation, value: model.page == nil)
         }
+        }
     }
 
     /// The ring of the groups over System Settings' figure (unattributed
     /// stays the bare track), and their colour key.
-    private func hero(_ page: SystemDataPage) -> some View {
+    private func hero(_ page: SystemDataPage, jump: @escaping (SystemGroup) -> Void) -> some View {
         let groups = model.groups.map { ($0.group, SystemDataModel.bytes(page.items, in: $0.group)) }
         return ReclaimHero(shares: groups.map { HeroShare(bytes: $0.1, safety: $0.0.safety) }, total: page.total,
                            label: Self.label, headline: format(page.total)) {
             ForEach(groups, id: \.0) { group, bytes in
                 if group != .needsAdmin {
                     KeyChip(dot: AnyShapeStyle(SafetyTint.color(group.safety, scheme)), title: group.keyTitle,
-                            value: format(bytes))
+                            value: format(bytes)) { jump(group) }
                 }
             }
         }
@@ -403,7 +410,7 @@ struct SystemItemRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            ItemIconView(path: item.path, size: 20)
+            ItemIconView(path: item.path, name: item.name, size: 20)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(item.name).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))

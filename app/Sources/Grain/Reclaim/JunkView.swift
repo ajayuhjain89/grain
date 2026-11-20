@@ -420,16 +420,22 @@ struct JunkList: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 let groups = model.groups
                 if groups.isEmpty {
                     empty
                 } else {
-                    header
-                        .padding(.bottom, 28)
+                    header { tier in
+                        withAnimation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.4)) {
+                            proxy.scrollTo(tier, anchor: .top)
+                        }
+                    }
+                    .padding(.bottom, 28)
                     ForEach(groups, id: \.tier) { group in
                         tierCard(group)
+                            .id(group.tier)
                     }
                 }
                 if let note = model.adminNote {
@@ -446,6 +452,7 @@ struct JunkList: View {
             .animation(Motion.Rows.animation,
                        value: [String(describing: reclaim.junkState)] + JunkScreen.signature(reclaim.junk))
         }
+        }
     }
 
     @ViewBuilder private var empty: some View {
@@ -455,25 +462,11 @@ struct JunkList: View {
             PlaceholderRows(style: .junk, label: JunkInspector.loadingText)
                 .transition(.opacity)
         } else {
-            VStack(spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 28))
-                    .foregroundStyle(Tokens.ink3)
-                Text(Self.emptyTitle).auditText()
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Tokens.ink)
-                Text(Self.emptyText).auditText()
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink2)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 120)
+            EmptyStateCard(title: Self.emptyTitle, text: Self.emptyText)
         }
     }
 
-    private var header: some View {
+    private func header(jump: @escaping (JunkTier) -> Void) -> some View {
         let page = reclaim.page
         let numbers = ReclaimNumbers(totals: model.totals, purgeable: page?.purgeable ?? 0,
                                      inTrash: page?.inTrash ?? 0, binary: binary)
@@ -485,7 +478,7 @@ struct JunkList: View {
                 let ticked = model.tickedBytes(g)
                 if ticked > 0 {
                     KeyChip(dot: AnyShapeStyle(SafetyTint.color(g.tier.safety, scheme)), title: g.tier.keyTitle,
-                            value: ByteFormat.string(ticked, binary: binary))
+                            value: ByteFormat.string(ticked, binary: binary)) { jump(g.tier) }
                 }
             }
         } side: {
@@ -558,7 +551,7 @@ struct JunkRuleRow: View {
                     .toggleStyle(.checkbox)
                     .labelsHidden()
                     .frame(width: 16)
-                ItemIconView(id: rule.id, path: rule.items.first?.path, size: 20, dimmed: !ticked)
+                ItemIconView(id: rule.id, name: rule.title, size: 20, dimmed: !ticked)
                 Text(rule.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(ticked ? Tokens.ink : Tokens.ink3)

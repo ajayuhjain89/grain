@@ -140,7 +140,8 @@ struct SuggestionsList: View {
     /// Whether pass 1 found Spotlight off (its note).
     var relevance: RelevanceScheduler?
 
-    static let emptyText = "All caught up. Grain will suggest more as things change."
+    static let emptyTitle = "All caught up"
+    static let emptyText = "Grain will suggest more as things change."
     /// What VoiceOver reads for the placeholder rows before the first page.
     static let loadingText = "Finding suggestions…"
 
@@ -182,12 +183,10 @@ struct SuggestionsList: View {
                         .padding(.top, 20)
                         .transition(.opacity)
                 case .empty:
-                    Text(Self.emptyText).auditText()
-                        .font(.system(size: 13))
-                        .foregroundStyle(Tokens.ink2)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 18)
-                        .transition(.opacity)
+                    EmptyStateCard(title: Self.emptyTitle, text: Self.emptyText) {
+                        ScanStatus(app: reclaim.app)
+                    }
+                    .transition(.opacity)
                 case .failed, .ready:
                     EmptyView()
                 }
@@ -261,7 +260,8 @@ struct SuggestionsList: View {
     static let top = "\u{0}top"
 
     @ViewBuilder private var header: some View {
-        if let page = reclaim.page {
+        // Nothing to suggest: the empty state says so; no "0 KB" hero.
+        if let page = reclaim.page, reclaim.suggestionsState != .empty {
             let numbers = ReclaimNumbers(totals: page.totals, purgeable: page.purgeable, inTrash: page.inTrash,
                                          binary: binary)
             let groups = SuggestionGroups(rows: reclaim.rows)
@@ -271,19 +271,35 @@ struct SuggestionsList: View {
                         label: ReclaimNumbers.label, headline: numbers.headline) {
                 if review > 0 {
                     KeyChip(dot: AnyShapeStyle(SafetyTint.color(.review, scheme)), title: Self.reviewKey,
-                            value: ByteFormat.string(review, binary: binary))
+                            value: ByteFormat.string(review, binary: binary)) { jump("review") }
                 }
                 if safe > 0 {
                     KeyChip(dot: AnyShapeStyle(SafetyTint.color(.safe, scheme)), title: Self.safeKey,
-                            value: ByteFormat.string(safe, binary: binary))
+                            value: ByteFormat.string(safe, binary: binary)) { jump("safe") }
                 }
             } side: {
                 ScanStatus(app: reclaim.app)
             }
             .help(numbers.sharedHelp ?? "")
             .padding(.bottom, 28)
-        } else if reclaim.error == nil {
+        } else if reclaim.error == nil, reclaim.suggestionsState != .empty {
             PlaceholderHeader(compact: true)
+        }
+    }
+
+    /// The group says "Fairly sure" once when Spotlight is off and any of
+    /// its rows is fairly sure (it's why, not each item).
+    static func saysFairlySure(spotlightOff: Bool, rows: [SuggestionRow]) -> Bool {
+        spotlightOff && rows.contains { $0.confidence == .medium }
+    }
+
+    /// A group header's scroll anchor (the hero's pills jump to it).
+    static func groupAnchor(_ key: String) -> String { "\u{0}group:\(key)" }
+
+    /// Scrolls to a group's header.
+    private func jump(_ key: String) {
+        withAnimation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.4)) {
+            model.listAnchor = Self.groupAnchor(key)
         }
     }
 
@@ -321,7 +337,12 @@ struct SuggestionsList: View {
         let expanded = model.expandedGroups.contains(key)
         let shown = SuggestionGroups.visible(rows, expanded: expanded)
         let toggle = SuggestionGroups.toggle(rows, expanded: expanded, binary: binary)
-        GroupHeader(title: title, note: note, size: ByteFormat.string(bytes, binary: binary), trailing: action)
+        let fairly = Self.saysFairlySure(spotlightOff: relevance?.spotlightOff == true, rows: rows)
+        GroupHeader(title: title, note: note, size: ByteFormat.string(bytes, binary: binary)) {
+            if fairly { FairlySureNote() }
+            action()
+        }
+        .id(Self.groupAnchor(key))
         ForEach(Array(shown.enumerated()), id: \.element.id) { i, row in
             let first = i == 0
             let last = i == shown.count - 1 && toggle == nil
@@ -331,7 +352,7 @@ struct SuggestionsList: View {
                                   if let act { act(row) } else {
                                       Task { await model.open(row, act: row.safety == .safe) }
                                   }
-                              })
+                              }, groupSaysFairlySure: fairly)
                 .overlay(alignment: .top) { if !first { CardDivider() } }
                 .clipShape(UnevenRoundedRectangle(
                     topLeadingRadius: first ? ReclaimStyle.wellRadius : 0,
@@ -555,6 +576,11 @@ struct SpotlightNote: View {
 /// and "Scan again".
 struct ScanStatus: View {
     let app: AppModel
+    @State private var asking = false
+
+    static let askTitle = "Scan the disk again?"
+    static let askText = "A full scan takes a few minutes. Grain stays usable meanwhile, and suggestions update "
+        + "when it ends."
 
     var body: some View {
         if let line = Self.line(app.lastScanned, now: Date()) {
@@ -565,10 +591,16 @@ struct ScanStatus: View {
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink3)
-                Button { Task { await app.scanTapped() } } label: { Text(Self.again).auditText() }
+                Button { asking = true } label: { Text(Self.again).auditText() }
                     .controlSize(.small)
+                    .confirmationDialog(Self.askTitle, isPresented: $asking) {
+                        Button("Scan") { Task { await app.scanTapped() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(Self.askText).auditText()
+                    }
                     .disabled({ if case .scanning = app.phase { true } else { false } }())
-                    .help("Scans the disk again, so suggestions reflect what's there now")
+                    .help("Scans the whole disk again (a few minutes), so suggestions reflect what's there now")
             }
             .fixedSize()
         }
@@ -580,5 +612,25 @@ struct ScanStatus: View {
     static func line(_ last: Date?, now: Date) -> String? {
         guard let last else { return nil }
         return "Scanned \(ScanAge.ago(seconds: now.timeIntervalSince(last)))"
+    }
+}
+
+/// "Fairly sure" said once on a group, with why: Spotlight is off, so
+/// Grain goes by the dates files keep themselves.
+struct FairlySureNote: View {
+    static let help = "Spotlight is off, so Grain goes by the dates files keep themselves and is fairly sure, not "
+        + "sure, about these. Turn Spotlight on for surer suggestions."
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "info.circle").font(.system(size: 11))
+            Text(ConfidenceLevel.medium.rowWord ?? "Fairly sure").auditText()
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(Tokens.ink3)
+        .fixedSize()
+        .help(Self.help)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Self.help)
     }
 }

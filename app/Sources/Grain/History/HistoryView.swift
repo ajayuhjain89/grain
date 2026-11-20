@@ -102,6 +102,10 @@ struct HistoryPage: View {
                         KeyChip(dot: AnyShapeStyle(Self.colour(s.0)), title: s.0,
                                 value: ByteFormat.string(s.1, binary: binary))
                     }
+                    let back = model.entries.filter { $0.putBackAt != nil }.count
+                    if back > 0 {
+                        KeyChip(dot: AnyShapeStyle(Tokens.line2), title: "Put back", value: back == 1 ? "1 item" : "\(back) items")
+                    }
                 }
                 .help(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups")
                 .padding(.bottom, 28)
@@ -154,7 +158,7 @@ struct HistoryRow: View {
             ItemIconView(id: entry.kind == .command ? "command:\(entry.source)" : nil,
                          path: entry.kind == .command ? nil
                              : FileManager.default.fileExists(atPath: entry.trashPath) ? entry.trashPath : entry.originalPath,
-                         size: 32)
+                         name: HistoryModel.name(entry), size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(HistoryModel.name(entry)).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
@@ -187,15 +191,11 @@ struct HistoryRow: View {
                         .controlSize(.small)
                         .accessibilityLabel("Put back \(HistoryModel.name(entry))")
                 case .putBack:
-                    Text("Put back").auditText()
-                        .font(.system(size: 12))
-                        .foregroundStyle(Tokens.ink3)
+                    HistoryBadge(symbol: "checkmark", title: "Put back")
+                        .help("Back where it was; it frees nothing now")
                 case .emptied:
-                    Text("Emptied").auditText()
-                        .font(.system(size: 12))
-                        .help("Emptied from the Trash")
-                        .foregroundStyle(Tokens.ink3)
-                        .multilineTextAlignment(.trailing)
+                    HistoryBadge(symbol: "trash.slash", title: "Emptied")
+                        .help("Emptied from the Trash, so it can't be put back")
                 case .ran, .stopped, .failed:
                     Text(HistoryRow.status(state)).auditText()
                         .font(.system(size: 12))
@@ -208,7 +208,6 @@ struct HistoryRow: View {
         .padding(.vertical, 9)
         .padding(.leading, 12)
         .padding(.trailing, 16)
-        .opacity(state == .putBack ? 0.5 : 1)
         .contentShape(Rectangle())
         .onHover { inside in
             if inside {
@@ -274,11 +273,43 @@ struct HistoryInspector: View {
     }
 }
 
-/// Six 90 pt columns in `ok`; the earlier months at 35 %.
+/// A row's quiet state: a symbol and a word in a capsule.
+struct HistoryBadge: View {
+    let symbol: String
+    let title: String
+
+    var body: some View {
+        // Plain text, no capsule: a state, never mistaken for the Put back
+        // button of a row still in the Trash.
+        HStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+            Text(title).auditText()
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(Tokens.ink3)
+        .fixedSize()
+    }
+}
+
+/// Six 90 pt columns in `ok`; the earlier months at 35 %. With nothing
+/// freed in them, a sentence instead of six empty columns.
 private struct MonthColumns: View {
     let months: [(String, UInt64)]
 
+    static let none = "Nothing freed in the last six months. What you clean up shows here, month by month."
+
     var body: some View {
+        if months.allSatisfy({ $0.1 == 0 }) {
+            Text(Self.none).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            columns
+        }
+    }
+
+    @ViewBuilder private var columns: some View {
         let top = max(1, months.map(\.1).max() ?? 1)
         HStack(alignment: .bottom, spacing: 8) {
             ForEach(Array(months.enumerated()), id: \.offset) { i, m in

@@ -63,9 +63,6 @@ struct DuplicatesInspector: View {
         let loading = model.state == .loading
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(DuplicatesText.title).auditText()
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Tokens.ink3)
                 if loading {
                     Text(model.checkingLine ?? DuplicatesText.checking(0)).auditText()
                         .font(.system(size: 12))
@@ -85,9 +82,12 @@ struct DuplicatesInspector: View {
                     if let disk = model.app.disk {
                         AfterCleanupCard(capacity: disk.capacity, free: disk.free,
                                          freeing: model.page?.totals.reclaimable ?? 0, binary: binary)
-                            .padding(.top, 12)
-                            .padding(.bottom, 26)
+                            .padding(.bottom, 28)
                     }
+                    Text("By kind").auditText()
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityAddTraits(.isHeader)
                     // The groups are the page's file list, largest first;
                     // no "Largest groups" here (design 2026-11-20).
                     categories(groups)

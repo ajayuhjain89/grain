@@ -521,7 +521,8 @@ extension WindowRenderTests {
                                 safe: nil, detail: nil)
             let (strings, _) = await shownStrings(SuggestionsScreen(reclaim: r.reclaim, model: r.model),
                                                   size: CGSize(width: 1052, height: 600), name: "suggestions-empty")
-            #expect(strings.contains("All caught up. Grain will suggest more as things change."))
+            #expect(strings.contains(SuggestionsList.emptyTitle))
+            #expect(strings.contains(SuggestionsList.emptyText))
         }
 
         // MARK: - the detail view (Task 16)

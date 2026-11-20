@@ -290,30 +290,18 @@ struct DuplicatesList: View {
     }
 
     private var empty: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "doc.on.doc")
-                .font(.system(size: 28))
-                .foregroundStyle(Tokens.ink3)
-            Text(model.error ?? DuplicatesText.emptyTitle).auditText()
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
-            if model.error == nil {
-                Text(DuplicatesText.emptyText).auditText()
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink2)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        EmptyStateCard(symbol: model.error == nil ? "checkmark" : "exclamationmark",
+                       title: model.error ?? DuplicatesText.emptyTitle,
+                       text: model.error == nil ? DuplicatesText.emptyText : "") {
             if let line = model.unreadableLine {
                 Text(line).auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
-                    .padding(.top, 4)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 120)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: 860)
+        .padding(EdgeInsets(top: 16, leading: 44, bottom: 0, trailing: 44))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -356,8 +344,8 @@ struct DupeGroupList: View {
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title).auditText()
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Tokens.ink3)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Tokens.ink)
             .padding(.top, 14)
             .padding(.bottom, 4)
             .padding(.horizontal, 10)
@@ -372,9 +360,9 @@ struct DupeGroupList: View {
                         .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(model.clonesOpen ? 90 : 0))
                     Text(section.title).auditText()
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                 }
-                .foregroundStyle(Tokens.ink3)
+                .foregroundStyle(Tokens.ink)
                 if let line = model.clonesLine {
                     Text(line).auditText()
                         .font(.system(size: 11))
@@ -404,9 +392,13 @@ struct DupeGroupListRow: View {
 
     private var selected: Bool { model.selection == group.key }
 
-    /// "2.1 GB × 3 · Exports, Desktop, Downloads"
+    /// "3 copies in Exports, Desktop and Downloads", or "3 copies in 2
+    /// folders" when the folders' names wouldn't fit.
     static func subtitle(_ group: DupeGroupRow, binary: Bool) -> String {
-        "\(ByteFormat.string(group.bytesEach, binary: binary)) × \(group.copies.count) · \(places(group.copies))"
+        let places = places(group.copies)
+        let folders = Set(group.copies.map { URL(filePath: $0.path).deletingLastPathComponent().path }).count
+        if places.count > 24, folders > 1 { return "\(group.copies.count) copies in \(folders) folders" }
+        return "\(group.copies.count) copies in \(places)"
     }
 
     /// Where the copies live: each copy's folder name, once each.
@@ -417,7 +409,7 @@ struct DupeGroupListRow: View {
             let name = parent.isEmpty || parent == "~" ? "Home" : parent
             if !names.contains(name) { names.append(name) }
         }
-        return names.joined(separator: ", ")
+        return SafeClean.list(names)
     }
 
     static func symbol(_ group: DupeGroupRow) -> String {
@@ -430,10 +422,7 @@ struct DupeGroupListRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: Self.symbol(group))
-                .font(.system(size: 14))
-                .foregroundStyle(Tokens.ink2)
-                .frame(width: 22)
+            ItemIconView(path: group.copies.first.map { SuggestionsModel.expanded($0.path) }, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.name).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
@@ -445,6 +434,7 @@ struct DupeGroupListRow: View {
                     .monospacedDigit()
                     .foregroundStyle(Tokens.ink3)
                     .lineLimit(1)
+                    .help(Self.subtitle(group, binary: binary))
                 if model.skipReason(group.key) != nil || group.personal != .clear {
                     Image(systemName: model.skipReason(group.key) != nil ? "exclamationmark.circle" : "person.crop.circle")
                         .font(.system(size: 10))
@@ -453,11 +443,7 @@ struct DupeGroupListRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(ByteFormat.string(group.frees, binary: binary)).auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink)
-                .fixedSize()
+            SizeText(text: ByteFormat.string(group.frees, binary: binary))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -663,6 +649,18 @@ struct DupeCopyRow: View {
         "Modified " + DuplicatesText.age(seconds: Date().timeIntervalSince1970 - Double(c.modified))
     }
 
+    /// "Downloads" for "~/Downloads/a.png"; "Home" for a file in ~.
+    static func folder(_ path: String) -> String {
+        let parent = URL(filePath: path).deletingLastPathComponent().lastPathComponent
+        return parent.isEmpty || parent == "~" ? "Home" : parent
+    }
+
+    /// "~/Work/Exports" for "~/Work/Exports/a.png".
+    static func parentPath(_ path: String) -> String {
+        let parent = (path as NSString).deletingLastPathComponent
+        return parent.isEmpty ? path : parent
+    }
+
     static func reveal(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: SuggestionsModel.expanded(path))])
     }
@@ -682,18 +680,20 @@ struct DupeCopyRow: View {
                     .disabled(!model.isTickable(copy))
                     .frame(width: 18)
             }
-            Text(copy.path).auditText(allowsTruncation: true)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Tokens.ink2)
-                .lineLimit(1)
-                .truncationMode(.head)
-                .help(copy.path)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(Self.modified(copy)).auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink3)
-                .lineLimit(1)
-                .fixedSize()
+            // Where the copy lives: its folder by name, over when it was
+            // modified; the whole path is the tooltip.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.folder(copy.path)).auditText(allowsTruncation: true)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Text(Self.modified(copy)).auditText(allowsTruncation: true)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+            }
+            .help(Self.parentPath(copy.path))
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(copy.keeps ? DuplicatesText.keeps : "").auditText()
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Tokens.ok)

@@ -77,15 +77,26 @@ struct PlaceholderHeader: View {
     /// The compact header's shape (Suggestions): label and number only.
     var compact = false
 
+    /// The hero's shape (design 2026-11-20): the ring's track, the
+    /// label, the number and the colour key's pills, so nothing jumps
+    /// when the numbers arrive.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 96, height: 10)
-            RoundedRectangle(cornerRadius: 8).fill(Tokens.hover).frame(width: 180, height: 28)
-            if !compact {
-                RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 260, height: 10)
+        HStack(spacing: 26) {
+            Circle().stroke(Tokens.hover, lineWidth: Ring.Style.hero.lineWidth)
+                .frame(width: Ring.Style.hero.radius * 2, height: Ring.Style.hero.radius * 2)
+                .frame(width: Ring.Style.hero.size, height: Ring.Style.hero.size)
+            VStack(alignment: .leading, spacing: 10) {
+                RoundedRectangle(cornerRadius: 4).fill(Tokens.hover).frame(width: 96, height: 10)
+                RoundedRectangle(cornerRadius: 8).fill(Tokens.hover).frame(width: 150, height: 40)
+                if !compact {
+                    HStack(spacing: 8) {
+                        Capsule().fill(Tokens.hover).frame(width: 110, height: 22)
+                        Capsule().fill(Tokens.hover).frame(width: 130, height: 22)
+                    }
+                }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.bottom, 28)
         .accessibilityHidden(true)
     }
 }

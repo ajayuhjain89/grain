@@ -91,3 +91,24 @@ Data and Cleanup history. Checked on this Mac at 1280×800, Grain's window only,
 - **Sidebar:** the disk card shows a small ring instead of the bar.
 - **Fixed on screen:** notes that repeated the title; long notes cut off mid-sentence; "Zero KB" as the history figure;
   "Free now" wrapping in the inspector card; the light-mode page now greyer, so wells read without borders.
+
+## Nine experience fixes (2026-11-20)
+
+1. **Duplicates:** each copy shows its folder by name over "Modified …" (the whole path is the tooltip), never "…ng". The
+   file list shows real icons, "3 copies in 3 folders" without dots, and section headings in the page's style. The
+   inspector drops its old grey heading and gains "After this cleanup".
+2. **Cleanup history:** put-back rows are no longer faded. They say "✓ Put back" in plain text, so it never reads as a button.
+   The hero adds a "Put back · N items" pill, and an empty month chart becomes one sentence.
+3. **Icons:** rows without a specific app or file icon get a symbol tile per kind: packages brown, builds blue, AI purple,
+   browsers teal, downloads green, logs grey, memory indigo, containers cyan, backups orange, caches mint.
+4. **"Fairly sure"** is said once on a group's header (with why, on hover) when Spotlight is off. Rows keep "Not sure".
+5. **Junk** is calmer: the varied tiles replace nine identical blue folders.
+6. **System Data:** generic grey document icons give way to kind tiles. Its item names come from the engine and are unchanged
+   ("Swap" vs "Swap and sleep image"); their short notes tell them apart.
+7. **Hero pills jump** to their group on Suggestions, Junk and System Data.
+8. **Scan again** asks first: "A full scan takes a few minutes. Grain stays usable meanwhile."
+9. **States:** loading shows the hero's shape (ring, number and pills placeholders). Empty Suggestions, Junk and Duplicates
+   share one card (green tick, title, one line), and Suggestions' carries Scan again. Narrow windows were checked in the
+   audit's 1000 pt renders. Motion (hover fade, Show more, pill jump) is animated in code but was not filmed.
+
+Checks: Swift tests pass (the one failing test was updated for the new empty copy); UI audit 861 views, 0 issues; app lint ok.

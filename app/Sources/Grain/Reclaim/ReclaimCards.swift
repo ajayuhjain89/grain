@@ -143,8 +143,24 @@ struct KeyChip: View {
     var dot: AnyShapeStyle
     var title: String
     var value: String
+    /// Jump to the group the pill names.
+    var action: (() -> Void)? = nil
+    @State private var hovered = false
 
     var body: some View {
+        if let action {
+            Button(action: action) { chip }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .help("Go to \(title)")
+                .accessibilityLabel("\(title), \(value)")
+                .accessibilityHint("Goes to the group")
+        } else {
+            chip
+        }
+    }
+
+    private var chip: some View {
         HStack(spacing: 6) {
             Circle().fill(dot).frame(width: 8, height: 8).accessibilityHidden(true)
             Text(title).auditText()
@@ -159,7 +175,8 @@ struct KeyChip: View {
         .padding(.leading, 8)
         .padding(.trailing, 10)
         .padding(.vertical, 4)
-        .background(Tokens.hover, in: Capsule())
+        .background(hovered ? Tokens.active : Tokens.hover, in: Capsule())
+        .contentShape(Capsule())
         .accessibilityElement(children: .combine)
     }
 }
@@ -369,16 +386,19 @@ struct CardFooterButton: View {
 
 // MARK: - icons
 
-/// The real icon of what a row stands for, as Finder shows it: an app's
-/// icon, a folder's, or, for a folder inside an app's support or cache
-/// folder, that app's. Cached per id and path.
+/// The real icon of what a row stands for, as Finder shows it, when it is
+/// specific: an app's icon, the app owning a support or cache folder, a
+/// command's tool, a file of a known kind. Plain folders and unknown files
+/// have none: the row shows its kind's symbol instead (`IconKind`), so a
+/// list of caches doesn't read as a wall of identical folders. Cached.
 @MainActor
 enum ItemIcon {
-    private static var cache: [String: NSImage] = [:]
+    private static var cache: [String: NSImage?] = [:]
 
-    /// The icon for a suggestion or rule id ("rule.id:/path" or
-    /// "rule.id:tool"), else for `path`.
-    static func image(id: String? = nil, path: String? = nil) -> NSImage {
+    /// The specific icon for a suggestion or rule id ("rule.id:/path" or
+    /// "rule.id:tool"), else for `path`; `nil` when only a generic one
+    /// exists.
+    static func image(id: String? = nil, path: String? = nil) -> NSImage? {
         let key = (id ?? "") + "\u{0}" + (path ?? "")
         if let hit = cache[key] { return hit }
         let image = resolve(id: id, path: path)
@@ -386,7 +406,7 @@ enum ItemIcon {
         return image
     }
 
-    private static func resolve(id: String?, path: String?) -> NSImage {
+    private static func resolve(id: String?, path: String?) -> NSImage? {
         let ws = NSWorkspace.shared
         let fm = FileManager.default
         var target = path
@@ -395,19 +415,19 @@ enum ItemIcon {
             if rest.hasPrefix("/") {
                 target = rest
             } else if !rest.isEmpty {
-                // A command rule's tool: its app when installed, else a
-                // command-line tool.
-                return app(named: rest).map { ws.icon(forFile: $0) } ?? ws.icon(for: .unixExecutable)
+                // A command rule's tool: its app when installed.
+                return app(named: rest).map { ws.icon(forFile: $0) }
             }
         }
-        guard let target, target.hasPrefix("/") else { return ws.icon(for: .folder) }
+        guard let target, target.hasPrefix("/") else { return nil }
         if target.hasSuffix(".app"), fm.fileExists(atPath: target) { return ws.icon(forFile: target) }
         if let owner = owningApp(target) { return ws.icon(forFile: owner) }
-        if fm.fileExists(atPath: target) { return ws.icon(forFile: target) }
-        // Gone (emptied from the Trash): its kind's icon.
+        // A file of a known kind (an image, a disk image, a PDF): its icon.
         let ext = URL(filePath: target).pathExtension
-        if !ext.isEmpty { return ws.icon(for: UTType(filenameExtension: ext) ?? .data) }
-        return ws.icon(for: .folder)
+        if !ext.isEmpty, let type = UTType(filenameExtension: ext), type != .data, !type.conforms(to: .directory) {
+            return fm.fileExists(atPath: target) ? ws.icon(forFile: target) : ws.icon(for: type)
+        }
+        return nil
     }
 
     /// "/Applications/Docker.app" for "docker", when installed.
@@ -436,21 +456,142 @@ enum ItemIcon {
     }
 }
 
-/// An item's real icon at `size`.
+/// What a row holds, read from its words (title, rule id, path), for its
+/// symbol tile when it has no specific icon: one symbol and one colour per
+/// kind, so kinds tell apart at a glance.
+enum IconKind: CaseIterable {
+    case packages, builds, ai, browser, downloads, logs, memory, containers, backups, settings, caches, folder
+
+    static func of(_ words: String) -> IconKind {
+        let w = words.lowercased()
+        func has(_ keys: String...) -> Bool { keys.contains { w.contains($0) } }
+        if has("npm", "pip", "cargo", "brew", "pnpm", "yarn", "gem", "package", "node version", "registry", "maven",
+               "gradle", "cocoapods", "go mod") { return .packages }
+        if has("xcode", "derived", "build", "simulator", "toolchain", "compiler", "sdk") { return .builds }
+        if has("model", " ai", "ai ", "llm", "ollama", "huggingface") { return .ai }
+        if has("browser", "playwright", "puppeteer", "chrome", "safari", "firefox") { return .browser }
+        if has("update", "installer", "download", ".dmg", "leftover") { return .downloads }
+        if has("log", "diagnostic", "crash", "report") { return .logs }
+        if has("swap", "sleep image", "memory", "/vm") { return .memory }
+        if has("docker", "container", "virtual machine", "vm image") { return .containers }
+        if has("snapshot", "backup", "time machine", "ios backup") { return .backups }
+        if has("app data", "settings", "preferences", "support") { return .settings }
+        if has("cache") { return .caches }
+        return .folder
+    }
+
+    var symbol: String {
+        switch self {
+        case .packages: "shippingbox.fill"
+        case .builds: "hammer.fill"
+        case .ai: "cpu.fill"
+        case .browser: "globe"
+        case .downloads: "arrow.down.circle.fill"
+        case .logs: "doc.text.fill"
+        case .memory: "memorychip.fill"
+        case .containers: "cube.fill"
+        case .backups: "clock.arrow.circlepath"
+        case .settings: "gearshape.fill"
+        case .caches: "archivebox.fill"
+        case .folder: "folder.fill"
+        }
+    }
+
+    /// The tile's colour, by hue so neighbours differ (system colours).
+    var colour: Color {
+        switch self {
+        case .packages: Color(nsColor: .systemBrown)
+        case .builds: Color(nsColor: .systemBlue)
+        case .ai: Color(nsColor: .systemPurple)
+        case .browser: Color(nsColor: .systemTeal)
+        case .downloads: Color(nsColor: .systemGreen)
+        case .logs: Color(nsColor: .systemGray)
+        case .memory: Color(nsColor: .systemIndigo)
+        case .containers: Color(nsColor: .systemCyan)
+        case .backups: Color(nsColor: .systemOrange)
+        case .settings: Color(nsColor: .systemGray)
+        case .caches: Color(nsColor: .systemMint)
+        case .folder: Color(nsColor: .systemBlue)
+        }
+    }
+}
+
+/// A row's icon at `size`: the item's specific icon, else its kind's
+/// symbol on a tile in the kind's colour (System Settings' style).
 struct ItemIconView: View {
     var id: String? = nil
     var path: String? = nil
+    /// The row's title: with the id and the path, what picks its kind.
+    var name: String = ""
     var size: CGFloat = 32
     var dimmed = false
 
     var body: some View {
-        Image(nsImage: ItemIcon.image(id: id, path: path))
-            .resizable()
-            .interpolation(.high)
-            .aspectRatio(contentMode: .fit)
-            .frame(width: size, height: size)
-            .opacity(dimmed ? 0.5 : 1)
-            .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
-            .accessibilityHidden(true)
+        Group {
+            if let image = ItemIcon.image(id: id, path: path) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
+            } else {
+                let kind = IconKind.of([name, id ?? "", path ?? ""].joined(separator: " "))
+                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                    .fill(kind.colour.gradient)
+                    .padding(size * 0.06)
+                    .overlay {
+                        Image(systemName: kind.symbol)
+                            .font(.system(size: size * 0.42, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+            }
+        }
+        .frame(width: size, height: size)
+        .opacity(dimmed ? 0.5 : 1)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A page with nothing to do (design 2026-11-20): a tinted badge, a title
+/// and one line in a well, the same on every page.
+struct EmptyStateCard<Action: View>: View {
+    var symbol: String = "checkmark"
+    var title: String
+    var text: String
+    @ViewBuilder var action: () -> Action
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SymbolTile(symbol: symbol, fill: AnyShapeStyle(SafetyTint.gradient(.safe, scheme)), size: 52)
+                .shadow(color: SafetyTint.color(.safe, scheme).opacity(0.4), radius: 8, y: 4)
+                .padding(.bottom, 14)
+            Text(title).auditText()
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+            if !text.isEmpty {
+                Text(text).auditText()
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 340)
+                    .padding(.top, 4)
+            }
+            action()
+                .padding(.top, 14)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 36)
+        .padding(.horizontal, 24)
+        .well()
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension EmptyStateCard where Action == EmptyView {
+    init(symbol: String = "checkmark", title: String, text: String) {
+        self.init(symbol: symbol, title: title, text: text, action: { EmptyView() })
     }
 }
