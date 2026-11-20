@@ -131,3 +131,20 @@ Checks: Swift tests pass (the one failing test was updated for the new empty cop
 
 Checks: Swift tests pass; UI audit 861 views, 0 issues; app lint ok. Checked in the audit's fresh renders (detail, confirm,
 command result, protected list, in light and dark) and live (Duplicates, dark).
+
+## Trust, banners, headings, first launch (2026-11-20)
+
+1. **Duplicates shows one number:** the hero leads with what the ticked copies free ("Selected to remove 248 MB"), the
+   same as the footer and the inspector's "Freed". "All 81 groups 306 MB" (the sidebar's value) is the second pill.
+2. **Open apps:** "Slack is open. Quit it first." is a banner above the detail's footer with a "Quit Slack" button
+   (`NSRunningApplication.terminate()`, as the Dock's Quit; never a force quit). The footer no longer wraps.
+3. **One inspector heading style** (13 pt semibold ink) everywhere: the Why inspector, the map's "How System Settings sees
+   it", History, macOS and the disclosure labels. The map's disk card title is now "Whole disk".
+4. **Last dots in Grain's own wording:** the confirmation's "Left out" joins with ";", and the scan line reads
+   "648 files, 0 of 7 categories". The scan's path no longer uses the typewriter font.
+5. **Onboarding** has a preview ring in the category colours around the disk symbol, "See what's filling your Mac", one
+   line on what Grain does, a large Scan button, and Full Disk Access in a card with a lock tile and Open Settings.
+   Settings already used the native grouped form and was left as is.
+
+Checks: all Swift tests (439) pass; UI audit 861 views, 0 issues; app lint ok. Checked in fresh renders (onboarding, detail
+with the banner, Why inspector) and live (Duplicates, map, dark).

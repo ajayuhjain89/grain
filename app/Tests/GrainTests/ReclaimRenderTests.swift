@@ -356,7 +356,7 @@ extension WindowRenderTests {
                 return
             }
             #expect(ask.staysLines == ["Stays: Your projects and Xcode", "Stays: Your apps and their settings"])
-            #expect(ask.leftOut == "Left out: 1 item of Slack, which is open · 1 item that needs an administrator")
+            #expect(ask.leftOut == "Left out: 1 item of Slack, which is open; 1 item that needs an administrator")
             let (strings, _) = await shownStrings(ConfirmSheet(confirmation: ask) { _ in }
                 .frame(width: 900, height: 700).background(Tokens.sheet),
                 size: CGSize(width: 900, height: 700), name: "reclaim-confirm-stays")

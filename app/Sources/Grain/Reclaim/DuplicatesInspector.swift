@@ -81,7 +81,7 @@ struct DuplicatesInspector: View {
                 } else {
                     if let disk = model.app.disk {
                         AfterCleanupCard(capacity: disk.capacity, free: disk.free,
-                                         freeing: model.page?.totals.reclaimable ?? 0, binary: binary)
+                                         freeing: model.frees.reclaimable, binary: binary)
                             .padding(.bottom, 28)
                     }
                     Text("By kind").auditText()

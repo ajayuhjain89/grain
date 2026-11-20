@@ -95,7 +95,7 @@ struct SafeClean: Equatable {
             parts.append(needsAdminItems == 1 ? "1 item that needs an administrator"
                 : "\(needsAdminItems) items that need an administrator")
         }
-        return parts.isEmpty ? nil : "Left out: " + parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : "Left out: " + parts.joined(separator: "; ")
     }
 
     /// "Slack", "Slack and Spotify", "Chrome, Slack and Spotify".

@@ -42,7 +42,7 @@ struct DiskSummary {
     init(disk: DiskInfo, binary: Bool = false) {
         func fmt(_ b: UInt64) -> String { ByteFormat.string(b, binary: binary) }
         self.binary = binary
-        title = "\(disk.name) · whole disk"
+        title = "Whole disk"
         used = fmt(disk.used)
         usedOf = "used of \(fmt(disk.capacity))"
         let purgeable = disk.purgeable ?? 0
@@ -76,8 +76,8 @@ struct DiskSummaryView: View {
         let theme: ThemeID = colorScheme == .dark ? .dark : .light
         VStack(alignment: .leading, spacing: 0) {
             Text(summary.title).auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink3)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
             DonutChart(arcs: summary.ring, value: summary.used, caption: summary.usedOf, legend: summary.legend,
                        accessibilityLabel: summary.accessibilityLabel, binary: summary.binary)
                 .padding(.top, 10)

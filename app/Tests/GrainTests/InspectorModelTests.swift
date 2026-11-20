@@ -44,7 +44,7 @@ private func blocks() -> (videos: MapBlock, photos: MapBlock, clip: MapBlock, fr
 
 @Test func diskSummaryRowsComeFromDiskInfo() {
     let s = DiskSummary(disk: disk())
-    #expect(s.title == "Macintosh HD · whole disk")
+    #expect(s.title == "Whole disk")
     #expect(s.used == "890 GB")
     #expect(s.usedOf == "used of 994 GB")
     #expect(s.freeLine == "104 GB free · +21 GB purgeable")

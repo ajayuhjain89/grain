@@ -375,8 +375,8 @@ private struct HowItWorks: View {
                 .padding(.top, 6)
         } label: {
             Text("How it works").auditText()
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Tokens.ink3)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
         }
     }
 }

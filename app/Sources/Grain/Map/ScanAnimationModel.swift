@@ -276,12 +276,12 @@ final class ScanAnimationModel {
         }
     }
 
-    /// "1,204,332 files · 4 of 12 categories".
+    /// "1,204,332 files, 4 of 12 categories".
     var countsLine: String {
         let rows = presentCategories
         let done = rows.filter { settled.contains($0) }.count
         let files = Int(clamping: latest?.files ?? 0).formatted()
-        return "\(files) files · \(done) of \(rows.count) categories"
+        return "\(files) files, \(done) of \(rows.count) categories"
     }
 
     /// The folder read last, as Finder shows it.

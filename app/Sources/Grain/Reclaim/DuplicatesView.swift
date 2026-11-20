@@ -156,19 +156,19 @@ struct DuplicatesList: View {
 
     private var header: some View {
         let page = model.reclaim.page
-        let totals = model.page?.totals ?? TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
-        let numbers = ReclaimNumbers(totals: totals, purgeable: page?.purgeable ?? 0, inTrash: page?.inTrash ?? 0,
+        let all = model.page?.totals ?? TotalsRec(onDisk: 0, reclaimable: 0, shared: 0)
+        let numbers = ReclaimNumbers(totals: all, purgeable: page?.purgeable ?? 0, inTrash: page?.inTrash ?? 0,
                                      binary: binary)
-        // The ring: what the ticked copies free, of every spare copy.
-        let spare = model.groups.reduce(UInt64(0)) {
-            $0.saturatingAdd($1.bytesEach.multipliedReportingOverflow(by: UInt64(max(0, $1.copies.count - 1))).partialValue)
-        }
-        return ReclaimHero(shares: [HeroShare(bytes: totals.reclaimable, safety: .review)], total: spare,
-                           label: ReclaimNumbers.label, headline: numbers.headline) {
+        // One figure everywhere: the hero leads with what the ticked copies
+        // free, the footer's number; every removable copy (the sidebar's
+        // value) is the second pill and the ring's whole.
+        let ticked = model.frees.reclaimable
+        return ReclaimHero(shares: [HeroShare(bytes: ticked, safety: .review)], total: all.reclaimable,
+                           label: JunkList.heroLabel, headline: ByteFormat.string(ticked, binary: binary)) {
             KeyChip(dot: AnyShapeStyle(SafetyTint.color(.review, scheme)), title: Self.tickedKey,
-                    value: ByteFormat.string(totals.reclaimable, binary: binary))
-            KeyChip(dot: AnyShapeStyle(Tokens.line2), title: Self.groupsKey(model.groups.count),
-                    value: ByteFormat.string(spare, binary: binary))
+                    value: ByteFormat.string(ticked, binary: binary))
+            KeyChip(dot: AnyShapeStyle(Tokens.line2), title: Self.allKey(model.groups.count),
+                    value: ByteFormat.string(all.reclaimable, binary: binary))
         } side: {
             VStack(alignment: .trailing, spacing: 6) {
                 inlineStatus
@@ -189,8 +189,8 @@ struct DuplicatesList: View {
     }
 
     static let tickedKey = "Ticked copies"
-    /// "12 groups" (the spare copies' size beside it).
-    static func groupsKey(_ n: Int) -> String { n == 1 ? "1 group" : "\(n) groups" }
+    /// "All 81 groups" (what every removable copy frees beside it).
+    static func allKey(_ n: Int) -> String { n == 1 ? "All of 1 group" : "All \(n) groups" }
 
     /// "Checking for duplicates… 40 %" or "Couldn't read 3 files", on the
     /// header's action row.

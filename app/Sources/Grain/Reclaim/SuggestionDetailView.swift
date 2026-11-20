@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 @preconcurrency import GrainFFI
 
@@ -165,6 +166,14 @@ struct SuggestionDetailView: View {
                 .padding(EdgeInsets(top: 16, leading: 44, bottom: 24, trailing: 44))
                 .frame(maxWidth: 860 + 88, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let open = DetailFooter(state: state, binary: binary).openLine {
+                OpenAppsBanner(text: open, apps: state.openApps)
+                    .frame(maxWidth: 860 + 32)
+                    .padding(.horizontal, 44)
+                    .padding(.bottom, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             footer
                 .frame(maxWidth: 860, alignment: .leading)
@@ -393,11 +402,6 @@ struct SuggestionDetailView: View {
                     .fixedSize()
             }
             Spacer(minLength: 8)
-            if let open = f.openLine {
-                Text(open).auditText()
-                    .foregroundStyle(Tokens.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Text(f.freesLine).auditText()
                 .font(.system(size: 15, weight: .semibold))
                 .monospacedDigit()
@@ -411,5 +415,45 @@ struct SuggestionDetailView: View {
             .fixedSize()
         }
         .font(.system(size: 12))
+    }
+}
+
+/// Over the detail's footer while an app that owns ticked items is open:
+/// why the action waits, and a button that asks the app to quit (as the
+/// Dock's Quit does; the app may ask to save first).
+struct OpenAppsBanner: View {
+    let text: String
+    let apps: [String]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(nsColor: .systemOrange))
+            Text(text).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button { Self.quit(apps) } label: {
+                Text(apps.count == 1 ? "Quit \(apps[0])" : "Quit them").auditText()
+            }
+            .controlSize(.small)
+            .help("Asks the app to quit, as the Dock does; it may ask you to save first")
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .background(Color(nsColor: .systemOrange).opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color(nsColor: .systemOrange).opacity(0.3), lineWidth: 0.5))
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Asks each named app to quit (never a force quit).
+    static func quit(_ names: [String]) {
+        for app in NSWorkspace.shared.runningApplications where names.contains(app.localizedName ?? "") {
+            app.terminate()
+        }
     }
 }

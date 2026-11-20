@@ -30,7 +30,7 @@ struct ScanInspectorView: View {
                     .frame(maxWidth: .infinity)
                 // Cut from the left, so the folder's own name stays.
                 Text(scan.currentPath).auditText(allowsTruncation: true)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11))
                     .foregroundStyle(Tokens.ink3)
                     .lineLimit(1)
                     .truncationMode(.head)
@@ -70,11 +70,13 @@ struct InspectorHeading: View {
     }
 
     var body: some View {
+        // The inspectors' one heading style (design 2026-11-20): 13 pt
+        // semibold ink, like every reclaim inspector's.
         Text(title).auditText()
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Tokens.ink3)
-            .padding(.top, 30)
-            .padding(.bottom, 10)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Tokens.ink)
+            .padding(.top, 28)
+            .padding(.bottom, 8)
             .accessibilityAddTraits(.isHeader)
     }
 }

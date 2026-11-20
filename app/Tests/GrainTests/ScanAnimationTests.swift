@@ -178,7 +178,7 @@ private func progress(_ categoryBytes: [UInt64], files: UInt64 = 1_000, done: UI
     #expect(rows.map(\.category) == [.videos, .photos])
     #expect(rows.map(\.started) == [true, false])
     #expect(rows.map(\.value) == ["50%", "—"])
-    #expect(rescan.countsLine == "\(1_000.formatted()) files · 0 of 2 categories")
+    #expect(rescan.countsLine == "\(1_000.formatted()) files, 0 of 2 categories")
 }
 
 /// Hand check bug 7: on the first scan (no snapshot to measure against)
