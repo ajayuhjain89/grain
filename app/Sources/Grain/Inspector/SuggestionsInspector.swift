@@ -19,9 +19,13 @@ struct SuggestionsInspector: View {
     var inTrash: UInt64 = 0
     /// Reads the latest cleanup from the history.
     var engine: (any EngineAPI)? = nil
+    /// The disk, for "After this cleanup", and what the suggestions free.
+    var disk: DiskInfo? = nil
+    var freeing: UInt64 = 0
     /// Cleanup history, from "See cleanup history".
     var openHistory: () -> Void = {}
     @State private var last: LastCleanup?
+    @State private var freedSoFar: UInt64?
 
     static let loadingText = "Finding suggestions…"
     static let emptyText = "Nothing to suggest right now."
@@ -124,12 +128,21 @@ struct SuggestionsInspector: View {
                         .foregroundStyle(Tokens.ink2)
                         .padding(.bottom, 8)
                 }
+                if let disk, !loading {
+                    AfterCleanupCard(capacity: disk.capacity, free: disk.free, freeing: freeing,
+                                     title: "If you clean everything", binary: binary)
+                        .padding(.bottom, 28)
+                }
                 Text("Last cleanup").auditText()
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Tokens.ink)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.bottom, 10)
                 LastCleanupCard(last: last, binary: binary)
+                if let freedSoFar, freedSoFar > 0 {
+                    InspectorFact(title: "Freed with Grain so far", value: format(freedSoFar))
+                        .padding(.top, 8)
+                }
                 Button(action: openHistory) { Text("See cleanup history").auditText() }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
@@ -164,6 +177,7 @@ struct SuggestionsInspector: View {
         .task(id: purgeable &+ inTrash) {
             guard let engine, let entries = try? await engine.history() else { return }
             last = LastCleanup(entries)
+            freedSoFar = try? await engine.freedSince()
         }
     }
 

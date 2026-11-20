@@ -82,6 +82,12 @@ struct DuplicatesInspector: View {
                         .foregroundStyle(Tokens.ink2)
                         .padding(.top, 8)
                 } else {
+                    if let disk = model.app.disk {
+                        AfterCleanupCard(capacity: disk.capacity, free: disk.free,
+                                         freeing: model.page?.totals.reclaimable ?? 0, binary: binary)
+                            .padding(.top, 12)
+                            .padding(.bottom, 26)
+                    }
                     // The groups are the page's file list, largest first;
                     // no "Largest groups" here (design 2026-11-20).
                     categories(groups)

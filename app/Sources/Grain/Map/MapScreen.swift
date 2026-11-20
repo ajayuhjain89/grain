@@ -11,6 +11,8 @@ struct MapArea: View {
     let model: AppModel
     /// The window's width, for the inspector's placement.
     var windowWidth: CGFloat = 1280
+    /// The ways to free space, on the inspector's disk summary.
+    var freeUp: [FreeUpRow] = []
     @State var map: MapViewModel?
     @State var inspector: InspectorModel?
     @State var inspectorHidden = false
@@ -236,7 +238,7 @@ struct MapArea: View {
             if let inspector {
                 InspectorView(inspector: inspector, scan: model.scanAnimation, binary: map?.binary ?? false,
                               onOpen: open, onReveal: reveal,
-                              selection: map?.levelKind == .files ? selection : nil)
+                              selection: map?.levelKind == .files ? selection : nil, freeUp: freeUp)
             }
         }
     }

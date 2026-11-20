@@ -73,3 +73,21 @@ Checked on this Mac at 1280×800, Grain's window only, dark and light (Grain's o
   sits under the text, in the text's column. Junk's sizes sat ~50 pt left of the card total because of an empty
   "Run…" slot; the slot is now only as wide as the card needs, and sizes line up with the total.
 - Checks: ReclaimRenderTests 62/62, app lint ok, UI audit ok, 0 issues.
+
+## Polished, all six pages (2026-11-20)
+
+Built from the approved mockup (`docs/mockups/reclaim-polished.html`) on Suggestions, Junk files, Duplicates, macOS, System
+Data and Cleanup history. Checked on this Mac at 1280×800, Grain's window only, dark and light.
+
+- **Hero:** a 112 pt gradient ring with round caps, a 48 pt number with a small unit, and colour-key pills. Suggestions shows
+  "Scanned N ago" and Scan again at the right; Junk shows its Move button.
+- **Groups:** the header sits above a white well (light) or a raised well (dark) on a slightly greyer page.
+- **Rows:** real icons from macOS (apps, the app that owns a support or cache folder, folders, file kinds). A short note shows
+  only when it fits, never a cut-off sentence or a repeat of the title. Sizes are set as number plus small unit, in one column.
+- **Inspectors use their room:** an "After this cleanup" disk ring (free now, freed, free after) on Suggestions, Junk and
+  Duplicates. Suggestions adds Last cleanup, Freed with Grain so far, On this disk and How suggestions work. Junk adds Left out
+  and After you move them. System Data shows the whole disk. The map's inspector gains "Free up space" with Suggestions, Junk
+  files and Duplicates, one click away. Nothing repeats the page.
+- **Sidebar:** the disk card shows a small ring instead of the bar.
+- **Fixed on screen:** notes that repeated the title; long notes cut off mid-sentence; "Zero KB" as the history figure;
+  "Free now" wrapping in the inspector card; the light-mode page now greyer, so wells read without borders.

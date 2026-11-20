@@ -125,7 +125,8 @@ struct SuggestionsScreen: View {
                 SuggestionsInspector(rows: reclaim.rows, binary: app.settings.binary,
                                      loading: reclaim.suggestionsState == .loading, aboutOpen: model.aboutStartsOpen,
                                      purgeable: reclaim.page?.purgeable ?? 0, inTrash: reclaim.page?.inTrash ?? 0,
-                                     engine: app.engine, openHistory: openHistory)
+                                     engine: app.engine, disk: app.disk,
+                                     freeing: reclaim.page?.totals.reclaimable ?? 0, openHistory: openHistory)
             }
         }
     }

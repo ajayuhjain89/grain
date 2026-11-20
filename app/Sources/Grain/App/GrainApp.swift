@@ -85,7 +85,11 @@ struct MainWindow: View {
         case .history:
             HistoryScreen(app: model, windowWidth: width)
         case .map:
-            MapArea(model: model, windowWidth: width)
+            MapArea(model: model, windowWidth: width, freeUp: [SidebarItem.suggestions, .junk, .duplicates].map { item in
+                FreeUpRow(title: item.title, symbol: item.symbol, value: sidebar.value(for: item)) {
+                    sidebar.selection = item
+                }
+            })
         case .suggestions:
             SuggestionsScreen(reclaim: sidebar.reclaim, relevance: sidebar.relevance, windowWidth: width,
                               openHistory: { sidebar.selection = .history }) { node in

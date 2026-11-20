@@ -68,6 +68,11 @@ struct JunkInspector: View {
                     // inspector says what is left out (design 2026-11-20).
                     let off = Self.split(shares).off
                     let admin = model.adminOnlyRules.count
+                    if let disk = model.reclaim.app.disk {
+                        AfterCleanupCard(capacity: disk.capacity, free: disk.free,
+                                         freeing: model.totals.reclaimable, binary: binary)
+                            .padding(.bottom, 28)
+                    }
                     Text("Left out").auditText()
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Tokens.ink)

@@ -87,10 +87,11 @@ extension SystemDataItem {
     /// row's tooltip and is in Details.
     var shortNote: String? { Self.shortNote(explanation, besides: name) }
 
-    static func shortNote(_ explanation: String, besides title: String? = nil, maxWords: Int = 7) -> String? {
+    static func shortNote(_ explanation: String, besides title: String? = nil, maxWords: Int = 7,
+                          maxCharacters: Int = 56) -> String? {
         clauses(explanation).first { clause in
             let words = clause.split(separator: " ").count
-            guard words > 0, words <= maxWords else { return false }
+            guard words > 0, words <= maxWords, clause.count <= maxCharacters else { return false }
             // Never the title again ("App caches" under "App caches").
             guard let title else { return true }
             return clause.lowercased() != title.lowercased() && !title.lowercased().hasPrefix(clause.lowercased())

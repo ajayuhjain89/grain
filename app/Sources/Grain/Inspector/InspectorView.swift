@@ -14,6 +14,8 @@ struct InspectorView: View {
     /// The gallery's selection at a level of files: a file's detail offers
     /// "Add to selection".
     var selection: SelectionModel?
+    /// The ways to free space under the disk summary.
+    var freeUp: [FreeUpRow] = []
 
     var body: some View {
         let content = inspector.content
@@ -23,7 +25,13 @@ struct InspectorView: View {
                 case .scanning:
                     if let scan { ScanInspectorView(scan: scan) }
                 case let .diskSummary(disk):
-                    DiskSummaryView(summary: DiskSummary(disk: disk, binary: binary))
+                    VStack(alignment: .leading, spacing: 0) {
+                        DiskSummaryView(summary: DiskSummary(disk: disk, binary: binary))
+                        if !freeUp.isEmpty {
+                            FreeUpCard(rows: freeUp)
+                                .padding(.top, 30)
+                        }
+                    }
                 case let .detail(header, detail):
                     let node = header.isFile ? header.node : nil
                     DetailView(layout: DetailLayout(header: header, detail: detail,
