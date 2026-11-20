@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reclaim, polished</title>
+<style>
+:root{
+  --sheet:#ffffff; --side:#f3f3f2; --panel:#f6f6f5; --well:#fafafa;
+  --ink:#1d1d1f; --ink2:#55555a; --ink3:#8a8a8f; --line:rgba(0,0,0,.09); --line2:rgba(0,0,0,.14);
+  --accent:#0a66e4; --safe:#3f9c78; --review:#d48a2c; --managed:#7c8aa0; --prot:#9a9aa0;
+  --g1:#8e8e93; --g2:#aeaeb2; --g3:#c7c7cc; --g4:#d8d8dc;
+}
+:root[data-theme="dark"]{
+  --sheet:#1f1f21; --side:#262628; --panel:#262628; --well:#2a2a2c;
+  --ink:#f2f2f4; --ink2:#b4b4ba; --ink3:#86868c; --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.13);
+  --accent:#3b8bff; --safe:#4fb38c; --review:#e09a3e; --managed:#8d9bb2; --prot:#77777d;
+  --g1:#98989d; --g2:#6e6e73; --g3:#545458; --g4:#3d3d40;
+}
+*{box-sizing:border-box;margin:0}
+body{background:#8d8d92;font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:var(--ink);
+  -webkit-font-smoothing:antialiased;padding:24px 16px}
+.bar{max-width:1280px;margin:0 auto 14px;display:flex;gap:8px;flex-wrap:wrap}
+.bar button{font:inherit;padding:5px 12px;border-radius:7px;border:0;background:#ffffffcc;cursor:pointer}
+.bar button.on{background:#1d1d1f;color:#fff}
+.win{width:1280px;height:800px;margin:0 auto;display:flex;border-radius:12px;overflow:hidden;background:var(--sheet);
+  box-shadow:0 20px 60px rgba(0,0,0,.35);transform-origin:top left}
+.side{width:230px;background:var(--side);border-right:.5px solid var(--line);padding:46px 12px 0}
+.side h6{font-size:11px;font-weight:600;color:var(--ink3);margin:18px 10px 6px}
+.side a{display:flex;justify-content:space-between;padding:6px 10px;border-radius:7px;color:var(--ink);font-size:13px}
+.side a span{color:var(--ink3);font-variant-numeric:tabular-nums}
+.side a.on{background:var(--line2)}
+.main{flex:1;overflow:hidden;padding:34px 40px}
+.col{max-width:660px}
+.insp{width:290px;border-left:.5px solid var(--line);padding:38px 26px;background:var(--sheet)}
+.page{display:none}.page.on{display:contents}
+
+/* hero */
+.hero{display:grid;grid-template-columns:76px 1fr auto;column-gap:20px;align-items:center;margin-bottom:30px}
+.hero svg{display:block}
+.hl{font-size:12px;color:var(--ink2);margin-bottom:1px}
+.hn{font:600 34px/1.05 -apple-system,"SF Pro Display",sans-serif;letter-spacing:-.8px;font-variant-numeric:tabular-nums}
+.key{display:flex;gap:18px;margin-top:8px;font-size:12px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.key i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.key b{font-weight:600;color:var(--ink);margin-left:4px}
+.btn{font:500 13px -apple-system;padding:5px 14px;border-radius:7px;border:0;background:var(--accent);color:#fff;white-space:nowrap}
+.btn.sm{font-size:12px;padding:3px 10px;border-radius:6px}
+.btn.q{background:var(--well);color:var(--ink);box-shadow:inset 0 0 0 .5px var(--line2)}
+
+/* section: title outside, rows in a well */
+.sec{margin-bottom:24px}
+.sh{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:baseline;padding:0 14px 7px}
+.st{font-size:13px;font-weight:600}
+.st small{font-size:12px;font-weight:400;color:var(--ink3);margin-left:8px}
+.ss{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.well{background:var(--well);border-radius:10px;box-shadow:inset 0 0 0 .5px var(--line)}
+:root[data-theme="dark"] .well{background:#28282a}
+.r{display:grid;align-items:center;column-gap:12px;min-height:44px;padding:0 14px;position:relative}
+.r+.r::before{content:"";position:absolute;top:0;left:52px;right:14px;height:.5px;background:var(--line)}
+.r.flat+.r.flat::before{left:14px}
+.sug{grid-template-columns:26px 1fr 84px 64px 10px}
+.ic{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;color:#fff;font-size:12px;font-weight:600}
+.t{font-weight:500;white-space:nowrap;overflow:hidden}
+.n{font-size:12px;color:var(--ink3);margin-top:1px;white-space:nowrap}
+.w{font-size:12px;color:var(--ink3);text-align:right}
+.z{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+.ch{color:var(--ink3);font-size:11px}
+.more{grid-template-columns:26px 1fr 64px 10px;color:var(--ink2);font-size:12px;min-height:38px}
+.more .z{font-weight:400;color:var(--ink3)}
+.foot{font-size:12px;color:var(--ink3);padding:2px 14px;max-width:560px}
+.foot a{color:var(--accent)}
+
+/* junk */
+.jk{grid-template-columns:16px 1fr 64px 12px;min-height:38px}
+.cb{width:14px;height:14px;border-radius:4px;background:var(--accent);position:relative}
+.cb::after{content:"";position:absolute;left:4.5px;top:1.5px;width:3.5px;height:7px;border:solid #fff;border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
+.cb.off{background:transparent;box-shadow:inset 0 0 0 1px var(--line2)}.cb.off::after{display:none}
+.jsh{grid-template-columns:16px 1fr auto 12px;padding:0 14px 7px}
+
+/* system data */
+.sy{grid-template-columns:1fr auto 64px 96px;min-height:40px}
+.sy .t small{font-size:12px;font-weight:400;color:var(--ink3);margin-left:8px}
+.tag{font-size:12px;color:var(--ink3)}
+
+/* inspector */
+.ih{font-size:11px;font-weight:600;color:var(--ink3);margin:26px 0 10px}
+.ih:first-child{margin-top:0}
+.rk{display:grid;grid-template-columns:8px 1fr auto;gap:8px;align-items:baseline;padding:5px 0;font-size:12px}
+.rk i{width:8px;height:8px;border-radius:2px;align-self:center}
+.rk b{font-weight:600;font-variant-numeric:tabular-nums}
+.ip{font-size:12px;color:var(--ink2);line-height:1.5}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%}
+</style>
+</head>
+<body>
+<div class="bar">
+  <button data-p="sug" class="on">Suggestions</button><button data-p="junk">Junk files</button><button data-p="sys">System Data</button>
+  <span style="width:16px"></span>
+  <button data-t="dark" class="on">Dark</button><button data-t="light">Light</button>
+</div>
+
+<div class="win" id="win">
+  <nav class="side">
+    <h6>Free up space</h6>
+    <a class="on" data-n="sug">Suggestions<span>38 GB</span></a><a>Duplicates<span>306 MB</span></a><a data-n="junk">Junk files<span>29 GB</span></a>
+    <h6>Your Mac</h6>
+    <a>macOS<span>34 GB</span></a><a data-n="sys">System Data<span>97 GB</span></a>
+    <h6>Over time</h6><a>Cleanup history</a>
+  </nav>
+
+  <main class="main">
+  <!-- ============ SUGGESTIONS ============ -->
+  <div class="page on" id="p-sug"><div class="col">
+    <div class="hero">
+      <svg width="76" height="76" viewBox="0 0 76 76"><circle cx="38" cy="38" r="32" fill="none" stroke="var(--line)" stroke-width="8"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--review)" stroke-width="8" stroke-dasharray="162 201" transform="rotate(-90 38 38)"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--safe)" stroke-width="8" stroke-dasharray="35 201" stroke-dashoffset="-164" transform="rotate(-90 38 38)"/></svg>
+      <div><div class="hl">You could free</div><div class="hn">38 GB</div>
+        <div class="key"><span><i style="background:var(--review)"></i>Review<b>31 GB</b></span><span><i style="background:var(--safe)"></i>Safe to clean<b>7.3 GB</b></span></div></div>
+      <div></div>
+    </div>
+
+    <section class="sec">
+      <div class="sh"><span class="st">Review first<small>You decide what goes</small></span><span></span><span class="ss">31 GB</span></div>
+      <div class="well">
+        <div class="r sug"><div class="ic" style="background:#d97a3a">C</div><div><div class="t">Claude's virtual machine image</div><div class="n">Downloads again when needed</div></div><div class="w">Fairly sure</div><div class="z">12 GB</div><div class="ch">›</div></div>
+        <div class="r sug"><div class="ic" style="background:#6b6bd6">AI</div><div><div class="t">Downloaded AI models</div><div class="n">In your ~/.cache folder</div></div><div class="w">Fairly sure</div><div class="z">4.2 GB</div><div class="ch">›</div></div>
+        <div class="r sug"><div class="ic" style="background:#3a8ee6">G</div><div><div class="t">Google Chrome</div><div class="n">Not opened in 25 months</div></div><div class="w"></div><div class="z">3.1 GB</div><div class="ch">›</div></div>
+        <div class="r sug"><div class="ic" style="background:#8e8e93">PW</div><div><div class="t">Browser test binaries</div><div class="n">Playwright and Puppeteer</div></div><div class="w">Fairly sure</div><div class="z">2.3 GB</div><div class="ch">›</div></div>
+        <div class="r more"><span></span><span>Show 23 more</span><span class="z">8.9 GB</span><span class="ch">⌄</span></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="sh"><span class="st">Safe to clean<small>Nothing breaks</small></span><button class="btn sm">Clean all</button><span class="ss">7.3 GB</span></div>
+      <div class="well">
+        <div class="r sug"><div class="ic" style="background:var(--safe)">⌘</div><div><div class="t">App caches</div><div class="n">Apps rebuild them</div></div><div class="w"></div><div class="z">4.0 GB</div><div class="ch">›</div></div>
+        <div class="r sug"><div class="ic" style="background:#c0392b">n</div><div><div class="t">npm download cache</div><div class="n">Makes the next install faster</div></div><div class="w"></div><div class="z">1.6 GB</div><div class="ch">›</div></div>
+        <div class="r sug"><div class="ic" style="background:#b8862f">🍺</div><div><div class="t">Homebrew download cache</div><div class="n">Installers already used</div></div><div class="w"></div><div class="z">704 MB</div><div class="ch">›</div></div>
+        <div class="r more"><span></span><span>Show 6 more</span><span class="z">1.0 GB</span><span class="ch">⌄</span></div>
+      </div>
+    </section>
+    <p class="foot">4 more need an administrator, which comes with the admin helper. Spotlight is off, so dates come from the files themselves. <a>Turn on Spotlight</a></p>
+  </div></div>
+
+  <!-- ============ JUNK ============ -->
+  <div class="page" id="p-junk"><div class="col">
+    <div class="hero">
+      <svg width="76" height="76" viewBox="0 0 76 76"><circle cx="38" cy="38" r="32" fill="none" stroke="var(--line)" stroke-width="8"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--review)" stroke-width="8" stroke-dasharray="137 201" transform="rotate(-90 38 38)"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--safe)" stroke-width="8" stroke-dasharray="44 201" stroke-dashoffset="-139" transform="rotate(-90 38 38)"/></svg>
+      <div><div class="hl">Selected to remove</div><div class="hn">29 GB</div>
+        <div class="key"><span><i style="background:var(--safe)"></i>Rebuilt<b>7.3 GB</b></span><span><i style="background:var(--review)"></i>Downloads again<b>22 GB</b></span><span><i style="background:var(--line2)"></i>Not selected<b>8.4 GB</b></span></div></div>
+      <button class="btn">Move 229 items to Trash</button>
+    </div>
+
+    <section class="sec">
+      <div class="sh jsh r" style="min-height:0"><div class="cb"></div><span class="st">Nothing breaks<small>Apps rebuild these</small></span><span class="ss">7.3 GB</span><span></span></div>
+      <div class="well">
+        <div class="r jk"><div class="cb"></div><div class="t">App caches</div><div class="z">4.0 GB</div><div class="ch">›</div></div>
+        <div class="r jk"><div class="cb"></div><div class="t">npm download cache</div><div class="z">1.6 GB</div><div class="ch">›</div></div>
+        <div class="r jk"><div class="cb"></div><div class="t">Homebrew download cache</div><div class="z">704 MB</div><div class="ch">›</div></div>
+        <div class="r jk"><div class="cb"></div><div class="t">App updater leftovers</div><div class="z">406 MB</div><div class="ch">›</div></div>
+        <div class="r jk"><div class="cb off"></div><div class="t" style="color:var(--ink2)">Build output in idle projects</div><div class="z" style="color:var(--ink3)">252 MB</div><div class="ch">›</div></div>
+        <div class="r jk"><div class="cb"></div><div class="t">pip download cache</div><div class="z">201 MB</div><div class="ch">›</div></div>
+      </div>
+    </section>
+    <section class="sec">
+      <div class="sh jsh r" style="min-height:0"><div class="cb"></div><span class="st">Comes back if you need it<small>A download brings it back</small></span><span class="ss">22 GB</span><span></span></div>
+      <div class="well">
+        <div class="r jk"><div class="cb"></div><div class="t">Claude's virtual machine image</div><div class="z">12 GB</div><div class="ch">›</div></div>
+        <div class="r jk"><div class="cb"></div><div class="t">Downloaded AI models</div><div class="z">4.2 GB</div><div class="ch">›</div></div>
+      </div>
+    </section>
+  </div></div>
+
+  <!-- ============ SYSTEM DATA ============ -->
+  <div class="page" id="p-sys"><div class="col">
+    <div class="hero">
+      <svg width="76" height="76" viewBox="0 0 76 76"><circle cx="38" cy="38" r="32" fill="none" stroke="var(--line)" stroke-width="8"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--managed)" stroke-width="8" stroke-dasharray="96 201" transform="rotate(-90 38 38)"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--review)" stroke-width="8" stroke-dasharray="52 201" stroke-dashoffset="-98" transform="rotate(-90 38 38)"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--safe)" stroke-width="8" stroke-dasharray="30 201" stroke-dashoffset="-152" transform="rotate(-90 38 38)"/>
+        <circle cx="38" cy="38" r="32" fill="none" stroke="var(--prot)" stroke-width="8" stroke-dasharray="10 201" stroke-dashoffset="-184" transform="rotate(-90 38 38)"/></svg>
+      <div><div class="hl">What macOS Storage calls System Data</div><div class="hn">97 GB</div>
+        <div class="key"><span>22 items, each measured and explained</span></div></div>
+      <div></div>
+    </div>
+    <section class="sec">
+      <div class="sh"><span class="st">Shrinks on its own<small>macOS frees these</small></span><span></span><span class="ss">46 GB</span></div>
+      <div class="well">
+        <div class="r sy flat"><div class="t">Local snapshots<small>Time Machine keeps them</small></div><span class="tag">macOS frees this</span><div class="z">31 GB</div><div style="text-align:right"><button class="btn sm q">Details</button></div></div>
+        <div class="r sy flat"><div class="t">Swap<small>Memory moved to disk</small></div><span class="tag">macOS frees this</span><div class="z">15 GB</div><div style="text-align:right"><button class="btn sm q">Details</button></div></div>
+      </div>
+    </section>
+    <section class="sec">
+      <div class="sh"><span class="st">Worth reviewing<small>Yours to decide</small></span><span></span><span class="ss">25 GB</span></div>
+      <div class="well">
+        <div class="r sy flat"><div class="t">Xcode simulators<small>Old iOS runtimes</small></div><span></span><div class="z">18 GB</div><div style="text-align:right"><button class="btn sm q">Show in map</button></div></div>
+        <div class="r sy flat"><div class="t">App data<small>Settings and data of your apps</small></div><span></span><div class="z">7.2 GB</div><div style="text-align:right"><button class="btn sm q">Show in map</button></div></div>
+      </div>
+    </section>
+  </div></div>
+  </main>
+
+  <aside class="insp">
+    <div id="i-sug"><div class="ih">Biggest wins</div>
+      <div class="rk"><i style="background:var(--review)"></i><span>Claude's virtual machine image</span><b>12 GB</b></div>
+      <div class="rk"><i style="background:var(--review)"></i><span>Downloaded AI models</span><b>4.2 GB</b></div>
+      <div class="rk"><i style="background:var(--safe)"></i><span>App caches</span><b>4.0 GB</b></div>
+      <div class="rk"><i style="background:var(--review)"></i><span>Google Chrome</span><b>3.1 GB</b></div>
+      <div class="ih">On this disk</div>
+      <div class="rk"><i style="background:var(--g2)"></i><span>Purgeable</span><b>1.6 GB</b></div>
+      <div class="rk"><i style="background:var(--g3)"></i><span>In the Trash</span><b>143 KB</b></div>
+      <p class="ip" style="margin-top:6px"><a style="color:var(--accent)">Show Trash</a></p>
+      <div class="ih">How suggestions work</div><p class="ip">Grain looks at when you last used each thing and what would break without it. Nothing moves until you say so, and everything goes to the Trash first.</p></div>
+  </aside>
+</div>
+
+<script>
+const win=document.getElementById('win');
+function fit(){const w=Math.min(1,(innerWidth-32)/1280);win.style.transform=`scale(${w})`;win.style.marginBottom=`${(w-1)*800}px`}
+addEventListener('resize',fit);fit();
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('[data-p]').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id==='p-'+b.dataset.p));
+  document.querySelectorAll('.side a').forEach(a=>a.classList.toggle('on',a.dataset.n===b.dataset.p));
+  document.getElementById('i-sug').style.display=b.dataset.p==='sug'?'':'none';
+});
+const root=document.documentElement;root.dataset.theme='dark';
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{root.dataset.theme=b.dataset.t;
+  document.querySelectorAll('[data-t]').forEach(x=>x.classList.toggle('on',x===b))});
+</script>
+</body>
+</html>
