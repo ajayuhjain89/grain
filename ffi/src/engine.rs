@@ -383,8 +383,9 @@ pub(crate) struct Content {
     pub(crate) version: u64,
     /// The latest FSEvents id applied to `index`: the scan's or snapshot's
     /// own ([`Source::fsevents_id`]) until a live update moves it. Saved
-    /// with the snapshot; the stream starts after it.
-    pub(crate) applied_event_id: u64,
+    /// with the snapshot; the stream starts after it. Atomic, so a live
+    /// batch that changed nothing moves it under the read lock.
+    pub(crate) applied_event_id: AtomicU64,
     /// The clock for ages, fixed when the content was built, so cached
     /// projections and lists stay consistent.
     pub(crate) now: i64,
@@ -403,7 +404,7 @@ impl Content {
         let derived = Derived::build(&index);
         let disk = DiskTotals::from_accounting(&accounting, &index);
         let info = disk_info(&index, &derived, &disk, &accounting, name);
-        let applied_event_id = source.fsevents_id;
+        let applied_event_id = AtomicU64::new(source.fsevents_id);
         Content {
             index: Arc::new(index),
             derived,
@@ -421,6 +422,16 @@ impl Content {
 }
 
 impl Content {
+    /// [`Content::applied_event_id`].
+    pub(crate) fn applied_id(&self) -> u64 {
+        self.applied_event_id.load(Ordering::SeqCst)
+    }
+
+    /// Move [`Content::applied_event_id`] up to `id` (never back).
+    pub(crate) fn advance_applied(&self, id: u64) {
+        self.applied_event_id.fetch_max(id, Ordering::SeqCst);
+    }
+
     /// The index for changing in place (a trash, a refresh), under the
     /// content's write lock.
     pub(crate) fn index_mut(&mut self) -> &mut Index {

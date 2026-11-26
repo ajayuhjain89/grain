@@ -496,3 +496,68 @@ fn apply_1000_folders_under_200_ms() {
     assert!(s.grew >= 1_000 * 4_096, "{s:?}");
     assert!(ms < 200.0, "{ms:.1} ms");
 }
+
+#[test]
+fn a_no_op_apply_keeps_the_version() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_manual_clock().unwrap();
+    scan(&engine);
+    let started = || engine.debug_dupes_runs().unwrap()[0];
+    wait_until("the scan's check starts", || started() == 1);
+    assert!(engine.debug_wait_dupes().unwrap());
+    engine.debug_save_here().unwrap();
+    let before = engine.apply_changes(Vec::new(), 1).unwrap().content_version;
+    let docs = f.root().join("Docs");
+    // A folder that lists exactly as the index has it, over and over.
+    for i in 0..5u64 {
+        let s = engine
+            .apply_changes(vec![change(&docs, 0, 10 + i)], 10 + i)
+            .unwrap();
+        assert_eq!(s.content_version, before, "a no-op bumped the version");
+        assert_eq!(s.grew, 0);
+        assert_eq!(s.applied_event_id, 10 + i, "the id still moves");
+    }
+    // No save, no search build, no duplicate restart: nothing was due.
+    engine.debug_advance_clock(15 * 60_000).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(live_counts(&engine), (0, 0));
+    assert_eq!(started(), 1);
+}
+
+#[test]
+fn compaction_aborts_when_content_changed_meanwhile() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    std::fs::remove_dir_all(f.root().join("Media")).unwrap();
+    engine
+        .apply_changes(vec![change(f.root(), 0, 9)], 9)
+        .unwrap();
+    // The compaction builds, then waits before it installs.
+    engine.debug_hold_compaction(true).unwrap();
+    let worker = Arc::clone(&engine);
+    let compaction = std::thread::spawn(move || worker.compact_if_idle());
+    wait_until("the compaction waits", || {
+        engine.debug_compaction_parked().unwrap()
+    });
+    // A refresh lands meanwhile (not an apply: those wait for it).
+    let docs = f.root().join("Docs");
+    write_file(&docs.join("meanwhile.pdf"), 1_000);
+    engine
+        .refresh_folder(docs.to_string_lossy().into_owned())
+        .unwrap();
+    engine.debug_hold_compaction(false).unwrap();
+    assert!(
+        !compaction.join().unwrap().unwrap(),
+        "installed a stale copy"
+    );
+    assert_eq!(engine.debug_generation().unwrap(), g);
+    // Asked again, it compacts, and the refresh is in the new generation.
+    assert!(engine.compact_if_idle().unwrap());
+    assert_eq!(engine.debug_generation().unwrap(), g + 1);
+    wait_for_search(&engine);
+    assert_eq!(node_named(&engine, "meanwhile.pdf").generation, g + 1);
+}

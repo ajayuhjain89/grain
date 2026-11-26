@@ -32,6 +32,18 @@ impl Listings {
     pub fn is_empty(&self) -> bool {
         self.folders.is_empty() && self.rescans.is_empty()
     }
+
+    /// Whether [`apply_listings`] would change `index` (read-only): a
+    /// folder rescanned, or a folder still at its path whose entries differ
+    /// from its children ([`Index::sync_would_change`]). False means the
+    /// apply can be skipped altogether.
+    pub fn would_change(&self, index: &Index) -> bool {
+        !self.rescans.is_empty()
+            || self.folders.iter().any(|f| {
+                index.try_path(f.id).as_deref() == Some(f.path.as_path())
+                    && index.sync_would_change(f.id, &f.entries)
+            })
+    }
 }
 
 /// One shallow folder as read.
@@ -70,6 +82,22 @@ pub struct Applied {
     pub touched: Vec<NodeId>,
     /// The deep folders whose children were replaced.
     pub rescanned: Vec<NodeId>,
+    /// How many children the syncs took out of the tree.
+    pub removed: usize,
+}
+
+impl Applied {
+    /// Whether anything changed: a child added, removed or changed in
+    /// place, bytes grown or shrunk, or a folder rescanned. A batch whose
+    /// folders listed exactly as the index has them changed nothing.
+    pub fn changed_anything(&self) -> bool {
+        // Each synced or rescanned folder is in `touched` once; anything
+        // more is a child added or changed.
+        self.removed > 0
+            || !self.rescanned.is_empty()
+            || self.touched.len() > self.growth.len()
+            || self.growth.iter().any(|&(_, g)| g != 0)
+    }
 }
 
 /// A folder's whole subtree, as a full scan would read it.
@@ -266,6 +294,7 @@ pub fn apply_listings(index: &mut Index, listings: Listings) -> Result<Applied> 
         applied.touched.push(f.id);
         applied.touched.extend(&out.added);
         applied.touched.extend(&out.changed);
+        applied.removed += out.removed.len();
     }
     for r in listings.rescans {
         if !at(index, r.id, &r.path) {
@@ -377,6 +406,40 @@ mod tests {
         assert_eq!(root_bytes(&ix), before + ix.node(new).allocated);
         assert!(applied.touched.contains(&new));
         same_as_fresh_scan(&ix, &f);
+    }
+
+    #[test]
+    fn an_unchanged_folder_changes_nothing_and_a_removal_does() {
+        let mut f = Fixture::new();
+        f.file("a/x", 100).file("a/empty", 0);
+        let mut ix = scanned(&f);
+        let read = |ix: &Index| {
+            let batch = plan_batch(ix, &[at(ix, "a", 0)], &[], &[]);
+            read_batch(ix, &batch, &[])
+        };
+        assert!(!read(&ix).would_change(&ix));
+        let applied = run(&mut ix, &[("a", 0)]);
+        assert!(!applied.changed_anything(), "{applied:?}");
+        // A zero-byte file going away moves no bytes, but is a change.
+        fs::remove_file(ix.root_path().join("a/empty")).unwrap();
+        assert!(read(&ix).would_change(&ix));
+        let applied = run(&mut ix, &[("a", 0)]);
+        assert_eq!(applied.removed, 1);
+        assert!(applied.changed_anything());
+        // Same size, new mtime: a change; a new name: a change.
+        f.file("a/new", 10);
+        assert!(read(&ix).would_change(&ix));
+        run(&mut ix, &[("a", 0)]);
+        assert!(!read(&ix).would_change(&ix));
+        let x = ix.root_path().join("a/x");
+        let t = fs::metadata(&x).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&x)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+        assert!(read(&ix).would_change(&ix));
     }
 
     #[test]

@@ -136,6 +136,12 @@ pub(crate) struct LiveShared {
     /// (tests).
     pub(crate) saves: AtomicU64,
     search_builds: AtomicU64,
+    /// Test hooks: compaction waits after building while `hold_compact`;
+    /// `compact_parked` says it waits.
+    #[cfg(feature = "test-hooks")]
+    hold_compact: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-hooks")]
+    compact_parked: std::sync::atomic::AtomicBool,
 }
 
 impl LiveShared {
@@ -153,7 +159,21 @@ impl LiveShared {
             dupes_restart: Arc::new(Debounce::with_clock(dyn_clock)),
             saves: AtomicU64::new(0),
             search_builds: AtomicU64::new(0),
+            #[cfg(feature = "test-hooks")]
+            hold_compact: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            compact_parked: Default::default(),
         }
+    }
+
+    /// Test hook: wait while compaction is held.
+    #[cfg(feature = "test-hooks")]
+    fn park_compaction(&self) {
+        self.compact_parked.store(true, Ordering::SeqCst);
+        while self.hold_compact.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.compact_parked.store(false, Ordering::SeqCst);
     }
 
     /// The clock for the engine's other timers (the save debounce).
@@ -239,7 +259,7 @@ pub(crate) fn replay(
     if let Some(reason) = rescan_reason(&content.index, &batch) {
         return Some(reason);
     }
-    content.applied_event_id = content.applied_event_id.max(last_event_id);
+    content.advance_applied(last_event_id);
     if batch.shallow.is_empty() && batch.deep.is_empty() {
         return None;
     }
@@ -282,7 +302,7 @@ fn apply_changes(
         let content = read(&loaded.content);
         ChangeSummary {
             content_version: content.version,
-            applied_event_id: content.applied_event_id,
+            applied_event_id: content.applied_id(),
             grew: 0,
             state: shared.live.state(),
         }
@@ -309,11 +329,14 @@ fn apply_changes(
     }
     // Read with no lock held.
     let listings = live::read_batch(&index, &batch, &excluded);
+    // Folders that list as the index has them (a log rewritten in place,
+    // a temp file come and gone) change nothing: no write lock, no new
+    // version, no timers. `index` is this content's own (a writer since
+    // would have copied it), so the answer holds for it.
+    let changes = !listings.is_empty() && listings.would_change(&index);
     drop(index);
-    if listings.is_empty() {
-        let mut content = write(&loaded.content);
-        content.applied_event_id = content.applied_event_id.max(last_event_id);
-        drop(content);
+    if !changes {
+        read(&loaded.content).advance_applied(last_event_id);
         return Ok(summary(shared));
     }
     // The check holds the index: stopped, so it is changed in place. It
@@ -340,12 +363,18 @@ fn apply_changes(
                 .collect()
         })
         .unwrap_or_default();
-    content.applied_event_id = content.applied_event_id.max(last_event_id);
+    content.advance_applied(last_event_id);
+    if applied.as_ref().is_some_and(|a| !a.changed_anything()) {
+        // Changed meanwhile back to what the index had: nothing to redo.
+        drop(content);
+        schedule_dupes(shared);
+        return Ok(summary(shared));
+    }
     crate::categories::overlay(shared, &mut content);
     crate::trash::after_change(&loaded, &mut content);
     let out = ChangeSummary {
         content_version: content.version,
-        applied_event_id: content.applied_event_id,
+        applied_event_id: content.applied_id(),
         grew,
         state: live.state(),
     };
@@ -396,23 +425,35 @@ fn compact_if_idle(shared: &Arc<Shared>) -> Result<bool, FfiError> {
         return Ok(false);
     }
     let old = shared.current()?;
-    let content = read(&old.content);
-    let removed = checked::removed_count(&content.index);
-    if removed == 0 || removed.saturating_mul(COMPACT_SHARE) < content.index.len() {
+    // Built under the read lock (the app's reads go on)...
+    let (fresh, version) = {
+        let content = read(&old.content);
+        let removed = checked::removed_count(&content.index);
+        if removed == 0 || removed.saturating_mul(COMPACT_SHARE) < content.index.len() {
+            return Ok(false);
+        }
+        let (index, _) = content.index.compacted();
+        let mut fresh = Content::new(
+            index,
+            content.accounting.clone(),
+            content.source.clone(),
+            content.info.name.clone(),
+        );
+        fresh.trashed = content.trashed.clone();
+        // The trashed bytes count as free again.
+        fresh.changed();
+        (fresh, content.version)
+    };
+    #[cfg(feature = "test-hooks")]
+    shared.live.park_compaction();
+    // ...installed under the write lock, only if nothing changed the index
+    // meanwhile (a trash, a Put back, a refresh): else it would be lost.
+    // Live applies wait on the apply lock; the next idle call tries again.
+    let content = write(&old.content);
+    if content.version != version || content.trashed != fresh.trashed {
         return Ok(false);
     }
-    let (index, _) = content.index.compacted();
-    let mut fresh = Content::new(
-        index,
-        content.accounting.clone(),
-        content.source.clone(),
-        content.info.name.clone(),
-    );
-    fresh.trashed = content.trashed.clone();
-    fresh.applied_event_id = content.applied_event_id;
-    // The trashed bytes count as free again.
-    fresh.changed();
-    // Installed before the old content can change again.
+    fresh.advance_applied(content.applied_id());
     let installed = shared.install(fresh);
     drop(content);
     crate::search::start_build(shared, &installed);
@@ -421,9 +462,7 @@ fn compact_if_idle(shared: &Arc<Shared>) -> Result<bool, FfiError> {
 }
 
 fn live_start_id(shared: &Shared) -> u64 {
-    shared
-        .loaded()
-        .map_or(0, |l| read(&l.content).applied_event_id)
+    shared.loaded().map_or(0, |l| read(&l.content).applied_id())
 }
 
 fn set_live_state(shared: &Shared, state: LiveState) {
@@ -531,6 +570,21 @@ impl Engine {
                 live.saves.load(Ordering::SeqCst),
                 live.search_builds.load(Ordering::SeqCst),
             ])
+        }))
+    }
+
+    /// While `hold` is true, compaction waits after building its copy.
+    pub fn debug_hold_compaction(&self, hold: bool) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            self.shared.live.hold_compact.store(hold, Ordering::SeqCst);
+            Ok(())
+        }))
+    }
+
+    /// Whether a compaction waits (see `debug_hold_compaction`).
+    pub fn debug_compaction_parked(&self) -> Result<bool, FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            Ok(self.shared.live.compact_parked.load(Ordering::SeqCst))
         }))
     }
 

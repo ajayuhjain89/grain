@@ -222,7 +222,7 @@ pub(crate) fn save_current(shared: &Shared) -> Result<bool, FfiError> {
     let Some(path) = &content.source.snapshot else {
         return Ok(false);
     };
-    store::save_snapshot(&content.index, content.applied_event_id, path)?;
+    store::save_snapshot(&content.index, content.applied_id(), path)?;
     shared
         .live
         .saves

@@ -150,6 +150,44 @@ impl Index {
         Ok(out)
     }
 
+    /// Whether [`Index::sync_children`] of `parent` with `listed` would
+    /// change anything: a child gone, added, or kept with other sizes,
+    /// mtime or inode. Read-only, so a caller can skip the write lock (and
+    /// everything after a change) for a folder that lists as the index has
+    /// it. False when `parent` is not a live folder (the sync would fail).
+    pub fn sync_would_change(&self, parent: NodeId, listed: &[RawEntry]) -> bool {
+        if !self.is_live(parent) || !self.node(parent).is_dir() {
+            return false;
+        }
+        let mut by_name: HashMap<&[u8], &RawEntry> = HashMap::with_capacity(listed.len());
+        for e in listed {
+            by_name.entry(e.name.as_slice()).or_insert(e);
+        }
+        let mut kept = 0usize;
+        for c in self.children(parent) {
+            let n = self.node(c);
+            let Some(e) = by_name.get(self.name(c)) else {
+                return true;
+            };
+            if kind_byte(e.kind) != n.kind || (n.kind == KIND_DIR && e.inode != n.inode) {
+                return true;
+            }
+            let differs = if n.is_dir() {
+                n.mtime != e.mtime
+            } else {
+                let private = e.private_size.unwrap_or(e.allocated);
+                (n.allocated, n.logical, n.private, n.mtime, n.inode)
+                    != (e.allocated, e.logical, private, e.mtime, e.inode)
+            };
+            if differs {
+                return true;
+            }
+            kept += 1;
+        }
+        // A name listed that no child has (duplicates listed once).
+        kept != by_name.len()
+    }
+
     /// Append a node for `e` under `parent` (the caller links it into the
     /// child list). Folder totals start at 0; a file's private size and
     /// [`flags::CLONE`] follow [`super::IndexBuilder::add`].
