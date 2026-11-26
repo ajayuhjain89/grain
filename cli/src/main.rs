@@ -7,6 +7,7 @@
 //! not be read (permission denied), 130 cancelled with Ctrl-C.
 
 mod bench;
+mod histcmd;
 mod output;
 
 use std::io::{self, IsTerminal, Write};
@@ -104,6 +105,27 @@ enum Cmd {
     Suggestions {
         /// Folder to scan [default: the latest Data volume snapshot]
         path: Option<PathBuf>,
+    },
+    /// One line per day from the recorded history: used, free, freed, top grower.
+    History {
+        /// Days to show, newest last.
+        #[arg(long, default_value_t = 30)]
+        days: usize,
+        /// Read the history file in this folder [default: Grain's folder].
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Storage Health: what looks unusual, with evidence, and the forecast.
+    Health {
+        /// Read the history file in this folder [default: Grain's folder].
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
+    /// Growth per folder in the last hour.
+    Activity {
+        /// Read the history file in this folder [default: Grain's folder].
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
     },
     /// Measure the performance targets on a generated tree.
     Bench {
@@ -247,6 +269,9 @@ fn main() -> ExitCode {
         Cmd::Junk { path } => cmd_junk(&ctx, path),
         Cmd::Dupes { path, min_size } => cmd_dupes(&ctx, path, min_size),
         Cmd::Suggestions { path } => cmd_suggestions(&ctx, path),
+        Cmd::History { days, data_dir } => histcmd::history(&ctx, days, data_dir),
+        Cmd::Health { data_dir } => histcmd::health(&ctx, data_dir),
+        Cmd::Activity { data_dir } => histcmd::activity(&ctx, data_dir),
         Cmd::Bench { files, keep } => bench::run(&ctx, files, keep),
         Cmd::BenchLoad { snapshot } => bench::load_child(&snapshot),
     };
