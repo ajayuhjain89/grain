@@ -16,6 +16,9 @@ pub mod derived;
 pub mod fsevents;
 pub mod names;
 pub mod snapshot;
+mod sync;
+
+pub use sync::SyncOutcome;
 
 use crate::scan::attrs::{ObjType, RawEntry};
 use crate::{GrainError, Result};
@@ -342,26 +345,37 @@ impl IndexBuilder {
 /// node's built-in category and group ([`Index::builtin_category`]) in place
 /// of the shown ones: what a snapshot stores. Same fields, same order, so the
 /// bytes decode as an [`Index`].
-pub(crate) struct BuiltinView<'a>(pub(crate) &'a Index);
+///
+/// With a `remap` (from [`Index::live_remap`]) only the live nodes are
+/// written, renumbered and relinked in arena order: what [`Index::compacted`]
+/// would hold, without building it.
+pub(crate) struct BuiltinView<'a>(pub(crate) &'a Index, pub(crate) Option<&'a [u32]>);
 
-struct BuiltinNodes<'a>(&'a Index);
+struct BuiltinNodes<'a>(&'a Index, Option<&'a [u32]>);
 
 impl Serialize for BuiltinNodes<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let index = self.0;
-        let mut seq = s.serialize_seq(Some(index.nodes.len()))?;
+        let live = self.1.map_or(index.nodes.len(), |r| {
+            r.iter().filter(|&&m| m != NONE).count()
+        });
+        let mut seq = s.serialize_seq(Some(live))?;
         for (i, n) in index.nodes.iter().enumerate() {
-            match index.builtin.get(i) {
-                Some(&(category, group)) if (category, group) != (n.category, n.group) => {
-                    seq.serialize_element(&Node {
-                        category,
-                        group,
-                        ..n.clone()
-                    })?;
+            let mut node = match self.1 {
+                Some(remap) => {
+                    if remap[i] == NONE {
+                        continue;
+                    }
+                    index.compact_node(i, remap)
                 }
-                _ => seq.serialize_element(n)?,
+                None => n.clone(),
+            };
+            if let Some(&(category, group)) = index.builtin.get(i) {
+                node.category = category;
+                node.group = group;
             }
+            seq.serialize_element(&node)?;
         }
         seq.end()
     }
@@ -374,7 +388,7 @@ impl Serialize for BuiltinView<'_> {
         // The fields `#[derive(Serialize)]` writes for `Index`, in order
         // (`bundles` and `builtin` are skipped there too).
         let mut st = s.serialize_struct("Index", 4)?;
-        st.serialize_field("nodes", &BuiltinNodes(index))?;
+        st.serialize_field("nodes", &BuiltinNodes(index, self.1))?;
         st.serialize_field("names", &index.names)?;
         st.serialize_field("root_path", &index.root_path)?;
         st.serialize_field("root_dev", &index.root_dev)?;
