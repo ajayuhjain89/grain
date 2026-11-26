@@ -1,7 +1,7 @@
 //! Fast-growth alerts: the settings, the amount rule and the copy.
 
 use crate::history::AlertRecord;
-use crate::units::fmt_bytes;
+use crate::units::fmt_bytes_plain;
 
 /// When a folder's growth is an alert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub(super) fn alert_amount(folder_growth: i64, volume_growth: i64) -> Option<u64
 
 /// `fmt_bytes` without a trailing ".0" ("6 GB", not "6.0 GB").
 fn size(bytes: u64) -> String {
-    fmt_bytes(bytes).replace(".0 GB", " GB")
+    fmt_bytes_plain(bytes)
 }
 
 fn window_text(window_secs: i64) -> String {

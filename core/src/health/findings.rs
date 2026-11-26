@@ -1,0 +1,431 @@
+//! The findings: what looks unusual, with the evidence for it.
+
+use super::baseline::{baselines, near, series, Baseline};
+use super::*;
+use crate::history::sample::day_of;
+use crate::units::fmt_bytes_plain as size;
+
+const GB: i64 = 1_000_000_000;
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MAX_JUMPS: usize = 5;
+
+fn weekday(day: u32) -> &'static str {
+    WEEKDAYS[((u64::from(day) + 4) % 7) as usize]
+}
+
+fn name_of(key: &str) -> &str {
+    if key.starts_with('/') || key.starts_with('~') {
+        key.trim_end_matches('/').rsplit('/').next().unwrap_or(key)
+    } else {
+        key
+    }
+}
+
+fn is_inside(child: &str, parent: &str) -> bool {
+    child.len() > parent.len()
+        && child.starts_with(parent)
+        && child.as_bytes()[parent.len()] == b'/'
+}
+
+fn a_week(b: &Baseline) -> String {
+    if b.weekly_median > 0 {
+        format!("about {} a week", size(b.weekly_median as u64))
+    } else {
+        "almost nothing".to_string()
+    }
+}
+
+fn evidence(label: &str, value: String, source: EvidenceSource, window: &str) -> Evidence {
+    Evidence {
+        label: label.to_string(),
+        value,
+        source,
+        window: window.to_string(),
+    }
+}
+
+struct Jump {
+    key: String,
+    grew: u64,
+    since: String,
+    baseline: Option<Baseline>,
+}
+
+fn jumps(input: &HealthInput, settings: &HealthSettings) -> Vec<Finding> {
+    let Some(latest) = input.samples.last() else {
+        return Vec::new();
+    };
+    let d = i64::from(latest.day);
+    let used: std::collections::BTreeMap<u32, u64> =
+        input.samples.iter().map(|s| (s.day, s.used)).collect();
+    let all = series(&input.samples);
+    let old: Vec<_> = input
+        .samples
+        .iter()
+        .filter(|s| i64::from(s.day) <= d - 7)
+        .cloned()
+        .collect();
+    let cleaned: Vec<(String, i64)> = input
+        .cleanups
+        .iter()
+        .map(|c| (c.folder.clone(), c.at))
+        .collect();
+    let base = baselines(&old, &cleaned, (d - 7).max(0) as u32);
+    let mult = settings.sensitivity.multiplier();
+
+    let mut found: Vec<Jump> = Vec::new();
+    let mut keys: Vec<&String> = all.keys().collect();
+    keys.sort();
+    for key in keys {
+        let s = &all[key];
+        let Some(&now_v) = s.get(&latest.day) else {
+            continue;
+        };
+        let b = base.get(key).copied();
+        let mut best: Option<(u64, String)> = None;
+        for (back, tol) in [(1i64, 1u32), (7, 2)] {
+            let Some((pd, pv)) = near(s, d - back, tol) else {
+                continue;
+            };
+            if i64::from(pd) >= d {
+                continue;
+            }
+            let Some(pu) = used.get(&pd) else { continue };
+            let key_growth = now_v as i64 - pv as i64;
+            let used_growth = latest.used as i64 - *pu as i64;
+            // A move between folders leaves used space flat: not a jump.
+            let eff = key_growth.min(used_growth);
+            if eff <= 0 {
+                continue;
+            }
+            let hit = match b {
+                Some(b) => {
+                    let allowed = b.weekly_median + ((mult * b.spread as f64) as i64).max(2 * GB);
+                    eff > allowed && eff > 5 * GB
+                }
+                None => back == 1 && eff > 10 * GB,
+            };
+            if hit && best.as_ref().is_none_or(|(g, _)| eff as u64 > *g) {
+                let since = if d - i64::from(pd) <= 1 {
+                    "yesterday".to_string()
+                } else {
+                    weekday(pd).to_string()
+                };
+                best = Some((eff as u64, since));
+            }
+        }
+        if let Some((grew, since)) = best {
+            found.push(Jump {
+                key: key.clone(),
+                grew,
+                since,
+                baseline: b,
+            });
+        }
+    }
+    // A parent that grew only because its child did is the child's finding.
+    let snapshot: Vec<(String, u64)> = found.iter().map(|j| (j.key.clone(), j.grew)).collect();
+    found.retain(|j| {
+        !snapshot
+            .iter()
+            .any(|(k, g)| is_inside(k, &j.key) && *g * 5 >= j.grew * 4)
+    });
+    found.sort_by(|a, b| b.grew.cmp(&a.grew).then_with(|| a.key.cmp(&b.key)));
+    found.truncate(MAX_JUMPS);
+    found.into_iter().map(|j| jump_finding(j, input)).collect()
+}
+
+fn jump_finding(j: Jump, input: &HealthInput) -> Finding {
+    let detail = input
+        .details
+        .get(&j.key)
+        .map(|d| format!("{d} "))
+        .unwrap_or_default();
+    let window = format!("since {}", j.since);
+    let mut ev = vec![evidence(
+        "Grew",
+        size(j.grew),
+        EvidenceSource::DailySizes,
+        &window,
+    )];
+    let explanation = match j.baseline {
+        Some(b) => {
+            ev.push(evidence(
+                "Usually",
+                if b.weekly_median > 0 {
+                    format!("{} a week", size(b.weekly_median as u64))
+                } else {
+                    "almost nothing".to_string()
+                },
+                EvidenceSource::DailySizes,
+                &format!("over {} weeks", b.weeks),
+            ));
+            if b.weekly_median > 0 {
+                format!("{detail}It usually grows {}.", a_week(&b))
+            } else {
+                format!("{detail}It doesn't usually grow.")
+            }
+        }
+        None => format!("{detail}No baseline yet."),
+    };
+    let action = match input.actions.get(&j.key) {
+        Some(a) => a.clone(),
+        None if j.key.starts_with('/') || j.key.starts_with('~') => {
+            SuggestedAction::ShowInMap(j.key.clone())
+        }
+        None => SuggestedAction::None,
+    };
+    Finding {
+        id: FindingKind::Jump.id(&j.key),
+        kind: FindingKind::Jump,
+        title: format!("{} grew {} {window}", name_of(&j.key), size(j.grew)),
+        key: j.key,
+        explanation,
+        evidence: ev,
+        action,
+        level: j.grew,
+        has_baseline: j.baseline.is_some(),
+        unusual: true,
+    }
+}
+
+fn caches(input: &HealthInput, now: i64) -> Vec<Finding> {
+    let Some(latest) = input.samples.last() else {
+        return Vec::new();
+    };
+    let all = series(&input.samples);
+    let mut last_cleanup: std::collections::BTreeMap<&str, &Cleanup> = Default::default();
+    for c in &input.cleanups {
+        if now - c.at <= 14 * DAY_SECS && c.at <= now {
+            let e = last_cleanup.entry(c.folder.as_str()).or_insert(c);
+            if c.at > e.at {
+                *e = c;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (folder, c) in last_cleanup {
+        let Some(s) = all.get(folder) else { continue };
+        let Some(base_sample) = input.samples.iter().find(|x| x.taken_at >= c.at) else {
+            continue;
+        };
+        let (Some(&base), Some(&cur)) = (s.get(&base_sample.day), s.get(&latest.day)) else {
+            continue;
+        };
+        let back = cur.saturating_sub(base);
+        if c.bytes == 0 || back * 2 <= c.bytes {
+            continue;
+        }
+        let day = day_of(c.at, input.tz_offset_secs);
+        out.push(Finding {
+            id: FindingKind::CacheComesBack.id(folder),
+            kind: FindingKind::CacheComesBack,
+            key: folder.to_string(),
+            title: format!("{} keeps coming back", name_of(folder)),
+            explanation: format!(
+                "Grain cleared {} on {}, and {} is already back. The app recreates it, so cleaning it again won't last.",
+                size(c.bytes),
+                weekday(day),
+                size(back)
+            ),
+            evidence: vec![
+                evidence(
+                    "Cleared",
+                    size(c.bytes),
+                    EvidenceSource::CleanupHistory,
+                    &format!("on {}", weekday(day)),
+                ),
+                evidence(
+                    "Grown back",
+                    size(back),
+                    EvidenceSource::DailySizes,
+                    &format!("since {}", weekday(day)),
+                ),
+            ],
+            action: SuggestedAction::ShowInMap(folder.to_string()),
+            level: back,
+            has_baseline: false,
+            unusual: true,
+        });
+    }
+    out
+}
+
+fn build(input: &HealthInput, settings: &HealthSettings) -> Option<Finding> {
+    let s: std::collections::BTreeMap<u32, u64> = input.build_series.iter().copied().collect();
+    let (&day, &cur) = s.iter().next_back()?;
+    let (_, then) = near(&s, i64::from(day) - 30, 2)?;
+    let grew = cur.saturating_sub(then);
+    if grew <= settings.build_bytes {
+        return None;
+    }
+    Some(Finding {
+        id: FindingKind::BuildArtifacts.id("build"),
+        kind: FindingKind::BuildArtifacts,
+        key: "build".into(),
+        title: format!(
+            "Build output and dependencies grew {} in 30 days",
+            size(grew)
+        ),
+        explanation:
+            "Build folders and downloaded dependencies come back when a project needs them.".into(),
+        evidence: vec![evidence(
+            "Grew",
+            size(grew),
+            EvidenceSource::DailySizes,
+            "last 30 days",
+        )],
+        action: input
+            .build_action
+            .clone()
+            .unwrap_or(SuggestedAction::OpenSuggestions),
+        level: grew,
+        has_baseline: false,
+        unusual: false,
+    })
+}
+
+fn free_falling(input: &HealthInput) -> Option<Finding> {
+    let latest = input.samples.last()?;
+    let first = input
+        .samples
+        .iter()
+        .find(|s| i64::from(s.day) >= i64::from(latest.day) - 90 && s.day < latest.day)?;
+    if latest.day - first.day < crate::health::MIN_DAYS {
+        return None;
+    }
+    let d = i64::from(latest.day);
+    let week = input
+        .samples
+        .iter()
+        .find(|s| i64::from(s.day) >= d - 7 && s.day < latest.day)?;
+    let per_day = |from: &crate::history::DailySample| {
+        (from.free as f64 - latest.free as f64) / f64::from(latest.day - from.day)
+    };
+    let (fast, slow) = (per_day(week), per_day(first).max(0.0));
+    if fast <= GB as f64 || fast <= 2.0 * slow {
+        return None;
+    }
+    let (fast_b, slow_b) = (fast as u64, slow as u64);
+    Some(Finding {
+        id: FindingKind::FreeSpaceFalling.id("free"),
+        kind: FindingKind::FreeSpaceFalling,
+        key: "free".into(),
+        title: "Free space is falling faster than usual".into(),
+        explanation: format!(
+            "Free space has dropped about {} a day this week, against about {} a day over the longer run.",
+            size(fast_b),
+            size(slow_b)
+        ),
+        evidence: vec![
+            evidence(
+                "This week",
+                format!("{} a day", size(fast_b)),
+                EvidenceSource::FreeSpace,
+                &format!("last {} days", latest.day - week.day),
+            ),
+            evidence(
+                "Usually",
+                format!("{} a day", size(slow_b)),
+                EvidenceSource::FreeSpace,
+                &format!("last {} days", latest.day - first.day),
+            ),
+        ],
+        action: SuggestedAction::OpenSuggestions,
+        level: fast_b,
+        has_baseline: true,
+        unusual: true,
+    })
+}
+
+fn low_space(input: &HealthInput, settings: &HealthSettings) -> Option<Finding> {
+    if input.capacity == 0 {
+        return None;
+    }
+    let limit = (input.capacity as f64 * settings.low_space_ratio) as u64;
+    if input.free >= limit {
+        return None;
+    }
+    let pct = (settings.low_space_ratio * 100.0).round();
+    Some(Finding {
+        id: FindingKind::LowSpace.id("free"),
+        kind: FindingKind::LowSpace,
+        key: "free".into(),
+        title: format!("Free space is under {pct}%"),
+        explanation: format!(
+            "{} is free of {}. Macs slow down when the disk gets this full.",
+            size(input.free),
+            size(input.capacity)
+        ),
+        evidence: vec![evidence(
+            "Free",
+            size(input.free),
+            EvidenceSource::FreeSpace,
+            "now",
+        )],
+        action: SuggestedAction::OpenSuggestions,
+        level: (limit - input.free).max(1),
+        has_baseline: false,
+        unusual: true,
+    })
+}
+
+fn writers(input: &HealthInput) -> Vec<Finding> {
+    input
+        .background
+        .iter()
+        .map(|w| Finding {
+            id: FindingKind::BackgroundWriter.id(&w.owner),
+            kind: FindingKind::BackgroundWriter,
+            key: w.owner.clone(),
+            title: format!("{} is writing a lot in the background", w.owner),
+            explanation: format!(
+                "It wrote about {} in the last hour while you were using something else. It usually writes about {} an hour.",
+                size(w.hour_growth),
+                size(w.baseline)
+            ),
+            evidence: vec![
+                evidence(
+                    "Wrote",
+                    size(w.hour_growth),
+                    EvidenceSource::LiveGrowth,
+                    "last hour",
+                ),
+                evidence(
+                    "Usually",
+                    format!("{} an hour", size(w.baseline)),
+                    EvidenceSource::LiveGrowth,
+                    "last 30 days",
+                ),
+            ],
+            action: input
+                .actions
+                .get(&w.owner)
+                .cloned()
+                .unwrap_or(SuggestedAction::None),
+            level: w.hour_growth,
+            has_baseline: true,
+            unusual: true,
+        })
+        .collect()
+}
+
+/// Every finding for `input` at `now` (Unix seconds), most important first.
+pub fn findings(input: &HealthInput, settings: &HealthSettings, now: i64) -> Vec<Finding> {
+    let mut out = Vec::new();
+    out.extend(low_space(input, settings));
+    out.extend(jumps(input, settings));
+    out.extend(caches(input, now));
+    out.extend(free_falling(input));
+    out.extend(writers(input));
+    out.extend(build(input, settings));
+    out
+}
