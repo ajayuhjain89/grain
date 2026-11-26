@@ -70,6 +70,17 @@ final class SettingsStore {
             if dupesMinBytes != oldValue { onDupesMinBytes?(dupesMinBytes) }
         }
     }
+    /// Settings › Scanning › "Keep up to date in the background" (on by
+    /// default): off, no FSEvents stream runs (`LiveController`).
+    var keepUpToDate: Bool {
+        didSet {
+            save(keepUpToDate, Keys.keepUpToDate)
+            if keepUpToDate != oldValue { onKeepUpToDate?(keepUpToDate) }
+        }
+    }
+    /// Called with the new Keep up to date (`AppModel` tells the live
+    /// controller).
+    @ObservationIgnored var onKeepUpToDate: ((Bool) -> Void)?
     /// Called with the new minimum size (`AppModel` sends it to the engine).
     @ObservationIgnored var onDupesMinBytes: ((UInt64) -> Void)?
     /// The Settings window's tab (not saved): "turn off in Settings ›
@@ -93,6 +104,7 @@ final class SettingsStore {
         static let excludedFolders = "excludedFolders"
         static let confirmAboveBytes = "confirmAboveBytes"
         static let dupesMinBytes = "dupesMinBytes"
+        static let keepUpToDate = "keepUpToDate"
     }
 
     static let defaultConfirmAboveBytes: UInt64 = 10_000_000_000
@@ -125,6 +137,7 @@ final class SettingsStore {
         dupesMinBytes = Self.bytes(defaults.object(forKey: Keys.dupesMinBytes))
             .flatMap { b in Self.dupesMinChoices.contains { $0.bytes == b } ? b : nil }
             ?? Self.defaultDupesMinBytes
+        keepUpToDate = defaults.object(forKey: Keys.keepUpToDate) as? Bool ?? true
     }
 
     /// A byte count from UserDefaults: the number `defaults write … -int`

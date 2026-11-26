@@ -511,6 +511,32 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
         try real.relevanceScope(screenshotDir: screenshotDir, downloadDirs: downloadDirs)
     }
     func putUsage(batch: [FileUsageRec]) throws { try real.putUsage(batch: batch) }
+    func applyChanges(events: [FsChangeRecord], lastEventId: UInt64) throws -> ChangeSummary {
+        try real.applyChanges(events: events, lastEventId: lastEventId)
+    }
+    func liveStartId() -> UInt64 { real.liveStartId() }
+    func setLiveState(state: LiveState) { real.setLiveState(state: state) }
+    func liveState() -> LiveState { real.liveState() }
+    func compactIfIdle() throws -> Bool { try real.compactIfIdle() }
+    func saveNow() throws { try real.saveNow() }
+    func recordSample(reason: SampleReason) throws { try real.recordSample(reason: reason) }
+    func flushHistory() { real.flushHistory() }
+    func setFrontmost(frontmost: String?, withWindows: [String]) {
+        real.setFrontmost(frontmost: frontmost, withWindows: withWindows)
+    }
+    func setOverTimeSettings(s: OverTimeSettings) { real.setOverTimeSettings(s: s) }
+    func growth(range: GrowthRange, by: GrowthBy) throws -> Growth { try real.growth(range: range, by: by) }
+    func sinceLastOpen(lastOpen: Int64) -> SinceLastOpen? { real.sinceLastOpen(lastOpen: lastOpen) }
+    func liveActivity(by: ActivityBy, range: ActivityRange) throws -> Activity {
+        try real.liveActivity(by: by, range: range)
+    }
+    func recentAlerts() -> [AlertInfo] { real.recentAlerts() }
+    func health() throws -> HealthInfo { try real.health() }
+    func dismissFinding(id: String) { real.dismissFinding(id: id) }
+    func restoreFinding(id: String) { real.restoreFinding(id: id) }
+    func pendingNotifications(now: Int64, scanning: Bool) -> [NotificationRequest] {
+        real.pendingNotifications(now: now, scanning: scanning)
+    }
     func endUsagePass() throws { try real.endUsagePass() }
     func needsContent(limit: UInt32) throws -> [ContentRequest] { try real.needsContent(limit: limit) }
     func textHits(text: String) throws -> TextHitsRec { try real.textHits(text: text) }

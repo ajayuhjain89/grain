@@ -178,4 +178,39 @@ protocol EngineAPI: Sendable {
     func previewRule(rule: CategoryRuleRec) async throws -> RulePreviewRec
     /// "What's still in Other".
     func otherReport() async throws -> OtherReportRec
+    // MARK: - live (milestone 4)
+
+    /// Apply a batch of FSEvents records to the index in place (the same
+    /// generation). `NotFound` before anything is loaded.
+    func applyChanges(events: [FsChangeRecord], lastEventId: UInt64) async throws -> ChangeSummary
+    /// The event id the stream starts from (`sinceWhen`): the snapshot's or
+    /// the scan's, or the last one applied; 0 before anything is loaded.
+    func liveStartId() async throws -> UInt64
+    /// What the app's stream is doing; a NeedsRescan stays until a scan.
+    func setLiveState(state: LiveState) async throws
+    /// The live state as the engine has it.
+    func liveState() async throws -> LiveState
+    /// Drop removed nodes as a new generation (only with no window open).
+    func compactIfIdle() async throws -> Bool
+    /// Save the snapshot now with the latest applied event id.
+    func saveNow() async throws
+    /// Take a history sample (scan end, daily, quit, launch).
+    func recordSample(reason: SampleReason) async throws
+    /// Write the activity's buckets to the history file.
+    func flushHistory() async throws
+    /// The frontmost app and the apps with windows (bundle ids).
+    func setFrontmost(frontmost: String?, withWindows: [String]) async throws
+    /// Alerts, Storage Health and notification settings.
+    func setOverTimeSettings(s: OverTimeSettings) async throws
+
+    // MARK: - over time (milestone 4)
+
+    func growth(range: GrowthRange, by: GrowthBy) async throws -> Growth
+    func sinceLastOpen(lastOpen: Int64) async throws -> SinceLastOpen?
+    func liveActivity(by: ActivityBy, range: ActivityRange) async throws -> Activity
+    func recentAlerts() async throws -> [AlertInfo]
+    func health() async throws -> HealthInfo
+    func dismissFinding(id: String) async throws
+    func restoreFinding(id: String) async throws
+    func pendingNotifications(now: Int64, scanning: Bool) async throws -> [NotificationRequest]
 }

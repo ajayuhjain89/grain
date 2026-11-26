@@ -72,6 +72,8 @@ struct MainWindow: View {
             // Smart suggestions' passes, after each snapshot load or scan;
             // never over a fixture, in the UI audit, a smoke or perf launch.
             if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
+            // Live updates from the next loaded index on; same gate.
+            if LiveController.allowed(model.launchArgs) { await model.enableLive(.system()) }
             await model.launch()
             #if DEBUG
             if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }

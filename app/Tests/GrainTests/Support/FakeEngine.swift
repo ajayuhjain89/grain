@@ -63,6 +63,31 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// another fake's log).
     var onCall: (@Sendable (String) -> Void)?
 
+    /// What the live calls saw, in order.
+    struct LiveLog: Sendable {
+        var batches: [(events: [FsChangeRecord], lastEventId: UInt64)] = []
+        var states: [LiveState] = []
+        var samples: [SampleReason] = []
+        var frontmost: [(frontmost: String?, withWindows: [String])] = []
+        var saves = 0
+        var flushes = 0
+        var overTimeSettings: [OverTimeSettings] = []
+    }
+    private var _live = LiveLog()
+    var live: LiveLog { lock.withLock { _live } }
+    /// `liveStartId`'s answer (the snapshot's id).
+    var startId: UInt64 {
+        get { lock.withLock { _startId } }
+        set { lock.withLock { _startId = newValue } }
+    }
+    private var _startId: UInt64 = 0
+    private var _liveState: LiveState = .watching
+    private var _contentVersion: UInt64 = 0
+    /// Without it, a batch bumps the content version, moves the applied id
+    /// to `lastEventId`, turns CatchingUp into Watching on a HistoryDone
+    /// record (0x10) and reports NeedsRescan on a RootChanged one (0x20).
+    var applyChangesHandler: (([FsChangeRecord], UInt64) throws -> ChangeSummary)?
+
     private func record(_ method: String = #function) {
         let call = Call(method: String(method.prefix { $0 != "(" }), onMain: Thread.isMainThread)
         lock.withLock { _calls.append(call) }
@@ -613,5 +638,68 @@ extension FakeEngine {
         try dupesCall()
         if let otherReportHandler { return try otherReportHandler() }
         return OtherReportRec(otherBytes: 0, usedBytes: 0, folders: [], extensions: [])
+    }
+    // MARK: - live (milestone 4)
+
+    func applyChanges(events: [FsChangeRecord], lastEventId: UInt64) throws -> ChangeSummary {
+        record()
+        lock.withLock { _live.batches.append((events, lastEventId)) }
+        if let applyChangesHandler { return try applyChangesHandler(events, lastEventId) }
+        return lock.withLock {
+            let flags = events.reduce(0) { $0 | $1.flags }
+            if flags & 0x20 != 0 {
+                _liveState = .needsRescan(reason: "The change history can't be trusted")
+            } else if flags & 0x10 != 0, _liveState == .catchingUp {
+                _liveState = .watching
+            }
+            if case .needsRescan = _liveState {} else {
+                _contentVersion += 1
+                _startId = max(_startId, lastEventId)
+            }
+            return ChangeSummary(contentVersion: _contentVersion, appliedEventId: _startId, grew: 0,
+                                 state: _liveState)
+        }
+    }
+    func liveStartId() -> UInt64 { record(); return startId }
+    func setLiveState(state: LiveState) {
+        record()
+        lock.withLock {
+            _live.states.append(state)
+            if case .needsRescan = _liveState, !(state.isNeedsRescan) { return }
+            _liveState = state
+        }
+    }
+    func liveState() -> LiveState { record(); return lock.withLock { _liveState } }
+    /// A scan installed a new index: NeedsRescan clears, as the engine does.
+    func clearNeedsRescan() { lock.withLock { _liveState = .watching } }
+    func compactIfIdle() throws -> Bool { record(); return false }
+    func saveNow() throws { record(); lock.withLock { _live.saves += 1 } }
+    func recordSample(reason: SampleReason) throws { record(); lock.withLock { _live.samples.append(reason) } }
+    func flushHistory() { record(); lock.withLock { _live.flushes += 1 } }
+    func setFrontmost(frontmost: String?, withWindows: [String]) {
+        record()
+        lock.withLock { _live.frontmost.append((frontmost, withWindows)) }
+    }
+    func setOverTimeSettings(s: OverTimeSettings) {
+        record()
+        lock.withLock { _live.overTimeSettings.append(s) }
+    }
+
+    // MARK: - over time (milestone 4): unscripted until their screens.
+
+    func growth(range: GrowthRange, by: GrowthBy) throws -> Growth { record(); throw unscripted() }
+    func sinceLastOpen(lastOpen: Int64) -> SinceLastOpen? { record(); return nil }
+    func liveActivity(by: ActivityBy, range: ActivityRange) throws -> Activity { record(); throw unscripted() }
+    func recentAlerts() -> [AlertInfo] { record(); return [] }
+    func health() throws -> HealthInfo { record(); throw unscripted() }
+    func dismissFinding(id: String) { record() }
+    func restoreFinding(id: String) { record() }
+    func pendingNotifications(now: Int64, scanning: Bool) -> [NotificationRequest] { record(); return [] }
+}
+
+extension LiveState {
+    var isNeedsRescan: Bool {
+        if case .needsRescan = self { return true }
+        return false
     }
 }

@@ -83,6 +83,13 @@ final class AppModel {
     /// Move to Trash and Put back; made with the engine.
     private(set) var trash: TrashService?
     @ObservationIgnored private let mover: any FileMover
+    /// Live updates (milestone 4); made once an index is loaded, when
+    /// `enableLive` was called (never under a fixture, the UI audit, a smoke
+    /// or perf launch: `LiveController.allowed`).
+    private(set) var live: LiveController?
+    @ObservationIgnored private var liveConfig: LiveConfig?
+    /// The engine's content version of the last applied batch.
+    @ObservationIgnored private var liveContentVersion: UInt64?
 
     @ObservationIgnored private var scanTask: ScanTask?
     @ObservationIgnored private var accessPoll: Task<Void, Never>?
@@ -105,6 +112,9 @@ final class AppModel {
         if let engine { makeTrashService(engine) }
         settings.onDupesMinBytes = { [weak self] _ in
             Task { await self?.pushDupesMinSize() }
+        }
+        settings.onKeepUpToDate = { [weak self] _ in
+            Task { await self?.live?.settingChanged() }
         }
         if launchArgs.perfReport != nil {
             Signposts.shared.onLaunch = { [weak self] in
@@ -310,6 +320,56 @@ final class AppModel {
         return "Last scanned \(ScanAge.ago(seconds: age))"
     }
 
+    // MARK: - live updates
+
+    /// The live state: `.paused` while no stream runs (before an index, or
+    /// with live updates not enabled).
+    var liveState: LiveState { live?.state ?? .paused }
+
+    /// The sidebar's live status line.
+    var liveStatusLine: String {
+        switch liveState {
+        case .watching: "Watching"
+        case .catchingUp: "Catching up…"
+        case .paused: "Paused"
+        case .needsRescan: "Needs a rescan"
+        }
+    }
+
+    /// Watch the disk for changes with `config`, from the next loaded index
+    /// on (at once when one is loaded).
+    func enableLive(_ config: LiveConfig) async {
+        liveConfig = config
+        await startLive()
+    }
+
+    /// An index is loaded: start the live controller, or tell it a new index
+    /// was installed.
+    private func startLive() async {
+        guard let config = liveConfig, let engine, hasIndex else { return }
+        if let live {
+            await live.indexChanged()
+            return
+        }
+        let made = LiveController(engine: engine, config: config) { [weak self] in
+            self?.settings.keepUpToDate ?? false
+        }
+        made.onSummary = { [weak self] summary in self?.liveApplied(summary) }
+        live = made
+        await made.start()
+    }
+
+    /// A batch was applied: when the content moved, the disk's numbers
+    /// again and everything that shows the index fetches again.
+    private func liveApplied(_ summary: ChangeSummary) {
+        guard summary.contentVersion != liveContentVersion else { return }
+        liveContentVersion = summary.contentVersion
+        contentVersion += 1
+        Task {
+            if let engine, let fresh = try? await engine.disk() { disk = fresh }
+        }
+    }
+
     // MARK: - launch
 
     /// Load the snapshot: with one, the map is ready at once; without one,
@@ -332,6 +392,7 @@ final class AppModel {
                 indexVersion += 1
                 contentVersion += 1
                 phase = .ready
+                await startLive()
             } else {
                 phase = .onboarding
             }
@@ -445,6 +506,7 @@ final class AppModel {
         contentVersion += 1
         scanError = nil
         phase = .ready
+        Task { await startLive() }
     }
 
     /// The scan ended without an index: back to what was there before.
