@@ -403,3 +403,24 @@ fn sensitivity_changes_the_multiplier() {
     assert_eq!(Sensitivity::Low.multiplier(), 6.0);
     assert_eq!(Sensitivity::High.multiplier(), 2.5);
 }
+
+#[test]
+fn titles_use_owner_names() {
+    let s = (0..=47)
+        .map(|d| {
+            let g = if d <= 40 {
+                10 * GB + u64::from(d) * GB / 7
+            } else {
+                10 * GB + 40 * GB / 7 + 15 * GB * u64::from(d - 40) / 7
+            };
+            sample(d, 100 * GB + g, 300 * GB, &[("com.docker.docker", g)], &[])
+        })
+        .collect();
+    let mut i = input(s);
+    i.owner_names
+        .insert("com.docker.docker".into(), "Docker".into());
+    let f = run(&i);
+    let j = kind(&f, FindingKind::Jump);
+    assert_eq!(j.len(), 1, "{f:#?}");
+    assert_eq!(j[0].title, "Docker grew 15 GB since Tuesday");
+}

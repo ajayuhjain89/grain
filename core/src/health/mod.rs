@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 mod baseline;
 mod findings;
+pub mod forecast;
 #[cfg(test)]
 mod tests;
 
@@ -88,6 +89,9 @@ pub struct HealthInput {
     pub actions: HashMap<String, SuggestedAction>,
     /// Owner or folder key to a ready sentence on what grew ("Mostly images.").
     pub details: HashMap<String, String>,
+    /// Owner key (a bundle id, say) to its display name ("Docker"); keys
+    /// without an entry are shown as they are.
+    pub owner_names: HashMap<String, String>,
     /// What the build-artifacts finding opens.
     pub build_action: Option<SuggestedAction>,
 }

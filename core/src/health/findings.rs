@@ -21,8 +21,12 @@ fn weekday(day: u32) -> &'static str {
     WEEKDAYS[((u64::from(day) + 4) % 7) as usize]
 }
 
-fn name_of(key: &str) -> &str {
-    if key.starts_with('/') || key.starts_with('~') {
+/// What to call `key`: its mapped owner name, a folder's last component,
+/// or the key itself.
+fn name_of<'a>(input: &'a HealthInput, key: &'a str) -> &'a str {
+    if let Some(n) = input.owner_names.get(key) {
+        n
+    } else if key.starts_with('/') || key.starts_with('~') {
         key.trim_end_matches('/').rsplit('/').next().unwrap_or(key)
     } else {
         key
@@ -186,7 +190,7 @@ fn jump_finding(j: Jump, input: &HealthInput) -> Finding {
     Finding {
         id: FindingKind::Jump.id(&j.key),
         kind: FindingKind::Jump,
-        title: format!("{} grew {} {window}", name_of(&j.key), size(j.grew)),
+        title: format!("{} grew {} {window}", name_of(input, &j.key), size(j.grew)),
         key: j.key,
         explanation,
         evidence: ev,
@@ -229,7 +233,7 @@ fn caches(input: &HealthInput, now: i64) -> Vec<Finding> {
             id: FindingKind::CacheComesBack.id(folder),
             kind: FindingKind::CacheComesBack,
             key: folder.to_string(),
-            title: format!("{} keeps coming back", name_of(folder)),
+            title: format!("{} keeps coming back", name_of(input, folder)),
             explanation: format!(
                 "Grain cleared {} on {}, and {} is already back. The app recreates it, so cleaning it again won't last.",
                 size(c.bytes),
@@ -386,7 +390,7 @@ fn writers(input: &HealthInput) -> Vec<Finding> {
             id: FindingKind::BackgroundWriter.id(&w.owner),
             kind: FindingKind::BackgroundWriter,
             key: w.owner.clone(),
-            title: format!("{} is writing a lot in the background", w.owner),
+            title: format!("{} is writing a lot in the background", name_of(input, &w.owner)),
             explanation: format!(
                 "It wrote about {} in the last hour while you were using something else. It usually writes about {} an hour.",
                 size(w.hour_growth),
