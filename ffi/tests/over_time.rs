@@ -1,0 +1,650 @@
+//! Storage over time over the bridge: daily samples, Growth, Live activity,
+//! Storage Health, the forecast and the notification requests. Run with the
+//! `test-hooks` feature:
+//! `cargo test -p grain-ffi --features test-hooks --test over_time`.
+//!
+//! Every engine here has its own temp data dir; fixture mode keeps its
+//! history in `<data dir>/history-fixture.v1.log`, which some tests seed
+//! before the engine opens it.
+
+use grain_core::history::{DailySample, HistoryStore};
+use grain_core::testkit::Fixture;
+use grain_ffi::{
+    ActivityBy, ActivityRange, Engine, EngineConfig, FfiError, FsChangeRecord, GrowthBy,
+    GrowthRange, NotifyKind, NotifyKinds, OverTimeSettings, Route, SampleReason, ScanListener,
+    ScanProgressInfo, ScanRequest, ScanSummary,
+};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const GB: u64 = 1_000_000_000;
+const MB: u64 = 1_000_000;
+const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn today() -> u32 {
+    (now() / DAY) as u32
+}
+
+fn fixture() -> Fixture {
+    let mut f = Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    f.file("Media/clip.mov", 400_000)
+        .file("Docs/report.pdf", 90_000)
+        .file("Plain/readme.txt", 10_000);
+    f
+}
+
+fn engine_for(f: &Fixture, data: &Path) -> Arc<Engine> {
+    Engine::new(EngineConfig {
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        fixture_root: Some(f.root().to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+    .expect("engine")
+}
+
+fn history_file(data: &Path) -> PathBuf {
+    data.join("history-fixture.v1.log")
+}
+
+/// Write `samples` where fixture mode's engine reads its history.
+fn seed(data: &Path, samples: Vec<DailySample>) {
+    let (mut store, _) = HistoryStore::open(&history_file(data));
+    for s in samples {
+        store.append_sample(s).unwrap();
+    }
+    store.flush().unwrap();
+}
+
+fn sample(day: u32, used: u64, free: u64, owners: &[(&str, u64)]) -> DailySample {
+    DailySample {
+        day,
+        taken_at: i64::from(day) * DAY + 43_200,
+        used,
+        free,
+        purgeable: 0,
+        freed_by_grain: 0,
+        reclaimable: 0,
+        categories: vec![],
+        owners: owners.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        folders: vec![],
+    }
+}
+
+/// 48 days ending today: Docker grows 1 GB a week, then 15 GB in the last
+/// 2 days; used space follows it. With `two`, "AI models" jumps too.
+fn docker_jump(two: bool) -> Vec<DailySample> {
+    let t = today();
+    (0..=47u32)
+        .map(|d| {
+            let docker = if d <= 45 {
+                10 * GB + u64::from(d) * GB / 7
+            } else {
+                10 * GB + 45 * GB / 7 + 15 * GB * u64::from(d - 45) / 2
+            };
+            let ai = if two && d > 45 { 30 * GB } else { 5 * GB };
+            sample(
+                t - 47 + d,
+                100 * GB + docker + ai,
+                300 * GB,
+                &[("Docker", docker), ("AI models", ai)],
+            )
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Recorder {
+    done: Mutex<Option<Result<ScanSummary, FfiError>>>,
+    cv: Condvar,
+}
+
+impl Recorder {
+    fn wait(&self) -> ScanSummary {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut done = self.done.lock().unwrap();
+        while done.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the scan never ended");
+            done = self.cv.wait_timeout(done, left).unwrap().0;
+        }
+        done.clone().unwrap().expect("scan finished")
+    }
+}
+
+impl ScanListener for Recorder {
+    fn on_progress(&self, _p: ScanProgressInfo) {}
+    fn on_finished(&self, s: ScanSummary) {
+        *self.done.lock().unwrap() = Some(Ok(s));
+        self.cv.notify_all();
+    }
+    fn on_failed(&self, e: FfiError) {
+        *self.done.lock().unwrap() = Some(Err(e));
+        self.cv.notify_all();
+    }
+}
+
+fn scan(engine: &Engine) -> ScanSummary {
+    let rec = Arc::new(Recorder::default());
+    engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .expect("start");
+    rec.wait()
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Scan, and wait for the scan-end sample.
+fn scan_and_sample(engine: &Engine) {
+    scan(engine);
+    wait_until("the scan-end sample", || {
+        engine
+            .growth(GrowthRange::Week, GrowthBy::App)
+            .unwrap()
+            .points
+            .len()
+            == 1
+    });
+}
+
+fn change(path: &Path) -> FsChangeRecord {
+    FsChangeRecord {
+        path: path.to_string_lossy().into_owned(),
+        flags: 0,
+        id: 0,
+    }
+}
+
+fn grow(engine: &Engine, folder: &Path, name: &str, bytes: usize) {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join(name), vec![7u8; bytes]).unwrap();
+    let s = engine.apply_changes(vec![change(folder)], 0).unwrap();
+    assert!(s.grew > 0, "{s:?}");
+}
+
+fn only(kinds: NotifyKinds) -> OverTimeSettings {
+    OverTimeSettings {
+        notify: kinds,
+        ..OverTimeSettings::default()
+    }
+}
+
+const NONE: NotifyKinds = NotifyKinds {
+    fast_growth: false,
+    low_space: false,
+    health: false,
+    weekly: false,
+    new_reclaimable: false,
+};
+
+fn weekday(day: u32) -> &'static str {
+    [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ][((day + 4) % 7) as usize]
+}
+
+#[test]
+fn scan_end_records_a_sample() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan_and_sample(&engine);
+    let g = engine.growth(GrowthRange::Week, GrowthBy::App).unwrap();
+    let p = &g.points[0];
+    assert_eq!(p.day, today());
+    assert!(p.used > 0 && p.free > 0, "{p:?}");
+    assert!(g.recording_since.is_some());
+    // Flushed at the sample: the file holds it.
+    let (store, _) = HistoryStore::open(&history_file(data.path()));
+    assert_eq!(store.samples().len(), 1);
+    assert!(store.samples()[0]
+        .folders
+        .iter()
+        .any(|(p, _)| p.ends_with("/Media")));
+}
+
+#[test]
+fn launch_seeds_day_zero_once() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    // Nothing loaded: nothing to sample.
+    assert!(engine.record_sample(SampleReason::Launch).is_err());
+    // A snapshot from an earlier version of Grain (no history yet).
+    let walked = grain_core::scan::scan(
+        &grain_core::scan::ScanOptions::new(f.root()),
+        &grain_core::scan::NoProgress,
+        &grain_core::scan::CancelToken::new(),
+    )
+    .unwrap();
+    grain_core::index::snapshot::save(&walked.index, 1, &data.path().join("snapshots/fixture.bin"))
+        .unwrap();
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    engine.record_sample(SampleReason::Launch).unwrap();
+    let (store, _) = HistoryStore::open(&history_file(data.path()));
+    assert_eq!(store.samples().len(), 1);
+    let first = store.samples()[0].clone();
+    assert_eq!(first.day, today());
+    assert!(first.used > 0);
+    // Today has a sample now: a second launch takes none.
+    std::thread::sleep(Duration::from_millis(1_100));
+    engine.record_sample(SampleReason::Launch).unwrap();
+    engine.flush_history();
+    let (store, _) = HistoryStore::open(&history_file(data.path()));
+    assert_eq!(store.samples().len(), 1);
+    assert_eq!(store.samples()[0].taken_at, first.taken_at);
+    let g = engine.growth(GrowthRange::Week, GrowthBy::App).unwrap();
+    assert_eq!(g.points.len(), 1);
+}
+
+#[test]
+fn new_reclaimable_over_20_gb_notifies_when_enabled() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan_and_sample(&engine);
+    let kinds = NotifyKinds {
+        new_reclaimable: true,
+        ..NONE
+    };
+    engine.set_over_time_settings(only(kinds));
+    engine.debug_override_reclaimable(Some(GB)).unwrap();
+    engine.record_sample(SampleReason::ScanEnd).unwrap();
+    assert!(engine.pending_notifications(now(), false).is_empty());
+    // +21 GB since the previous sample.
+    engine.debug_override_reclaimable(Some(22 * GB)).unwrap();
+    engine.record_sample(SampleReason::ScanEnd).unwrap();
+    let n = engine.pending_notifications(now(), false);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].kind, NotifyKind::NewReclaimable);
+    assert_eq!(n[0].route, Route::Suggestions);
+    assert!(n[0].body.contains("21 GB"), "{n:?}");
+    // Sent: not again.
+    assert!(engine.pending_notifications(now(), false).is_empty());
+    // A rise of 1 GB is nothing new; and with the kind off nothing comes.
+    engine.debug_override_reclaimable(Some(23 * GB)).unwrap();
+    engine.record_sample(SampleReason::ScanEnd).unwrap();
+    assert!(engine
+        .pending_notifications(now() + DAY + 60, false)
+        .is_empty());
+    engine.set_over_time_settings(only(NONE));
+    engine.debug_override_reclaimable(Some(60 * GB)).unwrap();
+    engine.record_sample(SampleReason::ScanEnd).unwrap();
+    assert!(engine
+        .pending_notifications(now() + 2 * DAY, false)
+        .is_empty());
+}
+
+#[test]
+fn growth_by_app_lists_the_biggest_changes_first_with_shrinks_after() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let t = today();
+    seed(
+        data.path(),
+        vec![
+            sample(
+                t - 3,
+                100 * GB,
+                200 * GB,
+                &[
+                    ("A", 10 * GB),
+                    ("B", 10 * GB),
+                    ("C", 10 * GB),
+                    ("D", 10 * GB),
+                    ("E", 3 * GB),
+                ],
+            ),
+            sample(
+                t - 1,
+                103 * GB + 500 * MB,
+                196 * GB + 500 * MB,
+                &[
+                    ("A", 15 * GB),
+                    ("B", 11 * GB),
+                    ("C", 8 * GB),
+                    ("D", 9 * GB + 500 * MB),
+                    ("E", 3 * GB),
+                ],
+            ),
+        ],
+    );
+    let engine = engine_for(&f, data.path());
+    let g = engine.growth(GrowthRange::Week, GrowthBy::App).unwrap();
+    let keys: Vec<&str> = g.rows.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["A", "B", "C", "D"]);
+    assert_eq!(g.rows[0].delta, 5 * GB as i64);
+    assert_eq!((g.rows[0].start, g.rows[0].end), (10 * GB, 15 * GB));
+    assert_eq!(g.rows[2].delta, -2 * GB as i64);
+    assert_eq!(g.change, (3 * GB + 500 * MB) as i64);
+    assert_eq!(g.points.len(), 2);
+    assert_eq!(g.available_ranges, vec![GrowthRange::Week]);
+}
+
+#[test]
+fn growth_with_one_sample_compares_snapshot_to_now() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan_and_sample(&engine);
+    grow(&engine, &f.root().join("Media"), "new.mov", 300_000);
+    let g = engine.growth(GrowthRange::Week, GrowthBy::Folder).unwrap();
+    assert_eq!(g.points.len(), 1);
+    let media = g
+        .rows
+        .iter()
+        .find(|r| r.key.ends_with("/Media"))
+        .unwrap_or_else(|| panic!("no Media row in {:?}", g.rows));
+    assert!(media.delta >= 300_000, "{media:?}");
+    assert_eq!(media.name, "Media");
+    assert!(media.node.is_some());
+    assert_eq!(g.rows[0].key, media.key, "{:?}", g.rows);
+    // By category it shows as Videos.
+    let c = engine
+        .growth(GrowthRange::Week, GrowthBy::Category)
+        .unwrap();
+    assert!(
+        c.rows
+            .iter()
+            .any(|r| r.name == "Videos" && r.delta >= 300_000),
+        "{c:?}"
+    );
+    assert!(c.by_category_ring.iter().any(|s| s.name == "Videos"));
+}
+
+#[test]
+fn since_last_open_needs_12_hours_and_100_mb() {
+    let f = fixture();
+    let n = now();
+    let at = |t: i64, used: u64, xcode: u64| DailySample {
+        taken_at: t,
+        day: (t / DAY) as u32,
+        ..sample(
+            0,
+            used,
+            500 * GB - used,
+            &[("Xcode", xcode), ("Music", 5 * GB)],
+        )
+    };
+    let data = tempfile::tempdir().unwrap();
+    seed(
+        data.path(),
+        vec![
+            at(n - 3 * DAY, 100 * GB, 20 * GB),
+            at(n - 60, 103 * GB + 200 * MB, 22 * GB + 100 * MB),
+        ],
+    );
+    let engine = engine_for(&f, data.path());
+    assert_eq!(engine.since_last_open(n - 6 * HOUR), None, "under 12 hours");
+    let s = engine.since_last_open(n - 3 * DAY + 60).expect("a card");
+    let day = ((n - 3 * DAY) / DAY) as u32;
+    assert_eq!(
+        s.line,
+        format!("Since {}: +3.2 GB, mostly Xcode (+2.1 GB)", weekday(day))
+    );
+    assert_eq!(s.delta, (3 * GB + 200 * MB) as i64);
+
+    let small = tempfile::tempdir().unwrap();
+    seed(
+        small.path(),
+        vec![
+            at(n - 3 * DAY, 100 * GB, 20 * GB),
+            at(n - 60, 100 * GB + 60 * MB, 20 * GB + 60 * MB),
+        ],
+    );
+    let engine = engine_for(&f, small.path());
+    assert_eq!(
+        engine.since_last_open(n - 3 * DAY + 60),
+        None,
+        "under 100 MB"
+    );
+}
+
+/// A fixture with an app bundle, `Applications/Foo.app` (com.example.foo).
+fn app_fixture() -> Fixture {
+    let mut f = Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    f.file("Applications/Foo.app/Contents/MacOS/Foo", 100_000)
+        .file("Applications/Foo.app/Contents/Resources/a.bin", 10_000)
+        .file("Docs/report.pdf", 90_000);
+    std::fs::write(
+        f.root().join("Applications/Foo.app/Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.example.foo</string>
+<key>CFBundleName</key><string>Foo</string>
+</dict></plist>
+"#,
+    )
+    .unwrap();
+    f
+}
+
+#[test]
+fn activity_marks_background_owners_from_set_frontmost() {
+    let f = app_fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan_and_sample(&engine);
+    let resources = f.root().join("Applications/Foo.app/Contents/Resources");
+    // Nothing known about the apps in front: no background flag.
+    grow(&engine, &resources, "b.bin", 50_000);
+    let a = engine
+        .live_activity(ActivityBy::App, ActivityRange::Hour)
+        .unwrap();
+    let foo = a.rows.iter().find(|r| r.name == "Foo").expect("Foo grows");
+    assert_eq!(foo.key, "com.example.foo");
+    assert!(!foo.background, "{foo:?}");
+    assert!(foo.last_10_min >= 50_000);
+    assert!(foo.node.is_some());
+    assert!(a.today_total >= 50_000);
+    assert!(!a.live_off);
+    assert_eq!(a.timeline.len(), 60);
+    // Another app in front: Foo writes in the background.
+    engine.set_frontmost(
+        Some("com.example.other".into()),
+        vec!["com.example.foo".into()],
+    );
+    grow(&engine, &resources, "c.bin", 50_000);
+    let a = engine
+        .live_activity(ActivityBy::App, ActivityRange::Hour)
+        .unwrap();
+    let foo = a.rows.iter().find(|r| r.name == "Foo").unwrap();
+    assert!(foo.background, "{foo:?}");
+    // By folder: the app bundle is the attribution folder.
+    let a = engine
+        .live_activity(ActivityBy::Folder, ActivityRange::Day)
+        .unwrap();
+    assert!(a.rows.iter().any(|r| r.key.ends_with("/Foo.app")), "{a:?}");
+    assert_eq!(a.timeline.len(), 144);
+}
+
+#[test]
+fn health_shows_the_fixture_jump() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), docker_jump(false));
+    let engine = engine_for(&f, data.path());
+    let h = engine.health().unwrap();
+    assert_eq!(h.status_line, "1 thing looks unusual", "{h:#?}");
+    let j = &h.unusual[0];
+    assert_eq!(j.id, "jump:Docker");
+    assert!(j.title.starts_with("Docker grew "), "{j:?}");
+    assert!(
+        j.explanation
+            .ends_with("It usually grows about 1 GB a week."),
+        "{j:?}"
+    );
+    assert!(j.has_baseline);
+    assert!(j.evidence.iter().any(|e| e.label == "Usually"));
+    assert_eq!(h.forecast.text, "Not filling up soon");
+    assert!(h.recording_since.is_some());
+    assert!(h.dismissed.is_empty() && h.resolved.is_empty());
+}
+
+#[test]
+fn dismiss_and_restore_round_trip() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), docker_jump(false));
+    let engine = engine_for(&f, data.path());
+    assert_eq!(engine.health().unwrap().unusual.len(), 1);
+    engine.dismiss_finding("jump:Docker".into());
+    let h = engine.health().unwrap();
+    assert!(h.unusual.is_empty());
+    assert_eq!(h.dismissed.len(), 1);
+    assert_eq!(h.status_line, "Storage is behaving normally");
+    // Kept across launches (the log is flushed).
+    drop(engine);
+    let engine = engine_for(&f, data.path());
+    assert_eq!(engine.health().unwrap().dismissed.len(), 1);
+    engine.restore_finding("jump:Docker".into());
+    let h = engine.health().unwrap();
+    assert_eq!(h.unusual.len(), 1);
+    assert!(h.dismissed.is_empty());
+}
+
+#[test]
+fn notifications_rate_limited_per_kind() {
+    // Fast growth: two alerts in 10 minutes, one request.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan_and_sample(&engine);
+    engine.set_over_time_settings(OverTimeSettings {
+        alert_bytes: 100_000,
+        notify: NotifyKinds {
+            fast_growth: true,
+            ..NONE
+        },
+        ..OverTimeSettings::default()
+    });
+    grow(&engine, &f.root().join("Media"), "a.mov", 200_000);
+    grow(&engine, &f.root().join("Docs"), "b.pdf", 300_000);
+    let alerts = engine.recent_alerts();
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+    let n = engine.pending_notifications(now(), false);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].kind, NotifyKind::FastGrowth);
+    assert_eq!(n[0].route, Route::LiveActivity);
+    assert!(n[0].body.contains("grew"), "{n:?}");
+    assert!(engine.pending_notifications(now() + 60, false).is_empty());
+
+    // Health: at most one a day.
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), docker_jump(true));
+    let engine = engine_for(&f, data.path());
+    engine.set_over_time_settings(only(NotifyKinds {
+        health: true,
+        ..NONE
+    }));
+    assert_eq!(engine.health().unwrap().unusual.len(), 2);
+    let t = now();
+    let first = engine.pending_notifications(t, false);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].kind, NotifyKind::Health);
+    assert_eq!(first[0].route, Route::Health);
+    assert!(engine.pending_notifications(t + HOUR, false).is_empty());
+    let next = engine.pending_notifications(t + DAY + 60, false);
+    assert_eq!(next.len(), 1, "{next:?}");
+    assert_ne!(next[0].id, first[0].id);
+}
+
+#[test]
+fn no_notifications_during_a_scan() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), docker_jump(false));
+    let engine = engine_for(&f, data.path());
+    assert!(engine.pending_notifications(now(), true).is_empty());
+    // Held back, not dropped.
+    let n = engine.pending_notifications(now(), false);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].kind, NotifyKind::Health);
+}
+
+#[test]
+fn disabled_kinds_never_notify() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    // A jump, and free space under 10 %.
+    let mut s = docker_jump(false);
+    for x in &mut s {
+        x.free = 10 * GB;
+    }
+    seed(data.path(), s);
+    let engine = engine_for(&f, data.path());
+    engine.set_over_time_settings(only(NONE));
+    assert_eq!(engine.health().unwrap().unusual.len(), 2);
+    assert!(engine.pending_notifications(now(), false).is_empty());
+    // On again: both kinds come.
+    engine.set_over_time_settings(only(NotifyKinds {
+        low_space: true,
+        health: true,
+        ..NONE
+    }));
+    let mut kinds: Vec<NotifyKind> = engine
+        .pending_notifications(now(), false)
+        .iter()
+        .map(|n| n.kind)
+        .collect();
+    kinds.sort_by_key(|k| *k as u8);
+    assert_eq!(kinds, vec![NotifyKind::LowSpace, NotifyKind::Health]);
+}
+
+#[test]
+fn weekly_summary_text() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let t = today();
+    // 4 GB a week, all Photos; 86 GB free: about 150 days.
+    let s: Vec<DailySample> = (0..=20u32)
+        .map(|d| {
+            let photos = 50 * GB + u64::from(d) * 4 * GB / 7;
+            sample(
+                t - 20 + d,
+                100 * GB + photos,
+                86 * GB,
+                &[("Photos", photos), ("Music", 5 * GB)],
+            )
+        })
+        .collect();
+    seed(data.path(), s);
+    let engine = engine_for(&f, data.path());
+    engine.set_over_time_settings(only(NotifyKinds {
+        weekly: true,
+        ..NONE
+    }));
+    let n = engine.pending_notifications(now(), false);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(n[0].kind, NotifyKind::Weekly);
+    assert_eq!(n[0].route, Route::Growth);
+    assert_eq!(
+        n[0].body,
+        "This week: +4 GB, mostly Photos. Full in about 5 months."
+    );
+    // Once a week.
+    assert!(engine
+        .pending_notifications(now() + 3 * DAY, false)
+        .is_empty());
+}

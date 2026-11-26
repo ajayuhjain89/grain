@@ -618,6 +618,15 @@ fn record_trashed(
         }
         crate::dupes::start(shared, &loaded);
     }
+    // The Trash grows by what went in: Grain's own doing, not the user's
+    // apps' (Live activity takes it out).
+    for item in &items {
+        crate::over_time::note_own_change(
+            shared,
+            Path::new(&item.trash_path).parent(),
+            i64::try_from(item.bytes).unwrap_or(i64::MAX),
+        );
+    }
     // Learn from the trash ("Trash ×1.1"), and remember each group for a
     // Put back.
     if let Ok(entries) = &appended {
@@ -682,6 +691,14 @@ fn record_put_back(shared: &Shared, ids: &[String]) -> Result<(), FfiError> {
     }
     if marked.is_ok() {
         crate::relevance::learn_put_back(shared, ids);
+        // The Trash shrinks by what came back: Grain's own doing.
+        let entries = history.as_ref().ok().and_then(|h| h.entries().ok());
+        for e in entries.unwrap_or_default() {
+            if ids.contains(&e.id) && e.can_put_back() {
+                let bytes = i64::try_from(e.bytes).unwrap_or(i64::MAX);
+                crate::over_time::note_own_change(shared, e.trash.parent(), -bytes);
+            }
+        }
     }
     marked
 }

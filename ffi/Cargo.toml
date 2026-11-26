@@ -64,3 +64,8 @@ required-features = ["test-hooks"]
 name = "dupes"
 path = "tests/dupes.rs"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "over_time"
+path = "tests/over_time.rs"
+required-features = ["test-hooks"]

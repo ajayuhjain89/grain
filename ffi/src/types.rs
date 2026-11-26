@@ -1361,3 +1361,363 @@ pub struct ChangeSummary {
     pub grew: i64,
     pub state: LiveState,
 }
+
+/// Why a daily sample is taken (`Engine::record_sample`).
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleReason {
+    /// A full scan finished (the engine records this one itself).
+    ScanEnd,
+    /// Once a day from the live index.
+    Daily,
+    /// The app quits.
+    Quit,
+    /// The app started (after the catch-up): only when today has no
+    /// sample. The first one ever is day 0, from the loaded snapshot.
+    Launch,
+}
+
+/// The Growth screen's range.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowthRange {
+    Week,
+    Month,
+    ThreeMonths,
+    Year,
+}
+
+/// What Growth's "What grew" list is by.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowthBy {
+    App,
+    Folder,
+    Category,
+}
+
+/// One day of the Growth chart.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct GrowthPoint {
+    /// Days since the Unix epoch, local time.
+    pub day: u32,
+    pub used: u64,
+    pub free: u64,
+    /// Bytes Grain freed that day (a marker: "Freed 4 GB with Grain").
+    pub freed_by_grain: u64,
+}
+
+/// One line of "What grew".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct GrowthRow {
+    /// The owner key (a bundle id or a label), the folder's path, or the
+    /// category number.
+    pub key: String,
+    pub name: String,
+    /// What the chevron flies to, when it is in the current index.
+    pub node: Option<NodeRef>,
+    pub start: u64,
+    pub end: u64,
+    pub delta: i64,
+}
+
+/// One slice of an inspector ring.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct RingSlice {
+    pub name: String,
+    pub bytes: u64,
+    /// "category:<n>" (the `Category` discriminant), "owner:<key>", or
+    /// "other" for "Everything else".
+    pub colour_key: String,
+}
+
+/// The Growth screen.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct Growth {
+    /// One per recorded day in the range, oldest first. Gaps are gaps.
+    pub points: Vec<GrowthPoint>,
+    /// Used space at the end minus at the start ("+12 GB in 30 days").
+    pub change: i64,
+    /// Growth largest first, then shrinks largest first; unchanged left
+    /// out. With fewer than 2 samples: the first sample (day 0, the
+    /// snapshot at load) against the index now.
+    pub rows: Vec<GrowthRow>,
+    /// "26 Nov"; `None` before the first sample.
+    pub recording_since: Option<String>,
+    /// The ranges with history to show (Week always).
+    pub available_ranges: Vec<GrowthRange>,
+    /// Growth by category over the range, largest first.
+    pub by_category_ring: Vec<RingSlice>,
+}
+
+/// The "Since you last opened Grain" card.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct SinceLastOpen {
+    /// "Since Monday: +3.2 GB, mostly Xcode (+2.1 GB)".
+    pub line: String,
+    pub delta: i64,
+}
+
+/// What Live activity's list is by.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityBy {
+    App,
+    Folder,
+}
+
+/// Live activity's timeline range.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityRange {
+    /// Per minute, the last hour.
+    Hour,
+    /// Per 10 minutes, the last day.
+    Day,
+    /// Per hour, the last 7 days.
+    Week,
+}
+
+/// One folder (or owner) growing now.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ActivityRow {
+    /// The attribution folder's path (by folder) or the owner key (by app;
+    /// a folder's path when no owner holds it). Stable across refreshes.
+    pub key: String,
+    pub name: String,
+    pub node: Option<NodeRef>,
+    pub last_10_min: i64,
+    pub rate_per_min: i64,
+    /// The last 30 minutes, per minute, oldest first.
+    pub sparkline: Vec<i64>,
+    pub growing_fast: bool,
+    pub background: bool,
+}
+
+/// One owner's part of a timeline column.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct TimelineStack {
+    /// An owner or folder name, or "Everything else".
+    pub name: String,
+    pub bytes: i64,
+}
+
+/// One column of the timeline.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct TimelineColumn {
+    /// Unix seconds.
+    pub start: i64,
+    /// The top 5 owners of the range, then "Everything else"; empty parts
+    /// left out.
+    pub stacks: Vec<TimelineStack>,
+}
+
+/// The Live activity screen.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct Activity {
+    /// What grew or shrank in the last hour, fastest first. Empty: "Nothing
+    /// is growing right now."
+    pub rows: Vec<ActivityRow>,
+    pub timeline: Vec<TimelineColumn>,
+    /// Since local midnight.
+    pub today_total: i64,
+    pub today_ring: Vec<RingSlice>,
+    /// The app paused live updates: "Live updates are off".
+    pub live_off: bool,
+}
+
+/// One fast-growth alert ("Recent alerts").
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct AlertInfo {
+    pub id: String,
+    pub at: i64,
+    /// The attribution folder's path.
+    pub folder: String,
+    /// The owner's name, else the folder's.
+    pub name: String,
+    pub owner: Option<String>,
+    pub bytes: u64,
+    pub window_secs: i64,
+    /// "Docker's data grew 6.2 GB in the last 10 minutes."
+    pub title: String,
+    pub node: Option<NodeRef>,
+}
+
+/// How readily Storage Health flags a sudden jump.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sensitivity {
+    Low,
+    Normal,
+    High,
+}
+
+/// Which finding.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingKindRec {
+    Jump,
+    CacheComesBack,
+    BuildArtifacts,
+    FreeSpaceFalling,
+    LowSpace,
+    BackgroundWriter,
+}
+
+/// Where a piece of evidence comes from.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceSourceRec {
+    DailySizes,
+    LiveGrowth,
+    CleanupHistory,
+    FreeSpace,
+}
+
+/// One evidence row of a finding.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct FindingEvidence {
+    pub label: String,
+    pub value: String,
+    pub source: EvidenceSourceRec,
+    /// "since Tuesday", "last 30 days".
+    pub window: String,
+}
+
+/// What a finding's button does.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq, Eq)]
+pub enum FindingAction {
+    /// Open this suggestion (`SuggestionRow::id`).
+    OpenSuggestion {
+        id: String,
+    },
+    /// Open this Junk rule.
+    OpenJunkRule {
+        rule_id: String,
+    },
+    /// Fly to it in the map; `node` when it is in the current index.
+    ShowInMap {
+        path: String,
+        node: Option<NodeRef>,
+    },
+    OpenSuggestions,
+    /// No button.
+    Nothing,
+}
+
+/// One Storage Health finding.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct FindingInfo {
+    /// For `dismiss_finding` / `restore_finding`.
+    pub id: String,
+    pub kind: FindingKindRec,
+    pub title: String,
+    pub explanation: String,
+    pub evidence: Vec<FindingEvidence>,
+    pub action: FindingAction,
+    /// False: "No baseline yet" applies.
+    pub has_baseline: bool,
+}
+
+/// The forecast line.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ForecastInfo {
+    /// "Full in about 4 months", "Not filling up", "Forecast after 2 weeks
+    /// of recording".
+    pub text: String,
+    /// Days until full, when it fills up within 2 years.
+    pub days: Option<u32>,
+}
+
+/// The Storage Health screen.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct HealthInfo {
+    /// "Storage is behaving normally", "2 things look unusual".
+    pub status_line: String,
+    pub unusual: Vec<FindingInfo>,
+    /// Findings worth listing that aren't unusual (build artifacts).
+    pub other: Vec<FindingInfo>,
+    pub dismissed: Vec<FindingInfo>,
+    /// "Recently resolved" (7 days); their explanation and evidence are
+    /// empty.
+    pub resolved: Vec<FindingInfo>,
+    pub forecast: ForecastInfo,
+    /// Where the last 30 days' growth went, by category.
+    pub growth_ring_30d: Vec<RingSlice>,
+    pub recording_since: Option<String>,
+}
+
+/// Which notifications are on (Settings › Notifications).
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotifyKinds {
+    pub fast_growth: bool,
+    pub low_space: bool,
+    pub health: bool,
+    pub weekly: bool,
+    pub new_reclaimable: bool,
+}
+
+impl Default for NotifyKinds {
+    fn default() -> Self {
+        NotifyKinds {
+            fast_growth: true,
+            low_space: true,
+            health: true,
+            weekly: false,
+            new_reclaimable: false,
+        }
+    }
+}
+
+/// Settings for alerts, Storage Health and notifications.
+#[derive(uniffi::Record, Debug, Clone, Copy, PartialEq)]
+pub struct OverTimeSettings {
+    /// Fast-growth alert amount (default 5 GB)...
+    pub alert_bytes: u64,
+    /// ...within this window (default 600 s).
+    pub alert_window_secs: i64,
+    /// Free space below this share of capacity is low (default 0.10).
+    pub low_space_ratio: f64,
+    pub sensitivity: Sensitivity,
+    /// Build-artifact growth in 30 days worth a finding (default 10 GB).
+    pub build_bytes: u64,
+    pub notify: NotifyKinds,
+    /// `TimeZone.current.secondsFromGMT()`: day boundaries and day names.
+    pub tz_offset_secs: i32,
+}
+
+impl Default for OverTimeSettings {
+    fn default() -> Self {
+        OverTimeSettings {
+            alert_bytes: 5_000_000_000,
+            alert_window_secs: 600,
+            low_space_ratio: 0.10,
+            sensitivity: Sensitivity::Normal,
+            build_bytes: 10_000_000_000,
+            notify: NotifyKinds::default(),
+            tz_offset_secs: 0,
+        }
+    }
+}
+
+/// A kind of notification.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotifyKind {
+    FastGrowth,
+    LowSpace,
+    Health,
+    Weekly,
+    NewReclaimable,
+}
+
+/// The screen a notification opens.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    LiveActivity,
+    Health,
+    Suggestions,
+    Growth,
+}
+
+/// A notification for Swift to deliver.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct NotificationRequest {
+    /// Stable: use it as the notification's identifier.
+    pub id: String,
+    pub kind: NotifyKind,
+    pub title: String,
+    pub body: String,
+    pub route: Route,
+}

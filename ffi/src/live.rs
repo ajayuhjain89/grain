@@ -181,7 +181,7 @@ impl LiveShared {
         self.clock.clone()
     }
 
-    fn state(&self) -> LiveState {
+    pub(crate) fn state(&self) -> LiveState {
         let s = lock(&self.state);
         match &s.rescan {
             Some(reason) => LiveState::NeedsRescan {
@@ -354,14 +354,9 @@ fn apply_changes(
     };
     let grew = i64::try_from(checked::root_bytes(&content.index)).unwrap_or(i64::MAX)
         - i64::try_from(before).unwrap_or(i64::MAX);
-    let growth: Vec<(String, i64)> = applied
+    let growth: Vec<(grain_core::index::NodeId, i64)> = applied
         .as_ref()
-        .map(|a| {
-            a.growth
-                .iter()
-                .map(|&(id, g)| (checked::display(&content.index, id), g))
-                .collect()
-        })
+        .map(|a| a.growth.clone())
         .unwrap_or_default();
     content.advance_applied(last_event_id);
     if applied.as_ref().is_some_and(|a| !a.changed_anything()) {

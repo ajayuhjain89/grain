@@ -446,3 +446,46 @@ pub(crate) fn files_below(
     }
     Some(out)
 }
+
+/// The topmost build-output and dependency folders (a project's `target`,
+/// `node_modules`, ...): live folders whose project part is one of those
+/// and whose parent's isn't.
+pub(crate) fn build_roots(index: &Index) -> Vec<NodeId> {
+    const DEPENDENCIES: u8 = grain_core::classify::ProjectPart::Dependencies as u8;
+    const BUILD_OUTPUT: u8 = grain_core::classify::ProjectPart::BuildOutput as u8;
+    let build = |part: u8| part == DEPENDENCIES || part == BUILD_OUTPUT;
+    index
+        .ids()
+        .filter(|&id| {
+            let Some(n) = index.try_node(id) else {
+                return false;
+            };
+            if !n.is_dir() || n.has(flags::REMOVED) || !build(n.part) {
+                return false;
+            }
+            parent(index, id)
+                .and_then(|p| index.try_node(p))
+                .is_none_or(|p| !build(p.part))
+        })
+        .collect()
+}
+
+/// Every app bundle with an id: `(bundle id, the name it shows, its node)`.
+/// The name is the bundle's display name, else its name, else its file
+/// name without ".app".
+pub(crate) fn bundle_names(index: &Index) -> Vec<(String, String, NodeId)> {
+    index
+        .bundles()
+        .filter(|(id, b)| !b.id.is_empty() && index.is_live(*id))
+        .map(|(id, b)| {
+            let shown = if !b.display_name.is_empty() {
+                b.display_name.clone()
+            } else if !b.name.is_empty() {
+                b.name.clone()
+            } else {
+                name(index, id).trim_end_matches(".app").to_string()
+            };
+            (b.id.clone(), shown, id)
+        })
+        .collect()
+}

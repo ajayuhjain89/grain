@@ -284,6 +284,9 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
                 // A failed save only means the next launch scans again.
                 let _ = store::save_snapshot(&content.index, content.applied_id(), path);
             }
+            drop(content);
+            // The day's sample, from the new index (last of the day wins).
+            crate::over_time::after_scan(shared);
         }
         Err(e) => notify(|| listener.on_failed(e)),
     }

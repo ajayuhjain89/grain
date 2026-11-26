@@ -12,7 +12,9 @@
 //! Lock order: the live apply lock (`crate::live`) first; then
 //! `during_scan`; the state lock is held only to clone the `Arc` (or to
 //! install); then a generation's `content` lock; then its small mutexes
-//! (views, caches). Nothing takes `content` twice on one thread. Idle
+//! (views, caches), and the over-time mutexes (`crate::over_time`), which
+//! never take a content lock themselves. Nothing takes `content` twice on
+//! one thread. Idle
 //! compaction installs a generation while holding the old one's content
 //! read lock: nothing takes a content lock while holding the state lock.
 
@@ -85,6 +87,9 @@ pub(crate) struct Shared {
     pub(crate) rules: crate::categories::RulesShared,
     /// Live updates: their state, timers and clock (see `crate::live`).
     pub(crate) live: crate::live::LiveShared,
+    /// History, activity, Storage Health and notifications (see
+    /// `crate::over_time`).
+    pub(crate) over_time: crate::over_time::OverTimeShared,
 }
 
 /// [`EngineConfig`] with paths.
@@ -895,6 +900,7 @@ impl Engine {
                     dupes,
                     rules,
                     live,
+                    over_time: crate::over_time::OverTimeShared::new(),
                 }),
             });
             let _ = engine
