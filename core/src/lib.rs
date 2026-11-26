@@ -7,6 +7,7 @@ pub mod classify;
 pub mod dupes;
 pub mod error;
 pub mod explain;
+pub mod history;
 pub mod index;
 pub mod junk;
 pub mod layout;
