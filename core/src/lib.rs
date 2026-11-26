@@ -3,6 +3,7 @@
 
 pub mod accounting;
 pub mod actions;
+pub mod activity;
 pub mod classify;
 pub mod dupes;
 pub mod error;
