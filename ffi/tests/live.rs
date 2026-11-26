@@ -1,0 +1,498 @@
+//! Live updates over the bridge: `apply_changes`, the live state, the save
+//! cadence and idle compaction. Run with the `test-hooks` feature:
+//! `cargo test -p grain-ffi --features test-hooks --test live`.
+//!
+//! The perf check is ignored by default; `make perf` runs it optimized:
+//! `cargo test --release -p grain-ffi --features test-hooks --test live -- --ignored --nocapture --test-threads 1`
+
+use grain_core::testkit::Fixture;
+use grain_ffi::{
+    ChildrenRequest, Engine, EngineConfig, FfiError, FilterSpec, FsChangeRecord, LiveState,
+    ScanListener, ScanProgressInfo, ScanRequest, ScanSummary, SortBy,
+};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// `kFSEventStreamEventFlagMustScanSubDirs`.
+const MUST_SCAN_SUB_DIRS: u32 = 0x1;
+/// `kFSEventStreamEventFlagRootChanged`.
+const ROOT_CHANGED: u32 = 0x20;
+
+/// A fixture tree under the target's temp dir (the system temp dir has a
+/// "Temporary files" folder rule).
+fn fixture() -> Fixture {
+    let mut f = Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    f.file("Media/clip.mov", 400_000)
+        .file("Media/still.png", 120_000)
+        .file("Media/more/a.mov", 10_000)
+        .file("Media/more/b.mov", 10_000)
+        .file("Docs/report.pdf", 90_000)
+        .file("Docs/notes/plan.pdf", 30_000)
+        .file("Music/song.m4a", 60_000)
+        .file("Plain/readme.txt", 10_000);
+    f
+}
+
+/// An engine in fixture mode over `f`, with its own data dir.
+fn engine_for(f: &Fixture, data: &Path) -> Arc<Engine> {
+    Engine::new(EngineConfig {
+        data_dir: Some(data.to_string_lossy().into_owned()),
+        fixture_root: Some(f.root().to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+    .expect("engine")
+}
+
+/// Where fixture mode keeps its snapshot.
+fn fixture_snapshot(data: &Path) -> PathBuf {
+    data.join("snapshots/fixture.bin")
+}
+
+/// Save a snapshot of `f`, stamped `id`, where fixture mode looks for one.
+fn save_fixture_snapshot(f: &Fixture, data: &Path, id: u64) {
+    let result = grain_core::scan::scan(
+        &grain_core::scan::ScanOptions::new(f.root()),
+        &grain_core::scan::NoProgress,
+        &grain_core::scan::CancelToken::new(),
+    )
+    .unwrap();
+    grain_core::index::snapshot::save(&result.index, id, &fixture_snapshot(data)).unwrap();
+}
+
+#[derive(Default)]
+struct Recorder {
+    done: Mutex<Option<Result<ScanSummary, FfiError>>>,
+    cv: Condvar,
+}
+
+impl Recorder {
+    fn wait(&self) -> ScanSummary {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut done = self.done.lock().unwrap();
+        while done.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the scan never ended");
+            done = self.cv.wait_timeout(done, left).unwrap().0;
+        }
+        done.clone().unwrap().expect("scan finished")
+    }
+}
+
+impl ScanListener for Recorder {
+    fn on_progress(&self, _p: ScanProgressInfo) {}
+    fn on_finished(&self, s: ScanSummary) {
+        *self.done.lock().unwrap() = Some(Ok(s));
+        self.cv.notify_all();
+    }
+    fn on_failed(&self, e: FfiError) {
+        *self.done.lock().unwrap() = Some(Err(e));
+        self.cv.notify_all();
+    }
+}
+
+fn scan(engine: &Engine) -> ScanSummary {
+    let rec = Arc::new(Recorder::default());
+    engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .expect("start");
+    rec.wait()
+}
+
+/// Wait (in real time, bounded) until `done` holds.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn wait_for_search(engine: &Engine) {
+    wait_until("search is ready", || {
+        engine.search("x".into(), 1, None).unwrap().ready
+    });
+}
+
+/// The view of the folder holding the file `name`.
+fn folder_view_of(engine: &Engine, name: &str) -> u64 {
+    let hits = engine.search(name.into(), 10, None).unwrap();
+    let hit = hits
+        .hits
+        .iter()
+        .find(|h| h.name == name)
+        .unwrap_or_else(|| panic!("no hit {name} in {hits:?}"));
+    *engine.path_to(hit.node.unwrap()).unwrap().last().unwrap()
+}
+
+fn node_named(engine: &Engine, name: &str) -> grain_ffi::NodeRef {
+    let hits = engine.search(name.into(), 10, None).unwrap();
+    hits.hits
+        .iter()
+        .find(|h| h.name == name)
+        .unwrap_or_else(|| panic!("no hit {name} in {hits:?}"))
+        .node
+        .unwrap()
+}
+
+fn names_in(engine: &Engine, view: u64) -> Vec<String> {
+    engine
+        .children(ChildrenRequest {
+            view,
+            sort: SortBy::Name,
+            descending: false,
+            filter: FilterSpec::default(),
+            offset: 0,
+            limit: 1_000,
+        })
+        .expect("children")
+        .rows
+        .into_iter()
+        .map(|r| r.name)
+        .collect()
+}
+
+fn change(path: &Path, flags: u32, id: u64) -> FsChangeRecord {
+    FsChangeRecord {
+        path: path.to_string_lossy().into_owned(),
+        flags,
+        id,
+    }
+}
+
+fn write_file(path: &Path, bytes: usize) {
+    std::fs::write(path, vec![7u8; bytes]).unwrap();
+}
+
+/// `[saves, search builds]` started by live updates.
+fn live_counts(engine: &Engine) -> (u64, u64) {
+    let c = engine.debug_live_counts().unwrap();
+    (c[0], c[1])
+}
+
+#[test]
+fn a_created_file_shows_in_children_after_apply() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let docs_view = folder_view_of(&engine, "report.pdf");
+    assert!(!names_in(&engine, docs_view).contains(&"new.pdf".to_string()));
+    let docs = f.root().join("Docs");
+    write_file(&docs.join("new.pdf"), 50_000);
+    let summary = engine
+        .apply_changes(vec![change(&docs, 0, 42)], 42)
+        .unwrap();
+    assert!(summary.grew >= 50_000, "{summary:?}");
+    assert_eq!(summary.applied_event_id, 42);
+    assert!(matches!(summary.state, LiveState::Watching), "{summary:?}");
+    assert!(names_in(&engine, docs_view).contains(&"new.pdf".to_string()));
+}
+
+#[test]
+fn node_refs_stay_valid_across_apply() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    let readme = node_named(&engine, "readme.txt");
+    let report = node_named(&engine, "report.pdf");
+    let docs = f.root().join("Docs");
+    write_file(&docs.join("new.pdf"), 1_000);
+    std::fs::remove_file(f.root().join("Media/clip.mov")).unwrap();
+    engine
+        .apply_changes(
+            vec![change(&docs, 0, 5), change(&f.root().join("Media"), 0, 6)],
+            6,
+        )
+        .unwrap();
+    assert_eq!(engine.debug_generation().unwrap(), g);
+    // An untouched sibling and an untouched file in a synced folder.
+    assert_eq!(engine.inspect_node(readme).unwrap().title, "readme.txt");
+    assert_eq!(engine.inspect_node(report).unwrap().title, "report.pdf");
+    assert!(engine.debug_resolve(readme).is_ok());
+}
+
+#[test]
+fn applied_event_id_is_saved_with_the_snapshot_and_returned_by_live_start_id() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    save_fixture_snapshot(&f, data.path(), 7);
+    let engine = engine_for(&f, data.path());
+    assert_eq!(engine.live_start_id(), 0, "nothing loaded");
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    assert_eq!(engine.live_start_id(), 7);
+    engine.debug_save_here().unwrap();
+    let docs = f.root().join("Docs");
+    write_file(&docs.join("new.pdf"), 1_000);
+    let s = engine
+        .apply_changes(vec![change(&docs, 0, 90)], 99)
+        .unwrap();
+    assert_eq!(s.applied_event_id, 99);
+    assert_eq!(engine.live_start_id(), 99);
+    engine.save_now().unwrap();
+    let (index, id) = grain_core::index::snapshot::load(&fixture_snapshot(data.path())).unwrap();
+    assert_eq!(id, 99);
+    assert!(index.find(&docs.join("new.pdf")).is_some());
+    // An older id never moves it back.
+    let s = engine
+        .apply_changes(vec![change(&docs, 0, 50)], 50)
+        .unwrap();
+    assert_eq!(s.applied_event_id, 99);
+}
+
+#[test]
+fn save_cadence_is_at_most_every_10_minutes() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_manual_clock().unwrap();
+    scan(&engine);
+    engine.debug_save_here().unwrap();
+    let docs = f.root().join("Docs");
+    let mut id = 1;
+    let mut apply = |name: &str| {
+        write_file(&docs.join(name), 1_000);
+        id += 1;
+        engine
+            .apply_changes(vec![change(&docs, 0, id)], id)
+            .unwrap();
+    };
+    apply("a.pdf");
+    // Changes every minute for nine minutes: no save yet, and none pushed
+    // back past the first change's ten minutes.
+    for i in 0..9 {
+        engine.debug_advance_clock(60_000).unwrap();
+        apply(&format!("b{i}.pdf"));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(live_counts(&engine).0, 0, "saved before 10 minutes");
+    engine.debug_advance_clock(60_000).unwrap();
+    wait_until("the first save", || live_counts(&engine).0 == 1);
+    // Quiet: no more saves.
+    engine.debug_advance_clock(30 * 60_000).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(live_counts(&engine).0, 1, "saved with nothing changed");
+    // Another change: ten minutes after it, not sooner.
+    apply("c.pdf");
+    engine.debug_advance_clock(9 * 60_000).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(live_counts(&engine).0, 1);
+    engine.debug_advance_clock(60_000).unwrap();
+    wait_until("the second save", || live_counts(&engine).0 == 2);
+    let (_, saved) = grain_core::index::snapshot::load(&fixture_snapshot(data.path())).unwrap();
+    assert_eq!(saved, id);
+}
+
+#[test]
+fn a_burst_gives_one_stamp_per_window() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_manual_clock().unwrap();
+    scan(&engine);
+    wait_for_search(&engine);
+    engine.debug_save_here().unwrap();
+    let docs = f.root().join("Docs");
+    let mut last = None;
+    for i in 0..20u64 {
+        write_file(&docs.join(format!("burst{i}.pdf")), 1_000);
+        let s = engine
+            .apply_changes(vec![change(&docs, 0, 100 + i)], 100 + i)
+            .unwrap();
+        if let Some(prev) = last {
+            assert_eq!(s.content_version, prev + 1, "one stamp per apply");
+        }
+        last = Some(s.content_version);
+        engine.debug_advance_clock(1_000).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        live_counts(&engine),
+        (0, 0),
+        "nothing before the windows end"
+    );
+    engine.debug_advance_clock(10 * 60_000).unwrap();
+    wait_until("one save and one search build", || {
+        live_counts(&engine) == (1, 1)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(live_counts(&engine), (1, 1));
+    // The rebuilt name index has the new files.
+    wait_until("search finds the burst", || {
+        engine
+            .search("burst19".into(), 5, None)
+            .unwrap()
+            .hits
+            .iter()
+            .any(|h| h.name == "burst19.pdf")
+    });
+}
+
+#[test]
+fn dupes_restart_waits_120_s_of_quiet() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_manual_clock().unwrap();
+    scan(&engine);
+    let started = || engine.debug_dupes_runs().unwrap()[0];
+    // The scan's own check starts after `on_finished`.
+    wait_until("the scan's check starts", || started() == 1);
+    assert!(engine.debug_wait_dupes().unwrap());
+    let before = started();
+    let docs = f.root().join("Docs");
+    for i in 0..3u64 {
+        write_file(&docs.join(format!("d{i}.pdf")), 1_000);
+        engine
+            .apply_changes(vec![change(&docs, 0, i + 1)], i + 1)
+            .unwrap();
+        // 100 s between changes: never 120 s of quiet.
+        engine.debug_advance_clock(100_000).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(started(), before, "restarted after a change {i}");
+    }
+    engine.debug_advance_clock(20_000).unwrap();
+    wait_until("the check restarts", || started() == before + 1);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(started(), before + 1, "restarted once");
+}
+
+#[test]
+fn needs_rescan_on_root_changed() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    wait_for_search(&engine);
+    let docs = f.root().join("Docs");
+    let docs_view = folder_view_of(&engine, "report.pdf");
+    write_file(&docs.join("new.pdf"), 1_000);
+    let before = engine.apply_changes(Vec::new(), 1).unwrap();
+    assert!(matches!(before.state, LiveState::Watching));
+    // The batch is skipped whole, the folder change with it.
+    let s = engine
+        .apply_changes(
+            vec![change(&docs, 0, 2), change(f.root(), ROOT_CHANGED, 3)],
+            3,
+        )
+        .unwrap();
+    assert!(matches!(s.state, LiveState::NeedsRescan { .. }), "{s:?}");
+    assert_eq!(s.content_version, before.content_version);
+    assert!(matches!(engine.live_state(), LiveState::NeedsRescan { .. }));
+    assert!(!names_in(&engine, docs_view).contains(&"new.pdf".to_string()));
+    // The app's own states don't hide it.
+    engine.set_live_state(LiveState::Watching);
+    assert!(matches!(engine.live_state(), LiveState::NeedsRescan { .. }));
+    // A scan clears it.
+    scan(&engine);
+    assert!(matches!(engine.live_state(), LiveState::Watching));
+    // A whole-root rescan request is one too.
+    let s = engine
+        .apply_changes(vec![change(f.root(), MUST_SCAN_SUB_DIRS, 4)], 4)
+        .unwrap();
+    assert!(matches!(s.state, LiveState::NeedsRescan { .. }), "{s:?}");
+    // The app reports its own states.
+    scan(&engine);
+    engine.set_live_state(LiveState::Paused);
+    assert!(matches!(engine.live_state(), LiveState::Paused));
+    engine.set_live_state(LiveState::CatchingUp);
+    assert!(matches!(engine.live_state(), LiveState::CatchingUp));
+}
+
+#[test]
+fn compact_if_idle_bumps_generation_and_drops_removed() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    let g = scan(&engine).generation;
+    wait_for_search(&engine);
+    assert!(!engine.compact_if_idle().unwrap(), "nothing removed");
+    assert_eq!(engine.debug_generation().unwrap(), g);
+    let readme = node_named(&engine, "readme.txt");
+    let (len, removed) = {
+        let a = engine.debug_arena().unwrap();
+        (a[0], a[1])
+    };
+    assert_eq!(removed, 0);
+    std::fs::remove_dir_all(f.root().join("Media")).unwrap();
+    engine
+        .apply_changes(vec![change(f.root(), 0, 9)], 9)
+        .unwrap();
+    let a = engine.debug_arena().unwrap();
+    assert_eq!(a[0], len);
+    assert!(a[1] >= 5, "{a:?}");
+    assert!(engine.compact_if_idle().unwrap());
+    assert_eq!(engine.debug_generation().unwrap(), g + 1);
+    let a = engine.debug_arena().unwrap();
+    assert_eq!(a, vec![len - removed - 6, 0], "Media and its five below");
+    // Old refs are stale by design; the new generation reads as before.
+    assert!(matches!(
+        engine.debug_resolve(readme),
+        Err(FfiError::Changed { .. })
+    ));
+    assert_eq!(engine.live_start_id(), 9);
+    wait_for_search(&engine);
+    let fresh = node_named(&engine, "readme.txt");
+    assert_eq!(fresh.generation, g + 1);
+    assert!(engine
+        .search("clip".into(), 5, None)
+        .unwrap()
+        .hits
+        .is_empty());
+    assert!(!engine.compact_if_idle().unwrap(), "nothing removed again");
+}
+
+#[test]
+fn events_during_a_scan_apply_to_the_new_index() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    engine.debug_hold_scan(true).unwrap();
+    let rec = Arc::new(Recorder::default());
+    engine
+        .start_scan(ScanRequest::default(), rec.clone())
+        .unwrap();
+    // The walk is over (a fixture this small reports once, at its end) and
+    // waits: the new file is one it never saw.
+    std::thread::sleep(Duration::from_millis(200));
+    let docs = f.root().join("Docs");
+    write_file(&docs.join("during.pdf"), 1_000);
+    engine
+        .apply_changes(vec![change(&docs, 0, 11)], 11)
+        .unwrap();
+    engine.debug_hold_scan(false).unwrap();
+    let g = rec.wait().generation;
+    assert_eq!(engine.debug_generation().unwrap(), g);
+    wait_for_search(&engine);
+    let hit = node_named(&engine, "during.pdf");
+    assert_eq!(hit.generation, g);
+    assert_eq!(engine.live_start_id(), 11);
+}
+
+#[test]
+#[ignore = "perf: run optimized with `make perf`"]
+fn apply_1000_folders_under_200_ms() {
+    let mut f = Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    for i in 0..1_000 {
+        f.file(&format!("tree/d{:02}/f{i:04}/old.bin", i % 50), 4_096);
+    }
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan(&engine);
+    let mut events = Vec::new();
+    for i in 0..1_000u64 {
+        let dir = f.root().join(format!("tree/d{:02}/f{i:04}", i % 50));
+        write_file(&dir.join("new.bin"), 4_096);
+        events.push(change(&dir, 0, i + 1));
+    }
+    let started = Instant::now();
+    let s = engine.apply_changes(events, 1_000).unwrap();
+    let ms = started.elapsed().as_secs_f64() * 1_000.0;
+    println!("apply_changes over 1,000 folders: {ms:.1} ms");
+    assert!(s.grew >= 1_000 * 4_096, "{s:?}");
+    assert!(ms < 200.0, "{ms:.1} ms");
+}

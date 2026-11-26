@@ -127,6 +127,31 @@ impl Debounce {
         }
     }
 
+    /// Run `f` `delay` after now, unless it is due sooner already: a
+    /// steady stream of pokes runs it at most every `delay` (the live
+    /// cadence: the first change since the last run sets the time; later
+    /// ones don't push it back). A plain [`Debounce::poke`] can still bring
+    /// it forward.
+    pub(crate) fn poke_within(
+        self: &Arc<Self>,
+        name: &str,
+        delay: Duration,
+        f: impl Fn() + Send + 'static,
+    ) {
+        let mut state = lock(&self.state);
+        let at = self.clock.now() + delay;
+        state.due = Some(state.due.map_or(at, |due| due.min(at)));
+        if state.running {
+            return;
+        }
+        state.running = true;
+        drop(state);
+        let this = Arc::clone(self);
+        if spawn_named(name, move || this.run(f)).is_err() {
+            lock(&self.state).running = false;
+        }
+    }
+
     /// Whether its thread is running (waiting, or running `f`).
     #[cfg(test)]
     fn running(&self) -> bool {
@@ -170,20 +195,45 @@ impl Debounce {
 fn schedule_save(shared: &Arc<Shared>) {
     let worker = Arc::clone(shared);
     shared.saver.poke("grain-save", SAVE_AFTER, move || {
-        let Some(loaded) = worker.loaded() else {
-            return;
-        };
-        let content = read(&loaded.content);
-        if let Some(path) = &content.source.snapshot {
-            let _ = store::save_snapshot(&content.index, content.source.fsevents_id, path);
-        }
+        let _ = save_current(&worker);
     });
+}
+
+/// After a live update: save the snapshot at most every
+/// [`crate::live::LIVE_SAVE_EVERY`] (the first change since the last save
+/// sets the time), on the same debounce as [`schedule_save`].
+pub(crate) fn schedule_live_save(shared: &Arc<Shared>) {
+    let worker = Arc::clone(shared);
+    shared
+        .saver
+        .poke_within("grain-save", crate::live::LIVE_SAVE_EVERY, move || {
+            let _ = save_current(&worker);
+        });
+}
+
+/// Save the current generation as the snapshot, with the latest applied
+/// event id, if it is saved at all. True when it was saved. The save writes
+/// live nodes only and holds the read lock: it never changes the arena.
+pub(crate) fn save_current(shared: &Shared) -> Result<bool, FfiError> {
+    let Some(loaded) = shared.loaded() else {
+        return Ok(false);
+    };
+    let content = read(&loaded.content);
+    let Some(path) = &content.source.snapshot else {
+        return Ok(false);
+    };
+    store::save_snapshot(&content.index, content.applied_event_id, path)?;
+    shared
+        .live
+        .saves
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(true)
 }
 
 /// After `loaded`'s index changed in place, under its write lock: rederive,
 /// bump the version and drop every cache. The caller then drops the write
 /// lock and calls [`rewarm`].
-fn after_change(loaded: &Loaded, content: &mut Content) {
+pub(crate) fn after_change(loaded: &Loaded, content: &mut Content) {
     content.changed();
     loaded.projections.clear();
     loaded.caches.clear();
@@ -195,7 +245,7 @@ fn after_change(loaded: &Loaded, content: &mut Content) {
 /// read lock, so inspector and list reads don't queue behind it (final
 /// review 2, M1). A writer in between cleared the cache under its write
 /// lock first, so whatever this warms is of the content it reads.
-fn rewarm(shared: &Shared, loaded: &Loaded) {
+pub(crate) fn rewarm(shared: &Shared, loaded: &Loaded) {
     let content = read(&loaded.content);
     crate::engine::warm(shared, &loaded.projections, &content);
 }
@@ -362,6 +412,13 @@ pub(crate) enum ScanChange {
         trash: PathBuf,
         inode: u64,
     },
+    /// A live batch (`crate::live`), replayed onto the scan's index.
+    Live {
+        changes: Vec<grain_core::live::FsChange>,
+        last_event_id: u64,
+        /// Grain's own folders, left out.
+        ignored: Vec<PathBuf>,
+    },
 }
 
 /// Install a finished scan's `content`, after applying to it the trashes
@@ -370,8 +427,12 @@ pub(crate) enum ScanChange {
 pub(crate) fn install_scanned(shared: &Shared, mut content: Content) -> Arc<Loaded> {
     let mut queue = lock(&shared.during_scan);
     let changes = queue.take().unwrap_or_default();
+    // A new index: exact again, unless a replayed batch says otherwise.
+    shared.live.clear_rescan();
     if !changes.is_empty() {
-        apply_scan_changes(&mut content, &changes);
+        if let Some(reason) = apply_scan_changes(&mut content, &changes) {
+            shared.live.needs_rescan(reason);
+        }
     }
     shared.install(content)
 }
@@ -383,7 +444,11 @@ pub(crate) fn install_scanned(shared: &Shared, mut content: Content) -> Arc<Load
 ///   it is counted already).
 /// - A Put back: it stops counting as free, leaves the Trash's place in
 ///   the index, and is read again at home unless the walker saw it there.
-fn apply_scan_changes(content: &mut Content, changes: &[ScanChange]) {
+/// - A live batch: applied as `apply_changes` would ([`crate::live::replay`]).
+///
+/// Returns why a full scan is needed, when a live batch says so.
+fn apply_scan_changes(content: &mut Content, changes: &[ScanChange]) -> Option<&'static str> {
+    let mut rescan = None;
     for change in changes {
         match change {
             ScanChange::Trashed {
@@ -415,9 +480,20 @@ fn apply_scan_changes(content: &mut Content, changes: &[ScanChange]) {
                     let _ = reread_item(content, original);
                 }
             }
+            ScanChange::Live {
+                changes,
+                last_event_id,
+                ignored,
+            } => {
+                if let Some(reason) = crate::live::replay(content, changes, *last_event_id, ignored)
+                {
+                    rescan = Some(reason);
+                }
+            }
         }
     }
     content.changed();
+    rescan
 }
 
 /// Read the one item at `path` into `content` (not yet shared) when its
@@ -440,7 +516,7 @@ fn reread_item(content: &mut Content, path: &Path) -> Result<(), FfiError> {
 /// The generation to change, after queueing `changes` for the running
 /// scan, if one runs (under the queue's lock: either the scan's index gets
 /// them, or it is installed already and is the one returned).
-fn loaded_after_queueing(
+pub(crate) fn loaded_after_queueing(
     shared: &Shared,
     changes: impl FnOnce() -> Vec<ScanChange>,
 ) -> Option<Arc<Loaded>> {

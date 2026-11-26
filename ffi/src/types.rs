@@ -1323,3 +1323,41 @@ pub struct OtherReportRec {
     pub folders: Vec<OtherFolder>,
     pub extensions: Vec<OtherExt>,
 }
+
+/// One FSEvents record as the app's stream delivered it.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct FsChangeRecord {
+    /// The changed folder (or item), as the stream gave it.
+    pub path: String,
+    /// The `FSEventStreamEventFlags`.
+    pub flags: u32,
+    /// The event id.
+    pub id: u64,
+}
+
+/// What keeping the index up to date is doing, for the sidebar line and
+/// the menu bar.
+#[derive(uniffi::Enum, Debug, Clone, PartialEq, Eq)]
+pub enum LiveState {
+    /// Changes are applied as they happen.
+    Watching,
+    /// The changes since the snapshot are being replayed.
+    CatchingUp,
+    /// The app stopped watching (Settings, or low power).
+    Paused,
+    /// Changes couldn't be applied: only a full scan is exact again.
+    NeedsRescan { reason: String },
+}
+
+/// What one `apply_changes` did.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct ChangeSummary {
+    /// The content version after it (the app reloads what it shows when
+    /// this moves).
+    pub content_version: u64,
+    /// The latest event id applied (what the snapshot is saved with).
+    pub applied_event_id: u64,
+    /// How many bytes the scanned tree grew (negative: shrank).
+    pub grew: i64,
+    pub state: LiveState,
+}

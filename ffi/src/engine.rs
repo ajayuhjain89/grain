@@ -4,13 +4,17 @@
 //! State is `RwLock<Option<Arc<Loaded>>>`. A scan or a snapshot load builds a
 //! whole new [`Loaded`] and swaps it in with the next generation number, so a
 //! call that is running keeps the `Arc` of the generation it started with.
-//! Inside a generation, the index changes only through trash and folder
-//! refreshes (Task 20), under [`Loaded::content`]'s write lock; each such
-//! change bumps [`Content::version`].
+//! Inside a generation, the index changes only through trash, folder
+//! refreshes (Task 20) and live updates (`crate::live`), under
+//! [`Loaded::content`]'s write lock; each such change bumps
+//! [`Content::version`].
 //!
-//! Lock order: the state lock is held only to clone the `Arc`; then a
-//! generation's `content` lock; then its small mutexes (views, caches).
-//! Nothing takes `content` twice on one thread.
+//! Lock order: the live apply lock (`crate::live`) first; then
+//! `during_scan`; the state lock is held only to clone the `Arc` (or to
+//! install); then a generation's `content` lock; then its small mutexes
+//! (views, caches). Nothing takes `content` twice on one thread. Idle
+//! compaction installs a generation while holding the old one's content
+//! read lock: nothing takes a content lock while holding the state lock.
 
 #![deny(unsafe_code)]
 
@@ -79,6 +83,8 @@ pub(crate) struct Shared {
     pub(crate) dupes: crate::dupes::DupesShared,
     /// Your category rules (see `crate::categories`).
     pub(crate) rules: crate::categories::RulesShared,
+    /// Live updates: their state, timers and clock (see `crate::live`).
+    pub(crate) live: crate::live::LiveShared,
 }
 
 /// [`EngineConfig`] with paths.
@@ -375,6 +381,10 @@ pub(crate) struct Content {
     pub(crate) source: Source,
     /// Bumped by every change to `index` within the generation.
     pub(crate) version: u64,
+    /// The latest FSEvents id applied to `index`: the scan's or snapshot's
+    /// own ([`Source::fsevents_id`]) until a live update moves it. Saved
+    /// with the snapshot; the stream starts after it.
+    pub(crate) applied_event_id: u64,
     /// The clock for ages, fixed when the content was built, so cached
     /// projections and lists stay consistent.
     pub(crate) now: i64,
@@ -393,6 +403,7 @@ impl Content {
         let derived = Derived::build(&index);
         let disk = DiskTotals::from_accounting(&accounting, &index);
         let info = disk_info(&index, &derived, &disk, &accounting, name);
+        let applied_event_id = source.fsevents_id;
         Content {
             index: Arc::new(index),
             derived,
@@ -400,6 +411,7 @@ impl Content {
             accounting,
             source,
             version: 0,
+            applied_event_id,
             now: now_secs(),
             info,
             trashed: HashMap::new(),
@@ -656,7 +668,7 @@ impl Shared {
     /// The snapshot file, given the container (for the Data volume's uuid).
     /// `None` when there is none to use: fixture mode without a data dir, or
     /// no Data volume or home.
-    fn snapshot_path(&self, container: Option<&Container>) -> Option<PathBuf> {
+    pub(crate) fn snapshot_path(&self, container: Option<&Container>) -> Option<PathBuf> {
         let c = &self.config;
         if c.fixture() {
             return c
@@ -740,6 +752,7 @@ impl Shared {
         let nodes = loaded.index.len() as u64;
         let content = Content::new(loaded.index, acc, source, name);
         let disk = content.info.clone();
+        self.live.clear_rescan();
         let installed = self.install(content);
         crate::search::start_build(self, &installed);
         crate::reclaim::prefetch(self, &installed);
@@ -851,6 +864,8 @@ impl Engine {
                     .unwrap_or_else(|| PathBuf::from("/nonexistent-grain-support")),
             );
             let rules = crate::categories::RulesShared::new(&config.support_dir());
+            let live = crate::live::LiveShared::new();
+            let saver = Arc::new(crate::trash::Debounce::with_clock(live.dyn_clock()));
             let engine = Arc::new(Engine {
                 shared: Arc::new(Shared {
                     config,
@@ -860,7 +875,7 @@ impl Engine {
                     home: classify::home_from_env(),
                     scan: Mutex::new(None),
                     during_scan: Mutex::new(None),
-                    saver: Arc::default(),
+                    saver,
                     #[cfg(feature = "test-hooks")]
                     hold_scan: AtomicBool::new(false),
                     #[cfg(feature = "test-hooks")]
@@ -868,6 +883,7 @@ impl Engine {
                     reclaim,
                     dupes,
                     rules,
+                    live,
                 }),
             });
             let _ = engine

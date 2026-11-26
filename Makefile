@@ -91,5 +91,6 @@ endif
 # snapshot), optimized and alone too.
 perf:
 	cargo test --release -p grain-ffi --features test-hooks --test level_load -- --ignored --nocapture --test-threads 1
+	cargo test --release -p grain-ffi --features test-hooks --test live -- --ignored --nocapture --test-threads 1
 	scripts/swift-test.sh --package-path app --scratch-path build.noindex/swift-perf -c release \
 		-Xswiftc -enable-testing -Xswiftc -DDEBUG --filter PerfBudgetTests

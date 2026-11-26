@@ -282,7 +282,7 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
             let content = read(&loaded.content);
             if let Some(path) = &content.source.snapshot {
                 // A failed save only means the next launch scans again.
-                let _ = store::save_snapshot(&content.index, content.source.fsevents_id, path);
+                let _ = store::save_snapshot(&content.index, content.applied_event_id, path);
             }
         }
         Err(e) => notify(|| listener.on_failed(e)),
