@@ -1101,20 +1101,28 @@ impl Index {
         ids
     }
 
+    /// `path` relative to the scan root, as [`Index::find`] reads it: an
+    /// absolute path under the root, or, when the root is the Data volume
+    /// (or inside it), the display path without `/System/Volumes/Data`.
+    /// `None` for a path outside the root.
+    pub fn relative_path(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.root_path();
+        match path.strip_prefix(&root) {
+            Ok(rel) => Some(rel.to_path_buf()),
+            Err(_) if root.starts_with(DATA_VOLUME) && path.is_absolute() => {
+                let mut full = PathBuf::from(DATA_VOLUME);
+                full.extend(path.components().skip(1));
+                full.strip_prefix(&root).ok().map(Path::to_path_buf)
+            }
+            Err(_) => None,
+        }
+    }
+
     /// Look `path` up by walking components from the root. Accepts an
     /// absolute path under the scan root, or, when the root is the Data
     /// volume, the display path without `/System/Volumes/Data`.
     pub fn find(&self, path: &Path) -> Option<NodeId> {
-        let root = self.root_path();
-        let rel = match path.strip_prefix(&root) {
-            Ok(rel) => rel.to_path_buf(),
-            Err(_) if root.starts_with(DATA_VOLUME) && path.is_absolute() => {
-                let mut full = PathBuf::from(DATA_VOLUME);
-                full.extend(path.components().skip(1));
-                full.strip_prefix(&root).ok()?.to_path_buf()
-            }
-            Err(_) => return None,
-        };
+        let rel = self.relative_path(path)?;
         let mut cur = self.root();
         for comp in rel.components() {
             match comp {

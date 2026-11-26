@@ -733,7 +733,9 @@ fn part_for_child(name: &[u8], is_dir: bool) -> ProjectPart {
     }
 }
 
-fn is_marker(name: &[u8]) -> bool {
+/// Whether `name` is a project marker (a child that makes its folder a
+/// project root).
+pub(crate) fn is_marker(name: &[u8]) -> bool {
     rules::PROJECT_MARKERS.iter().any(|m| m.as_bytes() == name) || ends_with_ci(name, b".xcodeproj")
 }
 

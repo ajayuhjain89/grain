@@ -10,6 +10,8 @@ pub mod attrs;
 pub mod bundles;
 mod walk;
 
+pub(crate) use walk::entry_flags;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

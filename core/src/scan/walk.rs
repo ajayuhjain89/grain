@@ -242,30 +242,17 @@ impl<'a> Walker<'a> {
                 continue;
             }
             self.adjust_entry(&dir, &mut entry);
-            let mut node_flags = inherited;
+            let own = entry_flags(&entry, self.root_dev, self.one_device);
+            let node_flags = inherited | own;
             let mut child_token = NO_TOKEN;
             if entry.kind == ObjType::Dir {
                 dirs += 1;
-                let package = is_package(&entry.name);
-                if package {
-                    node_flags |= flags::PACKAGE;
-                }
-                // The dataless check comes first: a placeholder is never
-                // opened, whatever else is true of it.
-                if is_dataless(entry.flags) {
-                    node_flags |= flags::DATALESS;
-                } else if self.one_device && (entry.mount_point || entry.dev != self.root_dev) {
-                    // Another file system. A mount point reports the dev of
-                    // the directory it covers, so `mount_point` is the real
-                    // test; the dev comparison is a backup.
-                    node_flags |= flags::SKIPPED;
-                } else {
+                if own & (flags::DATALESS | flags::SKIPPED) == 0 {
                     child_token = self.next_token.fetch_add(1, Ordering::Relaxed);
                     let path = dir.join(OsStr::from_bytes(&entry.name));
+                    let package = own & flags::PACKAGE != 0;
                     descend.push((path, child_token, in_package || package));
                 }
-            } else if is_dataless(entry.flags) {
-                node_flags |= flags::DATALESS;
             }
             children.push(Child {
                 entry,
@@ -744,6 +731,34 @@ fn with_data_volume_aliases(root: &Path, excluded: Vec<PathBuf>) -> Vec<PathBuf>
 /// exist then simply matches nothing).
 fn canonical(p: &Path) -> PathBuf {
     fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The [`flags`] the scan gives an entry by itself (not
+/// [`flags::IN_PACKAGE`], which comes from its folder, nor the hard-link
+/// bits, which need the whole walk): [`flags::PACKAGE`] for a bundle
+/// folder, [`flags::DATALESS`] for a placeholder, and [`flags::SKIPPED`]
+/// for a folder on another file system when `one_device` (a folder with
+/// either of the last two is not read).
+pub(crate) fn entry_flags(entry: &RawEntry, root_dev: i32, one_device: bool) -> u16 {
+    let mut f = 0;
+    if entry.kind == ObjType::Dir {
+        if is_package(&entry.name) {
+            f |= flags::PACKAGE;
+        }
+        // The dataless check comes first: a placeholder is never opened,
+        // whatever else is true of it.
+        if is_dataless(entry.flags) {
+            f |= flags::DATALESS;
+        } else if one_device && (entry.mount_point || entry.dev != root_dev) {
+            // Another file system. A mount point reports the dev of the
+            // directory it covers, so `mount_point` is the real test; the
+            // dev comparison is a backup.
+            f |= flags::SKIPPED;
+        }
+    } else if is_dataless(entry.flags) {
+        f |= flags::DATALESS;
+    }
+    f
 }
 
 /// True when the name's extension is in [`PACKAGE_EXTS`], ignoring case.
