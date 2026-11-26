@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"GRAINHST";
 const VERSION: u16 = 1;
@@ -95,35 +96,46 @@ fn encode(rec: &Record, out: &mut Vec<u8>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The path table: every path written so far, by id.
+/// The path table: every path written so far, by id. In memory the samples
+/// share these allocations.
 #[derive(Debug, Default)]
 struct Paths {
-    ids: HashMap<String, u32>,
-    names: Vec<String>,
+    ids: HashMap<Arc<str>, u32>,
+    names: Vec<Arc<str>>,
 }
 
 impl Paths {
     fn extend(&mut self, names: Vec<String>) {
         for n in names {
+            let n: Arc<str> = Arc::from(n);
             self.ids.insert(n.clone(), self.names.len() as u32);
             self.names.push(n);
         }
     }
 
-    /// `s` as written, and the paths it needs that the table lacks.
-    fn disk(&mut self, s: &DailySample) -> (Vec<String>, DiskSample) {
+    /// The table's own allocation of `path`, added when new (then pushed
+    /// on `fresh` too), and its id.
+    fn intern(&mut self, path: &Arc<str>, fresh: &mut Vec<String>) -> (u32, Arc<str>) {
+        if let Some((&id, ())) = self.ids.get(path).map(|id| (id, ())) {
+            return (id, self.names[id as usize].clone());
+        }
+        let id = self.names.len() as u32;
+        self.ids.insert(path.clone(), id);
+        self.names.push(path.clone());
+        fresh.push(path.to_string());
+        (id, path.clone())
+    }
+
+    /// `s` as written, with its paths replaced by the table's shared
+    /// allocations, and the paths the table lacked.
+    fn disk(&mut self, s: &mut DailySample) -> (Vec<String>, DiskSample) {
         let mut fresh = Vec::new();
-        let mut next = self.names.len() as u32;
         let mut folders = Vec::with_capacity(s.folders.len());
-        for (path, bytes) in &s.folders {
-            let id = *self.ids.entry(path.clone()).or_insert_with(|| {
-                fresh.push(path.clone());
-                next += 1;
-                next - 1
-            });
+        for (path, bytes) in &mut s.folders {
+            let (id, shared) = self.intern(path, &mut fresh);
+            *path = shared;
             folders.push((id, *bytes));
         }
-        self.names.extend(fresh.iter().cloned());
         let d = DiskSample {
             day: s.day,
             taken_at: s.taken_at,
@@ -163,7 +175,7 @@ impl Paths {
 }
 
 /// Encode `s` (and the paths it adds to `paths`) onto `out`.
-fn encode_sample(paths: &mut Paths, s: &DailySample, out: &mut Vec<u8>) -> std::io::Result<()> {
+fn encode_sample(paths: &mut Paths, s: &mut DailySample, out: &mut Vec<u8>) -> std::io::Result<()> {
     let (fresh, d) = paths.disk(s);
     if !fresh.is_empty() {
         encode(&Record::Paths(fresh), out)?;
@@ -307,28 +319,29 @@ impl HistoryStore {
     }
 
     /// Record `s`. A sample of a day already held replaces it.
-    pub fn append_sample(&mut self, s: DailySample) -> Result<()> {
+    pub fn append_sample(&mut self, mut s: DailySample) -> Result<()> {
         let path = self.path.clone();
-        encode_sample(&mut self.paths, &s, &mut self.pending).map_err(|e| io_error(&path, e))?;
+        encode_sample(&mut self.paths, &mut s, &mut self.pending)
+            .map_err(|e| io_error(&path, e))?;
         self.put_sample(s);
         Ok(())
     }
 
     /// Record write buckets.
-    pub fn append_buckets(&mut self, b: &[Bucket]) {
+    pub fn append_buckets(&mut self, b: &[Bucket]) -> Result<()> {
         if b.is_empty() {
-            return;
+            return Ok(());
         }
-        if self.queue(&Record::Buckets(b.to_vec())).is_ok() {
-            self.put_buckets(b);
-        }
+        self.queue(&Record::Buckets(b.to_vec()))?;
+        self.put_buckets(b);
+        Ok(())
     }
 
     /// Record an event.
-    pub fn append_event(&mut self, e: LogEvent) {
-        if self.queue(&Record::Event(e.clone())).is_ok() {
-            self.events.push(e);
-        }
+    pub fn append_event(&mut self, e: LogEvent) -> Result<()> {
+        self.queue(&Record::Event(e.clone()))?;
+        self.events.push(e);
+        Ok(())
     }
 
     /// Write what was appended since the last flush.
@@ -401,7 +414,7 @@ impl HistoryStore {
         let mut out = header();
         let io = |e| io_error(&path, e);
         let mut paths = Paths::default();
-        for s in &self.samples {
+        for s in &mut self.samples {
             encode_sample(&mut paths, s, &mut out).map_err(io)?;
         }
         for chunk in self.buckets.all().chunks(50_000) {
@@ -458,7 +471,7 @@ mod tests {
             categories: vec![(1, 10)],
             owners: vec![("Docker".into(), 3)],
             folders: (0..folders)
-                .map(|i| (format!("/Users/me/f{i}"), (i as u64) * 10))
+                .map(|i| (Arc::from(format!("/Users/me/f{i}")), (i as u64) * 10))
                 .collect(),
         }
     }
@@ -489,21 +502,23 @@ mod tests {
         s.append_sample(sample(10, 1, 3)).unwrap();
         s.append_sample(sample(11, 2, 3)).unwrap();
         s.append_sample(sample(10, 99, 3)).unwrap();
-        s.append_event(alert(5));
+        s.append_event(alert(5)).unwrap();
         s.append_event(LogEvent::Finding(FindingRecord {
             id: "f".into(),
             kind: 1,
             at: 6,
             level: 7,
             title: "t".into(),
-        }));
+        }))
+        .unwrap();
         s.append_buckets(&[Bucket {
             start: 60,
             folder: "/a".into(),
             owner: Some("o".into()),
             grew: 4,
             background: true,
-        }]);
+        }])
+        .unwrap();
         s.flush().unwrap();
         let (r, notice) = HistoryStore::open(&p);
         assert!(notice.is_none());
@@ -584,8 +599,8 @@ mod tests {
         s.append_sample(sample(today - 731, 1, 1)).unwrap();
         s.append_sample(sample(today - 730, 2, 1)).unwrap();
         s.append_sample(sample(today, 3, 6_000)).unwrap();
-        s.append_event(alert(now - 366 * DAY));
-        s.append_event(alert(now - 10));
+        s.append_event(alert(now - 366 * DAY)).unwrap();
+        s.append_event(alert(now - 10)).unwrap();
         s.flush().unwrap();
         s.prune(now).unwrap();
         assert_eq!(s.samples().len(), 2);
@@ -643,7 +658,7 @@ mod tests {
             rng ^= rng << 17;
             rng
         };
-        let base: Vec<(String, u64)> = (0..5_000)
+        let base: Vec<(Arc<str>, u64)> = (0..5_000)
             .map(|i| {
                 let a = next();
                 let path = format!(
@@ -655,7 +670,7 @@ mod tests {
                     i,
                     (a >> 24) % 50
                 );
-                (path, (a >> 20) % 50_000_000_000)
+                (Arc::from(path), (a >> 20) % 50_000_000_000)
             })
             .collect();
         for day in 0..365u32 {
@@ -673,6 +688,51 @@ mod tests {
         s.flush().unwrap();
         let len = std::fs::metadata(&p).unwrap().len();
         assert!(len < 20 * 1024 * 1024, "{len} bytes");
+    }
+
+    #[test]
+    fn a_year_of_samples_in_memory_shares_paths() {
+        let (_d, p) = path();
+        let (mut s, _) = HistoryStore::open(&p);
+        let distinct = 5_200;
+        for day in 0..365u32 {
+            // Each day builds its own strings, as `sample_from` does; 5,000
+            // of the 5,200 paths are in the top list on any day.
+            let mut smp = sample(day, 1, 0);
+            smp.folders = (0..5_000)
+                .map(|i| {
+                    let n = (i + day as usize) % distinct;
+                    (
+                        Arc::from(format!("/Users/me/Library/Caches/f{n}")),
+                        n as u64,
+                    )
+                })
+                .collect();
+            s.append_sample(smp).unwrap();
+        }
+        s.flush().unwrap();
+        let mut ptrs = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for smp in s.samples() {
+            for (path, _) in &smp.folders {
+                ptrs.insert(Arc::as_ptr(path) as *const u8 as usize);
+                names.insert(path.to_string());
+            }
+        }
+        assert_eq!(ptrs.len(), names.len());
+        assert_eq!(names.len(), distinct);
+        // A reopened store shares them the same way.
+        let (r, _) = HistoryStore::open(&p);
+        let reptrs: std::collections::HashSet<usize> = r
+            .samples()
+            .iter()
+            .flat_map(|x| {
+                x.folders
+                    .iter()
+                    .map(|(p, _)| Arc::as_ptr(p) as *const u8 as usize)
+            })
+            .collect();
+        assert_eq!(reptrs.len(), distinct);
     }
 
     #[test]
