@@ -88,6 +88,16 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// record (0x10) and reports NeedsRescan on a RootChanged one (0x20).
     var applyChangesHandler: (([FsChangeRecord], UInt64) throws -> ChangeSummary)?
 
+    /// Storage Health: what `health()` answers, and what was dismissed and
+    /// restored (handlers run after the call is logged).
+    var healthHandler: (() throws -> HealthInfo)?
+    var dismissHandler: ((String) -> Void)?
+    var restoreHandler: ((String) -> Void)?
+    var dismissed: [String] { lock.withLock { _dismissed } }
+    var restored: [String] { lock.withLock { _restored } }
+    private var _dismissed: [String] = []
+    private var _restored: [String] = []
+
     private func record(_ method: String = #function) {
         let call = Call(method: String(method.prefix { $0 != "(" }), onMain: Thread.isMainThread)
         lock.withLock { _calls.append(call) }
@@ -691,9 +701,21 @@ extension FakeEngine {
     func sinceLastOpen(lastOpen: Int64) -> SinceLastOpen? { record(); return nil }
     func liveActivity(by: ActivityBy, range: ActivityRange) throws -> Activity { record(); throw unscripted() }
     func recentAlerts() -> [AlertInfo] { record(); return [] }
-    func health() throws -> HealthInfo { record(); throw unscripted() }
-    func dismissFinding(id: String) { record() }
-    func restoreFinding(id: String) { record() }
+    func health() throws -> HealthInfo {
+        record()
+        guard let healthHandler else { throw unscripted() }
+        return try healthHandler()
+    }
+    func dismissFinding(id: String) {
+        record()
+        lock.withLock { _dismissed.append(id) }
+        dismissHandler?(id)
+    }
+    func restoreFinding(id: String) {
+        record()
+        lock.withLock { _restored.append(id) }
+        restoreHandler?(id)
+    }
     func pendingNotifications(now: Int64, scanning: Bool) -> [NotificationRequest] { record(); return [] }
 }
 

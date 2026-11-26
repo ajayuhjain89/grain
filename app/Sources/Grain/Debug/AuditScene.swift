@@ -39,6 +39,7 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
     case category, group, owner, ageBucket, folder, file, protectedFile, managed, more, macOSVolume, unattributed,
          vmLeaf, longNames
     case history, historyItem
+    case health
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
@@ -77,6 +78,8 @@ enum AuditSurface: Hashable, Sendable {
     case yourMac(AuditYourMac)
     /// A screen while the snapshot loads (follow-ups, 2026-11-14).
     case launching(AuditLaunching)
+    /// Over time › Storage Health.
+    case health(AuditHealth)
 }
 
 /// The screens audited while the snapshot loads: the map's and history's
@@ -136,6 +139,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         surfaces += AuditDuplicates.allCases.map(AuditSurface.duplicates)
         surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         surfaces += AuditLaunching.allCases.map(AuditSurface.launching)
+        surfaces += AuditHealth.allCases.map(AuditSurface.health)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -177,6 +181,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .duplicates(kind): return "\(kind.rawValue)\(w)"
         case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         case let .launching(kind): return "launching-\(kind.rawValue)\(w)"
+        case let .health(kind): return "health-\(kind.rawValue)\(w)"
         }
     }
 
@@ -242,6 +247,7 @@ final class AuditScene {
     private var scan: ScanAnimationModel?
     private var synthetic: DetailLayout?
     private var history: HistoryModel?
+    private var healthInspector: HealthModel?
 
     /// A scene over `app`, once its fixture scan has finished.
     static func make(app: AppModel, onboardingData: URL) async throws -> AuditScene {
@@ -371,6 +377,12 @@ final class AuditScene {
                     EmptyView()
                 }
             })
+        case let .health(kind):
+            let health = kind.model(app)
+            let sidebar = SidebarModel(app: app, health: health)
+            sidebar.selection = .health
+            sidebar.liveStateOverride = kind.live
+            return AnyView(AuditWindow(sidebar: sidebar) { HealthScreen(app: self.app, model: health, windowWidth: width) })
         case let .yourMac(kind):
             let reclaim = ReclaimModel(app: app)
             if kind != .systemDataLoading { AuditReclaim.seedYourMac(reclaim) }
@@ -396,6 +408,8 @@ final class AuditScene {
             }
         } else if let history {
             HistoryInspector(model: history)
+        } else if let healthInspector {
+            HealthInspector(model: healthInspector, disk: disk)
         } else if let inspector {
             InspectorView(inspector: inspector, scan: nil)
         }
@@ -412,6 +426,7 @@ final class AuditScene {
         scan = nil
         synthetic = nil
         history = nil
+        healthInspector = nil
         AuditHooks.shared.reset()
         if case let .inspector(kind) = state.surface { try await makeInspector(kind) }
     }
@@ -441,6 +456,9 @@ final class AuditScene {
             sidebar.selection = .systemData
         case .yourMac(.macOS):
             sidebar.selection = .macOS
+        case .health:
+            // Its own sidebar (the count and the forecast card follow its model).
+            break
         default:
             break
         }
@@ -612,6 +630,9 @@ final class AuditScene {
             return
         case .longNames:
             synthetic = Self.realDiskDetail()
+            return
+        case .health:
+            healthInspector = AuditHealth.unusual.model(app)
             return
         case .history, .historyItem:
             let h = Self.historyModel()

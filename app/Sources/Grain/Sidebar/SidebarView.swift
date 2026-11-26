@@ -2,23 +2,48 @@ import SwiftUI
 
 /// The sidebar (mockup `.side`): Storage › the disk card, Free up space ›
 /// Suggestions, Duplicates and Junk files, Your Mac › macOS and System Data, Over time
-/// › Cleanup history, and the footer with Rescan and Settings.
+/// › Storage Health, Growth, Live activity and Cleanup history, the forecast card and the footer with
+/// Rescan and Settings.
 struct SidebarView: View {
     let model: SidebarModel
 
+    /// How much of the forecast card shows: all of it, its first line, or
+    /// none, whichever fits the window (the minimum height is 620 pt).
+    private enum Card { case full, compact, hidden }
+
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            column(.full)
+            column(.compact)
+            column(.hidden)
+        }
+        .padding(.top, 52)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .frame(width: 228)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea(edges: .top)
+    }
+
+    private func column(_ card: Card) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(SidebarModel.sections.enumerated()), id: \.offset) { index, section in
                 SectionHeader(title: section.title, top: index == 0 ? 2 : 20)
                 ForEach(section.items, id: \.self) { item in
                     if item == .disk {
                         DiskCard(model: model)
+                        LiveStatusLine(model: model)
                     } else {
                         SidebarRow(title: item.title, symbol: item.symbol, item: item, model: model)
                     }
                 }
             }
             Spacer(minLength: 12)
+            if card != .hidden {
+                ForecastCard(model: model, compact: card == .compact)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 8)
+            }
             HStack(spacing: 2) {
                 FooterButton(symbol: "arrow.clockwise", label: "Rescan", help: model.rescanHelp) { model.rescan() }
                     .disabled(!model.canRescan)
@@ -33,12 +58,6 @@ struct SidebarView: View {
             .padding(.top, 4)
             .padding(.leading, 4)
         }
-        .padding(.top, 52)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .frame(width: 228)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .ignoresSafeArea(edges: .top)
     }
 }
 
@@ -82,7 +101,9 @@ struct SidebarRow: View {
                 .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if let value = model.value(for: item) {
+            if let count = model.badge(for: item) {
+                AmberCount(count: count)
+            } else if let value = model.value(for: item) {
                 HStack(spacing: 5) {
                     if model.isChecking(item) {
                         // A re-check: the last total stays beside it.
@@ -125,10 +146,29 @@ struct SidebarRow: View {
         // does nothing and has no name: name it and make pressing select.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(model.value(for: item) ?? model.checkingText(for: item)
-            ?? (model.valuePending(for: item) ? "Loading" : ""))
+        .accessibilityValue(model.badge(for: item).map { "\($0) unusual" } ?? model.value(for: item)
+            ?? model.checkingText(for: item) ?? (model.valuePending(for: item) ? "Loading" : ""))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { model.selection = item }
+    }
+}
+
+/// Storage Health's count of unusual findings (mockup `.cnt`): amber on a
+/// soft amber pill, shown only when there are some.
+struct AmberCount: View {
+    let count: Int
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text("\(count)").auditText()
+            .font(.system(size: 11, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(HealthStyle.amberInk(scheme))
+            .padding(.horizontal, 5)
+            .frame(minWidth: 18, minHeight: 17)
+            .background(HealthStyle.amber(scheme).opacity(scheme == .dark ? 0.15 : 0.12), in: Capsule())
+            .fixedSize()
+            .transition(.opacity)
     }
 }
 

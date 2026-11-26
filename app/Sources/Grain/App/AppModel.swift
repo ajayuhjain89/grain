@@ -327,8 +327,10 @@ final class AppModel {
     var liveState: LiveState { live?.state ?? .paused }
 
     /// The sidebar's live status line.
-    var liveStatusLine: String {
-        switch liveState {
+    var liveStatusLine: String { Self.statusLine(liveState) }
+
+    nonisolated static func statusLine(_ state: LiveState) -> String {
+        switch state {
         case .watching: "Watching"
         case .catchingUp: "Catching up…"
         case .paused: "Paused"
