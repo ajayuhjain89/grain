@@ -10,9 +10,9 @@
 use grain_core::history::{DailySample, HistoryStore};
 use grain_core::testkit::Fixture;
 use grain_ffi::{
-    ActivityBy, ActivityRange, Engine, EngineConfig, FfiError, FsChangeRecord, GrowthBy,
-    GrowthRange, NotifyKind, NotifyKinds, OverTimeSettings, Route, SampleReason, ScanListener,
-    ScanProgressInfo, ScanRequest, ScanSummary,
+    ActivityBy, ActivityRange, Engine, EngineConfig, FfiError, FindingChartKind, FsChangeRecord,
+    GrowthBy, GrowthRange, NotifyKind, NotifyKinds, OverTimeSettings, Route, SampleReason,
+    ScanListener, ScanProgressInfo, ScanRequest, ScanSummary,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -339,6 +339,12 @@ fn growth_by_app_lists_the_biggest_changes_first_with_shrinks_after() {
     assert_eq!(g.change, (3 * GB + 500 * MB) as i64);
     assert_eq!(g.points.len(), 2);
     assert_eq!(g.available_ranges, vec![GrowthRange::Week]);
+    assert_eq!(g.daily_samples, 2);
+    // Labels, not apps of the index: no bundle, no path.
+    assert_eq!(
+        (g.rows[0].bundle_id.as_deref(), g.rows[0].path.as_deref()),
+        (None, None)
+    );
 }
 
 #[test]
@@ -358,6 +364,9 @@ fn growth_with_one_sample_compares_snapshot_to_now() {
     assert!(media.delta >= 300_000, "{media:?}");
     assert_eq!(media.name, "Media");
     assert!(media.node.is_some());
+    assert_eq!(media.path.as_deref(), Some(media.key.as_str()));
+    assert_eq!(media.bundle_id, None);
+    assert_eq!(g.daily_samples, 1);
     assert_eq!(g.rows[0].key, media.key, "{:?}", g.rows);
     // By category it shows as Videos.
     let c = engine
@@ -454,6 +463,11 @@ fn activity_marks_background_owners_from_set_frontmost() {
         .unwrap();
     let foo = a.rows.iter().find(|r| r.name == "Foo").expect("Foo grows");
     assert_eq!(foo.key, "com.example.foo");
+    assert_eq!(foo.bundle_id.as_deref(), Some("com.example.foo"));
+    assert!(
+        foo.path.as_deref().is_some_and(|p| p.ends_with("/Foo.app")),
+        "{foo:?}"
+    );
     assert!(!foo.background, "{foo:?}");
     assert!(foo.last_10_min >= 50_000);
     assert!(foo.node.is_some());
@@ -475,7 +489,10 @@ fn activity_marks_background_owners_from_set_frontmost() {
     let a = engine
         .live_activity(ActivityBy::Folder, ActivityRange::Day)
         .unwrap();
-    assert!(a.rows.iter().any(|r| r.key.ends_with("/Foo.app")), "{a:?}");
+    let row = a.rows.iter().find(|r| r.key.ends_with("/Foo.app"));
+    let row = row.unwrap_or_else(|| panic!("{a:?}"));
+    assert_eq!(row.path.as_deref(), Some(row.key.as_str()));
+    assert_eq!(row.bundle_id.as_deref(), Some("com.example.foo"));
     assert_eq!(a.timeline.len(), 144);
 }
 
@@ -500,6 +517,53 @@ fn health_shows_the_fixture_jump() {
     assert_eq!(h.forecast.text, "Not filling up soon");
     assert!(h.recording_since.is_some());
     assert!(h.dismissed.is_empty() && h.resolved.is_empty());
+    // The evidence chart: weekly bars, this week amber, the usual week.
+    let c = j.chart.as_ref().expect("a chart");
+    assert_eq!(c.kind, FindingChartKind::WeeklyBars);
+    assert!(c.points.last().unwrap().highlight);
+    assert_eq!(c.baseline_label.as_deref(), Some("Usual week, about 1 GB"));
+    assert_eq!(c.end_label, "This week");
+    // Docker is a tool, not an app of the index: no path to show.
+    assert_eq!(j.path, None);
+    assert_eq!(j.dismissed_at, None);
+    // The hero's weekly growth and the six checks.
+    let g = h.weekly_growth.expect("48 days recorded");
+    assert!((g - GB as i64).abs() < GB as i64 / 10, "{g}");
+    let titles: Vec<&str> = h.checks.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Sudden jumps",
+            "Caches that keep coming back",
+            "Build artifacts",
+            "Free space falling",
+            "Low space",
+            "Background writers",
+        ]
+    );
+    assert!(h.checks[0].flagged);
+    assert_eq!(h.checks[0].result, "1 unusual");
+}
+
+#[test]
+fn health_has_no_weekly_growth_before_14_days() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let t = today();
+    seed(
+        data.path(),
+        (0..10u32)
+            .map(|d| sample(t - 9 + d, 100 * GB, 300 * GB, &[]))
+            .collect(),
+    );
+    let engine = engine_for(&f, data.path());
+    let h = engine.health().unwrap();
+    assert_eq!(h.weekly_growth, None);
+    assert_eq!(h.checks.len(), 6);
+    assert_eq!(
+        h.checks[0].detail,
+        "No baseline yet, so Grain uses fixed limits"
+    );
 }
 
 #[test]
@@ -514,6 +578,11 @@ fn dismiss_and_restore_round_trip() {
     assert!(h.unusual.is_empty());
     assert_eq!(h.dismissed.len(), 1);
     assert_eq!(h.status_line, "Storage is behaving normally");
+    let d = &h.dismissed[0];
+    let at = d.dismissed_at.expect("dismissed_at");
+    assert!((now() - at).abs() < 60, "{at}");
+    let text = d.dismissed_text.as_deref().unwrap();
+    assert!(text.starts_with("Dismissed on "), "{text}");
     // Kept across launches (the log is flushed).
     drop(engine);
     let engine = engine_for(&f, data.path());
@@ -522,6 +591,8 @@ fn dismiss_and_restore_round_trip() {
     let h = engine.health().unwrap();
     assert_eq!(h.unusual.len(), 1);
     assert!(h.dismissed.is_empty());
+    assert_eq!(h.unusual[0].dismissed_at, None);
+    assert_eq!(h.unusual[0].dismissed_text, None);
 }
 
 #[test]

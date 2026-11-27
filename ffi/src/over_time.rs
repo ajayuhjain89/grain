@@ -22,16 +22,17 @@
 use crate::engine::{lock, now_secs, read, Content, Loaded, Shared};
 use crate::{
     checked, guard_ffi, Activity, ActivityBy, ActivityRange, ActivityRow, AlertInfo, Engine,
-    EvidenceSourceRec, FfiError, FindingAction, FindingEvidence, FindingInfo, FindingKindRec,
-    ForecastInfo, Growth, GrowthBy, GrowthPoint, GrowthRange, GrowthRow, HealthInfo, LiveState,
-    NodeRef, NotificationRequest, NotifyKind, NotifyKinds, OverTimeSettings, RingSlice, Route,
-    SampleReason, Sensitivity, SinceLastOpen, TimelineColumn, TimelineStack,
+    EvidenceSourceRec, FfiError, FindingAction, FindingChart, FindingChartKind, FindingChartPoint,
+    FindingEvidence, FindingInfo, FindingKindRec, ForecastInfo, Growth, GrowthBy, GrowthPoint,
+    GrowthRange, GrowthRow, HealthInfo, LiveState, NodeRef, NotificationRequest, NotifyKind,
+    NotifyKinds, OverTimeSettings, RingSlice, Route, SampleReason, Sensitivity, SinceLastOpen,
+    TimelineColumn, TimelineStack,
 };
 use grain_core::activity::{attribution_folder, ActivityTracker, AlertSettings};
 use grain_core::classify::Category;
 use grain_core::health::forecast::{forecast, forecast_text, Forecast};
 use grain_core::health::{
-    self, Cleanup, EvidenceSource, Finding, FindingKind, HealthInput, HealthSettings,
+    self, ChartKind, Cleanup, EvidenceSource, Finding, FindingKind, HealthInput, HealthSettings,
     SuggestedAction,
 };
 use grain_core::history::sample::day_of;
@@ -333,6 +334,39 @@ fn owner_node(loaded: &Loaded, content: &Content, names: &Names, key: &str) -> O
         .map(|(_, id)| *id)
         .filter(|&id| content.index.is_live(id))
         .map(|id| checked::node_ref(loaded.generation, id))
+}
+
+/// The bundle id of an owner key that is an app: the key itself for an
+/// app, the tool's app for Docker, Xcode and Photos.
+fn bundle_id_of(names: &Names, key: &str) -> Option<String> {
+    if key.is_empty() || key.starts_with('/') || key.starts_with('~') {
+        return None;
+    }
+    if names.apps.contains_key(key) {
+        return Some(key.to_string());
+    }
+    let (_, prefix) = TOOL_APPS.iter().find(|(label, _)| *label == key)?;
+    names
+        .apps
+        .keys()
+        .filter(|k| k.starts_with(prefix))
+        .min()
+        .cloned()
+        .or_else(|| (!prefix.ends_with('.')).then(|| prefix.to_string()))
+}
+
+/// Where `key` is on disk: a folder's own path, else its owner's app
+/// bundle in the current index.
+fn path_of(content: Option<&Content>, names: &Names, key: &str) -> Option<String> {
+    if key.starts_with('/') {
+        return Some(key.to_string());
+    }
+    let id = bundle_id_of(names, key)?;
+    let (_, node) = names.apps.get(&id)?;
+    let c = content?;
+    c.index
+        .is_live(*node)
+        .then(|| checked::display(&c.index, *node))
 }
 
 // ---------------------------------------------------------------------------
@@ -848,6 +882,14 @@ fn growth(shared: &Shared, range: GrowthRange, by: GrowthBy) -> Result<Growth, F
                 GrowthBy::Folder => last_component(&key),
                 GrowthBy::Category => category_name(&key),
             },
+            bundle_id: match by {
+                GrowthBy::App => bundle_id_of(&names, &key),
+                _ => None,
+            },
+            path: match by {
+                GrowthBy::Folder => Some(key.clone()),
+                _ => None,
+            },
             key,
             node: None,
             start,
@@ -863,6 +905,9 @@ fn growth(shared: &Shared, range: GrowthRange, by: GrowthBy) -> Result<Growth, F
                 GrowthBy::Folder => node_at(l, &content, &r.key),
                 GrowthBy::Category => None,
             };
+            if by == GrowthBy::App {
+                r.path = path_of(Some(&content), &names, &r.key);
+            }
         }
     }
     let span = first.as_ref().map_or(0, |f| today.saturating_sub(f.day));
@@ -873,6 +918,7 @@ fn growth(shared: &Shared, range: GrowthRange, by: GrowthBy) -> Result<Growth, F
         recording_since: first.as_ref().map(|f| short_date(f.day)),
         available_ranges: available_ranges(span),
         by_category_ring: ring,
+        daily_samples: u32::try_from(count).unwrap_or(u32::MAX),
     })
 }
 
@@ -1091,6 +1137,7 @@ fn live_activity(
     struct Acc {
         name: String,
         path: Option<String>,
+        folder: String,
         owner: Option<String>,
         last_10_min: i64,
         sparkline: Vec<i64>,
@@ -1112,6 +1159,7 @@ fn live_activity(
                 (ActivityBy::App, Some(_)) => None,
                 _ => Some(r.folder.clone()),
             },
+            folder: r.folder.clone(),
             owner: r.owner.clone(),
             last_10_min: 0,
             sparkline: vec![0; r.sparkline.len()],
@@ -1138,6 +1186,8 @@ fn live_activity(
                 _ => None,
             };
             ActivityRow {
+                bundle_id: a.owner.as_deref().and_then(|o| bundle_id_of(&names, o)),
+                path: Some(a.path.unwrap_or(a.folder)),
                 key,
                 name: a.name,
                 node,
@@ -1212,6 +1262,8 @@ struct HealthState {
     ring: Vec<RingSlice>,
     recording_since: Option<String>,
     weekly: Option<String>,
+    weekly_growth: Option<i64>,
+    checks: Vec<health::HealthCheck>,
 }
 
 /// The cleanups of the action log, in the samples' folder form: the item
@@ -1349,6 +1401,8 @@ fn health_state(shared: &Shared, now: i64) -> Result<HealthState, FfiError> {
         };
         Ok(HealthState {
             weekly: weekly_line(&input.samples, &names, &f),
+            weekly_growth: health::weekly_growth(&input.samples),
+            checks: health::checks(&found, &input, &s.health),
             found,
             view,
             forecast: f,
@@ -1391,8 +1445,46 @@ fn suggestion_for(suggestions: &[(String, Vec<String>)], folder: &str) -> Option
         .map(|(id, _)| id.clone())
 }
 
-fn finding_infos(shared: &Shared, list: &[Finding]) -> Vec<FindingInfo> {
+fn chart_rec(c: &health::FindingChart) -> FindingChart {
+    FindingChart {
+        kind: match c.kind {
+            ChartKind::WeeklyBars => FindingChartKind::WeeklyBars,
+            ChartKind::DailyLine => FindingChartKind::DailyLine,
+        },
+        points: c
+            .points
+            .iter()
+            .map(|p| FindingChartPoint {
+                bytes: p.bytes,
+                highlight: p.highlight,
+                marker: p.marker.clone(),
+            })
+            .collect(),
+        baseline: c.baseline,
+        baseline_label: c.baseline_label.clone(),
+        start_label: c.start_label.clone(),
+        end_label: c.end_label.clone(),
+    }
+}
+
+/// Where a finding is on disk and its app, by its key: a folder, or an
+/// owner (none for free space and build output).
+fn finding_place(
+    content: Option<&Content>,
+    names: &Names,
+    f: &Finding,
+) -> (Option<String>, Option<String>) {
+    match f.kind {
+        FindingKind::Jump | FindingKind::CacheComesBack | FindingKind::BackgroundWriter => {
+            (path_of(content, names, &f.key), bundle_id_of(names, &f.key))
+        }
+        _ => (None, None),
+    }
+}
+
+fn finding_infos(shared: &Shared, list: &[Finding], now: i64) -> Vec<FindingInfo> {
     let names = current_names(shared);
+    let tz = shared.over_time.settings().tz;
     // A jump in a folder opens the suggestion that cleans it, when there is
     // one.
     let wants = list
@@ -1453,7 +1545,13 @@ fn finding_infos(shared: &Shared, list: &[Finding]) -> Vec<FindingInfo> {
                     _ => FindingAction::Nothing,
                 },
             };
+            let (path, bundle_id) = finding_place(content.as_deref(), &names, f);
             FindingInfo {
+                chart: f.chart.as_ref().map(chart_rec),
+                dismissed_at: f.dismissed_at,
+                dismissed_text: f.dismissed_at.map(|at| health::dismissed_text(at, now, tz)),
+                path,
+                bundle_id,
                 id: f.id.clone(),
                 kind: kind_rec(f.kind),
                 title: f.title.clone(),
@@ -1476,23 +1574,36 @@ fn finding_infos(shared: &Shared, list: &[Finding]) -> Vec<FindingInfo> {
 }
 
 fn health_info(shared: &Shared) -> Result<HealthInfo, FfiError> {
-    let h = health_state(shared, now_secs())?;
+    let now = now_secs();
+    let h = health_state(shared, now)?;
     let days = match &h.forecast {
         Forecast::FullIn { days, .. } => Some(*days),
         _ => None,
     };
     Ok(HealthInfo {
         status_line: h.view.status_line.clone(),
-        unusual: finding_infos(shared, &h.view.unusual),
-        other: finding_infos(shared, &h.view.other),
-        dismissed: finding_infos(shared, &h.view.dismissed),
-        resolved: finding_infos(shared, &h.view.resolved),
+        unusual: finding_infos(shared, &h.view.unusual, now),
+        other: finding_infos(shared, &h.view.other, now),
+        dismissed: finding_infos(shared, &h.view.dismissed, now),
+        resolved: finding_infos(shared, &h.view.resolved, now),
         forecast: ForecastInfo {
             text: forecast_text(&h.forecast),
             days,
         },
         growth_ring_30d: h.ring,
         recording_since: h.recording_since,
+        weekly_growth: h.weekly_growth,
+        checks: h
+            .checks
+            .iter()
+            .map(|c| crate::HealthCheck {
+                kind: kind_rec(c.kind),
+                title: c.title.clone(),
+                detail: c.detail.clone(),
+                result: c.result.clone(),
+                flagged: c.flagged,
+            })
+            .collect(),
     })
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Observation
 @preconcurrency import GrainFFI
 
@@ -123,10 +124,11 @@ final class ActivityModel {
         }
     }
 
-    /// Each row's folder, read once (the engine's answer has the name only).
+    /// The folder of each row the engine gave no path, read once.
     private func resolvePaths(_ activity: Activity, engine: any EngineAPI) {
         for row in activity.rows {
-            guard let node = row.node, paths[row.key] == nil, pathsAsked.insert(row.key).inserted else { continue }
+            guard row.path == nil, let node = row.node, paths[row.key] == nil,
+                  pathsAsked.insert(row.key).inserted else { continue }
             let key = row.key
             Task { [weak self] in
                 guard let path = try? await engine.nodePath(node: node) else {
@@ -209,6 +211,17 @@ final class ActivityModel {
     /// The colour slot of `name`.
     func slot(_ name: String) -> Int {
         slots[name] ?? (name == Self.everythingElse ? Self.namedSlots : 0)
+    }
+
+    /// The one colour of an owner or folder, by the name the engine gives
+    /// it in rows, timeline stacks and today's ring alike: the hero, the
+    /// timeline, the rows' sparklines and the inspector's ring all use it.
+    func rgba(_ name: String, theme: ThemeID) -> RGBA {
+        ActivityStyle.rgba(slot(name), theme: theme)
+    }
+
+    func colour(_ name: String, _ scheme: ColorScheme) -> Color {
+        Color(nsColor: rgba(name, theme: scheme == .dark ? .dark : .light).nsColor)
     }
 
     nonisolated static func title(_ by: ActivityBy) -> String {

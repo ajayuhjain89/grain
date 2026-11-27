@@ -60,8 +60,16 @@ extension WindowRenderTests {
                 #expect(strings.contains("What Grain checks"))
                 #expect(strings.contains("Sudden jumps"))
                 #expect(strings.contains("Build artifacts"))
-                #expect(strings.contains("3.1 GB"), "the build-artifact check shows its figure")
-                #expect(strings.contains("15% free") || strings.contains("15 % free") || strings.contains { $0.hasSuffix("% free") })
+                #expect(strings.contains("+3.1 GB"), "the build-artifact check shows its figure")
+                #expect(strings.contains("15% free"))
+                // The engine's checks, word for word.
+                #expect(strings.contains("Every app and top folder grew about as usual"))
+                #expect(strings.contains("Checked against 4 cleanups"))
+                #expect(strings.contains("Free space falling") && strings.contains("\u{2212}4.2 GB a week"))
+                #expect(strings.contains("Nothing unusual"))
+                // The hero's chips: free space and the usual weekly growth.
+                #expect(strings.contains("Free") && strings.contains("72 GB"))
+                #expect(strings.contains("Growing") && strings.contains("4.2 GB a week"))
                 #expect(strings.contains("Recently resolved"))
                 #expect(strings.contains("Downloads jumped 12 GB"))
                 // The inspector, the sidebar's rows and no amber count.
@@ -87,7 +95,17 @@ extension WindowRenderTests {
                 #expect(strings.contains("No baseline yet"))
                 #expect(strings.contains("From recorded daily sizes, 12 weeks"))
                 #expect(strings.contains("Dismissed"))
+                #expect(strings.contains("Dismissed on Wednesday"))
                 #expect(strings.contains("Restore"))
+                // The evidence charts: weekly bars against the usual week, and
+                // a daily line with the cleanup.
+                #expect(strings.contains("Weekly growth, last 12 weeks"))
+                #expect(strings.contains("Usual week, about 1 GB"))
+                #expect(strings.contains("September") && strings.contains("This week"))
+                #expect(strings.contains("Size, last 21 days"))
+                #expect(strings.contains("Cleaned"))
+                #expect(strings.contains("5 Nov") && strings.contains("Today"))
+                #expect(strings.contains("Growing") && strings.contains("4.2 GB a week"))
                 #expect(strings.contains("Free space falling faster than usual"))
                 #expect(strings.contains("Recently resolved"))
                 #expect(!strings.contains("What Grain checks"))
@@ -104,6 +122,8 @@ extension WindowRenderTests {
                 #expect(strings.contains("Grain started recording on 25 Nov"), "the forecast card says when it began")
                 #expect(strings.contains("Grain will chart your disk as it records it."))
                 #expect(strings.contains("Storage is behaving normally"))
+                #expect(strings.contains("No baseline yet, so Grain uses fixed limits"))
+                #expect(!strings.contains("Growing"), "no weekly growth before 2 weeks")
                 #expect(!strings.contains("Dismissed"))
                 #expect(!strings.contains("Recently resolved"))
                 #expect(rep.drawnSamples(pointWidth: 1280) > 500)
@@ -173,6 +193,7 @@ extension WindowRenderTests {
                 // The inspector.
                 #expect(strings.contains("Growth by category") && strings.contains("Biggest grower"))
                 #expect(strings.contains("Recording since"))
+                #expect(strings.contains("Daily samples") && strings.contains("86"))
                 #expect(rep.drawnSamples(pointWidth: 1280) > 500)
             }
         }
@@ -191,6 +212,7 @@ extension WindowRenderTests {
                 #expect(strings.contains("Since the last scan"))
                 #expect(strings.contains("49 GB to 50 GB"), "the snapshot comparison")
                 #expect(strings.contains("Forecast"))
+                #expect(strings.contains("Daily samples") && strings.contains("1"))
                 #expect(!strings.contains("What grew") && !strings.contains("One point a day"))
                 #expect(rep.drawnSamples(pointWidth: 1280) > 500)
             }

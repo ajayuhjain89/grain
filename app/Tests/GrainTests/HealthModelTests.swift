@@ -252,3 +252,57 @@ private struct Rig {
     #expect(SidebarModel.rescanPromptText
         == "Changes while Grain was closed couldn't be read. Scan again for an exact picture.")
 }
+
+// MARK: - the mockup's extras: chips, charts, the dismissed date
+
+@Test func theWeeklyChipSaysGrowingOrShrinking() {
+    let up = HealthModel.weeklyChip(4_200_000_000)
+    #expect(up?.title == "Growing" && up?.value == "4.2 GB a week")
+    let down = HealthModel.weeklyChip(-1_100_000_000)
+    #expect(down?.title == "Shrinking" && down?.value == "1.1 GB a week")
+    #expect(HealthModel.weeklyChip(nil) == nil)
+}
+
+@Test func theDismissedRowSaysWhen() {
+    var f = finding("f1")
+    #expect(HealthModel.dismissedLine(f) == "Dismissed")
+    f.dismissedText = "Dismissed on Wednesday"
+    #expect(HealthModel.dismissedLine(f) == "Dismissed on Wednesday")
+}
+
+private func chart(_ kind: FindingChartKind, _ values: [Int64], marker at: Int? = nil) -> FindingChart {
+    FindingChart(kind: kind,
+                 points: values.enumerated().map { i, v in
+                     FindingChartPoint(bytes: v, highlight: kind == .weeklyBars && i == values.count - 1,
+                                       marker: i == at ? "Cleaned" : nil)
+                 },
+                 baseline: kind == .weeklyBars ? 1_000_000_000 : nil,
+                 baselineLabel: kind == .weeklyBars ? "Usual week, about 1 GB" : nil,
+                 startLabel: kind == .weeklyBars ? "September" : "5 Nov",
+                 endLabel: kind == .weeklyBars ? "This week" : "Today")
+}
+
+@Test func chartCaptionsNameWhatTheyShow() {
+    var f = finding("j1")
+    #expect(HealthModel.chartCaption(f) == nil)
+    f.chart = chart(.weeklyBars, Array(repeating: 1_000_000_000, count: 11) + [15_000_000_000])
+    #expect(HealthModel.chartCaption(f) == "Weekly growth, last 12 weeks")
+    var c = finding("c1", kind: .cacheComesBack)
+    c.chart = chart(.dailyLine, [2, 3, 0, 1], marker: 2)
+    #expect(HealthModel.chartCaption(c) == "Size, last 21 days")
+    var low = finding("l1", kind: .lowSpace)
+    low.chart = chart(.dailyLine, [5, 4])
+    #expect(HealthModel.chartCaption(low) == "Free space, last 30 days")
+}
+
+@Test @MainActor func chartsReadOutWhatTheyShow() {
+    let bars = chart(.weeklyBars, Array(repeating: 1_000_000_000, count: 11) + [15_000_000_000])
+    let text = FindingChartView.accessibilityText(bars, caption: "Weekly growth, last 12 weeks")
+    #expect(text == "Weekly growth, last 12 weeks. This week +15 GB. Usual week, about 1 GB")
+    let line = chart(.dailyLine, [2_600_000_000, 50_000_000, 2_200_000_000], marker: 1)
+    #expect(FindingChartView.accessibilityText(line, caption: "Size, last 21 days")
+        == "Size, last 21 days. From 2.6 GB to 2.2 GB. Cleaned on day 2 of 3")
+    // The y range starts at 0 and clears the baseline.
+    let d = FindingChartView.domain(chart(.weeklyBars, [100, 200]))
+    #expect(d.lowerBound == 0 && d.upperBound > 1_000_000_000)
+}

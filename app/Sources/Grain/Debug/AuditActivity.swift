@@ -23,7 +23,7 @@ enum AuditActivity: String, CaseIterable, Sendable {
         let model = ActivityModel(app: app)
         switch self {
         case .busy:
-            model.seed(Self.activity(), alerts: Self.alerts, by: .app, range: .hour, paths: Self.paths)
+            model.seed(Self.activity(), alerts: Self.alerts, by: .app, range: .hour)
         case .byFolder:
             model.seed(Self.folders(), alerts: Self.alerts, by: .folder, range: .day)
         case .quiet:
@@ -44,11 +44,17 @@ enum AuditActivity: String, CaseIterable, Sendable {
         "owner:chrome": "~/Library/Caches/Google/Chrome",
     ]
 
+    private static let bundles = [
+        "owner:docker": "com.docker.docker", "owner:xcode": "com.apple.dt.Xcode", "owner:photos": "com.apple.Photos",
+        "owner:slack": "com.tinyspeck.slackmacgap", "owner:chrome": "com.google.Chrome",
+    ]
+
     private static func row(_ name: String, _ key: String, _ total: Int64, _ rate: Int64, base: Int64,
                             fast: Bool = false, background: Bool = false, node: NodeRef? = node) -> ActivityRow {
-        ActivityRow(key: key, name: name, node: node, last10Min: total, ratePerMin: rate,
-                    sparkline: (0..<30).map { base * (55 + (Int64($0) * 37 + Int64(key.count) * 13) % 90) / 100 },
-                    growingFast: fast, background: background)
+        let path = paths[key].map(OwnerIcon.expand) ?? (key.hasPrefix("/") ? key : nil)
+        return ActivityRow(key: key, name: name, node: node, last10Min: total, ratePerMin: rate,
+                           sparkline: (0..<30).map { base * (55 + (Int64($0) * 37 + Int64(key.count) * 13) % 90) / 100 },
+                           growingFast: fast, background: background, path: path, bundleId: bundles[key])
     }
 
     private static func timeline(step: Int64, count: Int, quiet: Bool) -> [TimelineColumn] {

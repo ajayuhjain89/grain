@@ -68,6 +68,8 @@ struct GrowthInspector: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)
+            InspectorFact(title: "Daily samples", value: "\(growth.dailySamples)")
+                .padding(.top, 6)
         }
     }
 

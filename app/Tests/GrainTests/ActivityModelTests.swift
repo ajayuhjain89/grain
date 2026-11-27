@@ -300,3 +300,43 @@ private struct Rig {
     }
     #expect(names == ["Docker", "Everything else"])
 }
+
+// MARK: - one colour per owner
+
+@Test @MainActor func theRingUsesTheSameColourAsTheRowsAndTimeline() async {
+    let r = Rig(make: { @Sendable _, _ in activityFixture() })
+    await r.model.load()
+    let activity = try! #require(r.model.activity)
+    for theme in ThemeID.allCases {
+        let (arcs, legend) = ActivityInspector.arcs(activity.todayRing, model: r.model, theme: theme)
+        #expect(arcs.count == 2)
+        for slice in activity.todayRing {
+            let want = r.model.rgba(slice.name, theme: theme)
+            #expect(legend.first { $0.name == slice.name }?.colour == want, "\(slice.name) \(theme)")
+            #expect(want == ActivityStyle.rgba(r.model.slot(slice.name), theme: theme))
+        }
+        #expect(Set(arcs.compactMap(\.colour)) == Set(activity.todayRing.map { r.model.rgba($0.name, theme: theme) }))
+    }
+    // Docker's row, its timeline stack and its ring slice share one slot;
+    // "Everything else" has the last.
+    #expect(r.model.slot("Docker") != r.model.slot("Everything else"))
+    #expect(r.model.slot("Everything else") == ActivityModel.namedSlots)
+}
+
+@Test @MainActor func aRowWithAPathIsNotLookedUp() async {
+    let r = Rig(make: { @Sendable _, _ in
+        var row = activityRow("Docker", 1_000_000_000, node: NodeRef(generation: 1, id: 7))
+        row.path = "/Users/me/Library/Containers/com.docker.docker"
+        row.bundleId = "com.docker.docker"
+        return activityFixture(rows: [row])
+    })
+    let asked = Locked(0)
+    r.fake.nodePathHandler = { _ in
+        asked.mutate { $0 += 1 }
+        return "/elsewhere"
+    }
+    await r.model.load()
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(asked.value == 0)
+    #expect(r.model.paths.isEmpty)
+}

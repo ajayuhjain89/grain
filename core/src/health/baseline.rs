@@ -52,7 +52,34 @@ pub(crate) fn near(s: &BTreeMap<u32, u64>, day: i64, tol: u32) -> Option<(u32, u
     None
 }
 
-fn median(v: &mut [i64]) -> i64 {
+/// The growth of each recorded week of `s`, newest first: weeks end on
+/// `now_day`, `now_day - 7`, ... back to `first`, each from the nearest
+/// samples to its ends. Weeks holding one of `cleaned` (day numbers) and
+/// weeks without samples near both ends are left out.
+pub(crate) fn weekly_growths(
+    s: &BTreeMap<u32, u64>,
+    first: u32,
+    now_day: u32,
+    cleaned: &[i64],
+) -> Vec<i64> {
+    let mut growths = Vec::new();
+    let mut end = i64::from(now_day);
+    while end - 7 >= i64::from(first) - i64::from(TOLERANCE_DAYS) {
+        let start = end - 7;
+        let skip = cleaned.iter().any(|d| *d > start && *d <= end);
+        if !skip {
+            if let (Some(a), Some(b)) =
+                (near(s, start, TOLERANCE_DAYS), near(s, end, TOLERANCE_DAYS))
+            {
+                growths.push(b.1 as i64 - a.1 as i64);
+            }
+        }
+        end = start;
+    }
+    growths
+}
+
+pub(crate) fn median(v: &mut [i64]) -> i64 {
     v.sort_unstable();
     let n = v.len();
     if n % 2 == 1 {
@@ -90,22 +117,7 @@ pub fn baselines(
             .filter(|(f, _)| touches(f, &key))
             .map(|(_, at)| at.div_euclid(DAY_SECS))
             .collect();
-        let mut growths = Vec::new();
-        let mut end = i64::from(now_day);
-        while end - 7 >= i64::from(first) - i64::from(TOLERANCE_DAYS) {
-            let start = end - 7;
-            let skip = cleaned.iter().any(|d| *d > start && *d <= end);
-            if !skip {
-                if let (Some(a), Some(b)) = (
-                    near(&s, start, TOLERANCE_DAYS),
-                    near(&s, end, TOLERANCE_DAYS),
-                ) {
-                    let (a, b) = (a.1, b.1);
-                    growths.push(b as i64 - a as i64);
-                }
-            }
-            end = start;
-        }
+        let mut growths = weekly_growths(&s, first, now_day, &cleaned);
         if growths.is_empty() {
             continue;
         }

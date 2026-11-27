@@ -1,6 +1,7 @@
 //! The findings: what looks unusual, with the evidence for it.
 
-use super::baseline::{baselines, near, series, Baseline};
+use super::baseline::{baselines, median, near, series, weekly_growths, Baseline};
+use super::charts::{daily_line, weekly_bars, CACHE_DAYS, LINE_DAYS};
 use super::*;
 use crate::history::sample::day_of;
 use crate::units::fmt_bytes_plain as size;
@@ -61,6 +62,7 @@ struct Jump {
     grew: u64,
     since: String,
     baseline: Option<Baseline>,
+    chart: Option<FindingChart>,
 }
 
 fn jumps(input: &HealthInput, settings: &HealthSettings) -> Vec<Finding> {
@@ -132,6 +134,7 @@ fn jumps(input: &HealthInput, settings: &HealthSettings) -> Vec<Finding> {
                 grew,
                 since,
                 baseline: b,
+                chart: weekly_bars(s, latest.day, b.map(|b| b.weekly_median), false),
             });
         }
     }
@@ -198,6 +201,8 @@ fn jump_finding(j: Jump, input: &HealthInput) -> Finding {
         level: j.grew,
         has_baseline: j.baseline.is_some(),
         unusual: true,
+        chart: j.chart,
+        dismissed_at: None,
     }
 }
 
@@ -229,6 +234,13 @@ fn caches(input: &HealthInput, now: i64) -> Vec<Finding> {
             continue;
         }
         let day = day_of(c.at, input.tz_offset_secs);
+        let cleaned: Vec<u32> = input
+            .cleanups
+            .iter()
+            .filter(|x| x.folder == folder)
+            .filter_map(|x| input.samples.iter().find(|y| y.taken_at >= x.at))
+            .map(|y| y.day)
+            .collect();
         out.push(Finding {
             id: FindingKind::CacheComesBack.id(folder),
             kind: FindingKind::CacheComesBack,
@@ -258,12 +270,20 @@ fn caches(input: &HealthInput, now: i64) -> Vec<Finding> {
             level: back,
             has_baseline: false,
             unusual: true,
+            chart: daily_line(
+                s,
+                latest.day,
+                CACHE_DAYS,
+                &cleaned,
+                day_of(now, input.tz_offset_secs),
+            ),
+            dismissed_at: None,
         });
     }
     out
 }
 
-fn build(input: &HealthInput, settings: &HealthSettings) -> Option<Finding> {
+fn build(input: &HealthInput, settings: &HealthSettings, today: u32) -> Option<Finding> {
     let s: std::collections::BTreeMap<u32, u64> = input.build_series.iter().copied().collect();
     let (&day, &cur) = s.iter().next_back()?;
     let (_, then) = near(&s, i64::from(day) - 30, 2)?;
@@ -294,6 +314,8 @@ fn build(input: &HealthInput, settings: &HealthSettings) -> Option<Finding> {
         level: grew,
         has_baseline: false,
         unusual: false,
+        chart: daily_line(&s, day, LINE_DAYS, &[], today),
+        dismissed_at: None,
     })
 }
 
@@ -319,6 +341,14 @@ fn free_falling(input: &HealthInput) -> Option<Finding> {
         return None;
     }
     let (fast_b, slow_b) = (fast as u64, slow as u64);
+    let free_s: std::collections::BTreeMap<u32, u64> =
+        input.samples.iter().map(|s| (s.day, s.free)).collect();
+    let mut earlier: Vec<i64> = weekly_growths(&free_s, first.day, latest.day, &[])
+        .into_iter()
+        .skip(1)
+        .map(|g| -g)
+        .collect();
+    let usual = (!earlier.is_empty()).then(|| median(&mut earlier));
     Some(Finding {
         id: FindingKind::FreeSpaceFalling.id("free"),
         kind: FindingKind::FreeSpaceFalling,
@@ -347,10 +377,12 @@ fn free_falling(input: &HealthInput) -> Option<Finding> {
         level: fast_b,
         has_baseline: true,
         unusual: true,
+        chart: weekly_bars(&free_s, latest.day, usual, true),
+        dismissed_at: None,
     })
 }
 
-fn low_space(input: &HealthInput, settings: &HealthSettings) -> Option<Finding> {
+fn low_space(input: &HealthInput, settings: &HealthSettings, today: u32) -> Option<Finding> {
     if input.capacity == 0 {
         return None;
     }
@@ -379,10 +411,30 @@ fn low_space(input: &HealthInput, settings: &HealthSettings) -> Option<Finding> 
         level: (limit - input.free).max(1),
         has_baseline: false,
         unusual: true,
+        chart: input.samples.last().and_then(|l| {
+            let free_s = input.samples.iter().map(|s| (s.day, s.free)).collect();
+            daily_line(&free_s, l.day, LINE_DAYS, &[], today)
+        }),
+        dismissed_at: None,
     })
 }
 
 fn writers(input: &HealthInput) -> Vec<Finding> {
+    let (all, base, latest) = match (input.background.is_empty(), input.samples.last()) {
+        (false, Some(l)) => {
+            let cleaned: Vec<(String, i64)> = input
+                .cleanups
+                .iter()
+                .map(|c| (c.folder.clone(), c.at))
+                .collect();
+            (
+                series(&input.samples),
+                baselines(&input.samples, &cleaned, l.day),
+                l.day,
+            )
+        }
+        _ => Default::default(),
+    };
     input
         .background
         .iter()
@@ -418,18 +470,23 @@ fn writers(input: &HealthInput) -> Vec<Finding> {
             level: w.hour_growth,
             has_baseline: true,
             unusual: true,
+            chart: all.get(&w.owner).and_then(|s| {
+                weekly_bars(s, latest, base.get(&w.owner).map(|b| b.weekly_median), false)
+            }),
+            dismissed_at: None,
         })
         .collect()
 }
 
 /// Every finding for `input` at `now` (Unix seconds), most important first.
 pub fn findings(input: &HealthInput, settings: &HealthSettings, now: i64) -> Vec<Finding> {
+    let today = day_of(now, input.tz_offset_secs);
     let mut out = Vec::new();
-    out.extend(low_space(input, settings));
+    out.extend(low_space(input, settings, today));
     out.extend(jumps(input, settings));
     out.extend(caches(input, now));
     out.extend(free_falling(input));
     out.extend(writers(input));
-    out.extend(build(input, settings));
+    out.extend(build(input, settings, today));
     out
 }

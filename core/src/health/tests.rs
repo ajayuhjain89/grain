@@ -294,6 +294,8 @@ fn f(kind: FindingKind, key: &str, level: u64, unusual: bool) -> Finding {
         level,
         has_baseline: true,
         unusual,
+        chart: None,
+        dismissed_at: None,
     }
 }
 
@@ -423,4 +425,269 @@ fn titles_use_owner_names() {
     let j = kind(&f, FindingKind::Jump);
     assert_eq!(j.len(), 1, "{f:#?}");
     assert_eq!(j[0].title, "Docker grew 15 GB since Tuesday");
+}
+
+// ---------------------------------------------------------------------------
+// Evidence charts, checks, weekly growth, the dismissed date
+
+fn docker_jump_input() -> HealthInput {
+    input(docker_series(47, |d| {
+        if d <= 40 {
+            10 * GB + u64::from(d) * GB / 7
+        } else {
+            10 * GB + 40 * GB / 7 + 15 * GB * u64::from(d - 40) / 7
+        }
+    }))
+}
+
+#[test]
+fn a_jump_charts_weekly_bars_against_the_usual_week() {
+    let f = run(&docker_jump_input());
+    let j = kind(&f, FindingKind::Jump)[0];
+    let c = j.chart.as_ref().expect("a chart");
+    assert_eq!(c.kind, ChartKind::WeeklyBars);
+    assert!(c.points.len() >= 2 && c.points.len() <= 12, "{c:#?}");
+    let (last, rest) = c.points.split_last().unwrap();
+    assert!(last.highlight);
+    assert!(
+        (last.bytes - 15 * GB as i64).abs() < GB as i64 / 10,
+        "{last:?}"
+    );
+    assert!(rest.iter().all(|p| !p.highlight && p.marker.is_none()));
+    assert!(rest
+        .iter()
+        .all(|p| (p.bytes - GB as i64).abs() < GB as i64 / 10));
+    let b = c.baseline.unwrap();
+    assert!((b - GB as i64).abs() < 10);
+    assert_eq!(c.baseline_label.as_deref(), Some("Usual week, about 1 GB"));
+    assert_eq!(c.start_label, "January");
+    assert_eq!(c.end_label, "This week");
+}
+
+#[test]
+fn a_jump_without_a_baseline_has_no_bar_chart() {
+    let s = docker_series(5, |d| if d < 5 { 10 * GB } else { 30 * GB });
+    let f = run(&input(s));
+    let j = kind(&f, FindingKind::Jump);
+    assert_eq!(j.len(), 1);
+    assert!(!j[0].has_baseline);
+    assert!(j[0].chart.is_none());
+}
+
+#[test]
+fn a_cache_that_comes_back_charts_its_daily_size_with_the_cleanup() {
+    let f = run(&cache_input(10 * GB));
+    let c = kind(&f, FindingKind::CacheComesBack)[0];
+    let ch = c.chart.as_ref().expect("a chart");
+    assert_eq!(ch.kind, ChartKind::DailyLine);
+    assert_eq!(ch.points.len(), 11);
+    assert_eq!(ch.points[0].bytes, 20 * GB as i64);
+    assert_eq!(ch.points[5].bytes, 2 * GB as i64);
+    assert_eq!(ch.points[5].marker.as_deref(), Some("Cleaned"));
+    assert_eq!(ch.points.iter().filter(|p| p.marker.is_some()).count(), 1);
+    assert!(ch.points.iter().all(|p| !p.highlight));
+    assert_eq!(ch.baseline, None);
+    assert_eq!(ch.start_label, "1 Jan");
+    assert_eq!(ch.end_label, "Today");
+}
+
+#[test]
+fn a_cache_line_shows_the_last_21_days() {
+    let f = "~/Library/Caches/Spotify";
+    let s: Vec<DailySample> = (0..=40u32)
+        .map(|d| {
+            let v = if d < 35 {
+                20 * GB
+            } else {
+                2 * GB + GB * 3 * u64::from(d - 35)
+            };
+            sample(d, 100 * GB, 300 * GB, &[], &[(f, v)])
+        })
+        .collect();
+    let mut i = input(s);
+    i.cleanups.push(Cleanup {
+        folder: f.into(),
+        bytes: 18 * GB,
+        at: 35 * DAY + 100,
+    });
+    let found = run(&i);
+    let ch = kind(&found, FindingKind::CacheComesBack)[0]
+        .chart
+        .clone()
+        .unwrap();
+    assert_eq!(ch.points.len(), 21);
+    assert_eq!(ch.points[15].marker.as_deref(), Some("Cleaned"));
+}
+
+#[test]
+fn build_low_space_and_free_falling_have_charts() {
+    let mut i = input(docker_series(40, |_| GB));
+    i.build_series = (0..=40u32)
+        .map(|d| (d, 5 * GB + 12 * GB * u64::from(d.saturating_sub(10)) / 30))
+        .collect();
+    let f = run(&i);
+    let b = kind(&f, FindingKind::BuildArtifacts)[0]
+        .chart
+        .clone()
+        .unwrap();
+    assert_eq!(b.kind, ChartKind::DailyLine);
+    assert_eq!(b.points.len(), 30);
+    assert_eq!(b.baseline, None);
+
+    let mut low = input(docker_series(40, |_| GB));
+    low.free = 40 * GB;
+    let f = run(&low);
+    let l = kind(&f, FindingKind::LowSpace)[0].chart.clone().unwrap();
+    assert_eq!((l.kind, l.points.len()), (ChartKind::DailyLine, 30));
+
+    let f = run(&free_input(2 * GB));
+    let c = kind(&f, FindingKind::FreeSpaceFalling)[0]
+        .chart
+        .clone()
+        .unwrap();
+    assert_eq!(c.kind, ChartKind::WeeklyBars);
+    let last = c.points.last().unwrap();
+    assert!(last.highlight);
+    assert_eq!(last.bytes, 14 * GB as i64);
+    let usual = c.baseline.unwrap();
+    assert_eq!(usual, 21 * GB as i64 / 10);
+    assert_eq!(
+        c.baseline_label.as_deref(),
+        Some("Usual week, about 2.1 GB")
+    );
+}
+
+#[test]
+fn no_chart_from_one_point() {
+    let mut low = input(vec![sample(3, 100 * GB, 40 * GB, &[], &[])]);
+    low.free = 40 * GB;
+    let f = run(&low);
+    assert!(kind(&f, FindingKind::LowSpace)[0].chart.is_none());
+}
+
+fn titles(c: &[HealthCheck]) -> Vec<&str> {
+    c.iter().map(|x| x.title.as_str()).collect()
+}
+
+#[test]
+fn checks_come_in_order_with_their_copy() {
+    let mut i = input(docker_series(30, |d| 10 * GB + u64::from(d) * GB / 7));
+    for at in [3, 9, 15, 21] {
+        i.cleanups.push(Cleanup {
+            folder: "~/Library/Caches/X".into(),
+            bytes: GB,
+            at: at * DAY,
+        });
+    }
+    i.build_series = (0..=30u32)
+        .map(|d| (d, 5 * GB + 3_100_000_000 * u64::from(d) / 30))
+        .collect();
+    i.free = 75 * GB;
+    let found = run(&i);
+    let c = checks(&found, &i, &HealthSettings::default());
+    assert_eq!(
+        titles(&c),
+        [
+            "Sudden jumps",
+            "Caches that keep coming back",
+            "Build artifacts",
+            "Free space falling",
+            "Low space",
+            "Background writers",
+        ]
+    );
+    let kinds: Vec<FindingKind> = c.iter().map(|x| x.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            FindingKind::Jump,
+            FindingKind::CacheComesBack,
+            FindingKind::BuildArtifacts,
+            FindingKind::FreeSpaceFalling,
+            FindingKind::LowSpace,
+            FindingKind::BackgroundWriter,
+        ]
+    );
+    assert!(c.iter().all(|x| !x.flagged), "{c:#?}");
+    assert_eq!(c[0].detail, "Every app and top folder grew about as usual");
+    assert_eq!(c[0].result, "None");
+    assert_eq!(c[1].detail, "Checked against 4 cleanups");
+    assert_eq!(c[1].result, "None");
+    assert_eq!(c[2].detail, "Build output and dependencies");
+    assert_eq!(c[2].result, "+3.1 GB");
+    assert_eq!(c[3].detail, "Falling at its usual pace");
+    assert_eq!(c[3].result, "\u{2212}1 GB a week");
+    assert_eq!(c[4].detail, "Grain tells you below 10%");
+    assert_eq!(c[4].result, "15% free");
+    assert_eq!(c[5].detail, "Checked against each app's usual pace");
+    assert_eq!(c[5].result, "Nothing unusual");
+}
+
+#[test]
+fn checks_without_a_baseline_say_so_and_flag_what_was_found() {
+    let i = input(docker_series(5, |d| if d < 5 { 10 * GB } else { 30 * GB }));
+    let found = run(&i);
+    let c = checks(&found, &i, &HealthSettings::default());
+    assert_eq!(c[0].detail, "No baseline yet, so Grain uses fixed limits");
+    assert_eq!(c[0].result, "1 unusual");
+    assert!(c[0].flagged);
+    assert_eq!(c[5].detail, "No baseline yet, so Grain uses fixed limits");
+    assert_eq!(c[3].result, "None");
+
+    let i = cache_input(10 * GB);
+    let found = run(&i);
+    let c = checks(&found, &i, &HealthSettings::default());
+    assert_eq!(c[1].detail, "Checked against 1 cleanup");
+    assert_eq!((c[1].result.as_str(), c[1].flagged), ("1 unusual", true));
+}
+
+#[test]
+fn weekly_growth_needs_14_days() {
+    let s = docker_series(12, |d| 10 * GB + u64::from(d) * GB / 7);
+    assert_eq!(weekly_growth(&s), None);
+    assert_eq!(weekly_growth(&[]), None);
+    let s = docker_series(27, |d| 10 * GB + u64::from(d) * GB / 7);
+    let g = weekly_growth(&s).unwrap();
+    assert!((g - GB as i64).abs() < 10, "{g}");
+}
+
+#[test]
+fn weekly_growth_counts_cleanups_back_in() {
+    let mut s = docker_series(27, |d| 10 * GB + u64::from(d) * GB / 7);
+    // Day 20: Grain freed 5 GB; used drops by it from then on.
+    for x in s.iter_mut().filter(|x| x.day >= 20) {
+        x.used -= 5 * GB;
+    }
+    s[20].freed_by_grain = 5 * GB;
+    let g = weekly_growth(&s).unwrap();
+    assert!((g - GB as i64).abs() < 10, "{g}");
+}
+
+#[test]
+fn dismissed_findings_carry_when_and_restore_clears_it() {
+    let id = FindingKind::Jump.id("Docker");
+    let log = vec![dismissed(&id, 10 * GB, 100)];
+    let v = status(&[f(FindingKind::Jump, "Docker", 10 * GB, true)], &log, 1000);
+    assert_eq!(v.dismissed[0].dismissed_at, Some(100));
+    let log = vec![
+        dismissed(&id, 10 * GB, 100),
+        LogEvent::Restored { id, at: 200 },
+    ];
+    let v = status(&[f(FindingKind::Jump, "Docker", 10 * GB, true)], &log, 1000);
+    assert_eq!(v.unusual[0].dismissed_at, None);
+}
+
+#[test]
+fn dismissed_text_names_the_day_within_a_week_else_the_date() {
+    // Day 47 is Tuesday 17 February 1970.
+    let at = 47 * DAY + 43_200;
+    assert_eq!(dismissed_text(at, 49 * DAY, 0), "Dismissed on Tuesday");
+    assert_eq!(dismissed_text(at, at + 60, 0), "Dismissed on Tuesday");
+    assert_eq!(dismissed_text(at, 60 * DAY, 0), "Dismissed on 17 February");
+    // Late on Tuesday in UTC is Wednesday two hours east.
+    let late = 47 * DAY + 23 * 3_600;
+    assert_eq!(
+        dismissed_text(late, 49 * DAY, 7_200),
+        "Dismissed on Wednesday"
+    );
 }

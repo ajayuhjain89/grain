@@ -31,41 +31,6 @@ struct HealthScreen: View {
     }
 }
 
-/// One line of "What Grain checks".
-struct HealthCheck: Equatable, Identifiable {
-    var kind: FindingKindRec
-    var title: String
-    var note: String
-    var value: String
-    /// Something to look at (a finding that isn't unusual).
-    var flagged: Bool
-
-    var id: String { title }
-
-    /// The six checks of spec §5.5, each with what it found: "None", the
-    /// figure of a finding worth knowing about, or its own number.
-    static func all(_ info: HealthInfo, freePercent: Int?) -> [HealthCheck] {
-        func flagged(_ kind: FindingKindRec) -> FindingInfo? { info.other.first { $0.kind == kind } }
-        func check(_ kind: FindingKindRec, _ title: String, _ note: String, none: String) -> HealthCheck {
-            guard let f = flagged(kind) else {
-                return HealthCheck(kind: kind, title: title, note: note, value: none, flagged: false)
-            }
-            return HealthCheck(kind: kind, title: title, note: note, value: HealthModel.amount(f) ?? "Worth a look",
-                               flagged: true)
-        }
-        return [
-            check(.jump, "Sudden jumps", "No app or top folder grew unusually", none: "None"),
-            check(.cacheComesBack, "Caches that keep coming back", "Checked against your cleanups", none: "None"),
-            check(.buildArtifacts, "Build artifacts", "Build output and dependencies", none: "None"),
-            check(.freeSpaceFalling, "Free space", "Not falling unusually fast", none: "Normal"),
-            check(.lowSpace, "Low space", "Grain tells you when space runs low",
-                  none: freePercent.map { "\($0)% free" } ?? "Fine"),
-            check(.backgroundWriter, "Background writers", "Apps writing a lot while you're away",
-                  none: "Nothing unusual"),
-        ]
-    }
-}
-
 /// The page: the hero (status, forecast, a key), then what to look into,
 /// what Grain checks, what was dismissed and what was resolved.
 struct HealthPage<Slot: View>: View {
@@ -162,7 +127,9 @@ struct HealthPage<Slot: View>: View {
             KeyChip(dot: AnyShapeStyle(Tokens.accent), title: "Free",
                     value: ByteFormat.string(disk.free, binary: binary))
         }
-        if let since = model.info?.recordingSince {
+        if let chip = HealthModel.weeklyChip(model.info?.weeklyGrowth, binary: binary) {
+            KeyChip(dot: AnyShapeStyle(Tokens.ink3), title: chip.title, value: chip.value)
+        } else if let since = model.info?.recordingSince {
             KeyChip(dot: AnyShapeStyle(Tokens.line2), title: "Recording since", value: since)
         }
     }
@@ -200,9 +167,8 @@ struct HealthPage<Slot: View>: View {
             }
         } else {
             GroupHeader(title: "What Grain checks", note: "Last 30 days", size: nil)
-            let checks = HealthCheck.all(info, freePercent: freePercent)
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(checks.enumerated()), id: \.element.id) { i, check in
+                ForEach(Array(info.checks.enumerated()), id: \.element.title) { i, check in
                     if i > 0 { CardDivider() }
                     CheckRow(check: check)
                 }
@@ -232,11 +198,6 @@ struct HealthPage<Slot: View>: View {
             .well()
             .padding(.bottom, 28)
         }
-    }
-
-    private var freePercent: Int? {
-        guard let disk, disk.capacity > 0 else { return nil }
-        return Int((Double(disk.free) / Double(disk.capacity) * 100).rounded())
     }
 
     private func findings(_ list: [FindingInfo]) -> some View {
@@ -291,13 +252,13 @@ private struct CheckRow: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
-                Text(check.note).auditText(allowsTruncation: true)
+                Text(check.detail).auditText(allowsTruncation: true)
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(check.value).auditText()
+            Text(check.result).auditText()
                 .font(.system(size: 13, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
@@ -324,7 +285,7 @@ private struct DismissedRow: View {
                     .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
                     .help(finding.title)
-                Text("Dismissed").auditText()
+                Text(HealthModel.dismissedLine(finding)).auditText()
                     .font(.system(size: 12))
                     .foregroundStyle(Tokens.ink3)
             }
@@ -380,8 +341,10 @@ struct FindingCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
-                SymbolTile(symbol: HealthStyle.symbol(finding.kind),
-                           fill: AnyShapeStyle(SafetyTint.gradient(.review, scheme)), size: 32)
+                OwnerIconView(bundleId: finding.bundleId, path: finding.path) {
+                    SymbolTile(symbol: HealthStyle.symbol(finding.kind),
+                               fill: AnyShapeStyle(SafetyTint.gradient(.review, scheme)), size: 32)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(finding.title).auditText()
                         .font(.system(size: 13, weight: .medium))
@@ -398,7 +361,9 @@ struct FindingCard: View {
                     SizeText(text: amount, size: 15)
                 }
             }
-            if !finding.evidence.isEmpty { evidence.padding(.top, 12).padding(.leading, 44) }
+            if !finding.evidence.isEmpty || finding.chart != nil {
+                evidenceBox.padding(.top, 12).padding(.leading, 44)
+            }
             HStack(spacing: 8) {
                 if let title = HealthModel.actionTitle(finding.action) {
                     Button(action: perform) { Text(title).auditText() }
@@ -416,6 +381,39 @@ struct FindingCard: View {
         }
         .padding(EdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 16))
         .accessibilityElement(children: .contain)
+    }
+
+    /// The chart (mockup `.ev`, left) beside the evidence rows; the chart
+    /// over them when the card is narrow.
+    private var evidenceBox: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 18) {
+                chartColumn
+                evidence
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                chartColumn
+                evidence
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Tokens.line, lineWidth: 0.5))
+    }
+
+    @ViewBuilder private var chartColumn: some View {
+        if let chart = finding.chart {
+            VStack(alignment: .leading, spacing: 6) {
+                if let caption = HealthModel.chartCaption(finding) {
+                    Text(caption).auditText()
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Tokens.ink2)
+                }
+                FindingChartView(chart: chart, caption: HealthModel.chartCaption(finding) ?? "Evidence")
+            }
+        }
     }
 
     private var evidence: some View {
@@ -457,10 +455,6 @@ struct FindingCard: View {
             }
             .padding(.top, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Tokens.line, lineWidth: 0.5))
+        .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -1,0 +1,163 @@
+import Charts
+import SwiftUI
+@preconcurrency import GrainFFI
+
+/// A finding's evidence chart (mockup `evDocker`, `evSlack`), 220 × 74 pt:
+/// weekly bars in a neutral colour with this week amber against a dashed
+/// "Usual week" line, or a daily line with a soft fill and a green dot on
+/// each day Grain cleaned; the first and last labels underneath.
+struct FindingChartView: View {
+    let chart: FindingChart
+    /// What it shows, for VoiceOver ("Weekly growth, last 12 weeks").
+    var caption = "Evidence"
+
+    static let width: CGFloat = 220
+    static let height: CGFloat = 74
+    /// The plot above the two labels.
+    static let plotHeight: CGFloat = 58
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            plot.frame(width: Self.width, height: Self.plotHeight)
+            HStack {
+                Text(chart.startLabel).auditText()
+                Spacer(minLength: 8)
+                Text(chart.endLabel).auditText()
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(Tokens.ink3)
+            .lineLimit(1)
+        }
+        .frame(width: Self.width, height: Self.height, alignment: .top)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.accessibilityText(chart, caption: caption))
+    }
+
+    @ViewBuilder private var plot: some View {
+        switch chart.kind {
+        case .weeklyBars: bars
+        case .dailyLine: line
+        }
+    }
+
+    private var theme: ThemeID { scheme == .dark ? .dark : .light }
+
+    /// The neutral bar colour (mockup `--c6`).
+    private var neutral: Color { Color(nsColor: ActivityStyle.rgba(5, theme: theme).nsColor) }
+    /// The line's colour (mockup `--c4`).
+    private var lineColour: Color { Color(nsColor: ActivityStyle.rgba(3, theme: theme).nsColor) }
+
+    /// The y range: from 0 (or the lowest bar) to a little over the highest
+    /// bar or the baseline.
+    static func domain(_ chart: FindingChart) -> ClosedRange<Double> {
+        let values = chart.points.map { Double($0.bytes) } + (chart.baseline.map { [Double($0)] } ?? [])
+        let low = min(0, values.min() ?? 0)
+        let high = max(values.max() ?? 1, 1)
+        return low...(high + (high - low) * 0.08)
+    }
+
+    private var bars: some View {
+        let points = Array(chart.points.enumerated())
+        return Chart {
+            ForEach(points, id: \.offset) { i, p in
+                BarMark(x: .value("Week", i), y: .value("Bytes", Double(p.bytes)), width: 13)
+                    .foregroundStyle(p.highlight ? HealthStyle.amber(scheme) : neutral)
+                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+            }
+            if let baseline = chart.baseline {
+                RuleMark(y: .value("Usual week", Double(baseline)))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .foregroundStyle(Tokens.ink3)
+                    .annotation(position: .top, alignment: .leading, spacing: 2) {
+                        if let label = chart.baselineLabel {
+                            Text(label).auditText()
+                                .font(.system(size: 10))
+                                .foregroundStyle(Tokens.ink3)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+            }
+        }
+        .chartXScale(domain: -0.6...(Double(max(chart.points.count, 1)) - 0.4))
+        .chartYScale(domain: Self.domain(chart))
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+    }
+
+    private var line: some View {
+        let points = Array(chart.points.enumerated())
+        let low = Self.domain(chart).lowerBound
+        return Chart {
+            ForEach(points, id: \.offset) { i, p in
+                AreaMark(x: .value("Day", i), yStart: .value("Base", low), yEnd: .value("Bytes", Double(p.bytes)))
+                    .foregroundStyle(lineColour.opacity(0.16))
+                    .interpolationMethod(.linear)
+                LineMark(x: .value("Day", i), y: .value("Bytes", Double(p.bytes)))
+                    .foregroundStyle(lineColour)
+                    .lineStyle(StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+                    .interpolationMethod(.linear)
+            }
+            ForEach(points.filter { $0.element.marker != nil }, id: \.offset) { i, p in
+                PointMark(x: .value("Day", i), y: .value("Bytes", Double(p.bytes)))
+                    .symbol {
+                        Circle()
+                            .fill(SafetyTint.color(.safe, scheme))
+                            .overlay(Circle().strokeBorder(ReclaimStyle.well, lineWidth: 1.5))
+                            .frame(width: 9, height: 9)
+                    }
+            }
+        }
+        .chartXScale(domain: 0...Double(max(chart.points.count - 1, 1)))
+        .chartYScale(domain: Self.domain(chart))
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .chartOverlay { proxy in
+            // Each marker's label just right of its dot (mockup: "Cleaned").
+            GeometryReader { geo in
+                let frame = proxy.plotFrame.map { geo[$0] } ?? .zero
+                ForEach(points.filter { $0.element.marker != nil }, id: \.offset) { i, p in
+                    if let at = proxy.position(for: (x: Double(i), y: Double(p.bytes))) {
+                        Text(p.marker ?? "").auditText()
+                            .font(.system(size: 10))
+                            .foregroundStyle(Tokens.ink3)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .position(x: frame.minX + at.x + 8 + Self.labelHalfWidth(p.marker ?? ""),
+                                      y: frame.minY + min(at.y, frame.height - 8) - 2)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Half a 10 pt label's width, roughly, to set it beside its dot.
+    nonisolated static func labelHalfWidth(_ text: String) -> CGFloat { CGFloat(text.count) * 2.7 }
+
+    /// "Weekly growth, last 12 weeks. This week 15 GB. Usual week, about
+    /// 1 GB." / "Size, last 21 days. Cleaned on day 10 of 21."
+    nonisolated static func accessibilityText(_ chart: FindingChart, caption: String) -> String {
+        var parts = [caption]
+        switch chart.kind {
+        case .weeklyBars:
+            if let last = chart.points.last {
+                parts.append("This week \(GrowthModel.signed(last.bytes))")
+            }
+            if let label = chart.baselineLabel { parts.append(label) }
+        case .dailyLine:
+            if let first = chart.points.first, let last = chart.points.last {
+                parts.append("From \(ByteFormat.string(UInt64(max(first.bytes, 0)))) to "
+                    + ByteFormat.string(UInt64(max(last.bytes, 0))))
+            }
+            let n = chart.points.count
+            for (i, p) in chart.points.enumerated() {
+                if let marker = p.marker { parts.append("\(marker) on day \(i + 1) of \(n)") }
+            }
+        }
+        return parts.joined(separator: ". ")
+    }
+}

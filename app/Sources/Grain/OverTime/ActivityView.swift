@@ -37,10 +37,14 @@ struct ActivityScreen: View {
 /// The colours of the live screens (mockup `--c1`…`--c6`).
 enum ActivityStyle {
     static func colour(_ slot: Int, _ scheme: ColorScheme) -> Color {
+        Color(nsColor: rgba(slot, theme: scheme == .dark ? .dark : .light).nsColor)
+    }
+
+    static func rgba(_ slot: Int, theme: ThemeID) -> RGBA {
         let light = ["#4D8EF7", "#3FBF95", "#A07FF0", "#EF8FB1", "#5CC0E0", "#B9B9BF"]
         let dark = ["#5B9BFF", "#45C79C", "#A98BF3", "#EC95B6", "#62C4E3", "#6C6C72"]
-        let list = scheme == .dark ? dark : light
-        return Color(nsColor: RGBA(hex: list[min(max(slot, 0), list.count - 1)]).nsColor)
+        let list = theme == .dark ? dark : light
+        return RGBA(hex: list[min(max(slot, 0), list.count - 1)])
     }
 }
 
@@ -80,7 +84,7 @@ struct ActivityPage: View {
         let growing = activity.rows.filter { $0.last10Min > 0 }
         let sum = model.last10Minutes
         let shares = growing.map {
-            HeroShare(bytes: UInt64($0.last10Min), colour: ActivityStyle.colour(model.slot($0.name), scheme))
+            HeroShare(bytes: UInt64($0.last10Min), colour: model.colour($0.name, scheme))
         }
         return ReclaimHero(
             shares: shares, total: sum == 0 ? 1 : nil, label: "Grew in the last 10 minutes",
@@ -120,7 +124,7 @@ struct ActivityPage: View {
                     ForEach(Array(activity.rows.enumerated()), id: \.element.key) { i, row in
                         if i > 0 { CardDivider() }
                         ActivityRowView(row: row, by: model.by, path: model.paths[row.key],
-                                        colour: ActivityStyle.colour(model.slot(row.name), scheme),
+                                        colour: model.colour(row.name, scheme),
                                         binary: binary) { model.open(row) }
                     }
                 }
@@ -198,7 +202,10 @@ struct ActivityRowView: View {
 
     var body: some View {
         let content = HStack(spacing: 12) {
-            SymbolTile(symbol: by == .app ? "app.fill" : "folder.fill", fill: AnyShapeStyle(colour.gradient), size: 32)
+            OwnerIconView(bundleId: row.bundleId, path: row.path) {
+                SymbolTile(symbol: by == .app ? "app.fill" : "folder.fill", fill: AnyShapeStyle(colour.gradient),
+                           size: 32)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 7) {
                     Text(row.name).auditText(allowsTruncation: true)
@@ -210,7 +217,8 @@ struct ActivityRowView: View {
                     if row.growingFast { Tag(title: "growing fast", kind: .fast) }
                     if row.background { Tag(title: "Background", kind: .background) }
                 }
-                if let sub = path ?? (by == .folder ? ActivityModel.tilde(row.key) : nil) {
+                if let sub = row.path.map(ActivityModel.tilde) ?? path
+                    ?? (by == .folder ? ActivityModel.tilde(row.key) : nil) {
                     Text(sub).auditText(allowsTruncation: true)
                         .font(.system(size: 12))
                         .foregroundStyle(Tokens.ink3)
@@ -435,7 +443,7 @@ struct ActivityTimeline: View {
             BarMark(x: .value("Time", piece.column), y: .value("Growth", Double(piece.bytes)), width: .fixed(max(1, (width - 56) / CGFloat(max(columns.count, 1)) * 0.8)))
                 .foregroundStyle(by: .value("Owner", piece.name))
         }
-        .chartForegroundStyleScale(domain: names, range: names.map { ActivityStyle.colour(model.slot($0), scheme) })
+        .chartForegroundStyleScale(domain: names, range: names.map { model.colour($0, scheme) })
         .chartLegend(.hidden)
         .chartXScale(domain: -1...max(columns.count, 1))
         .chartYScale(domain: 0...top)
@@ -479,7 +487,7 @@ struct ActivityTimeline: View {
                          alignment: .leading, spacing: 6) {
             ForEach(names, id: \.self) { name in
                 HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(ActivityStyle.colour(model.slot(name), scheme))
+                    RoundedRectangle(cornerRadius: 2).fill(model.colour(name, scheme))
                         .frame(width: 8, height: 8)
                         .accessibilityHidden(true)
                     Text(name).auditText(allowsTruncation: true)

@@ -401,9 +401,13 @@ struct GrowthRowView: View {
                 SymbolTile(symbol: "square.grid.2x2.fill", fill: AnyShapeStyle(Tokens.line2), size: 32)
             }
         case .folder:
-            SymbolTile(symbol: "folder.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 32)
+            OwnerIconView(bundleId: row.bundleId, path: row.path) {
+                SymbolTile(symbol: "folder.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 32)
+            }
         case .app:
-            SymbolTile(symbol: "app.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 32)
+            OwnerIconView(bundleId: row.bundleId, path: row.path) {
+                SymbolTile(symbol: "app.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 32)
+            }
         }
     }
 

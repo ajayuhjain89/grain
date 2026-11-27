@@ -66,12 +66,20 @@ enum AuditGrowth: String, CaseIterable, Sendable {
                       availableRanges: [.week, .month, .threeMonths],
                       byCategoryRing: [RingSlice(name: "Developer", bytes: 19_000_000_000, colourKey: "category:2"),
                                        RingSlice(name: "Photos", bytes: 4_000_000_000, colourKey: "category:3"),
-                                       RingSlice(name: "Everything else", bytes: 3_000_000_000, colourKey: "other")])
+                                       RingSlice(name: "Everything else", bytes: 3_000_000_000, colourKey: "other")],
+                      dailySamples: 86)
     }
+
+    /// Bundle ids of the rows' apps: the real icon when the app is
+    /// installed, the symbol when not.
+    private static let bundles = [
+        "Docker": "com.docker.docker", "Xcode": "com.apple.dt.Xcode", "Photos": "com.apple.Photos",
+        "Slack": "com.tinyspeck.slackmacgap", "Chrome": "com.google.Chrome",
+    ]
 
     private static func row(_ name: String, _ start: UInt64, _ end: UInt64) -> GrowthRow {
         GrowthRow(key: "owner:" + name.lowercased(), name: name, node: nil, start: start, end: end,
-                  delta: Int64(end) - Int64(start))
+                  delta: Int64(end) - Int64(start), bundleId: bundles[name])
     }
 
     private static let young = Growth(
@@ -81,6 +89,7 @@ enum AuditGrowth: String, CaseIterable, Sendable {
                row("Photos", 64_000_000_000, 64_400_000_000)],
         recordingSince: "25 Nov", availableRanges: [.week],
         byCategoryRing: [RingSlice(name: "Developer", bytes: 2_000_000_000, colourKey: "category:2"),
-                         RingSlice(name: "Photos", bytes: 400_000_000, colourKey: "category:3")])
+                         RingSlice(name: "Photos", bytes: 400_000_000, colourKey: "category:3")],
+        dailySamples: 1)
 }
 #endif

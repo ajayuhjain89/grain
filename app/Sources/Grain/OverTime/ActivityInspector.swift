@@ -7,6 +7,7 @@ import SwiftUI
 struct ActivityInspector: View {
     let model: ActivityModel
     var binary = false
+    @Environment(\.colorScheme) private var scheme
 
     static let aboutTitle = "How attribution works"
     static let about = "Grain sees which folders change, not which process wrote to them. When a folder belongs to "
@@ -45,6 +46,21 @@ struct ActivityInspector: View {
         .accessibilityLabel("Inspector")
     }
 
+    /// Today's ring in the owners' own colours (`ActivityModel.rgba`), the
+    /// same as the hero, the timeline and the rows.
+    static func arcs(_ slices: [RingSlice], model: ActivityModel,
+                     theme: ThemeID) -> (arcs: [Ring.Arc], legend: [Ring.LegendItem]) {
+        var shares: [Ring.Share] = []
+        var legend: [Ring.LegendItem] = []
+        for (i, s) in slices.enumerated() where s.bytes > 0 {
+            let colour = model.rgba(s.name, theme: theme)
+            shares.append(Ring.Share(key: i, category: nil, bytes: s.bytes, colour: colour))
+            legend.append(Ring.LegendItem(name: s.name, bytes: s.bytes, colour: colour))
+        }
+        let total = shares.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }
+        return (Ring.arcs(shares, total: total, style: .donut), Ring.legend(legend.sorted { $0.bytes > $1.bytes }))
+    }
+
     @ViewBuilder private func ring(_ activity: Activity) -> some View {
         let slices = activity.todayRing
         let total = slices.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }
@@ -54,7 +70,7 @@ struct ActivityInspector: View {
                 .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            let (arcs, legend) = HealthInspector.arcs(slices)
+            let (arcs, legend) = Self.arcs(slices, model: model, theme: scheme == .dark ? .dark : .light)
             let value = ByteFormat.string(total, binary: binary)
             DonutChart(arcs: arcs, value: value, caption: "grew today", legend: legend,
                        accessibilityLabel: "\(value) grew today: "

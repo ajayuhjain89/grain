@@ -167,6 +167,36 @@ final class HealthModel {
         return value
     }
 
+    /// The caption over a finding's chart: "Weekly growth, last 12 weeks",
+    /// "Size, last 21 days".
+    nonisolated static func chartCaption(_ finding: FindingInfo) -> String? {
+        guard let chart = finding.chart else { return nil }
+        switch chart.kind {
+        case .weeklyBars:
+            let what = finding.kind == .freeSpaceFalling ? "Free space used" : "Weekly growth"
+            return "\(what), last \(chart.points.count) weeks"
+        case .dailyLine:
+            switch finding.kind {
+            case .cacheComesBack: return "Size, last 21 days"
+            case .lowSpace: return "Free space, last 30 days"
+            default: return "Size, last 30 days"
+            }
+        }
+    }
+
+    /// The hero's second chip: ("Growing", "4.2 GB a week") or
+    /// ("Shrinking", "1.1 GB a week"); `nil` before 2 weeks of recording.
+    nonisolated static func weeklyChip(_ weekly: Int64?, binary: Bool = false) -> (title: String, value: String)? {
+        guard let weekly else { return nil }
+        let value = ByteFormat.string(weekly.magnitude, binary: binary) + " a week"
+        return (weekly < 0 ? "Shrinking" : "Growing", value)
+    }
+
+    /// The Dismissed row's line: "Dismissed on Wednesday".
+    nonisolated static func dismissedLine(_ finding: FindingInfo) -> String {
+        finding.dismissedText ?? "Dismissed"
+    }
+
     /// The button a finding's action gives, or `nil` for none.
     nonisolated static func actionTitle(_ action: FindingAction) -> String? {
         switch action {

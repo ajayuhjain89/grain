@@ -1416,6 +1416,12 @@ pub struct GrowthRow {
     pub start: u64,
     pub end: u64,
     pub delta: i64,
+    /// Where it is on disk: the folder, or the owner's app bundle.
+    #[uniffi(default = None)]
+    pub path: Option<String>,
+    /// The owner's bundle id, when the owner is an app.
+    #[uniffi(default = None)]
+    pub bundle_id: Option<String>,
 }
 
 /// One slice of an inspector ring.
@@ -1445,6 +1451,9 @@ pub struct Growth {
     pub available_ranges: Vec<GrowthRange>,
     /// Growth by category over the range, largest first.
     pub by_category_ring: Vec<RingSlice>,
+    /// Daily samples recorded ("Daily samples 86").
+    #[uniffi(default = 0)]
+    pub daily_samples: u32,
 }
 
 /// The "Since you last opened Grain" card.
@@ -1487,6 +1496,13 @@ pub struct ActivityRow {
     pub sparkline: Vec<i64>,
     pub growing_fast: bool,
     pub background: bool,
+    /// The attribution folder's path (by app too: the owner's first
+    /// folder).
+    #[uniffi(default = None)]
+    pub path: Option<String>,
+    /// The owner's bundle id, when the owner is an app.
+    #[uniffi(default = None)]
+    pub bundle_id: Option<String>,
 }
 
 /// One owner's part of a timeline column.
@@ -1597,6 +1613,55 @@ pub enum FindingAction {
     Nothing,
 }
 
+/// How a finding's evidence chart is drawn.
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingChartKind {
+    /// One bar a week against the usual week (dashed).
+    WeeklyBars,
+    /// One point a day, with markers.
+    DailyLine,
+}
+
+/// One bar or point of an evidence chart.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct FindingChartPoint {
+    pub bytes: i64,
+    /// This week's bar: drawn amber.
+    pub highlight: bool,
+    /// "Cleaned".
+    pub marker: Option<String>,
+}
+
+/// The small chart on a finding card.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct FindingChart {
+    pub kind: FindingChartKind,
+    /// Oldest first.
+    pub points: Vec<FindingChartPoint>,
+    /// The usual week.
+    pub baseline: Option<i64>,
+    /// "Usual week, about 1 GB".
+    pub baseline_label: Option<String>,
+    /// "September", "5 Nov".
+    pub start_label: String,
+    /// "This week", "Today".
+    pub end_label: String,
+}
+
+/// One line of "What Grain checks".
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct HealthCheck {
+    pub kind: FindingKindRec,
+    /// "Sudden jumps".
+    pub title: String,
+    /// "Checked against 4 cleanups".
+    pub detail: String,
+    /// "None", "Nothing unusual", "+3.1 GB", "1 unusual".
+    pub result: String,
+    /// A finding of this kind is listed.
+    pub flagged: bool,
+}
+
 /// One Storage Health finding.
 #[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
 pub struct FindingInfo {
@@ -1609,6 +1674,21 @@ pub struct FindingInfo {
     pub action: FindingAction,
     /// False: "No baseline yet" applies.
     pub has_baseline: bool,
+    /// The evidence chart, when there is enough recorded for one.
+    #[uniffi(default = None)]
+    pub chart: Option<FindingChart>,
+    /// When it was dismissed (Unix seconds), for the dismissed ones.
+    #[uniffi(default = None)]
+    pub dismissed_at: Option<i64>,
+    /// "Dismissed on Wednesday", "Dismissed on 20 November".
+    #[uniffi(default = None)]
+    pub dismissed_text: Option<String>,
+    /// The folder or the owner's app bundle on disk.
+    #[uniffi(default = None)]
+    pub path: Option<String>,
+    /// The owner's bundle id, when the owner is an app.
+    #[uniffi(default = None)]
+    pub bundle_id: Option<String>,
 }
 
 /// The forecast line.
@@ -1637,6 +1717,12 @@ pub struct HealthInfo {
     /// Where the last 30 days' growth went, by category.
     pub growth_ring_30d: Vec<RingSlice>,
     pub recording_since: Option<String>,
+    /// The usual week's growth of used space; `None` before 14 days.
+    #[uniffi(default = None)]
+    pub weekly_growth: Option<i64>,
+    /// "What Grain checks", one per kind of finding, in order.
+    #[uniffi(default = [])]
+    pub checks: Vec<HealthCheck>,
 }
 
 /// Which notifications are on (Settings › Notifications).
