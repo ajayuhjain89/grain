@@ -98,7 +98,7 @@ fn jumps(input: &HealthInput, settings: &HealthSettings, all: &Series) -> Vec<Fi
             continue;
         };
         let b = base.get(key).copied();
-        let mut best: Option<(u64, String)> = None;
+        let mut best: Option<(u64, u32)> = None;
         for (back, tol) in [(1i64, 1u32), (7, 2)] {
             let Some((pd, pv)) = near(s, d - back, tol) else {
                 continue;
@@ -122,15 +122,20 @@ fn jumps(input: &HealthInput, settings: &HealthSettings, all: &Series) -> Vec<Fi
                 None => back == 1 && eff > 10 * GB,
             };
             if hit && best.as_ref().is_none_or(|(g, _)| eff as u64 > *g) {
-                let since = if d - i64::from(pd) <= 1 {
-                    "yesterday".to_string()
-                } else {
-                    weekday(pd).to_string()
-                };
-                best = Some((eff as u64, since));
+                best = Some((eff as u64, pd));
             }
         }
-        if let Some((grew, since)) = best {
+        if let Some((_, pd)) = best {
+            let weekly = b.map_or(0, |b| b.weekly_median);
+            let (grew, start) = jump_start(s, &used, pd, latest.day, latest.used, weekly);
+            let back = i64::from(latest.day) - i64::from(start);
+            let since = if back <= 1 {
+                "yesterday".to_string()
+            } else if back >= 7 {
+                format!("last {}", weekday(start))
+            } else {
+                weekday(start).to_string()
+            };
             found.push(Jump {
                 key: key.clone(),
                 grew,
@@ -150,6 +155,46 @@ fn jumps(input: &HealthInput, settings: &HealthSettings, all: &Series) -> Vec<Fi
     found.sort_by(|a, b| b.grew.cmp(&a.grew).then_with(|| a.key.cmp(&b.key)));
     found.truncate(MAX_JUMPS);
     found.into_iter().map(|j| jump_finding(j, input)).collect()
+}
+
+/// Where a jump found against day `pd` starts: the last day from `pd` on
+/// before it, so the window ("since Wednesday") names the bytes it counts
+/// (on-screen finding F3: a week's comparison said "since Friday" on a
+/// Friday for two days' growth). Each sampled day from `pd` to the day
+/// before `today` is scored by its growth to today beyond the usual
+/// (`weekly` bytes a week); the latest day within 90 % of the best score
+/// wins. Returns that growth (capped by used space's, as the rule is) and
+/// the day.
+fn jump_start(
+    s: &std::collections::BTreeMap<u32, u64>,
+    used: &std::collections::BTreeMap<u32, u64>,
+    pd: u32,
+    today: u32,
+    used_now: u64,
+    weekly: i64,
+) -> (u64, u32) {
+    let now_v = s.get(&today).copied().unwrap_or(0) as i64;
+    let mut scored: Vec<(u32, i64, i64)> = Vec::new();
+    for (&day, &v) in s.range(pd..today) {
+        let Some(&u) = used.get(&day) else { continue };
+        let eff = (now_v - v as i64).min(used_now as i64 - u as i64);
+        if eff <= 0 {
+            continue;
+        }
+        let usual = weekly.max(0) * i64::from(today - day) / 7;
+        scored.push((day, eff, eff - usual));
+    }
+    let Some(top) = scored.iter().map(|x| x.2).max() else {
+        let eff = (now_v - s.get(&pd).copied().unwrap_or(0) as i64).max(0);
+        return (eff as u64, pd);
+    };
+    let (day, eff, _) = scored
+        .iter()
+        .rev()
+        .find(|x| x.2.saturating_mul(10) >= top.saturating_mul(9))
+        .copied()
+        .unwrap_or(scored[0]);
+    (eff as u64, day)
 }
 
 fn jump_finding(j: Jump, input: &HealthInput) -> Finding {

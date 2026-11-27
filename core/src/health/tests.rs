@@ -97,7 +97,7 @@ fn baseline_skips_weeks_with_a_grain_cleanup() {
 
 #[test]
 fn fifteen_gb_against_a_1_gb_week_baseline_is_a_jump_with_that_evidence() {
-    // Day 47 is a Sunday+... the window starts on day 40, a Tuesday.
+    // Day 47 is a Tuesday; the jump starts on day 40, the Tuesday before.
     let s = docker_series(47, |d| {
         if d <= 40 {
             10 * GB + u64::from(d) * GB / 7
@@ -111,7 +111,7 @@ fn fifteen_gb_against_a_1_gb_week_baseline_is_a_jump_with_that_evidence() {
     let j = kind(&f, FindingKind::Jump);
     assert_eq!(j.len(), 1, "{f:#?}");
     let j = j[0];
-    assert_eq!(j.title, "Docker grew 15 GB since Tuesday");
+    assert_eq!(j.title, "Docker grew 15 GB since last Tuesday");
     assert_eq!(
         j.explanation,
         "Mostly images. It usually grows about 1 GB a week."
@@ -121,10 +121,52 @@ fn fifteen_gb_against_a_1_gb_week_baseline_is_a_jump_with_that_evidence() {
     assert_eq!(usually.value, "1 GB a week");
     assert_eq!(usually.source, EvidenceSource::DailySizes);
     let grew = j.evidence.iter().find(|e| e.label == "Grew").unwrap();
-    assert_eq!(grew.window, "since Tuesday");
+    assert_eq!(grew.window, "since last Tuesday");
     assert_eq!(grew.value, "15 GB");
     assert_eq!(j.id, "jump:Docker");
     assert_eq!(j.level, 15 * GB);
+}
+
+#[test]
+fn a_two_day_jump_says_since_the_last_normal_day() {
+    // On-screen finding F3: 48 days ending on a Friday (day 50), 1 GB a
+    // week, then 15 GB over the last 2 days: the week's comparison said
+    // "since Friday" (a week ago, read as today). The last normal day is
+    // Wednesday, day 48.
+    assert_eq!(weekday_name(50), "Friday");
+    assert_eq!(weekday_name(48), "Wednesday");
+    let s: Vec<DailySample> = (3..=50u32)
+        .map(|d| {
+            let docker = if d <= 48 {
+                10 * GB + u64::from(d) * GB / 7
+            } else {
+                10 * GB + 48 * GB / 7 + 15 * GB * u64::from(d - 48) / 2
+            };
+            sample(d, 100 * GB + docker, 300 * GB, &[("Docker", docker)], &[])
+        })
+        .collect();
+    let f = run(&input(s));
+    let j = kind(&f, FindingKind::Jump);
+    assert_eq!(j.len(), 1, "{f:#?}");
+    assert_eq!(j[0].title, "Docker grew 15 GB since Wednesday");
+    let grew = j[0].evidence.iter().find(|e| e.label == "Grew").unwrap();
+    assert_eq!(
+        (grew.value.as_str(), grew.window.as_str()),
+        ("15 GB", "since Wednesday")
+    );
+    assert_eq!(j[0].level, 15 * GB);
+}
+
+fn weekday_name(day: u32) -> &'static str {
+    [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ][((day + 4) % 7) as usize]
 }
 
 #[test]
@@ -424,7 +466,7 @@ fn titles_use_owner_names() {
     let f = run(&i);
     let j = kind(&f, FindingKind::Jump);
     assert_eq!(j.len(), 1, "{f:#?}");
-    assert_eq!(j[0].title, "Docker grew 15 GB since Tuesday");
+    assert_eq!(j[0].title, "Docker grew 15 GB since last Tuesday");
 }
 
 // ---------------------------------------------------------------------------
