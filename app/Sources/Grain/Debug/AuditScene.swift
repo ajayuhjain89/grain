@@ -535,6 +535,19 @@ final class AuditScene {
             guard n < opens.count else { throw Missing(description: "root block \(n) of \(opens.count)") }
             return opens[n]
         }
+        // Fewer blocks open at this width than `rootBlocks` (small ones fold
+        // into "N more" when labels don't fit): that state doesn't exist
+        // here, so it is skipped rather than ending the whole sweep.
+        switch surface {
+        case let .inside(n), let .below(n), let .hovered(n):
+            let count = map.blocks.filter(\.kind.opens).count
+            if n >= count {
+                FileHandle.standardError.write(Data("audit: skipped root block \(n) of \(count)\n".utf8))
+                return
+            }
+        default:
+            break
+        }
         switch surface {
         case let .mapRoot(lens, mode):
             await map.setLens(lens)
