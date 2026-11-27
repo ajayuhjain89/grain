@@ -108,18 +108,22 @@ final class SidebarModel {
     @ObservationIgnored let health: HealthModel
     /// Growth: its screen, the since-you-last-opened card and the inspector.
     @ObservationIgnored let growth: GrowthModel
+    /// Live activity: its screen and inspector.
+    @ObservationIgnored let activity: ActivityModel
     /// Smart suggestions' background passes (ruling F42): made here beside
     /// `reclaim`, started only by the app (`GrainApp`), never by tests.
     @ObservationIgnored let relevance: RelevanceScheduler
     @ObservationIgnored private let now: () -> Date
 
     init(app: AppModel, reclaim: ReclaimModel? = nil, dupes: DuplicatesModel? = nil, health: HealthModel? = nil,
-         growth: GrowthModel? = nil, now: @escaping () -> Date = Date.init) {
+         growth: GrowthModel? = nil, activity: ActivityModel? = nil, now: @escaping () -> Date = Date.init) {
         self.app = app
         let health = health ?? HealthModel(app: app)
         self.health = health
         let growth = growth ?? GrowthModel(app: app)
         self.growth = growth
+        let activity = activity ?? ActivityModel(app: app)
+        self.activity = activity
         let reclaim = reclaim ?? ReclaimModel(app: app)
         self.reclaim = reclaim
         self.dupes = dupes ?? DuplicatesModel(app: app, reclaim: reclaim)
@@ -129,6 +133,8 @@ final class SidebarModel {
         health.select = { [weak self] item in self?.selection = item }
         // A "What grew" row flies to its folder in the map.
         growth.select = { [weak self] item in self?.selection = item }
+        // A growing folder or an alert flies to its folder in the map.
+        activity.select = { [weak self] item in self?.selection = item }
     }
 
     /// The sections, in the mockup's order: Storage, Free up space, Your

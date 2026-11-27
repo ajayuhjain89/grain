@@ -461,21 +461,3 @@ struct FindingCard: View {
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Tokens.line, lineWidth: 0.5))
     }
 }
-
-/// Growth and Live activity before their screens (Tasks 13 and 14).
-struct OverTimePending: View {
-    let title: String
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Text(title).auditText()
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
-            Text("Not available yet.").auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink3)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ReclaimStyle.page)
-    }
-}

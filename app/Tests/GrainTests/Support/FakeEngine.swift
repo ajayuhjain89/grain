@@ -90,6 +90,9 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
 
     /// Growth: what `growth(range:by:)` and `sinceLastOpen(lastOpen:)` answer.
     var growthHandler: ((GrowthRange, GrowthBy) throws -> Growth)?
+    /// Live activity: what `liveActivity(by:range:)` and `recentAlerts()` answer.
+    var activityHandler: ((ActivityBy, ActivityRange) throws -> Activity)?
+    var alertsHandler: (() -> [AlertInfo])?
     var sinceHandler: ((Int64) -> SinceLastOpen?)?
 
     /// Storage Health: what `health()` answers, and what was dismissed and
@@ -710,8 +713,12 @@ extension FakeEngine {
         record()
         return sinceHandler?(lastOpen)
     }
-    func liveActivity(by: ActivityBy, range: ActivityRange) throws -> Activity { record(); throw unscripted() }
-    func recentAlerts() -> [AlertInfo] { record(); return [] }
+    func liveActivity(by: ActivityBy, range: ActivityRange) throws -> Activity {
+        record()
+        guard let activityHandler else { throw unscripted() }
+        return try activityHandler(by, range)
+    }
+    func recentAlerts() -> [AlertInfo] { record(); return alertsHandler?() ?? [] }
     func health() throws -> HealthInfo {
         record()
         guard let healthHandler else { throw unscripted() }

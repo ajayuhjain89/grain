@@ -195,5 +195,80 @@ extension WindowRenderTests {
                 #expect(rep.drawnSamples(pointWidth: 1280) > 500)
             }
         }
+
+        /// The Live activity window for `kind` in `theme`.
+        private func renderActivity(_ kind: AuditActivity, _ theme: ThemeID, name: String,
+                                    size: CGSize = CGSize(width: 1280, height: 800)) async -> (Set<String>, NSBitmapImageRep) {
+            let app = app()
+            let activity = kind.model(app)
+            let sidebar = SidebarModel(app: app, activity: activity)
+            sidebar.selection = .liveActivity
+            let view = AuditWindow(sidebar: sidebar) {
+                ActivityScreen(app: app, model: activity, windowWidth: size.width, refreshes: false)
+            }
+            let audit = UIAudit.shared
+            let (wasEnabled, wasScreen) = (audit.isEnabled, audit.screen)
+            audit.isEnabled = true
+            audit.screen = name
+            audit.clear(screen: name)
+            let host = OffscreenHost(view, size: size)
+            host.setAppearance(theme)
+            await host.settle()
+            await host.settle()
+            let rep = host.snapshot()
+            host.save(name)
+            let strings = audit.shownStrings(screen: name)
+            audit.clear(screen: name)
+            audit.isEnabled = wasEnabled
+            audit.screen = wasScreen
+            host.close()
+            return (strings, rep)
+        }
+
+        @Test func activity() async {
+            for theme in ThemeID.allCases {
+                let (strings, rep) = await renderActivity(.busy, theme, name: "activity-\(theme)")
+                #expect(strings.contains("Grew in the last 10 minutes"), "\(theme)")
+                #expect(strings.contains("Today") && strings.contains("+9.4 GB"))
+                #expect(strings.contains("Watching") && strings.contains("Macintosh HD"))
+                #expect(strings.contains("By app") && strings.contains("By folder"))
+                #expect(strings.contains("Growing now") && strings.contains("Updates every 1.5 seconds"))
+                #expect(strings.contains("Docker") && strings.contains("growing fast") && strings.contains("Background"))
+                #expect(strings.contains("4.8 MB/s") && strings.contains("~/Library/Containers/com.docker.docker"))
+                #expect(strings.contains("Timeline") && strings.contains("Growth per minute"))
+                #expect(strings.contains("Hour") && strings.contains("Day") && strings.contains("Week"))
+                #expect(strings.contains("Everything else"))
+                #expect(strings.contains("Recent alerts") && strings.contains("Last 30 days"))
+                #expect(strings.contains("Docker's data grew 6.2 GB in the last 10 minutes."))
+                // The inspector.
+                #expect(strings.contains("Today by app") && strings.contains("Total today"))
+                #expect(strings.contains("Alerts today") && strings.contains("How attribution works"))
+                #expect(rep.drawnSamples(pointWidth: 1280) > 500)
+            }
+        }
+
+        @Test func activityByFolder() async {
+            let (strings, _) = await renderActivity(.byFolder, .light, name: "activity-folder-light")
+            #expect(strings.contains("Growth per 10 minutes"))
+            #expect(strings.contains("\u{2212}350 MB"), "a shrink")
+        }
+
+        @Test func activityQuiet() async {
+            for theme in ThemeID.allCases {
+                let (strings, rep) = await renderActivity(.quiet, theme, name: "activity-quiet-\(theme)")
+                #expect(strings.contains("Nothing is growing right now."), "\(theme)")
+                #expect(strings.contains("+9.4 GB today, mostly Docker"))
+                #expect(strings.contains("0 KB"))
+                #expect(!strings.contains("Updates every 1.5 seconds"))
+                #expect(strings.contains("Timeline") && strings.contains("Recent alerts"))
+                #expect(rep.drawnSamples(pointWidth: 1280) > 500)
+            }
+        }
+
+        @Test func activityOff() async {
+            let (strings, _) = await renderActivity(.off, .dark, name: "activity-off-dark")
+            #expect(strings.contains("Live updates are off"))
+            #expect(!strings.contains("Nothing is growing right now."))
+        }
     }
 }

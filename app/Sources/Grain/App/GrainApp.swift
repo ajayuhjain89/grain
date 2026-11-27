@@ -124,7 +124,7 @@ struct MainWindow: View {
         case .growth:
             GrowthScreen(app: model, model: sidebar.growth, health: sidebar.health, windowWidth: width)
         case .liveActivity:
-            OverTimePending(title: SidebarItem.liveActivity.title)
+            ActivityScreen(app: model, model: sidebar.activity, windowWidth: width)
         }
     }
 }
