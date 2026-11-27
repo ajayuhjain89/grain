@@ -10,7 +10,7 @@
 mod alerts;
 mod attribution;
 
-pub use alerts::AlertSettings;
+pub use alerts::{AlertSettings, HOME_NAME};
 pub use attribution::attribution_folder;
 
 use crate::history::{AlertRecord, Bucket, Buckets};
@@ -83,6 +83,8 @@ pub struct ActivityTracker {
     /// across the clock hour (final review 9).
     raised: HashMap<String, Raised>,
     names: HashMap<String, String>,
+    /// The home folder's path, which alerts call "Your home folder".
+    home: Option<String>,
 }
 
 fn minute_of(t: i64) -> i64 {
@@ -97,6 +99,7 @@ impl ActivityTracker {
             volume: BTreeMap::new(),
             raised: HashMap::new(),
             names: HashMap::new(),
+            home: None,
         }
     }
 
@@ -109,6 +112,12 @@ impl ActivityTracker {
     /// used in alert titles; without one the key itself is shown.
     pub fn set_owner_name(&mut self, key: &str, name: &str) {
         self.names.insert(key.to_string(), name.to_string());
+    }
+
+    /// The home folder's path: an alert for it says "Your home folder", not
+    /// the account's name.
+    pub fn set_home(&mut self, home: Option<String>) {
+        self.home = home;
     }
 
     /// Take the growth `(folder, owner, bytes)` of one batch at `now`.
@@ -282,6 +291,12 @@ impl ActivityTracker {
             }
             let owner = owners.get(folder).copied().flatten();
             let name = owner.and_then(|o| self.names.get(o)).map(String::as_str);
+            let is_home = owner.is_none() && self.home.as_deref() == Some(folder);
+            let name = if is_home {
+                Some(alerts::HOME_NAME)
+            } else {
+                name
+            };
             let mut rec = alerts::record(folder, owner, name, amount, window, now);
             let live = self
                 .raised

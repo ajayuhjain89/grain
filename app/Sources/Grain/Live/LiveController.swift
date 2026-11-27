@@ -92,6 +92,10 @@ final class LiveController {
 
     /// The least time between two `applyChanges` calls.
     static let batchGap: TimeInterval = 1.5
+    /// The least time between two while no window is open (menu bar only):
+    /// nobody sees the 1.5 s refresh, and every apply recounts the disk
+    /// (on-screen finding F5). A catch-up still applies at `batchGap`.
+    static let idleBatchGap: TimeInterval = 60
     /// The minute tick.
     static let tickEvery: TimeInterval = 60
     /// What a whole-disk scan reads (`grain_core::scan::default_root`).
@@ -114,6 +118,8 @@ final class LiveController {
     @ObservationIgnored private var pendingLastId: UInt64 = 0
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var lastApply: Date?
+    /// No window is open (`setIdle`): batches wait `idleBatchGap`.
+    @ObservationIgnored private(set) var idle = false
     @ObservationIgnored private var batchTimer: (any LiveTimer)?
     @ObservationIgnored private var tickTimer: (any LiveTimer)?
     /// The day of the last tick (local midnight).
@@ -248,11 +254,28 @@ final class LiveController {
         scheduleApply()
     }
 
-    /// Apply now when the last apply was `batchGap` ago (or never), else
-    /// once it will be; one apply at a time.
+    /// A window opened (false) or the last one closed (true). Opening one
+    /// applies what waits at once (within `batchGap` of the last apply).
+    func setIdle(_ idle: Bool) {
+        guard self.idle != idle else { return }
+        self.idle = idle
+        guard !idle, let timer = batchTimer else { return }
+        timer.cancel()
+        batchTimer = nil
+        scheduleApply()
+    }
+
+    /// The least time between two applies now: `idleBatchGap` with no
+    /// window open, except while catching up.
+    var gap: TimeInterval {
+        idle && state != .catchingUp ? Self.idleBatchGap : Self.batchGap
+    }
+
+    /// Apply now when the last apply was `gap` ago (or never), else once it
+    /// will be; one apply at a time.
     private func scheduleApply() {
         guard !applying, batchTimer == nil, !pending.isEmpty else { return }
-        let wait = lastApply.map { Self.batchGap - config.clock.now.timeIntervalSince($0) } ?? 0
+        let wait = lastApply.map { gap - config.clock.now.timeIntervalSince($0) } ?? 0
         if wait <= 0 {
             applyNow()
         } else {

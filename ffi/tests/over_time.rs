@@ -11,8 +11,8 @@ use grain_core::history::{DailySample, HistoryStore};
 use grain_core::testkit::Fixture;
 use grain_ffi::{
     ActivityBy, ActivityRange, Engine, EngineConfig, FfiError, FindingChartKind, FsChangeRecord,
-    GrowthBy, GrowthRange, NotifyKind, NotifyKinds, OverTimeSettings, Route, SampleReason,
-    ScanListener, ScanProgressInfo, ScanRequest, ScanSummary,
+    GrowthBy, GrowthRange, LiveState, NotifyKind, NotifyKinds, OverTimeSettings, Route,
+    SampleReason, ScanListener, ScanProgressInfo, ScanRequest, ScanSummary,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -506,7 +506,12 @@ fn health_shows_the_fixture_jump() {
     assert_eq!(h.status_line, "1 thing looks unusual", "{h:#?}");
     let j = &h.unusual[0];
     assert_eq!(j.id, "jump:Docker");
-    assert!(j.title.starts_with("Docker grew "), "{j:?}");
+    // The last normal day is day 45, two days ago (on-screen finding F3).
+    assert_eq!(
+        j.title,
+        format!("Docker grew 15 GB since {}", weekday(today() - 2)),
+        "{j:?}"
+    );
     assert!(
         j.explanation
             .ends_with("It usually grows about 1 GB a week."),
@@ -778,4 +783,140 @@ fn a_readable_history_has_no_notice() {
     seed(data.path(), docker_jump(false));
     let engine = engine_for(&f, data.path());
     assert_eq!(engine.history_notice(), None);
+}
+
+fn record(path: &Path, flags: u32, id: u64) -> FsChangeRecord {
+    FsChangeRecord {
+        path: path.to_string_lossy().into_owned(),
+        flags,
+        id,
+    }
+}
+
+#[test]
+fn replayed_history_updates_the_index_but_is_not_growth_now() {
+    // On-screen finding F1: a launch's catch-up showed days of changes as
+    // growth in the last 10 minutes and raised alerts for them.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    scan_and_sample(&engine);
+    engine.set_over_time_settings(OverTimeSettings {
+        alert_bytes: 100_000,
+        ..OverTimeSettings::default()
+    });
+    engine.set_live_state(LiveState::CatchingUp);
+    let media = f.root().join("Media");
+    let docs = f.root().join("Docs");
+    let plain = f.root().join("Plain");
+    std::fs::write(media.join("old.mov"), vec![7u8; 300_000]).unwrap();
+    let s = engine.apply_changes(vec![record(&media, 0, 5)], 5).unwrap();
+    assert!(s.grew > 0, "the index takes the replay: {s:?}");
+    assert_eq!(s.state, LiveState::CatchingUp);
+    let quiet = |engine: &Engine| {
+        let a = engine
+            .live_activity(ActivityBy::Folder, ActivityRange::Hour)
+            .unwrap();
+        assert!(a.rows.iter().all(|r| r.last_10_min == 0), "{a:?}");
+        assert_eq!(a.today_total, 0, "{a:?}");
+        assert!(engine.recent_alerts().is_empty());
+    };
+    quiet(&engine);
+    // One batch with the end of the history and a change after it: only
+    // that change is growth now.
+    std::fs::write(docs.join("old.pdf"), vec![7u8; 300_000]).unwrap();
+    std::fs::write(plain.join("new.txt"), vec![7u8; 300_000]).unwrap();
+    let s = engine
+        .apply_changes(
+            vec![
+                record(&docs, 0, 6),
+                record(Path::new(""), 0x10, 7),
+                record(&plain, 0, 8),
+            ],
+            8,
+        )
+        .unwrap();
+    assert_eq!(s.state, LiveState::Watching);
+    assert_eq!(s.applied_event_id, 8);
+    let a = engine
+        .live_activity(ActivityBy::Folder, ActivityRange::Hour)
+        .unwrap();
+    let grew: Vec<&str> = a
+        .rows
+        .iter()
+        .filter(|r| r.last_10_min > 0)
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(grew, ["Plain"], "{a:?}");
+    let alerts = engine.recent_alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].folder.ends_with("/Plain"), "{alerts:?}");
+    // Watching: a live batch alerts as before.
+    std::fs::write(media.join("live.mov"), vec![7u8; 300_000]).unwrap();
+    engine.apply_changes(vec![record(&media, 0, 9)], 9).unwrap();
+    assert_eq!(engine.recent_alerts().len(), 2);
+}
+
+#[test]
+fn a_new_folder_in_the_home_is_its_own_row_and_the_home_is_named_so() {
+    // On-screen finding F2: a new `~/grain-alert-check` was credited to the
+    // home, shown as the account's name.
+    let mut f = Fixture::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    f.file("home/Desktop/note.txt", 10_000)
+        .file("home/Documents/a.pdf", 90_000);
+    let home = f.root().join("home");
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine
+        .debug_set_home(Some(home.to_string_lossy().into_owned()))
+        .unwrap();
+    scan_and_sample(&engine);
+    // A new folder right in the home, and one in Desktop.
+    std::fs::create_dir_all(home.join("alert-check")).unwrap();
+    std::fs::write(home.join("alert-check/big.bin"), vec![7u8; 300_000]).unwrap();
+    std::fs::create_dir_all(home.join("Desktop/live-check")).unwrap();
+    std::fs::write(home.join("Desktop/live-check/big.bin"), vec![7u8; 200_000]).unwrap();
+    engine
+        .apply_changes(
+            vec![record(&home, 0, 0), record(&home.join("Desktop"), 0, 0)],
+            0,
+        )
+        .unwrap();
+    let a = engine
+        .live_activity(ActivityBy::Folder, ActivityRange::Hour)
+        .unwrap();
+    let names: Vec<(&str, &str)> = a
+        .rows
+        .iter()
+        .map(|r| (r.name.as_str(), r.key.as_str()))
+        .collect();
+    let key_of = |p: &Path| p.to_string_lossy().into_owned();
+    assert!(
+        a.rows
+            .iter()
+            .any(|r| r.name == "alert-check" && r.key == key_of(&home.join("alert-check"))),
+        "{names:?}"
+    );
+    // Desktop is among the sample's top folders here: the nearest one
+    // below the home takes the new folder in it.
+    assert!(
+        a.rows
+            .iter()
+            .any(|r| r.name == "Desktop" && r.key == key_of(&home.join("Desktop"))),
+        "{names:?}"
+    );
+    assert!(!a.rows.iter().any(|r| r.key == key_of(&home)), "{names:?}");
+    // A file right in the home: the home's row, named so.
+    std::fs::write(home.join("loose.bin"), vec![7u8; 100_000]).unwrap();
+    engine.apply_changes(vec![record(&home, 0, 0)], 0).unwrap();
+    let a = engine
+        .live_activity(ActivityBy::Folder, ActivityRange::Hour)
+        .unwrap();
+    let row = a.rows.iter().find(|r| r.key == key_of(&home));
+    assert_eq!(
+        row.map(|r| r.name.as_str()),
+        Some("Your home folder"),
+        "{:?}",
+        a.rows
+    );
 }

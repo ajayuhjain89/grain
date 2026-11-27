@@ -515,6 +515,7 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
         try real.applyChanges(events: events, lastEventId: lastEventId)
     }
     func liveStartId() -> UInt64 { real.liveStartId() }
+    func setViewing(viewing: Bool) { real.setViewing(viewing: viewing) }
     func setLiveState(state: LiveState) { real.setLiveState(state: state) }
     func liveState() -> LiveState { real.liveState() }
     func compactIfIdle() throws -> Bool { try real.compactIfIdle() }

@@ -678,3 +678,135 @@ fn history_done_in_a_rescan_batch_still_ends_the_catch_up() {
         engine.live_state()
     );
 }
+
+/// This process's CPU time so far (user + system), in ms: every thread,
+/// the background name-index builds and lens warms included.
+fn cpu_ms() -> f64 {
+    use nix::sys::resource::{getrusage, UsageWho};
+    let u = getrusage(UsageWho::RUSAGE_SELF).unwrap();
+    let ms = |t: nix::sys::time::TimeVal| t.tv_sec() as f64 * 1e3 + t.tv_usec() as f64 / 1e3;
+    ms(u.user_time()) + ms(u.system_time())
+}
+
+/// Spec §5.1 "idle CPU not measurable" (on-screen finding F5): small live
+/// batches every 1.5 s on a 2.66M-node index with no window open cost
+/// little: no name-index rebuild, no lens warm. Prints the process CPU
+/// for `BATCHES` batches (a minute of them) and the 10 minutes after.
+#[test]
+#[ignore = "perf: run optimized with `make perf`"]
+fn idle_batches_cost_little_cpu() {
+    const BATCHES: u64 = 40;
+    // Not the system temp dir: its "Temporary files" rule.
+    // Nor inside the data dir: Grain's own folder, whose changes it skips.
+    let data = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = tree.path().join("fixture");
+    std::fs::create_dir_all(root.join("live")).unwrap();
+    let index = grain_core::testkit::generated_index_at(&root, 2_660_000);
+    grain_core::index::snapshot::save(&index, 1, &fixture_snapshot(data.path())).unwrap();
+    drop(index);
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: Some(root.to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    engine.debug_manual_clock().unwrap();
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    wait_for_search(&engine);
+    // The window closed: Grain sits in the menu bar.
+    engine.set_viewing(false);
+    // The load's own duplicate check, done before the clock starts.
+    let _ = engine.debug_wait_dupes();
+    std::thread::sleep(Duration::from_millis(500));
+    let live = root.join("live");
+    let cpu0 = cpu_ms();
+    let started = Instant::now();
+    let mut apply_ms = 0.0;
+    for i in 0..BATCHES {
+        write_file(&live.join(format!("f{i}.log")), 4_096);
+        let t = Instant::now();
+        let s = engine
+            .apply_changes(vec![change(&live, 0, 10 + i)], 10 + i)
+            .unwrap();
+        apply_ms += t.elapsed().as_secs_f64() * 1e3;
+        assert!(s.grew > 0, "{s:?}");
+        engine.debug_advance_clock(1_500).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    let batches_cpu = cpu_ms() - cpu0;
+    // Ten more minutes with nothing applied: whatever the batches left
+    // scheduled runs now (the duplicate restart too, before and after).
+    engine.debug_advance_clock(10 * 60_000).unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    let cpu = cpu_ms() - cpu0;
+    let c = engine.debug_live_counts().unwrap();
+    let (builds, warms) = (c[1], c[2]);
+    println!(
+        "perf idle live: {BATCHES} batches on 2.66M nodes: apply calls {apply_ms:.0} ms \
+         ({:.1} ms each), process CPU {batches_cpu:.0} ms for the batches, {cpu:.0} ms with the \
+         10 minutes after ({:.1} s wall), {builds} name-index builds, {warms} lens warms",
+        apply_ms / BATCHES as f64,
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!((builds, warms), (0, 0), "idle batches rebuilt or warmed");
+    // Budget: under 5 % of the minute the batches stand for (before the
+    // fix: about 17 s of CPU for it).
+    assert!(
+        batches_cpu < 3_000.0,
+        "idle CPU {batches_cpu:.0} ms for a minute of batches"
+    );
+}
+
+#[test]
+fn idle_applies_skip_search_and_warm_until_a_window_opens() {
+    // On-screen finding F5: with no window open, live changes neither
+    // rebuild the name index nor warm the lens cache.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_manual_clock().unwrap();
+    scan(&engine);
+    wait_for_search(&engine);
+    let counts = || engine.debug_live_counts().unwrap();
+    engine.set_viewing(false);
+    let docs = f.root().join("Docs");
+    for i in 0..10u64 {
+        write_file(&docs.join(format!("idle{i}.pdf")), 1_000);
+        let s = engine
+            .apply_changes(vec![change(&docs, 0, 10 + i)], 10 + i)
+            .unwrap();
+        assert!(s.grew > 0);
+        engine.debug_advance_clock(1_500).unwrap();
+    }
+    engine.debug_advance_clock(30 * 60_000).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(counts()[1..], [0, 0], "searched or warmed with no window");
+    // A search asks: the stale name index is built then.
+    wait_until("search finds the idle file", || {
+        engine
+            .search("idle9".into(), 5, None)
+            .unwrap()
+            .hits
+            .iter()
+            .any(|h| h.name == "idle9.pdf")
+    });
+    // Another change, then a window opens: the cache is warmed at once and
+    // the name index rebuilt after the usual wait.
+    write_file(&docs.join("later.pdf"), 1_000);
+    engine
+        .apply_changes(vec![change(&docs, 0, 30)], 30)
+        .unwrap();
+    assert_eq!(counts()[2], 0);
+    engine.set_viewing(true);
+    assert_eq!(counts()[2], 1, "the window's warm");
+    engine.debug_advance_clock(60_000).unwrap();
+    wait_until("the window's search build", || counts()[1] == 1);
+    // While it stays open, changes warm and rebuild as before.
+    write_file(&docs.join("open.pdf"), 1_000);
+    engine
+        .apply_changes(vec![change(&docs, 0, 31)], 31)
+        .unwrap();
+    assert_eq!(counts()[2], 2);
+}

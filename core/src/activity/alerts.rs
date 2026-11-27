@@ -43,8 +43,12 @@ fn window_text(window_secs: i64) -> String {
     }
 }
 
+/// What the home folder is called in alerts and activity rows.
+pub const HOME_NAME: &str = "Your home folder";
+
 /// The alert for `folder` that grew `bytes`; `owner_name` is the owner's
-/// display name, when the folder is an owner's.
+/// display name, when the folder is an owner's ([`HOME_NAME`] for the
+/// home, which is no owner's).
 pub(super) fn record(
     folder: &str,
     owner: Option<&str>,
@@ -55,6 +59,7 @@ pub(super) fn record(
 ) -> AlertRecord {
     let hour = at.div_euclid(3600);
     let what = match owner_name.or(owner) {
+        Some(HOME_NAME) => HOME_NAME.to_string(),
         Some(o) => format!("{o}'s data"),
         None => folder
             .rsplit('/')

@@ -455,3 +455,40 @@ private func scanned() -> ScanSummary {
     #expect(await waitUntil { fake.live.overTimeSettings.map(\.tzOffsetSecs) == [3_600, 7_200] })
     live.stop()
 }
+
+@Test @MainActor func withNoWindowOpenBatchesWaitAMinuteAndTheEngineIsTold() async {
+    // On-screen finding F5: with the window closed, every 1.5 s batch
+    // recounted the disk and warmed the map's caches for nobody.
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    h.source.send([root], flags: 0x10, firstId: 4_300)
+    #expect(await waitUntil { h.app.liveState == .watching })
+    await h.app.windowsOpen(false)
+    #expect(h.fake.live.viewing == [false])
+    #expect(h.app.live?.gap == LiveController.idleBatchGap)
+    // A minute since the last apply: the next batch goes at once.
+    h.clock.advance(by: LiveController.idleBatchGap)
+    let applied = h.batches
+    let start = h.clock.now
+    h.source.send(["/Users/me/a"], firstId: 10_000)
+    #expect(await waitUntil { h.batches == applied + 1 })
+    h.source.send(["/Users/me/b"], firstId: 10_001)
+    let due = start.addingTimeInterval(LiveController.idleBatchGap)
+    #expect(await waitUntil { h.clock.pending.contains(due) })
+    h.clock.advance(by: LiveController.batchGap)
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(h.batches == applied + 1, "applied before the idle gap")
+    // A window opens: what waits is applied at once.
+    await h.app.windowsOpen(true)
+    #expect(h.fake.live.viewing == [false, true])
+    #expect(await waitUntil { h.batches == applied + 2 })
+    #expect(h.app.live?.gap == LiveController.batchGap)
+}
+
+@Test @MainActor func aCatchUpWithNoWindowStillAppliesEvery1_5Seconds() async {
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    await h.app.windowsOpen(false)
+    #expect(h.app.liveState == .catchingUp)
+    #expect(h.app.live?.gap == LiveController.batchGap)
+}

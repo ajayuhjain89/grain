@@ -162,27 +162,35 @@ fn depth_folder(
         chain.push(id);
         cur = parent_of(index, id);
     }
-    let from_root = |id: NodeId| chain.len() - 1 - chain.iter().position(|c| *c == id).unwrap_or(0);
-    let home_depth = home
+    // The base: the home when the node is in it, else the volume root.
+    let base = home
         .and_then(|h| index.find(h))
-        .filter(|h| chain.contains(h))
-        .map(from_root);
-    let depth = |id: NodeId| from_root(id).saturating_sub(home_depth.unwrap_or(0));
+        .and_then(|h| chain.iter().position(|c| *c == h))
+        .unwrap_or(chain.len() - 1);
     // A file counts in its folder.
     let start = if index.node(node).is_dir() {
         0
     } else {
         usize::from(chain.len() > 1)
     };
-    let within: Vec<NodeId> = chain[start..]
+    // A change right in the home (or the root) counts there; anything
+    // deeper counts in a folder below it, never in the home itself (on-screen
+    // finding F2: the home is always among the top folders).
+    if start >= base {
+        return chain[base.min(chain.len() - 1)];
+    }
+    let within: Vec<NodeId> = chain[start..base]
         .iter()
         .copied()
-        .filter(|id| depth(*id) <= MAX_DEPTH)
+        .filter(|id| {
+            let depth = base - chain.iter().position(|c| c == id).unwrap_or(base);
+            depth <= MAX_DEPTH
+        })
         .collect();
     within
         .iter()
         .copied()
         .find(|id| top_folders.contains(id))
         .or_else(|| within.first().copied())
-        .unwrap_or(chain[chain.len() - 1])
+        .unwrap_or(chain[base])
 }

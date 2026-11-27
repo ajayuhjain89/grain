@@ -31,7 +31,7 @@ use crate::{
     NotifyKinds, OverTimeSettings, RingSlice, Route, SampleReason, Sensitivity, SinceLastOpen,
     TimelineColumn, TimelineStack,
 };
-use grain_core::activity::{attribution_folder, ActivityTracker, AlertSettings};
+use grain_core::activity::{attribution_folder, ActivityTracker, AlertSettings, HOME_NAME};
 use grain_core::classify::Category;
 use grain_core::health::forecast::{forecast, forecast_text, Forecast};
 use grain_core::health::{
@@ -114,6 +114,9 @@ struct Names {
     apps: HashMap<String, (String, NodeId)>,
     /// The topmost build and dependency folders' paths, on first use.
     build_roots: Option<Arc<HashSet<String>>>,
+    /// The home folder as activity rows name folders (its display path),
+    /// shown as "Your home folder", never the account's name.
+    home: Option<String>,
 }
 
 /// Where a folder's growth is counted, per generation and top-folder list.
@@ -274,10 +277,15 @@ fn names_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Names> {
         .into_iter()
         .map(|(id, name, node)| (id, (name, node)))
         .collect();
+    let home = content
+        .index
+        .find(Path::new(&shared.reclaim_home()))
+        .map(|id| checked::display(&content.index, id));
     let names = Arc::new(Names {
         generation: loaded.generation,
         apps,
         build_roots: None,
+        home,
     });
     *slot = Some(Arc::clone(&names));
     drop(slot);
@@ -285,6 +293,7 @@ fn names_in(shared: &Shared, loaded: &Loaded, content: &Content) -> Arc<Names> {
     for (key, (name, _)) in &names.apps {
         tracker.set_owner_name(key, name);
     }
+    tracker.set_home(names.home.clone());
     names
 }
 
@@ -300,6 +309,7 @@ fn current_names(shared: &Shared) -> Arc<Names> {
             generation: 0,
             apps: HashMap::new(),
             build_roots: None,
+            home: None,
         }),
     }
 }
@@ -327,6 +337,7 @@ fn build_roots(shared: &Shared) -> Arc<HashSet<String>> {
                 generation: n.generation,
                 apps: n.apps.clone(),
                 build_roots: Some(Arc::clone(&roots)),
+                home: n.home.clone(),
             });
         }
     }
@@ -1023,10 +1034,12 @@ fn since_last_open(shared: &Shared, last_open: i64) -> Option<SinceLastOpen> {
 // ---------------------------------------------------------------------------
 // Live activity
 
-/// What to call a folder's growth: its owner's name, else the folder's.
+/// What to call a folder's growth: its owner's name, else the folder's
+/// ("Your home folder" for the home).
 fn label(names: &Names, folder: &str, owner: Option<&str>) -> String {
     match owner {
         Some(o) => names.name_of(o),
+        None if names.home.as_deref() == Some(folder) => HOME_NAME.to_string(),
         None => last_component(folder),
     }
 }

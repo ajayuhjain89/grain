@@ -92,6 +92,7 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
         hidesFirstWindow = login && app.settings.showInMenuBar
         super.init()
         menu.bringForward = { [weak self] in self?.bringForward() }
+        menu.revealMain = { [weak self] in self?.revealMain() }
         // A notification's click opens the main window on its screen.
         app.notifications.onRoute = { [weak self] route in self?.menu.open(route: route) }
     }
@@ -168,6 +169,7 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     /// bar on: the Dock icon hides and the engine compacts once; one open:
     /// it shows again.
     func windowsChanged(open: Int) async {
+        await app.windowsOpen(open > 0)
         if open > 0 {
             guard accessory else { return }
             accessory = false
@@ -192,6 +194,21 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
             policy.set(.regular)
         }
         policy.activate()
+    }
+
+    /// After Open Grain: the main window in front and key on the next turn
+    /// (once `openWindow` has shown it), even if macOS refused to activate
+    /// Grain (an Accessibility press activates nothing, unlike a click).
+    private func revealMain() {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { [weak self] in
+                let window = self?.mainWindow.flatMap { $0.isVisible ? $0 : nil }
+                    ?? NSApp.windows.first(where: Self.counts)
+                guard let window else { return }
+                window.makeKeyAndOrderFront(nil)
+                if !NSApp.isActive { window.orderFrontRegardless() }
+            }
+        }
     }
 
     /// Whether `window` counts as one of the app's windows: a titled,

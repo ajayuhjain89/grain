@@ -76,6 +76,11 @@ pub struct Applied {
     /// folders ascending, then deep ones ascending. A folder that vanished
     /// shows as its parent's (negative) growth.
     pub growth: Vec<(NodeId, i64)>,
+    /// [`Applied::growth`] split by where it happened, for attributing it:
+    /// a subfolder a sync added counts on its own (its whole size), and its
+    /// folder keeps the rest; a rescanned folder counts as in `growth`.
+    /// Folders with no change are left out.
+    pub places: Vec<(NodeId, i64)>,
     /// The nodes whose subtrees are new or were classified again, plus the
     /// synced folders and the children changed in place: what a user-rules
     /// overlay has to see again. Removed nodes are not in it.
@@ -246,6 +251,7 @@ pub fn apply_listings(index: &mut Index, listings: Listings) -> Result<Applied> 
             continue;
         }
         let before = index.node(f.id).allocated;
+        let mut added_dirs: Vec<NodeId> = Vec::new();
         let out = match index.sync_children(f.id, &f.entries, &own) {
             Ok(out) => out,
             Err(e @ GrainError::IndexFull(_)) => return Err(e),
@@ -257,6 +263,7 @@ pub fn apply_listings(index: &mut Index, listings: Listings) -> Result<Applied> 
             }
             let name = index.name(d).to_vec();
             let path = index.path(d);
+            added_dirs.push(d);
             let fresh = match f.subtrees.remove(&name) {
                 Some(fresh) => fresh,
                 None => match scan_folder(&path, &listings.excluded) {
@@ -290,7 +297,20 @@ pub fn apply_listings(index: &mut Index, listings: Listings) -> Result<Applied> 
             }
         }
         let after = index.node(f.id).allocated;
-        applied.growth.push((f.id, delta(before, after)));
+        let grew = delta(before, after);
+        applied.growth.push((f.id, grew));
+        let mut rest = grew;
+        for d in added_dirs {
+            let Some(n) = index.try_node(d) else { continue };
+            let size = i64::try_from(n.allocated).unwrap_or(i64::MAX);
+            if size != 0 {
+                applied.places.push((d, size));
+                rest = rest.saturating_sub(size);
+            }
+        }
+        if rest != 0 {
+            applied.places.push((f.id, rest));
+        }
         applied.touched.push(f.id);
         applied.touched.extend(&out.added);
         applied.touched.extend(&out.changed);
@@ -308,7 +328,11 @@ pub fn apply_listings(index: &mut Index, listings: Listings) -> Result<Applied> 
         }
         classify_subtree(index, r.id);
         let after = index.node(r.id).allocated;
-        applied.growth.push((r.id, delta(before, after)));
+        let grew = delta(before, after);
+        applied.growth.push((r.id, grew));
+        if grew != 0 {
+            applied.places.push((r.id, grew));
+        }
         applied.touched.push(r.id);
         applied.rescanned.push(r.id);
     }
@@ -618,6 +642,26 @@ mod tests {
         let applied = run(&mut ix, &[("b", 0), ("a", 0)]);
         let grew = on_disk(&ix.root_path().join("a/new"));
         assert_eq!(applied.growth, vec![(a, grew as i64), (b, -(gone as i64))]);
+        same_as_fresh_scan(&ix, &f);
+    }
+
+    #[test]
+    fn places_give_a_new_subfolder_its_own_growth() {
+        // On-screen finding F2: a new folder's bytes were the synced
+        // folder's (the home), so the home took the alert.
+        let mut f = Fixture::new();
+        f.file("home/old/x", 100);
+        let mut ix = scanned(&f);
+        let home = id(&ix, "home");
+        f.file("home/new-folder/big.bin", 90_000)
+            .file("home/new-folder/inner/more.bin", 30_000)
+            .file("home/loose.bin", 20_000);
+        let applied = run(&mut ix, &[("home", 0)]);
+        let new_folder = id(&ix, "home/new-folder");
+        let in_new = ix.node(new_folder).allocated as i64;
+        let loose = on_disk(&ix.root_path().join("home/loose.bin")) as i64;
+        assert_eq!(applied.growth, vec![(home, in_new + loose)]);
+        assert_eq!(applied.places, vec![(new_folder, in_new), (home, loose)]);
         same_as_fresh_scan(&ix, &f);
     }
 

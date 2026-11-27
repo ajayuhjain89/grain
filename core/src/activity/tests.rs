@@ -91,6 +91,59 @@ fn unowned_changes_roll_up_to_depth_4() {
 }
 
 #[test]
+fn the_home_is_never_the_bucket_of_a_change_in_a_subfolder() {
+    // On-screen finding F2: the home is always a top folder, so a change
+    // in a small subfolder (Desktop) or a new one went to the home.
+    let mut t = VirtualTree::new(T0);
+    t.file("~/Desktop/live-check/big.bin", 1, 0);
+    t.file("~/alert-check/big.bin", 1, 0);
+    t.file("~/loose.bin", 1, 0);
+    let index = t.finish();
+    let home_id = node(&index, VIRTUAL_HOME);
+    let top: HashSet<_> = [home_id, node(&index, "/Users")].into();
+    let at = |p: &str| {
+        let (f, o) = attribution_folder(&index, node(&index, p), Some(&home()), &top);
+        assert_eq!(o, None, "{p}");
+        index.display_path(f)
+    };
+    // The new folder itself, not the home and not /Users.
+    assert_eq!(
+        at("/Users/me/Desktop/live-check"),
+        "/Users/me/Desktop/live-check"
+    );
+    assert_eq!(
+        at("/Users/me/Desktop/live-check/big.bin"),
+        "/Users/me/Desktop/live-check"
+    );
+    assert_eq!(at("/Users/me/alert-check"), "/Users/me/alert-check");
+    // A top folder below the home still wins over the new folder.
+    let top: HashSet<_> = [home_id, node(&index, "/Users/me/Desktop")].into();
+    let (f, _) = attribution_folder(
+        &index,
+        node(&index, "/Users/me/Desktop/live-check"),
+        Some(&home()),
+        &top,
+    );
+    assert_eq!(index.display_path(f), "/Users/me/Desktop");
+    // A file right in the home, or the home itself, counts in the home.
+    assert_eq!(at("/Users/me/loose.bin"), "/Users/me");
+    assert_eq!(at("/Users/me"), "/Users/me");
+}
+
+#[test]
+fn the_home_folder_is_named_so_in_alerts() {
+    let mut a = ActivityTracker::new(AlertSettings::default());
+    a.set_home(Some("/Users/me".into()));
+    a.record(T0, &[grow("/Users/me", None, 6 * GB)], 6 * GB, &none(), &[]);
+    let alerts = a.poll_alerts(T0 + 60);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        alerts[0].title,
+        "Your home folder grew 6 GB in the last 10 minutes."
+    );
+}
+
+#[test]
 fn six_gb_in_ten_minutes_raises_one_alert_naming_the_owner() {
     let mut a = ActivityTracker::new(AlertSettings::default());
     a.set_owner_name("Docker", "Docker");

@@ -405,6 +405,10 @@ final class EngineClient: EngineAPI {
         try await live { $0.liveState() }
     }
 
+    func setViewing(_ viewing: Bool) async throws {
+        try await live { $0.setViewing(viewing: viewing) }
+    }
+
     func compactIfIdle() async throws -> Bool {
         try await live { try $0.compactIfIdle() }
     }

@@ -72,6 +72,7 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         var saves = 0
         var flushes = 0
         var overTimeSettings: [OverTimeSettings] = []
+        var viewing: [Bool] = []
     }
     private var _live = LiveLog()
     var live: LiveLog { lock.withLock { _live } }
@@ -684,6 +685,7 @@ extension FakeEngine {
         }
     }
     func liveStartId() -> UInt64 { record(); return startId }
+    func setViewing(viewing: Bool) { record(); lock.withLock { _live.viewing.append(viewing) } }
     func setLiveState(state: LiveState) {
         record()
         lock.withLock {

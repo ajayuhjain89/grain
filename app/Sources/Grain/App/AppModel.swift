@@ -445,6 +445,8 @@ final class AppModel {
             self?.settings.overTimeSettings() ?? .defaults(tzOffsetSecs: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT()))
         })
         made.onSummary = { [weak self] summary in self?.liveApplied(summary) }
+        made.setIdle(!windowOpen)
+        if !windowOpen { try? await engine.setViewing(false) }
         live = made
         await made.start()
     }
@@ -475,6 +477,20 @@ final class AppModel {
     }
 
     // MARK: - menu bar and quit (spec §5.7)
+
+    /// Whether a window is open (the main window or Settings), as
+    /// `Lifecycle` counts them. With none, live batches come less often and
+    /// the engine skips the work only a window reads (on-screen finding F5).
+    private(set) var windowOpen = true
+
+    /// The app's windows changed: tell the live controller and the engine.
+    func windowsOpen(_ open: Bool) async {
+        guard open != windowOpen else { return }
+        windowOpen = open
+        live?.setIdle(!open)
+        guard hasIndex, let engine else { return }
+        try? await engine.setViewing(open)
+    }
 
     /// No window is open any more (Grain stays in the menu bar): the engine
     /// compacts its index if it is idle and enough was removed.

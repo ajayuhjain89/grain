@@ -190,6 +190,9 @@ protocol EngineAPI: Sendable {
     func setLiveState(state: LiveState) async throws
     /// The live state as the engine has it.
     func liveState() async throws -> LiveState
+    /// Whether a window shows the index: with none open, live changes don't
+    /// warm the lens cache or rebuild the name index (the next window does).
+    func setViewing(_ viewing: Bool) async throws
     /// Drop removed nodes as a new generation (only with no window open).
     func compactIfIdle() async throws -> Bool
     /// Save the snapshot now with the latest applied event id.

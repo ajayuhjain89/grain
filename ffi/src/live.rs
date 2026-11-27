@@ -10,7 +10,15 @@
 //!
 //! - the snapshot is saved at most every [`LIVE_SAVE_EVERY`] (with the
 //!   latest applied event id), see [`crate::trash::schedule_live_save`];
-//! - the name index is rebuilt at most once per [`SEARCH_EVERY`];
+//! - the name index is rebuilt at most once per [`SEARCH_EVERY`] while a
+//!   window shows the index ([`Engine::set_viewing`]); with none open it is
+//!   only marked stale and rebuilt when a window opens or a search asks;
+//! - the lens cache is warmed again only while a window shows the index
+//!   (with none open, the next window warms it);
+//! - growth goes to Live activity and alerts, except for changes replayed
+//!   from the stream's history (CatchingUp, before its HistoryDone record):
+//!   those happened while Grain wasn't watching, so they update the index
+//!   but are not growth "now" (on-screen finding F1);
 //! - the duplicate check is stopped when changes come in and started again
 //!   only after [`DUPES_QUIET`] without any;
 //! - Suggestions and Junk are recomputed lazily (their results are dropped).
@@ -30,7 +38,7 @@
 #![deny(unsafe_code)]
 
 use crate::checked;
-use crate::engine::{lock, now_secs, read, write, Content, Shared};
+use crate::engine::{lock, now_secs, read, write, Content, Loaded, Shared};
 use crate::trash::{Clock, Debounce};
 use crate::{guard_ffi, ChangeSummary, Engine, FfiError, FsChangeRecord, LiveState};
 use grain_core::index::Index;
@@ -38,7 +46,7 @@ use grain_core::live::{self, Batch, FsChange};
 use grain_core::GrainError;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -139,6 +147,15 @@ pub(crate) struct LiveShared {
     /// (tests).
     pub(crate) saves: AtomicU64,
     search_builds: AtomicU64,
+    /// A window shows the index (the app says so; true until it does).
+    viewing: AtomicBool,
+    /// Live changes the name index doesn't have yet, with no rebuild
+    /// scheduled (no window was open).
+    search_stale: AtomicBool,
+    /// The lens cache was cleared by a live change and not warmed again.
+    cold: AtomicBool,
+    /// Lens warms after live changes (tests).
+    warms: AtomicU64,
     /// Test hooks: compaction waits after building while `hold_compact`;
     /// `compact_parked` says it waits.
     #[cfg(feature = "test-hooks")]
@@ -162,6 +179,10 @@ impl LiveShared {
             dupes_restart: Arc::new(Debounce::with_clock(dyn_clock)),
             saves: AtomicU64::new(0),
             search_builds: AtomicU64::new(0),
+            viewing: AtomicBool::new(true),
+            search_stale: AtomicBool::new(false),
+            cold: AtomicBool::new(false),
+            warms: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
             hold_compact: Default::default(),
             #[cfg(feature = "test-hooks")]
@@ -201,6 +222,22 @@ impl LiveShared {
     /// Why a full scan is needed, if one is.
     pub(crate) fn rescan_reason(&self) -> Option<String> {
         lock(&self.state).rescan.clone()
+    }
+
+    /// Whether the app's stream replays its history (CatchingUp).
+    fn catching_up(&self) -> bool {
+        lock(&self.state).app == LiveState::CatchingUp
+    }
+
+    /// Whether a window shows the index.
+    fn viewing(&self) -> bool {
+        self.viewing.load(Ordering::SeqCst)
+    }
+
+    /// The name index is behind and nothing rebuilds it: take that (a
+    /// search or a window then starts the build).
+    pub(crate) fn take_search_stale(&self) -> bool {
+        self.search_stale.swap(false, Ordering::SeqCst)
     }
 
     /// The stream's HistoryDone record came in: CatchingUp ends.
@@ -311,13 +348,21 @@ fn apply_changes(
     let live = &shared.live;
     let _one = lock(&live.apply);
     let changes = to_changes(events);
+    // Replayed history: the records of a catch-up up to its HistoryDone
+    // (or all of them, while it isn't there yet). Read before the record
+    // ends the catch-up.
+    let done_at = changes
+        .iter()
+        .position(|c| c.flags & live::fsflags::HISTORY_DONE != 0);
+    let replayed = if live.catching_up() {
+        done_at.map_or(changes.len(), |i| i + 1)
+    } else {
+        0
+    };
     // The catch-up ended, even in a batch that needs a rescan or before
     // anything is loaded: after that scan the state is Watching, not
     // CatchingUp (final review 3).
-    if changes
-        .iter()
-        .any(|c| c.flags & live::fsflags::HISTORY_DONE != 0)
-    {
+    if done_at.is_some() {
         live.history_done();
     }
     // A running scan gets them too, replayed onto its index before it is
@@ -326,6 +371,32 @@ fn apply_changes(
         vec![scan_change(shared, &changes, last_event_id)]
     })
     .ok_or_else(FfiError::gone)?;
+    let (history, now) = changes.split_at(replayed);
+    if now.is_empty() {
+        return apply_part(shared, &loaded, history, last_event_id, false);
+    }
+    if history.is_empty() {
+        return apply_part(shared, &loaded, now, last_event_id, true);
+    }
+    // Both in one batch: the history first, as what changed while Grain
+    // wasn't watching, then the rest as growth now.
+    let history_last = history.iter().map(|c| c.id).max().unwrap_or(0);
+    let first = apply_part(shared, &loaded, history, history_last, false)?;
+    let mut out = apply_part(shared, &loaded, now, last_event_id, true)?;
+    out.grew = out.grew.saturating_add(first.grew);
+    Ok(out)
+}
+
+/// Apply `changes` (the part of one batch that is history, or not, as
+/// `record` says: only growth now goes to Live activity and alerts).
+fn apply_part(
+    shared: &Arc<Shared>,
+    loaded: &Arc<Loaded>,
+    changes: &[FsChange],
+    last_event_id: u64,
+    record: bool,
+) -> Result<ChangeSummary, FfiError> {
+    let live = &shared.live;
     let ignored = ignored_dirs(shared);
     let summary = |shared: &Shared| {
         let content = read(&loaded.content);
@@ -338,7 +409,7 @@ fn apply_changes(
     };
     let (batch, excluded, index) = {
         let content = read(&loaded.content);
-        let batch = live::plan_batch(&content.index, &changes, &content.source.excluded, &ignored);
+        let batch = live::plan_batch(&content.index, changes, &content.source.excluded, &ignored);
         if let Some(reason) = rescan_reason(&content.index, &batch) {
             drop(content);
             live.needs_rescan(reason);
@@ -377,9 +448,11 @@ fn apply_changes(
     };
     let grew = i64::try_from(checked::root_bytes(&content.index)).unwrap_or(i64::MAX)
         - i64::try_from(before).unwrap_or(i64::MAX);
+    // Split by place: a new folder's bytes are its own, not its parent's
+    // (on-screen finding F2).
     let growth: Vec<(grain_core::index::NodeId, i64)> = applied
         .as_ref()
-        .map(|a| a.growth.clone())
+        .map(|a| a.places.clone())
         .unwrap_or_default();
     content.advance_applied(last_event_id);
     if applied.as_ref().is_some_and(|a| !a.changed_anything()) {
@@ -389,7 +462,7 @@ fn apply_changes(
         return Ok(summary(shared));
     }
     crate::categories::overlay(shared, &mut content);
-    crate::trash::after_change(&loaded, &mut content);
+    crate::trash::after_change(loaded, &mut content);
     let out = ChangeSummary {
         content_version: content.version,
         applied_event_id: content.applied_id(),
@@ -398,9 +471,19 @@ fn apply_changes(
     };
     let save = content.source.snapshot.is_some();
     drop(content);
-    crate::trash::rewarm(shared, &loaded);
-    crate::over_time::record_growth(shared, now_secs(), &growth, grew);
-    schedule_search(shared);
+    // The lens cache and the name index only matter to a window: with
+    // none open they wait for one (on-screen finding F5).
+    if live.viewing() {
+        crate::trash::rewarm(shared, loaded);
+        live.warms.fetch_add(1, Ordering::SeqCst);
+        schedule_search(shared);
+    } else {
+        live.cold.store(true, Ordering::SeqCst);
+        live.search_stale.store(true, Ordering::SeqCst);
+    }
+    if record {
+        crate::over_time::record_growth(shared, now_secs(), &growth, grew);
+    }
     schedule_dupes(shared);
     if save {
         crate::trash::schedule_live_save(shared);
@@ -416,11 +499,43 @@ fn schedule_search(shared: &Arc<Shared>) {
         .live
         .searcher
         .poke_within("grain-live-search", SEARCH_EVERY, move || {
+            // The window closed meanwhile: a search or the next window
+            // builds it.
+            if !worker.live.viewing() {
+                worker.live.search_stale.store(true, Ordering::SeqCst);
+                return;
+            }
             if let Some(loaded) = worker.loaded() {
                 worker.live.search_builds.fetch_add(1, Ordering::SeqCst);
                 crate::search::start_build(&worker, &loaded);
             }
         });
+}
+
+/// A window shows the index now (or no longer does). Opening one warms
+/// the lens cache a live change cleared, and rebuilds a stale name index:
+/// at once when there is none, else after [`SEARCH_EVERY`].
+fn set_viewing(shared: &Arc<Shared>, viewing: bool) {
+    let live = &shared.live;
+    let was = live.viewing.swap(viewing, Ordering::SeqCst);
+    if !viewing || was {
+        return;
+    }
+    let Some(loaded) = shared.loaded() else {
+        return;
+    };
+    if live.cold.swap(false, Ordering::SeqCst) {
+        crate::trash::rewarm(shared, &loaded);
+        live.warms.fetch_add(1, Ordering::SeqCst);
+    }
+    if live.take_search_stale() {
+        if read(&loaded.search).is_none() {
+            live.search_builds.fetch_add(1, Ordering::SeqCst);
+            crate::search::start_build(shared, &loaded);
+        } else {
+            schedule_search(shared);
+        }
+    }
 }
 
 /// Start the duplicate check again [`DUPES_QUIET`] after the last change.
@@ -474,7 +589,13 @@ fn compact_if_idle(shared: &Arc<Shared>) -> Result<bool, FfiError> {
     fresh.advance_applied(content.applied_id());
     let installed = shared.install(fresh);
     drop(content);
-    crate::search::start_build(shared, &installed);
+    // Compaction runs with no window open: the name index waits for one
+    // (or a search), unless the app still says one is open.
+    if shared.live.viewing() {
+        crate::search::start_build(shared, &installed);
+    } else {
+        shared.live.search_stale.store(true, Ordering::SeqCst);
+    }
     crate::dupes::start(shared, &installed);
     Ok(true)
 }
@@ -521,6 +642,16 @@ impl Engine {
     pub fn set_live_state(&self, state: LiveState) {
         let _ = guard_ffi(AssertUnwindSafe(|| {
             set_live_state(&self.shared, state);
+            Ok(())
+        }));
+    }
+
+    /// Whether a window shows the index (true until the app says). With
+    /// none open, live changes don't warm the lens cache or rebuild the
+    /// name index; the next window (or search) does.
+    pub fn set_viewing(&self, viewing: bool) {
+        let _ = guard_ffi(AssertUnwindSafe(|| {
+            set_viewing(&self.shared, viewing);
             Ok(())
         }));
     }
@@ -588,13 +719,15 @@ impl Engine {
         }))
     }
 
-    /// [snapshot saves, name-index builds started by live updates].
+    /// [snapshot saves, name-index builds started by live updates, lens
+    /// warms after live changes].
     pub fn debug_live_counts(&self) -> Result<Vec<u64>, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {
             let live = &self.shared.live;
             Ok(vec![
                 live.saves.load(Ordering::SeqCst),
                 live.search_builds.load(Ordering::SeqCst),
+                live.warms.load(Ordering::SeqCst),
             ])
         }))
     }
