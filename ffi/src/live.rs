@@ -17,7 +17,9 @@
 //!
 //! A batch the stream can't be trusted for (event ids wrapped, the root
 //! moved, or a change that needs the whole disk read again) is not applied:
-//! the state becomes [`LiveState::NeedsRescan`] until the next scan.
+//! the state becomes [`LiveState::NeedsRescan`] until the next scan. A
+//! snapshot saved meanwhile carries a `.rescan` marker, so the state comes
+//! back with it on the next launch ([`crate::trash::save_current`]).
 //!
 //! Lock order: [`LiveShared::apply`] (one apply or compaction at a time),
 //! then the engine's (`during_scan`, `state`, a generation's `content`).
@@ -54,6 +56,7 @@ const COMPACT_SHARE: usize = 20;
 const UNTRUSTED: &str = "The change history can't be trusted (it restarted or the disk moved)";
 const WHOLE_DISK: &str = "Changes reached the whole disk";
 const FULL: &str = "The index is full";
+const UNREADABLE: &str = "Some changes couldn't be read";
 
 /// The clock of the engine's timers: the real one, or (tests) one that moves
 /// only when told.
@@ -195,6 +198,19 @@ impl LiveShared {
         lock(&self.state).rescan = Some(reason.to_string());
     }
 
+    /// Why a full scan is needed, if one is.
+    pub(crate) fn rescan_reason(&self) -> Option<String> {
+        lock(&self.state).rescan.clone()
+    }
+
+    /// The stream's HistoryDone record came in: CatchingUp ends.
+    fn history_done(&self) {
+        let mut s = lock(&self.state);
+        if s.app == LiveState::CatchingUp {
+            s.app = LiveState::Watching;
+        }
+    }
+
     /// A new index (scan, snapshot): what it says is exact again.
     pub(crate) fn clear_rescan(&self) {
         lock(&self.state).rescan = None;
@@ -259,14 +275,18 @@ pub(crate) fn replay(
     if let Some(reason) = rescan_reason(&content.index, &batch) {
         return Some(reason);
     }
-    content.advance_applied(last_event_id);
     if batch.shallow.is_empty() && batch.deep.is_empty() {
+        content.advance_applied(last_event_id);
         return None;
     }
+    // The id moves only past changes that were applied (final review 14).
     match live::apply_batch(content.index_mut(), &batch, &excluded) {
-        Ok(_) => None,
+        Ok(_) => {
+            content.advance_applied(last_event_id);
+            None
+        }
         Err(GrainError::IndexFull(_)) => Some(FULL),
-        Err(_) => None,
+        Err(_) => Some(UNREADABLE),
     }
 }
 
@@ -291,6 +311,15 @@ fn apply_changes(
     let live = &shared.live;
     let _one = lock(&live.apply);
     let changes = to_changes(events);
+    // The catch-up ended, even in a batch that needs a rescan or before
+    // anything is loaded: after that scan the state is Watching, not
+    // CatchingUp (final review 3).
+    if changes
+        .iter()
+        .any(|c| c.flags & live::fsflags::HISTORY_DONE != 0)
+    {
+        live.history_done();
+    }
     // A running scan gets them too, replayed onto its index before it is
     // installed (or this is that index already).
     let loaded = crate::trash::loaded_after_queueing(shared, || {
@@ -321,12 +350,6 @@ fn apply_changes(
             Arc::clone(&content.index),
         )
     };
-    if batch.history_done {
-        let mut s = lock(&live.state);
-        if s.app == LiveState::CatchingUp {
-            s.app = LiveState::Watching;
-        }
-    }
     // Read with no lock held.
     let listings = live::read_batch(&index, &batch, &excluded);
     // Folders that list as the index has them (a log rewritten in place,

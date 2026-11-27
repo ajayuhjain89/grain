@@ -719,3 +719,63 @@ fn weekly_summary_text() {
         .pending_notifications(now() + 3 * DAY, false)
         .is_empty());
 }
+
+#[test]
+fn health_is_reused_until_what_it_reads_changes() {
+    // Final review 5: two pollers a minute shouldn't recompute it.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), docker_jump(false));
+    let engine = engine_for(&f, data.path());
+    engine.set_over_time_settings(only(NONE));
+    let first = engine.health().unwrap();
+    let runs = engine.debug_health_runs();
+    assert!(runs >= 1);
+    let again = engine.health().unwrap();
+    assert_eq!(engine.debug_health_runs(), runs, "reused");
+    assert_eq!(again.status_line, first.status_line);
+    // A dismissal changes the log: computed again, and it shows.
+    engine.dismiss_finding("jump:Docker".into());
+    let h = engine.health().unwrap();
+    assert!(engine.debug_health_runs() > runs);
+    assert!(h.unusual.is_empty());
+    // A settings change too.
+    let runs = engine.debug_health_runs();
+    engine.set_over_time_settings(OverTimeSettings {
+        sensitivity: grain_ffi::Sensitivity::High,
+        ..only(NONE)
+    });
+    engine.health().unwrap();
+    assert_eq!(engine.debug_health_runs(), runs + 1);
+}
+
+#[test]
+fn an_unreadable_history_says_so_once_and_records_again() {
+    // Final review 7: the reset notice reaches the app, once.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(history_file(data.path()), b"not a history file at all").unwrap();
+    let engine = engine_for(&f, data.path());
+    assert_eq!(
+        engine.history_notice().as_deref(),
+        Some("Grain couldn't read its history and started recording again.")
+    );
+    assert_eq!(engine.history_notice(), None);
+    let bad = data.path().join("history-fixture.v1.log.bad");
+    assert_eq!(std::fs::read(&bad).unwrap(), b"not a history file at all");
+    // Recording goes on in a new file.
+    scan_and_sample(&engine);
+    drop(engine);
+    let (store, notice) = HistoryStore::open(&history_file(data.path()));
+    assert!(notice.is_none());
+    assert_eq!(store.samples().len(), 1);
+}
+
+#[test]
+fn a_readable_history_has_no_notice() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), docker_jump(false));
+    let engine = engine_for(&f, data.path());
+    assert_eq!(engine.history_notice(), None);
+}

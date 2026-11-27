@@ -421,6 +421,10 @@ final class EngineClient: EngineAPI {
         try await live { $0.flushHistory() }
     }
 
+    func historyNotice() async throws -> String? {
+        try await live { $0.historyNotice() }
+    }
+
     func setFrontmost(frontmost: String?, withWindows: [String]) async throws {
         try await live { $0.setFrontmost(frontmost: frontmost, withWindows: withWindows) }
     }

@@ -267,7 +267,9 @@ final class DuplicatesModel {
 
     private func watchContent() {
         withObservationTracking {
-            _ = app.contentVersion
+            // Not every live batch: `reclaimVersion` follows those at
+            // most every two minutes (final review 1).
+            _ = app.reclaimVersion
             _ = app.rulesVersion
         } onChange: { [weak self] in
             Task { @MainActor in

@@ -147,6 +147,37 @@ fn a_still_growing_folder_updates_the_same_alert_within_the_hour() {
 }
 
 #[test]
+fn a_burst_across_the_hour_keeps_one_alert() {
+    // Final review 9: 14:58 and 15:00 are the same burst.
+    let mut a = ActivityTracker::new(AlertSettings::default());
+    let before_hour = (T0.div_euclid(3600) + 1) * 3600 - 120;
+    a.record(
+        before_hour,
+        &[grow("/d", None, 6 * GB)],
+        6 * GB,
+        &none(),
+        &[],
+    );
+    let first = a.poll_alerts(before_hour + 1);
+    a.record(
+        before_hour + 180,
+        &[grow("/d", None, 2 * GB)],
+        2 * GB,
+        &none(),
+        &[],
+    );
+    let second = a.poll_alerts(before_hour + 181);
+    assert_eq!((first.len(), second.len()), (1, 1));
+    assert_eq!(first[0].id, second[0].id);
+    // A new burst over an hour later is a new alert.
+    let later = before_hour + 2 * 3600;
+    a.record(later, &[grow("/d", None, 6 * GB)], 6 * GB, &none(), &[]);
+    let third = a.poll_alerts(later + 1);
+    assert_eq!(third.len(), 1);
+    assert_ne!(third[0].id, first[0].id);
+}
+
+#[test]
 fn a_move_between_folders_raises_no_alert() {
     let mut a = ActivityTracker::new(AlertSettings::default());
     a.record(

@@ -56,7 +56,7 @@ struct LiveConfig {
     static func system() -> LiveConfig {
         LiveConfig(source: FSEventWatcher(), clock: SystemLiveClock(), sampler: FrontmostSampler(),
                    center: NSWorkspace.shared.notificationCenter, root: LiveController.volumeRoot,
-                   calendar: .current)
+                   calendar: .autoupdatingCurrent)
     }
 }
 
@@ -119,11 +119,13 @@ final class LiveController {
     /// The day of the last tick (local midnight).
     @ObservationIgnored private var day: Date?
     @ObservationIgnored private var launchSampled = false
+    /// The time zone offset last sent to the engine.
+    @ObservationIgnored private var sentOffset: Int32?
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
     init(engine: any EngineAPI, config: LiveConfig, keepUpToDate: @escaping @MainActor () -> Bool,
          overTimeSettings: @escaping @MainActor () -> OverTimeSettings = {
-             .defaults(tzOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
+             .defaults(tzOffsetSecs: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT()))
          }) {
         self.engine = engine
         self.config = config
@@ -174,7 +176,16 @@ final class LiveController {
     /// NeedsRescan, so read its state again.
     func indexChanged() async {
         guard active else { return }
-        if streaming, let fresh = try? await engine.liveState() { setState(fresh) }
+        if streaming, let fresh = try? await engine.liveState() {
+            if fresh == .catchingUp {
+                // A fresh scan is exact as of its own event id: nothing is
+                // left to catch up on, even if the HistoryDone record never
+                // came through (final review 3).
+                await report(.watching)
+            } else {
+                setState(fresh)
+            }
+        }
         await resume()
     }
 
@@ -345,7 +356,13 @@ final class LiveController {
         let newDay = day.map { today > $0 } ?? false
         day = today
         let sample = streaming ? config.sampler.sample() : nil
+        // The time zone again when its offset moved (daylight saving,
+        // travel), before the day's sample (final review 8).
+        let settings = overTimeSettings()
+        let moved = settings.tzOffsetSecs != sentOffset
+        if moved { sentOffset = settings.tzOffsetSecs }
         Task {
+            if moved { try? await engine.setOverTimeSettings(s: settings) }
             if newDay { try? await engine.recordSample(reason: .daily) }
             try? await engine.flushHistory()
             if let sample {
@@ -360,7 +377,9 @@ final class LiveController {
     /// (`AppModel` sends them again on every change), with this Mac's time
     /// zone.
     private func pushOverTimeSettings() async {
-        try? await engine.setOverTimeSettings(s: overTimeSettings())
+        let settings = overTimeSettings()
+        sentOffset = settings.tzOffsetSecs
+        try? await engine.setOverTimeSettings(s: settings)
     }
 }
 

@@ -21,6 +21,9 @@ final class GrowthModel {
     private(set) var error: String?
     /// When `growth` was read.
     private(set) var checkedAt: Date?
+    /// "Grain couldn't read its history and started recording again.", for
+    /// the rest of this run, when the history file couldn't be read.
+    private(set) var historyNotice: String?
 
     @ObservationIgnored let app: AppModel
     /// Where a row goes: the sidebar's selection (set by `SidebarModel`).
@@ -104,6 +107,9 @@ final class GrowthModel {
         loads += 1
         let mine = loads
         lastLoad = now()
+        if historyNotice == nil, let notice = try? await engine.historyNotice() {
+            historyNotice = notice
+        }
         do {
             var fresh = try await engine.growth(range: range, by: by)
             guard mine == loads else { return }

@@ -521,6 +521,7 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func saveNow() throws { try real.saveNow() }
     func recordSample(reason: SampleReason) throws { try real.recordSample(reason: reason) }
     func flushHistory() { real.flushHistory() }
+    func historyNotice() -> String? { real.historyNotice() }
     func setFrontmost(frontmost: String?, withWindows: [String]) {
         real.setFrontmost(frontmost: frontmost, withWindows: withWindows)
     }

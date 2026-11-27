@@ -1,6 +1,6 @@
 //! The findings: what looks unusual, with the evidence for it.
 
-use super::baseline::{baselines, median, near, series, weekly_growths, Baseline};
+use super::baseline::{baselines_in, median, near, series, weekly_growths, Baseline};
 use super::charts::{daily_line, weekly_bars, CACHE_DAYS, LINE_DAYS};
 use super::*;
 use crate::history::sample::day_of;
@@ -17,6 +17,9 @@ const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 const MAX_JUMPS: usize = 5;
+
+/// Daily sizes per owner and folder ([`series`]).
+type Series = std::collections::HashMap<String, std::collections::BTreeMap<u32, u64>>;
 
 fn weekday(day: u32) -> &'static str {
     WEEKDAYS[((u64::from(day) + 4) % 7) as usize]
@@ -65,26 +68,25 @@ struct Jump {
     chart: Option<FindingChart>,
 }
 
-fn jumps(input: &HealthInput, settings: &HealthSettings) -> Vec<Finding> {
+fn jumps(input: &HealthInput, settings: &HealthSettings, all: &Series) -> Vec<Finding> {
     let Some(latest) = input.samples.last() else {
         return Vec::new();
     };
     let d = i64::from(latest.day);
     let used: std::collections::BTreeMap<u32, u64> =
         input.samples.iter().map(|s| (s.day, s.used)).collect();
-    let all = series(&input.samples);
-    let old: Vec<_> = input
-        .samples
-        .iter()
-        .filter(|s| i64::from(s.day) <= d - 7)
-        .cloned()
-        .collect();
     let cleaned: Vec<(String, i64)> = input
         .cleanups
         .iter()
         .map(|c| (c.folder.clone(), c.at))
         .collect();
-    let base = baselines(&old, &cleaned, (d - 7).max(0) as u32);
+    // The baselines of the samples a week old or older.
+    let week_ago = (d - 7).max(0) as u32;
+    let base = if d < 7 {
+        Default::default()
+    } else {
+        baselines_in(all, Some(week_ago), &cleaned, week_ago)
+    };
     let mult = settings.sensitivity.multiplier();
 
     let mut found: Vec<Jump> = Vec::new();
@@ -206,11 +208,10 @@ fn jump_finding(j: Jump, input: &HealthInput) -> Finding {
     }
 }
 
-fn caches(input: &HealthInput, now: i64) -> Vec<Finding> {
+fn caches(input: &HealthInput, now: i64, all: &Series) -> Vec<Finding> {
     let Some(latest) = input.samples.last() else {
         return Vec::new();
     };
-    let all = series(&input.samples);
     let mut last_cleanup: std::collections::BTreeMap<&str, &Cleanup> = Default::default();
     for c in &input.cleanups {
         if now - c.at <= 14 * DAY_SECS && c.at <= now {
@@ -419,19 +420,15 @@ fn low_space(input: &HealthInput, settings: &HealthSettings, today: u32) -> Opti
     })
 }
 
-fn writers(input: &HealthInput) -> Vec<Finding> {
-    let (all, base, latest) = match (input.background.is_empty(), input.samples.last()) {
+fn writers(input: &HealthInput, all: &Series) -> Vec<Finding> {
+    let (base, latest) = match (input.background.is_empty(), input.samples.last()) {
         (false, Some(l)) => {
             let cleaned: Vec<(String, i64)> = input
                 .cleanups
                 .iter()
                 .map(|c| (c.folder.clone(), c.at))
                 .collect();
-            (
-                series(&input.samples),
-                baselines(&input.samples, &cleaned, l.day),
-                l.day,
-            )
+            (baselines_in(all, None, &cleaned, l.day), l.day)
         }
         _ => Default::default(),
     };
@@ -481,12 +478,14 @@ fn writers(input: &HealthInput) -> Vec<Finding> {
 /// Every finding for `input` at `now` (Unix seconds), most important first.
 pub fn findings(input: &HealthInput, settings: &HealthSettings, now: i64) -> Vec<Finding> {
     let today = day_of(now, input.tz_offset_secs);
+    // Every owner's and folder's daily sizes, built once (final review 5).
+    let all = series(&input.samples);
     let mut out = Vec::new();
     out.extend(low_space(input, settings, today));
-    out.extend(jumps(input, settings));
-    out.extend(caches(input, now));
+    out.extend(jumps(input, settings, &all));
+    out.extend(caches(input, now, &all));
     out.extend(free_falling(input));
-    out.extend(writers(input));
+    out.extend(writers(input, &all));
     out.extend(build(input, settings, today));
     out
 }

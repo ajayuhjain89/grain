@@ -102,9 +102,13 @@ private func summary() -> ScanSummary {
                                       everythingElse: 0, categoryBytes: Array(repeating: 0, count: 17), files: 1000))
 }
 
-/// Waits for `condition` with a deadline; false when it never held.
+/// Waits for `condition` with a deadline; false when it never held. The
+/// bound is `ManualSleeper.bound`: under a busy parallel `make test` the
+/// main actor can stall for ~9 s, which overran the old 10 s bound
+/// (noReloadWhenThePageDidntChange). It only matters when the condition
+/// never holds; the checks themselves are unchanged.
 @MainActor
-private func waitUntil(timeout: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
+private func waitUntil(timeout: Duration = ManualSleeper.bound, _ condition: () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         if ContinuousClock.now >= deadline { return false }

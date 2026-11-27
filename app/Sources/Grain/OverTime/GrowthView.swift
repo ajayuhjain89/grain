@@ -47,6 +47,12 @@ struct GrowthPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if let notice = model.historyNotice {
+                    Text(notice).auditText()
+                        .font(.system(size: 13))
+                        .foregroundStyle(Tokens.ink2)
+                        .padding(.bottom, 16)
+                }
                 if let since = model.sinceLastOpen {
                     SinceCard(line: since.line) { model.dismissSinceLastOpen() }
                         .padding(.bottom, 24)

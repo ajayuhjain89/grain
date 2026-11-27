@@ -67,7 +67,8 @@ fn history_file(data_dir: Option<&Path>) -> Result<PathBuf, Failure> {
 /// The store, or `None` (after saying so) when nothing was recorded.
 fn open(ctx: &Ctx, data_dir: Option<&Path>) -> Result<Option<HistoryStore>, Failure> {
     let file = history_file(data_dir)?;
-    let (store, notice) = HistoryStore::open(&file);
+    // Read only: the app may be appending to it (final review 12).
+    let (store, notice) = HistoryStore::open_read_only(&file);
     if let Some(n) = notice {
         ctx.note(&n);
     }

@@ -125,7 +125,8 @@ enum ListState: Equatable { case loading, failed, empty, ready }
 /// Suggestions, Junk files, System Data and macOS, over the engine
 /// (spec §5): what the sidebar's "Free up space" and "Your Mac" sections
 /// and their screens show. It reads everything again whenever the index
-/// changes (`AppModel.contentVersion`: a scan, a trash, a Put back), once
+/// changes (`AppModel.reclaimVersion`: a scan, a trash, a Put back, and
+/// live changes at most every two minutes), once
 /// `start()` has been called: the app calls it at launch, so the pages are
 /// read as soon as an index loads, before any of the screens opens. While
 /// a reload runs, every page shows the last one it had (stale while it
@@ -253,7 +254,9 @@ final class ReclaimModel {
 
     private func watchContent() {
         withObservationTracking {
-            _ = app.contentVersion
+            // Not every live batch: `reclaimVersion` follows those at
+            // most every two minutes (final review 1).
+            _ = app.reclaimVersion
             _ = app.rulesVersion
         } onChange: { [weak self] in
             Task { @MainActor in

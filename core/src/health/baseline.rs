@@ -103,8 +103,28 @@ pub fn baselines(
     cleanups: &[(String, i64)],
     now_day: u32,
 ) -> HashMap<String, Baseline> {
+    baselines_in(&series(samples), None, cleanups, now_day)
+}
+
+/// [`baselines`] from a [`series`] built once, counting only the samples
+/// up to day `upto` when it is given (the same as building the series of
+/// those samples alone).
+pub(crate) fn baselines_in(
+    all: &HashMap<String, BTreeMap<u32, u64>>,
+    upto: Option<u32>,
+    cleanups: &[(String, i64)],
+    now_day: u32,
+) -> HashMap<String, Baseline> {
     let mut out = HashMap::new();
-    for (key, s) in series(samples) {
+    for (key, full) in all {
+        let cut: BTreeMap<u32, u64>;
+        let s = match upto {
+            Some(u) if full.keys().next_back().is_some_and(|&d| d > u) => {
+                cut = full.range(..=u).map(|(d, b)| (*d, *b)).collect();
+                &cut
+            }
+            _ => full,
+        };
         let (Some((&first, _)), Some((&last, _))) = (s.iter().next(), s.iter().next_back()) else {
             continue;
         };
@@ -114,17 +134,17 @@ pub fn baselines(
         }
         let cleaned: Vec<i64> = cleanups
             .iter()
-            .filter(|(f, _)| touches(f, &key))
+            .filter(|(f, _)| touches(f, key))
             .map(|(_, at)| at.div_euclid(DAY_SECS))
             .collect();
-        let mut growths = weekly_growths(&s, first, now_day, &cleaned);
+        let mut growths = weekly_growths(s, first, now_day, &cleaned);
         if growths.is_empty() {
             continue;
         }
         let m = median(&mut growths);
         let mut dev: Vec<i64> = growths.iter().map(|g| (g - m).abs()).collect();
         out.insert(
-            key,
+            key.clone(),
             Baseline {
                 weekly_median: m,
                 spread: median(&mut dev),

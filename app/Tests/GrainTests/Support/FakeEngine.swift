@@ -82,6 +82,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     }
     private var _startId: UInt64 = 0
     private var _liveState: LiveState = .watching
+    private var _historyNotice: String?
+    private var _compacts = false
     private var _contentVersion: UInt64 = 0
     /// Without it, a batch bumps the content version, moves the applied id
     /// to `lastEventId`, turns CatchingUp into Watching on a HistoryDone
@@ -693,10 +695,34 @@ extension FakeEngine {
     func liveState() -> LiveState { record(); return lock.withLock { _liveState } }
     /// A scan installed a new index: NeedsRescan clears, as the engine does.
     func clearNeedsRescan() { lock.withLock { _liveState = .watching } }
-    func compactIfIdle() throws -> Bool { record(); return false }
+    /// What `compactIfIdle` answers (false: nothing to compact).
+    var compacts: Bool {
+        get { lock.withLock { _compacts } }
+        set { lock.withLock { _compacts = newValue } }
+    }
+    func compactIfIdle() throws -> Bool {
+        record()
+        return lock.withLock {
+            // A new generation: its content versions start again.
+            if _compacts { _contentVersion = 0 }
+            return _compacts
+        }
+    }
     func saveNow() throws { record(); lock.withLock { _live.saves += 1 } }
     func recordSample(reason: SampleReason) throws { record(); lock.withLock { _live.samples.append(reason) } }
     func flushHistory() { record(); lock.withLock { _live.flushes += 1 } }
+    /// What `historyNotice` returns, once.
+    var historyNoticeText: String? {
+        get { lock.withLock { _historyNotice } }
+        set { lock.withLock { _historyNotice = newValue } }
+    }
+    func historyNotice() -> String? {
+        record()
+        return lock.withLock {
+            defer { _historyNotice = nil }
+            return _historyNotice
+        }
+    }
     func setFrontmost(frontmost: String?, withWindows: [String]) {
         record()
         lock.withLock { _live.frontmost.append((frontmost, withWindows)) }

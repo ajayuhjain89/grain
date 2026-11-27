@@ -258,7 +258,8 @@ final class SettingsStore {
     var lowSpaceRatio: Double { Double(lowSpacePercent) / 100 }
 
     /// What the engine gets: these settings with this Mac's time zone.
-    func overTimeSettings(tzOffsetSecs: Int32 = Int32(TimeZone.current.secondsFromGMT())) -> OverTimeSettings {
+    func overTimeSettings(tzOffsetSecs: Int32 = Int32(TimeZone.autoupdatingCurrent.secondsFromGMT()))
+        -> OverTimeSettings {
         OverTimeSettings(alertBytes: alertBytes, alertWindowSecs: alertWindowSecs, lowSpaceRatio: lowSpaceRatio,
                          sensitivity: sensitivity, buildBytes: buildBytes,
                          notify: NotifyKinds(fastGrowth: notifyFastGrowth, lowSpace: notifyLowSpace,

@@ -769,6 +769,15 @@ impl Shared {
         let content = Content::new(loaded.index, acc, source, name);
         let disk = content.info.clone();
         self.live.clear_rescan();
+        // Saved while it needed a rescan: it still does (final review 2).
+        if let Ok(reason) = std::fs::read_to_string(crate::trash::rescan_marker(&path)) {
+            let reason = reason.trim();
+            self.live.needs_rescan(if reason.is_empty() {
+                "Changes were missed while Grain was running"
+            } else {
+                reason
+            });
+        }
         let installed = self.install(content);
         crate::search::start_build(self, &installed);
         crate::reclaim::prefetch(self, &installed);

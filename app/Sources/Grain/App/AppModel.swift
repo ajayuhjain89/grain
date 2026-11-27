@@ -72,6 +72,13 @@ final class AppModel {
     /// item: Suggestions and Junk files read the engine again (the index
     /// didn't change, so the map doesn't).
     private(set) var rulesVersion = 0
+    /// What Suggestions, Junk files and Duplicates follow: bumped with
+    /// `contentVersion` by a scan, a trash, a Put back, a command run or a
+    /// compaction, but by live changes at most once per `liveReclaimEvery`
+    /// (they rebuild from the whole index; final review 1).
+    private(set) var reclaimVersion = 0
+    /// The least time between two live bumps of `reclaimVersion`.
+    static let liveReclaimEvery: Duration = .seconds(120)
     /// The `contentVersion` a Put back made, if any: the list may select
     /// the put-back item again by its name and place.
     private(set) var putBackVersion: Int?
@@ -90,8 +97,14 @@ final class AppModel {
     /// or perf launch: `LiveController.allowed`).
     private(set) var live: LiveController?
     @ObservationIgnored private var liveConfig: LiveConfig?
-    /// The engine's content version of the last applied batch.
+    /// The engine's content version of the last applied batch, in the
+    /// current generation (reset whenever a new index is installed).
     @ObservationIgnored private var liveContentVersion: UInt64?
+    /// The pending live bump of `reclaimVersion`, if any.
+    @ObservationIgnored private var liveReclaimTask: Task<Void, Never>?
+    /// The wait before a live bump of `reclaimVersion` (tests wake it).
+    @ObservationIgnored private let reclaimSleeper: any Sleeper
+    @ObservationIgnored private var timeZoneObserver: (any NSObjectProtocol)?
 
     /// When Grain was last open before this visit: what "Since you last
     /// opened Grain" compares from. Set at launch (the last close or quit)
@@ -108,8 +121,9 @@ final class AppModel {
          probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
          settings: SettingsStore = SettingsStore(), mover: any FileMover = SystemFileMover(),
          toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper(),
-         notificationCenter: (any NotificationCenterAPI)? = nil) {
+         notificationCenter: (any NotificationCenterAPI)? = nil, reclaimSleeper: any Sleeper = TaskSleeper()) {
         self.sleeper = sleeper
+        self.reclaimSleeper = reclaimSleeper
         self.launchArgs = launchArgs
         self.engine = engine
         self.mover = mover
@@ -142,6 +156,16 @@ final class AppModel {
         }
         settings.onKeepUpToDate = { [weak self] _ in
             Task { await self?.live?.settingChanged() }
+        }
+        // The engine's day boundaries follow this Mac's time zone (final
+        // review 8); the live tick also sends it again when the offset moves
+        // (daylight saving).
+        timeZoneObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.pushOverTimeSettings() }
+            }
         }
         if launchArgs.perfReport != nil {
             Signposts.shared.onLaunch = { [weak self] in
@@ -264,7 +288,7 @@ final class AppModel {
         if let engine, let fresh = try? await engine.disk() {
             disk = fresh
         }
-        contentVersion += 1
+        contentChanged()
         if case .putBack = change { putBackVersion = contentVersion }
     }
 
@@ -284,7 +308,7 @@ final class AppModel {
             }
         }
         if let fresh = try? await engine.disk() { disk = fresh }
-        contentVersion += 1
+        contentChanged()
     }
 
     /// The rules or the kept items changed (Settings › Cleanup).
@@ -298,7 +322,26 @@ final class AppModel {
     /// the index fetches again.
     func categoriesChanged() async {
         if let engine, let fresh = try? await engine.disk() { disk = fresh }
+        contentChanged()
+    }
+
+    /// The index changed (not by a live batch): everything that shows it,
+    /// Suggestions included, reads it again now. A pending live bump of
+    /// Suggestions is covered by this one.
+    private func contentChanged() {
         contentVersion += 1
+        reclaimVersion += 1
+        liveReclaimTask?.cancel()
+        liveReclaimTask = nil
+    }
+
+    /// A new index was installed (a snapshot, a scan, a compaction): every
+    /// ref and view id of the old one is stale, so everything reads again,
+    /// and the engine's content versions start again.
+    private func indexInstalled() {
+        indexVersion += 1
+        liveContentVersion = nil
+        contentChanged()
     }
 
     /// Send Settings › Scanning's "Check duplicates for files over" to the
@@ -313,10 +356,14 @@ final class AppModel {
     }
 
     /// Send Settings › Notifications' alert, low-space, Storage Health and
-    /// notification settings to the engine, with this Mac's time zone (the
-    /// live controller sends them at start, this on every change); a refusal is only logged.
+    /// notification settings to the engine, with this Mac's time zone: once
+    /// the engine is made, on every change and when the time zone changes
+    /// (the live controller also sends them at start and when the offset
+    /// moves); a refusal is only logged.
     func pushOverTimeSettings() async {
         guard let engine else { return }
+        // A time zone change is only seen after the cached one is reset.
+        NSTimeZone.resetSystemTimeZone()
         do {
             try await engine.setOverTimeSettings(s: settings.overTimeSettings())
         } catch {
@@ -395,7 +442,7 @@ final class AppModel {
         let made = LiveController(engine: engine, config: config, keepUpToDate: { [weak self] in
             self?.settings.keepUpToDate ?? false
         }, overTimeSettings: { [weak self] in
-            self?.settings.overTimeSettings() ?? .defaults(tzOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
+            self?.settings.overTimeSettings() ?? .defaults(tzOffsetSecs: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT()))
         })
         made.onSummary = { [weak self] summary in self?.liveApplied(summary) }
         live = made
@@ -408,8 +455,22 @@ final class AppModel {
         guard summary.contentVersion != liveContentVersion else { return }
         liveContentVersion = summary.contentVersion
         contentVersion += 1
+        scheduleLiveReclaim()
         Task {
             if let engine, let fresh = try? await engine.disk() { disk = fresh }
+        }
+    }
+
+    /// Suggestions follow live changes `liveReclaimEvery` after the first
+    /// one not yet shown: one reload for every change in that time.
+    private func scheduleLiveReclaim() {
+        guard liveReclaimTask == nil else { return }
+        let sleeper = reclaimSleeper
+        liveReclaimTask = Task { [weak self] in
+            do { try await sleeper.sleep(for: Self.liveReclaimEvery) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.liveReclaimTask = nil
+            self.reclaimVersion += 1
         }
     }
 
@@ -420,7 +481,13 @@ final class AppModel {
     func compactIfIdle() async {
         guard hasIndex, let engine else { return }
         do {
-            _ = try await engine.compactIfIdle()
+            // A new generation: every model that outlived the window reads
+            // again, and the relevance pass runs for it (final review 4).
+            if try await engine.compactIfIdle() {
+                if let fresh = try? await engine.disk() { disk = fresh }
+                flyRequest = nil
+                indexInstalled()
+            }
         } catch {
             report("couldn't compact the index", error)
         }
@@ -447,6 +514,10 @@ final class AppModel {
             startAccessPolling()
             return
         }
+        // The time zone before anything takes a sample or reads Storage
+        // Health: the first scan's sample counts the local day (final
+        // review 8).
+        await pushOverTimeSettings()
         // Not awaited: the snapshot load doesn't wait on it (the engine
         // also keeps the size itself; this only lines it up with Settings).
         Task { await pushDupesMinSize() }
@@ -454,8 +525,7 @@ final class AppModel {
             if let info = try await engine.loadSnapshot() {
                 disk = info.disk
                 lastScanned = Date(timeIntervalSinceNow: -Double(info.ageSecs))
-                indexVersion += 1
-                contentVersion += 1
+                indexInstalled()
                 phase = .ready
                 await startLive()
             } else {
@@ -567,8 +637,7 @@ final class AppModel {
         skipped = summary.skipped
         accessMissing = summary.skipped > 0 && !probe.hasFullDiskAccess()
         lastScanned = Date()
-        indexVersion += 1
-        contentVersion += 1
+        indexInstalled()
         scanError = nil
         phase = .ready
         Task { await startLive() }

@@ -561,3 +561,76 @@ fn compaction_aborts_when_content_changed_meanwhile() {
     wait_for_search(&engine);
     assert_eq!(node_named(&engine, "meanwhile.pdf").generation, g + 1);
 }
+
+/// `kFSEventStreamEventFlagHistoryDone`.
+const HISTORY_DONE: u32 = 0x10;
+
+#[test]
+fn needs_rescan_survives_a_save_and_relaunch() {
+    // Final review 2: later batches move the saved id past the skipped one.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    save_fixture_snapshot(&f, data.path(), 7);
+    let engine = engine_for(&f, data.path());
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    engine.debug_save_here().unwrap();
+    let docs = f.root().join("Docs");
+    let s = engine
+        .apply_changes(vec![change(f.root(), MUST_SCAN_SUB_DIRS, 10)], 10)
+        .unwrap();
+    assert!(matches!(s.state, LiveState::NeedsRescan { .. }), "{s:?}");
+    write_file(&docs.join("later.pdf"), 1_000);
+    let s = engine
+        .apply_changes(vec![change(&docs, 0, 20)], 20)
+        .unwrap();
+    assert_eq!(s.applied_event_id, 20);
+    engine.save_now().unwrap();
+    drop(engine);
+
+    let relaunched = engine_for(&f, data.path());
+    relaunched.load_snapshot().unwrap().expect("a snapshot");
+    assert!(
+        matches!(relaunched.live_state(), LiveState::NeedsRescan { .. }),
+        "{:?}",
+        relaunched.live_state()
+    );
+    // A scan and a save clear it for the next launch too.
+    scan(&relaunched);
+    relaunched.debug_save_here().unwrap();
+    relaunched.save_now().unwrap();
+    drop(relaunched);
+    let again = engine_for(&f, data.path());
+    again.load_snapshot().unwrap().expect("a snapshot");
+    assert!(
+        matches!(again.live_state(), LiveState::Watching),
+        "{:?}",
+        again.live_state()
+    );
+}
+
+#[test]
+fn history_done_in_a_rescan_batch_still_ends_the_catch_up() {
+    // Final review 3: after the rescan the state is Watching.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    save_fixture_snapshot(&f, data.path(), 7);
+    let engine = engine_for(&f, data.path());
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    engine.set_live_state(LiveState::CatchingUp);
+    let s = engine
+        .apply_changes(
+            vec![
+                change(f.root(), ROOT_CHANGED, 8),
+                change(Path::new(""), HISTORY_DONE, 9),
+            ],
+            9,
+        )
+        .unwrap();
+    assert!(matches!(s.state, LiveState::NeedsRescan { .. }), "{s:?}");
+    scan(&engine);
+    assert!(
+        matches!(engine.live_state(), LiveState::Watching),
+        "{:?}",
+        engine.live_state()
+    );
+}

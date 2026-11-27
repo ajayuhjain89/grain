@@ -117,6 +117,8 @@ private struct Harness {
     let sampler = FakeSampler()
     let center = NotificationCenter()
     let settings = SettingsStore.scratch()
+    /// The wait before Suggestions follow live changes.
+    let reclaimSleeper = ManualSleeper()
     let app: AppModel
 
     init(startId: UInt64 = 4_242, now: Date = Harness.noon()) async {
@@ -125,7 +127,7 @@ private struct Harness {
         fake.loadSnapshotHandler = { LoadInfo(generation: 1, nodes: 10, ageSecs: 60, disk: disk()) }
         fake.diskHandler = { disk() }
         app = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), settings: settings,
-                       sleeper: ManualSleeper())
+                       sleeper: ManualSleeper(), reclaimSleeper: reclaimSleeper)
         await app.enableLive(LiveConfig(source: source, clock: clock, sampler: sampler, center: center, root: root,
                                         calendar: .current))
         await app.launch()
@@ -146,9 +148,10 @@ private struct Harness {
     #expect(h.source.starts.first?.since == 4_242)
     #expect(h.app.liveState == .catchingUp)
     #expect(h.fake.live.states.first == .catchingUp)
-    // The engine's defaults, with this Mac's time zone, once.
-    #expect(h.fake.live.overTimeSettings.count == 1)
-    #expect(h.fake.live.overTimeSettings.first?.tzOffsetSecs == Int32(TimeZone.current.secondsFromGMT()))
+    // The settings with this Mac's time zone: once the engine is made
+    // (before the snapshot loads), and again when the controller starts.
+    #expect(h.fake.live.overTimeSettings.count == 2)
+    #expect(h.fake.live.overTimeSettings.allSatisfy { $0.tzOffsetSecs == Int32(TimeZone.current.secondsFromGMT()) })
     #expect(h.fake.live.overTimeSettings.first?.alertBytes == 5_000_000_000)
 }
 
@@ -344,4 +347,111 @@ private struct Harness {
     let batch = got.value.first { b in b.paths.contains { $0.contains(folder) } }
     #expect(batch != nil, "got \(got.value.map(\.paths)) for \(folder)")
     #expect((batch?.last ?? 0) > 0)
+}
+
+private func scanned() -> ScanSummary {
+    ScanSummary(generation: 2, files: 10, skipped: 0, elapsedMs: 5, snapshotSaved: false, disk: disk())
+}
+
+// MARK: - final review
+
+@Test @MainActor func liveBatchesReachSuggestionsAtMostEveryTwoMinutes() async {
+    // Final review 1: a busy disk mustn't rebuild Suggestions per batch.
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    let before = h.app.reclaimVersion
+    for i in 0..<3 {
+        if i > 0 { h.clock.advance(by: LiveController.batchGap) }
+        h.source.send(["/Users/me/Downloads"], firstId: 9_000 + UInt64(i))
+        #expect(await waitUntil { h.batches == i + 1 })
+    }
+    #expect(await waitUntil { h.app.live?.lastAppliedId == 9_002 })
+    // The map and lists follow every batch; Suggestions wait.
+    #expect(h.app.reclaimVersion == before)
+    #expect(await h.reclaimSleeper.untilSleeping() == AppModel.liveReclaimEvery)
+    #expect(h.reclaimSleeper.pending == 1, "one wait for all three batches")
+    h.reclaimSleeper.wake()
+    #expect(await waitUntil { h.app.reclaimVersion == before + 1 })
+
+    // A change Grain made itself reaches them at once, and covers a pending
+    // live one.
+    h.clock.advance(by: LiveController.batchGap)
+    h.source.send(["/Users/me/Downloads"], firstId: 9_100)
+    #expect(await h.reclaimSleeper.untilSleeping() != nil)
+    await h.app.commandRan(folder: nil)
+    #expect(h.app.reclaimVersion == before + 2)
+    #expect(await waitUntil { h.reclaimSleeper.pending == 0 }, "the pending wait was cancelled")
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(h.app.reclaimVersion == before + 2)
+}
+
+@Test @MainActor func compactionMakesEveryModelReadAgain() async {
+    // Final review 4 and 11: a new generation, and its content versions
+    // start again.
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    h.source.send(["/Users/me/Desktop"], firstId: 5_000)
+    #expect(await waitUntil { h.app.live?.lastAppliedId == 5_000 })
+    let (index, content, reclaim) = (h.app.indexVersion, h.app.contentVersion, h.app.reclaimVersion)
+
+    // Nothing to compact: nothing moves.
+    await h.app.compactIfIdle()
+    #expect(h.app.indexVersion == index)
+
+    h.fake.compacts = true
+    await h.app.compactIfIdle()
+    #expect(h.app.indexVersion == index + 1)
+    #expect(h.app.contentVersion == content + 1)
+    #expect(h.app.reclaimVersion == reclaim + 1)
+
+    // The new generation's first batch has version 1, as the old one's
+    // did: it still reaches the screen.
+    h.fake.compacts = false
+    h.clock.advance(by: LiveController.batchGap)
+    h.source.send(["/Users/me/Desktop"], firstId: 5_001)
+    #expect(await waitUntil { h.app.contentVersion == content + 2 })
+}
+
+@Test @MainActor func aScanEndsACatchUpThatNeverSawHistoryDone() async {
+    // Final review 3: the HistoryDone record was in a batch that needed a
+    // rescan; after the scan the state is Watching.
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    #expect(h.app.liveState == .catchingUp)
+    h.app.scanFinished(scanned())
+    #expect(await waitUntil { h.app.liveState == .watching })
+    #expect(await waitUntil { h.fake.live.states.last == .watching })
+    #expect(h.app.liveStatusLine == "Watching")
+}
+
+@Test @MainActor func overTimeSettingsAreSentBeforeTheSnapshotLoads() async {
+    // Final review 8: the first sample and Storage Health use the local day.
+    let h = await Harness()
+    let methods = h.fake.calls.map(\.method)
+    let push = methods.firstIndex(of: "setOverTimeSettings")
+    let load = methods.firstIndex(of: "loadSnapshot")
+    #expect(push != nil && load != nil)
+    if let push, let load { #expect(push < load, "\(methods)") }
+}
+
+@Test @MainActor func theTickSendsTheTimeZoneAgainWhenItsOffsetMoves() async {
+    // Final review 8: daylight saving or travel while Grain keeps running.
+    let fake = FakeEngine()
+    fake.startId = 1
+    let clock = ManualLiveClock(now: Harness.noon())
+    var offset: Int32 = 3_600
+    let live = LiveController(
+        engine: EngineClient(engine: fake),
+        config: LiveConfig(source: FakeEventSource(), clock: clock, sampler: FakeSampler(),
+                           center: NotificationCenter(), root: root, calendar: .current),
+        keepUpToDate: { true }, overTimeSettings: { .defaults(tzOffsetSecs: offset) })
+    await live.start()
+    #expect(await waitUntil { fake.live.overTimeSettings.map(\.tzOffsetSecs) == [3_600] })
+    clock.advance(by: LiveController.tickEvery)
+    #expect(await waitUntil { fake.live.flushes == 1 })
+    #expect(fake.live.overTimeSettings.count == 1, "the same offset isn't sent again")
+    offset = 7_200
+    clock.advance(by: LiveController.tickEvery)
+    #expect(await waitUntil { fake.live.overTimeSettings.map(\.tzOffsetSecs) == [3_600, 7_200] })
+    live.stop()
 }

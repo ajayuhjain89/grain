@@ -11,9 +11,12 @@
 //!
 //! Lock order: a generation's `content` lock (when one is needed) first,
 //! then this module's mutexes, in field order of [`OverTimeShared`]
-//! (settings, front, names, attrib, own, tracker, store, rises). Each is
-//! held alone, except `attrib` (held while `own` is taken) and `tracker`
-//! (held while Storage Health reads the store). Code holding one
+//! (settings, front, names, attrib, own, health, tracker, store, rises,
+//! notice). Each is held alone, except `attrib` (held while `own` is
+//! taken), `health` (held while Storage Health computes, which takes
+//! `tracker` and `store` briefly to copy what it reads), `tracker` (held
+//! while Storage Health copies from the store) and `store` (held while the
+//! open sets `notice`). Code holding one
 //! of them never takes a content lock: what needs the index is read
 //! before, or after the store is let go.
 
@@ -135,6 +138,8 @@ struct OwnChange {
 struct Slot {
     store: HistoryStore,
     persist: bool,
+    /// When it was last pruned (opened, or the daily prune).
+    pruned_at: i64,
 }
 
 /// What the over-time half shares across calls (in [`Shared::over_time`]).
@@ -144,14 +149,24 @@ pub(crate) struct OverTimeShared {
     names: Mutex<Option<Arc<Names>>>,
     attrib: Mutex<Option<Attrib>>,
     own: Mutex<Vec<OwnChange>>,
+    /// The last Storage Health computed, and what it was computed from.
+    /// Held for a whole computation (one at a time), before `tracker` and
+    /// `store`.
+    health: Mutex<Option<(HealthKey, Arc<HealthState>)>>,
     tracker: Mutex<ActivityTracker>,
     store: Mutex<Option<Slot>>,
     /// Rises of the reclaimable total over 20 GB not yet notified:
     /// `(at, bytes)`.
     rises: Mutex<Vec<(i64, u64)>>,
+    /// The history file couldn't be read when it was opened (the reset
+    /// notice), until the app takes it.
+    notice: Mutex<Option<String>>,
     /// Test hook: the reclaimable total samples store.
     #[cfg(feature = "test-hooks")]
     reclaim_override: Mutex<Option<u64>>,
+    /// Test hook: Storage Health computations done (not reused).
+    #[cfg(feature = "test-hooks")]
+    health_runs: std::sync::atomic::AtomicU64,
 }
 
 impl OverTimeShared {
@@ -162,11 +177,15 @@ impl OverTimeShared {
             names: Mutex::new(None),
             attrib: Mutex::new(None),
             own: Mutex::new(Vec::new()),
+            health: Mutex::new(None),
             tracker: Mutex::new(ActivityTracker::new(AlertSettings::default())),
             store: Mutex::new(None),
             rises: Mutex::new(Vec::new()),
+            notice: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             reclaim_override: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            health_runs: Default::default(),
         }
     }
 
@@ -406,11 +425,22 @@ fn with_slot<T>(shared: &Shared, f: impl FnOnce(&mut Slot) -> T) -> T {
     let mut slot = lock(&ot.store);
     let slot = slot.get_or_insert_with(|| {
         let (path, persist) = path.unwrap_or_else(store_path_fallback);
-        let (mut store, _notice) = HistoryStore::open(&path);
-        if persist && path.exists() {
+        let (mut store, notice) = HistoryStore::open(&path);
+        // A file that couldn't be read nor moved aside stays as it is: the
+        // store is kept in memory (final review 7).
+        let persist = persist && store.is_on_disk();
+        // Never pruned over a file that was just found unreadable.
+        if persist && notice.is_none() && path.exists() {
             let _ = store.prune(now_secs());
         }
-        Slot { store, persist }
+        if notice.is_some() {
+            *lock(&ot.notice) = notice;
+        }
+        Slot {
+            store,
+            persist,
+            pruned_at: now_secs(),
+        }
     });
     f(slot)
 }
@@ -433,8 +463,26 @@ fn flush(slot: &mut Slot) -> Result<(), FfiError> {
     Ok(())
 }
 
+/// Write the buckets (every minute), and prune the file once a day: Grain
+/// can run for weeks between launches (final review 6).
 fn flush_history(shared: &Shared) -> Result<(), FfiError> {
-    with_slot(shared, flush)
+    with_slot(shared, |slot| {
+        flush(slot)?;
+        let now = now_secs();
+        if slot.persist && (now - slot.pruned_at >= DAY || now < slot.pruned_at) {
+            slot.pruned_at = now;
+            slot.store.prune(now)?;
+        }
+        Ok(())
+    })
+}
+
+/// The reset notice, once: "Grain couldn't read its history and started
+/// recording again." when the file couldn't be read.
+fn take_history_notice(shared: &Shared) -> Option<String> {
+    // Opened first, so a notice from the open is there to take.
+    with_slot(shared, |_| ());
+    lock(&shared.over_time.notice).take()
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,10 +1369,32 @@ fn weekly_line(samples: &[DailySample], names: &Names, f: &Forecast) -> Option<S
     Some(line)
 }
 
+/// What a Storage Health computation read: the same key gives the same
+/// result, so it is reused (final review 5). Time counts in 10-minute
+/// steps (the background-writer check reads the last hour of buckets).
+#[derive(Debug, Clone, PartialEq)]
+struct HealthKey {
+    step: i64,
+    today: u32,
+    tz: i32,
+    health: HealthSettings,
+    generation: u64,
+    roots: usize,
+    samples: usize,
+    last_taken: Option<i64>,
+    events: usize,
+    buckets_newest: Option<i64>,
+    cleanups: (usize, u64, i64),
+    /// Only read when there are no samples.
+    disk: Option<(u64, u64)>,
+}
+
 /// Compute the findings at `now`, log the ones raised and resolved, and
-/// fold the log into what to show.
-fn health_state(shared: &Shared, now: i64) -> Result<HealthState, FfiError> {
-    let s = shared.over_time.settings();
+/// fold the log into what to show. Reused while nothing it reads changed;
+/// computed from copies, with the tracker and the store held only to copy.
+fn health_state(shared: &Shared, now: i64) -> Result<Arc<HealthState>, FfiError> {
+    let ot = &shared.over_time;
+    let s = ot.settings();
     let names = current_names(shared);
     let roots = build_roots(shared);
     let today = day_of(now, s.tz);
@@ -1334,82 +1404,127 @@ fn health_state(shared: &Shared, now: i64) -> Result<HealthState, FfiError> {
         let c = read(&l.content);
         (c.info.capacity, c.info.free)
     });
-    let tracker = lock(&shared.over_time.tracker);
-    with_slot(shared, |slot| {
-        let st = &mut slot.store;
-        let from = today.saturating_sub(HEALTH_DAYS);
-        let samples: Vec<DailySample> = st
-            .samples()
+    let cleaned = (
+        cleanups.len(),
+        cleanups.iter().fold(0u64, |a, c| a.saturating_add(c.bytes)),
+        cleanups.iter().map(|c| c.at).max().unwrap_or(0),
+    );
+    let mut cache = lock(&ot.health);
+    let key_now = |st: &HistoryStore| HealthKey {
+        step: now.div_euclid(TEN_MINUTES),
+        today,
+        tz: s.tz,
+        health: s.health,
+        generation: names.generation,
+        roots: roots.len(),
+        samples: st.samples().len(),
+        last_taken: st.samples().last().map(|x| x.taken_at),
+        events: st.events().len(),
+        buckets_newest: st.buckets().newest(),
+        cleanups: cleaned,
+        disk: if st.samples().is_empty() { disk } else { None },
+    };
+    let key = with_store(shared, |st| key_now(st));
+    if let Some((k, h)) = cache.as_ref() {
+        if *k == key {
+            return Ok(Arc::clone(h));
+        }
+    }
+    #[cfg(feature = "test-hooks")]
+    ot.health_runs
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Copies, so record_growth isn't held up behind the computation.
+    let (samples, background) = {
+        let tracker = lock(&ot.tracker);
+        with_store(shared, |st| {
+            let from = today.saturating_sub(HEALTH_DAYS);
+            let samples: Vec<DailySample> = st
+                .samples()
+                .iter()
+                .filter(|x| x.day >= from)
+                .cloned()
+                .collect();
+            (samples, tracker.background_flags(now, st.buckets()))
+        })
+    };
+    let (capacity, free) = match (samples.last(), disk) {
+        (Some(l), _) => (l.used.saturating_add(l.free), l.free),
+        (None, Some(d)) => d,
+        (None, None) => (0, 0),
+    };
+    let build_series: Vec<(u32, u64)> = if roots.is_empty() {
+        Vec::new()
+    } else {
+        samples
             .iter()
-            .filter(|x| x.day >= from)
-            .cloned()
-            .collect();
-        let (capacity, free) = match (samples.last(), disk) {
-            (Some(l), _) => (l.used.saturating_add(l.free), l.free),
-            (None, Some(d)) => d,
-            (None, None) => (0, 0),
-        };
-        let build_series: Vec<(u32, u64)> = if roots.is_empty() {
-            Vec::new()
-        } else {
-            samples
-                .iter()
-                .map(|x| {
-                    let b = x
-                        .folders
-                        .iter()
-                        .filter(|(p, _)| roots.contains(&**p))
-                        .fold(0u64, |a, (_, b)| a.saturating_add(*b));
-                    (x.day, b)
-                })
-                .collect()
-        };
-        let input = HealthInput {
-            background: tracker.background_flags(now, st.buckets()),
-            samples,
-            cleanups,
-            capacity,
-            free,
-            build_series,
-            tz_offset_secs: s.tz,
-            owner_names: names
-                .apps
-                .iter()
-                .map(|(k, (n, _))| (k.clone(), n.clone()))
-                .collect(),
-            ..HealthInput::default()
-        };
-        let found = health::findings(&input, &s.health, now);
-        let events = health::pending_events(&found, st.events(), now);
+            .map(|x| {
+                let b = x
+                    .folders
+                    .iter()
+                    .filter(|(p, _)| roots.contains(&**p))
+                    .fold(0u64, |a, (_, b)| a.saturating_add(*b));
+                (x.day, b)
+            })
+            .collect()
+    };
+    let input = HealthInput {
+        background,
+        samples,
+        cleanups,
+        capacity,
+        free,
+        build_series,
+        tz_offset_secs: s.tz,
+        owner_names: names
+            .apps
+            .iter()
+            .map(|(k, (n, _))| (k.clone(), n.clone()))
+            .collect(),
+        ..HealthInput::default()
+    };
+    let found = health::findings(&input, &s.health, now);
+    let f = forecast(&input.samples, capacity, today);
+    let ring = match input.samples.last() {
+        Some(last) => input
+            .samples
+            .iter()
+            .find(|x| x.day + 30 >= last.day)
+            .map(|start| category_ring(start, last))
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let weekly = weekly_line(&input.samples, &names, &f);
+    let weekly_growth = health::weekly_growth(&input.samples);
+    let checks = health::checks(&found, &input, &s.health);
+    // The log is read again under the store's lock, so two computations
+    // never log the same finding twice.
+    let (view, recording_since, key) = with_slot(shared, |slot| {
+        let events = health::pending_events(&found, slot.store.events(), now);
         if !events.is_empty() {
             for e in events {
-                st.append_event(e)?;
+                slot.store.append_event(e)?;
             }
             flush(slot)?;
         }
         let st = &slot.store;
-        let view = health::status(&found, st.events(), now);
-        let f = forecast(&input.samples, capacity, today);
-        let ring = match input.samples.last() {
-            Some(last) => input
-                .samples
-                .iter()
-                .find(|x| x.day + 30 >= last.day)
-                .map(|start| category_ring(start, last))
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        Ok(HealthState {
-            weekly: weekly_line(&input.samples, &names, &f),
-            weekly_growth: health::weekly_growth(&input.samples),
-            checks: health::checks(&found, &input, &s.health),
-            found,
-            view,
-            forecast: f,
-            ring,
-            recording_since: st.recording_since().map(short_date),
-        })
-    })
+        Ok::<_, FfiError>((
+            health::status(&found, st.events(), now),
+            st.recording_since().map(short_date),
+            key_now(st),
+        ))
+    })?;
+    let h = Arc::new(HealthState {
+        weekly,
+        weekly_growth,
+        checks,
+        found,
+        view,
+        forecast: f,
+        ring,
+        recording_since,
+    });
+    *cache = Some((key, Arc::clone(&h)));
+    Ok(h)
 }
 
 fn kind_rec(k: FindingKind) -> FindingKindRec {
@@ -1590,8 +1705,8 @@ fn health_info(shared: &Shared) -> Result<HealthInfo, FfiError> {
             text: forecast_text(&h.forecast),
             days,
         },
-        growth_ring_30d: h.ring,
-        recording_since: h.recording_since,
+        growth_ring_30d: h.ring.clone(),
+        recording_since: h.recording_since.clone(),
         weekly_growth: h.weekly_growth,
         checks: h
             .checks
@@ -1839,9 +1954,17 @@ impl Engine {
         guard_ffi(AssertUnwindSafe(|| record_sample(&self.shared, reason)))
     }
 
-    /// Write the history's pending records (every minute, and on quit).
+    /// Write the history's pending records (every minute, and on quit),
+    /// and prune the file once a day.
     pub fn flush_history(&self) {
         let _ = guard_ffi(AssertUnwindSafe(|| flush_history(&self.shared)));
+    }
+
+    /// "Grain couldn't read its history and started recording again." when
+    /// the history file couldn't be read (it was set aside), once: later
+    /// calls return `None`. The app shows it in Growth.
+    pub fn history_notice(&self) -> Option<String> {
+        guard_ffi(AssertUnwindSafe(|| Ok(take_history_notice(&self.shared)))).unwrap_or(None)
     }
 
     /// The Growth screen for `range`, its list by `by`.
@@ -1932,5 +2055,13 @@ impl Engine {
             *lock(&self.shared.over_time.reclaim_override) = bytes;
             Ok(())
         }))
+    }
+
+    /// How many times Storage Health was computed (not reused).
+    pub fn debug_health_runs(&self) -> u64 {
+        self.shared
+            .over_time
+            .health_runs
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }

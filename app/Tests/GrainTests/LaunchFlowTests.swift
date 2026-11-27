@@ -75,8 +75,9 @@ private func everything() -> FilterSpec {
     #expect(model.phase == .ready)
     #expect(model.disk == disk())
     #expect(model.snapshotAgeLine(now: Date()) == "Last scanned 2 days ago")
-    // Besides the duplicates minimum size (pushed at launch, not awaited).
-    #expect(fake.calls.map(\.method).filter { $0 != "setDupesMinSize" } == ["loadSnapshot"])
+    // Besides the duplicates minimum size (pushed at launch, not awaited):
+    // the time zone first, so the first sample counts the local day.
+    #expect(fake.calls.map(\.method).filter { $0 != "setDupesMinSize" } == ["setOverTimeSettings", "loadSnapshot"])
     // Ready: no poll was started, the probe isn't asked, and no scan starts.
     #expect(model.accessPollTask == nil)
     #expect(sleeper.requested.isEmpty)
@@ -112,8 +113,9 @@ private func everything() -> FilterSpec {
     #expect(model.phase == .onboarding)
     #expect(model.disk == nil)
     #expect(model.snapshotAgeLine(now: Date()) == nil)
-    // Besides the duplicates minimum size (pushed at launch, not awaited).
-    #expect(fake.calls.map(\.method).filter { $0 != "setDupesMinSize" } == ["loadSnapshot"])
+    // Besides the duplicates minimum size (pushed at launch, not awaited):
+    // the time zone first, so the first sample counts the local day.
+    #expect(fake.calls.map(\.method).filter { $0 != "setDupesMinSize" } == ["setOverTimeSettings", "loadSnapshot"])
 }
 
 @Test @MainActor func accessGrantedStartsTheScanAutomatically() async throws {

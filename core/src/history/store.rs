@@ -184,8 +184,10 @@ fn encode_sample(paths: &mut Paths, s: &mut DailySample, out: &mut Vec<u8>) -> s
 }
 
 enum Parsed {
-    /// Records, and the length of the valid prefix.
-    Ok(Vec<Record>, usize),
+    /// Records, the length of the valid prefix, and whether what follows
+    /// it is only a torn last record (a write cut short) rather than a
+    /// damaged one with more after it.
+    Ok(Vec<Record>, usize, bool),
     /// Not ours, or another version.
     Foreign,
 }
@@ -198,7 +200,7 @@ fn parse(bytes: &[u8]) -> Parsed {
     if bytes.len() < HEADER_LEN {
         // A header cut short is a torn first write; anything else is foreign.
         return if header().starts_with(bytes) {
-            Parsed::Ok(Vec::new(), 0)
+            Parsed::Ok(Vec::new(), 0, true)
         } else {
             Parsed::Foreign
         };
@@ -211,28 +213,42 @@ fn parse(bytes: &[u8]) -> Parsed {
     while let Some(len_bytes) = bytes.get(pos..pos + 4) {
         let len = le_u32(len_bytes) as usize;
         if len > MAX_RECORD {
-            break;
+            return Parsed::Ok(records, pos, false);
         }
         let (Some(body), Some(crc)) = (
             bytes.get(pos + 4..pos + 4 + len),
             bytes.get(pos + 4 + len..pos + 8 + len),
         ) else {
-            break;
+            // The record runs past the end: a write cut short.
+            return Parsed::Ok(records, pos, true);
         };
         if le_u32(crc) != crc32(body) {
-            break;
+            return Parsed::Ok(records, pos, false);
         }
         let Some(rec) = zstd::decode_all(body)
             .ok()
             .and_then(|raw| bincode::deserialize::<Record>(&raw).ok())
         else {
-            break;
+            return Parsed::Ok(records, pos, false);
         };
         records.push(rec);
         pos += 8 + len;
     }
-    Parsed::Ok(records, pos)
+    // Fewer than 4 bytes left (or none): at most a torn length.
+    Parsed::Ok(records, pos, true)
 }
+
+/// `<path>.bad`.
+fn bad_path(path: &Path) -> PathBuf {
+    let mut bad = path.as_os_str().to_owned();
+    bad.push(".bad");
+    PathBuf::from(bad)
+}
+
+/// Pending write buckets, merged by (start, folder, owner, background):
+/// one Buckets record per flush, however many batches added to them
+/// (final review 6).
+type PendingBuckets = std::collections::BTreeMap<(i64, String, Option<String>, bool), i64>;
 
 /// The history of one container, in memory, backed by one append-only file.
 #[derive(Debug)]
@@ -244,14 +260,33 @@ pub struct HistoryStore {
     paths: Paths,
     /// Encoded records not yet written.
     pending: Vec<u8>,
+    /// Write buckets not yet written (encoded at the flush).
+    pending_buckets: PendingBuckets,
+    /// The file is never written: opened to read only, or an unreadable
+    /// file that couldn't be moved aside is still there.
+    read_only: bool,
 }
 
 impl HistoryStore {
     /// Open the store at `path`. A missing file is an empty store. A torn
-    /// last record is dropped (and cut from the file) without a notice; a
-    /// file of another version or not ours is moved to `<path>.bad` and the
-    /// notice is returned.
+    /// last record is dropped (and cut from the file) without a notice. A
+    /// file of another version, not ours, or that can't be read is moved
+    /// to `<path>.bad` and the notice is returned; when it can't be moved
+    /// either, it is still at `path` (the caller then keeps the store in
+    /// memory, so the file is never overwritten). A damaged record with
+    /// more after it is copied to `<path>.bad` before the file is cut
+    /// there, and the notice is returned.
     pub fn open(path: &Path) -> (HistoryStore, Option<String>) {
+        Self::open_with(path, true)
+    }
+
+    /// Open the store at `path` to read only: the file is never cut,
+    /// copied or moved (for the CLI, while the app may be appending).
+    pub fn open_read_only(path: &Path) -> (HistoryStore, Option<String>) {
+        Self::open_with(path, false)
+    }
+
+    fn open_with(path: &Path, writable: bool) -> (HistoryStore, Option<String>) {
         let mut store = HistoryStore {
             path: path.to_path_buf(),
             samples: Vec::new(),
@@ -259,22 +294,39 @@ impl HistoryStore {
             events: Vec::new(),
             paths: Paths::default(),
             pending: Vec::new(),
+            pending_buckets: PendingBuckets::new(),
+            read_only: !writable,
         };
+        let notice = Some(RESET_NOTICE.to_string());
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (store, None),
-            Err(_) => return (store, Some(RESET_NOTICE.to_string())),
+            Err(_) => {
+                // Unreadable (permissions, I/O): set aside, never pruned
+                // over (final review 7).
+                if !writable || std::fs::rename(path, bad_path(path)).is_err() {
+                    store.read_only = true;
+                }
+                return (store, notice);
+            }
         };
         match parse(&bytes) {
             Parsed::Foreign => {
-                let mut bad = path.as_os_str().to_owned();
-                bad.push(".bad");
-                let _ = std::fs::rename(path, PathBuf::from(bad));
-                (store, Some(RESET_NOTICE.to_string()))
+                if !writable || std::fs::rename(path, bad_path(path)).is_err() {
+                    store.read_only = true;
+                }
+                (store, notice)
             }
-            Parsed::Ok(records, valid) => {
-                if valid < bytes.len() {
-                    // Cut the torn tail so new records follow valid ones.
+            Parsed::Ok(records, valid, torn) => {
+                let mut out = None;
+                if valid < bytes.len() && writable {
+                    // A damaged record mid-file loses what follows it: keep
+                    // the whole file aside first (final review 10).
+                    if !torn {
+                        let _ = std::fs::copy(path, bad_path(path));
+                        out = notice;
+                    }
+                    // Cut the tail so new records follow valid ones.
                     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
                         let _ = f.set_len(valid as u64);
                     }
@@ -291,7 +343,7 @@ impl HistoryStore {
                         Record::Event(e) => store.events.push(e),
                     }
                 }
-                (store, None)
+                (store, out)
             }
         }
     }
@@ -327,14 +379,37 @@ impl HistoryStore {
         Ok(())
     }
 
-    /// Record write buckets.
+    /// Record write buckets. They are merged with the ones not yet
+    /// written and encoded as one record at the next flush.
     pub fn append_buckets(&mut self, b: &[Bucket]) -> Result<()> {
         if b.is_empty() {
             return Ok(());
         }
-        self.queue(&Record::Buckets(b.to_vec()))?;
+        for x in b {
+            let key = (x.start, x.folder.clone(), x.owner.clone(), x.background);
+            let slot = self.pending_buckets.entry(key).or_insert(0);
+            *slot = slot.saturating_add(x.grew);
+        }
         self.put_buckets(b);
         Ok(())
+    }
+
+    /// Encode the pending write buckets as one record.
+    fn queue_buckets(&mut self) -> Result<()> {
+        if self.pending_buckets.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<Bucket> = std::mem::take(&mut self.pending_buckets)
+            .into_iter()
+            .map(|((start, folder, owner, background), grew)| Bucket {
+                start,
+                folder,
+                owner,
+                grew,
+                background,
+            })
+            .collect();
+        self.queue(&Record::Buckets(list))
     }
 
     /// Record an event.
@@ -346,6 +421,13 @@ impl HistoryStore {
 
     /// Write what was appended since the last flush.
     pub fn flush(&mut self) -> Result<()> {
+        if self.read_only {
+            // Kept in memory only: never written over the file there.
+            self.pending.clear();
+            self.pending_buckets.clear();
+            return Ok(());
+        }
+        self.queue_buckets()?;
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -383,6 +465,12 @@ impl HistoryStore {
         &self.events
     }
 
+    /// Whether appends reach the file (false: opened to read only, or the
+    /// file there couldn't be read or moved aside).
+    pub fn is_on_disk(&self) -> bool {
+        !self.read_only
+    }
+
     /// The first day with a sample.
     pub fn recording_since(&self) -> Option<u32> {
         self.samples.first().map(|s| s.day)
@@ -410,6 +498,9 @@ impl HistoryStore {
 
     /// The whole store, written to `<file>.tmp` and renamed over the file.
     fn rewrite(&mut self) -> Result<()> {
+        if self.read_only {
+            return Ok(());
+        }
         let path = self.path.clone();
         let mut out = header();
         let io = |e| io_error(&path, e);
@@ -447,6 +538,7 @@ impl HistoryStore {
         } else {
             // Everything queued is in the new file.
             self.pending.clear();
+            self.pending_buckets.clear();
             self.paths = paths;
         }
         result
@@ -568,6 +660,137 @@ mod tests {
             r2.samples().iter().map(|x| x.day).collect::<Vec<_>>(),
             [1, 2, 4]
         );
+    }
+
+    fn bucket(start: i64, grew: i64) -> Bucket {
+        Bucket {
+            start,
+            folder: "/a".into(),
+            owner: Some("o".into()),
+            grew,
+            background: false,
+        }
+    }
+
+    /// Records of each kind in the file at `p`: [buckets, others].
+    fn record_counts(p: &Path) -> [usize; 2] {
+        let bytes = std::fs::read(p).unwrap();
+        let Parsed::Ok(records, _, _) = parse(&bytes) else {
+            panic!("foreign")
+        };
+        let b = records
+            .iter()
+            .filter(|r| matches!(r, Record::Buckets(_)))
+            .count();
+        [b, records.len() - b]
+    }
+
+    #[test]
+    fn many_bucket_appends_flush_as_one_merged_record() {
+        let (_d, p) = path();
+        let (mut s, _) = HistoryStore::open(&p);
+        for i in 0..200 {
+            s.append_buckets(&[bucket(60, 1), bucket(120 + (i % 2) * 60, 2)])
+                .unwrap();
+        }
+        s.flush().unwrap();
+        assert_eq!(record_counts(&p), [1, 0]);
+        let (r, notice) = HistoryStore::open(&p);
+        assert!(notice.is_none());
+        let all = r.buckets().all();
+        let grew = |start| all.iter().find(|b| b.start == start).unwrap().grew;
+        assert_eq!((grew(60), grew(120), grew(180)), (200, 200, 200));
+        // A second flush with nothing new writes nothing.
+        s.flush().unwrap();
+        assert_eq!(record_counts(&p), [1, 0]);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_set_aside_with_the_notice() {
+        let (d, p) = path();
+        let (mut s, _) = HistoryStore::open(&p);
+        s.append_sample(sample(1, 1, 2)).unwrap();
+        s.flush().unwrap();
+        // A directory where the file should be reads as an I/O error.
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("keep"), b"x").unwrap();
+        let (r, notice) = HistoryStore::open(&p);
+        assert_eq!(notice.as_deref(), Some(RESET_NOTICE));
+        assert!(r.samples().is_empty());
+        // Moved aside, its content kept.
+        assert!(!p.exists());
+        assert!(d.path().join("history-x.v1.log.bad/keep").exists());
+    }
+
+    #[test]
+    fn an_unreadable_file_that_cant_be_moved_is_never_written_over() {
+        let (d, p) = path();
+        let (mut s, _) = HistoryStore::open(&p);
+        s.append_sample(sample(1, 1, 2)).unwrap();
+        s.flush().unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let mode = |path: &Path, m: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(&p, 0o000);
+        mode(d.path(), 0o500);
+        if std::fs::read(&p).is_ok() {
+            // Running as root: permissions don't stop the read.
+            mode(d.path(), 0o700);
+            return;
+        }
+        let (mut r, notice) = HistoryStore::open(&p);
+        assert_eq!(notice.as_deref(), Some(RESET_NOTICE));
+        assert!(!r.is_on_disk());
+        r.append_sample(sample(2, 2, 2)).unwrap();
+        r.flush().unwrap();
+        r.prune(10 * DAY).unwrap();
+        mode(d.path(), 0o700);
+        mode(&p, 0o600);
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+    }
+
+    #[test]
+    fn a_damaged_record_mid_file_keeps_a_bad_copy_and_says_so() {
+        let (d, p) = path();
+        let (mut s, _) = HistoryStore::open(&p);
+        s.append_sample(sample(1, 1, 2)).unwrap();
+        s.flush().unwrap();
+        let first_len = std::fs::metadata(&p).unwrap().len() as usize;
+        s.append_sample(sample(2, 2, 2)).unwrap();
+        s.append_sample(sample(3, 3, 2)).unwrap();
+        s.flush().unwrap();
+        let mut bytes = std::fs::read(&p).unwrap();
+        let whole = bytes.len();
+        // Flip a byte inside the second flush's first record body.
+        bytes[first_len + 6] ^= 0xFF;
+        std::fs::write(&p, &bytes).unwrap();
+        let (r, notice) = HistoryStore::open(&p);
+        assert_eq!(notice.as_deref(), Some(RESET_NOTICE));
+        assert_eq!(r.samples().len(), 1);
+        let bad = d.path().join("history-x.v1.log.bad");
+        assert_eq!(std::fs::metadata(&bad).unwrap().len() as usize, whole);
+    }
+
+    #[test]
+    fn read_only_open_never_cuts_the_file() {
+        let (_d, p) = path();
+        let (mut s, _) = HistoryStore::open(&p);
+        s.append_sample(sample(1, 1, 2)).unwrap();
+        s.append_sample(sample(2, 2, 2)).unwrap();
+        s.flush().unwrap();
+        let len = std::fs::metadata(&p).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len(len - 3)
+            .unwrap();
+        let (r, notice) = HistoryStore::open_read_only(&p);
+        assert!(notice.is_none());
+        assert_eq!(r.samples().len(), 1);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), len - 3);
     }
 
     #[test]

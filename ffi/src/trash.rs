@@ -223,11 +223,43 @@ pub(crate) fn save_current(shared: &Shared) -> Result<bool, FfiError> {
         return Ok(false);
     };
     store::save_snapshot(&content.index, content.applied_id(), path)?;
+    // A NeedsRescan outlives a relaunch: the snapshot's event id moved past
+    // the changes that weren't applied (final review 2).
+    let marker = rescan_marker(path);
+    let io = |source: std::io::Error| GrainError::Io {
+        path: marker.clone(),
+        source,
+    };
+    match shared.live.rescan_reason() {
+        Some(reason) => {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&marker)
+                .and_then(|mut f| f.write_all(reason.as_bytes()))
+                .map_err(io)?;
+        }
+        None => match std::fs::remove_file(&marker) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e).into()),
+            _ => {}
+        },
+    }
     shared
         .live
         .saves
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(true)
+}
+
+/// Next to a snapshot: why its index needs a full scan, when it does.
+pub(crate) fn rescan_marker(snapshot: &Path) -> PathBuf {
+    let mut p = snapshot.as_os_str().to_owned();
+    p.push(".rescan");
+    PathBuf::from(p)
 }
 
 /// After `loaded`'s index changed in place, under its write lock: rederive,

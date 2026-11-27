@@ -62,6 +62,14 @@ struct Cell {
     background: bool,
 }
 
+/// An alert raised for a folder.
+#[derive(Debug, Clone)]
+struct Raised {
+    id: String,
+    at: i64,
+    bytes: u64,
+}
+
 /// Growth, rates and alerts of the live session.
 #[derive(Debug, Clone)]
 pub struct ActivityTracker {
@@ -70,8 +78,10 @@ pub struct ActivityTracker {
     cells: BTreeMap<(i64, String), Cell>,
     /// Minute to the volume's used-space change.
     volume: BTreeMap<i64, i64>,
-    /// Alerts raised, by id, with the amount last reported.
-    raised: HashMap<String, u64>,
+    /// The alert raised per folder in the last hour: its id, when it was
+    /// raised and the amount last reported. One burst keeps one id, even
+    /// across the clock hour (final review 9).
+    raised: HashMap<String, Raised>,
     names: HashMap<String, String>,
 }
 
@@ -166,12 +176,7 @@ impl ActivityTracker {
         let keep = minute_of(now - DAY);
         self.cells = self.cells.split_off(&(keep, String::new()));
         self.volume = self.volume.split_off(&keep);
-        let hour = now.div_euclid(HOUR);
-        self.raised.retain(|id, _| {
-            id.rsplit_once('@')
-                .and_then(|(_, h)| h.parse::<i64>().ok())
-                .is_none_or(|h| h >= hour - 1)
-        });
+        self.raised.retain(|_, r| now - r.at < HOUR && r.at <= now);
     }
 
     /// Whether minute `start` overlaps the last `secs` seconds.
@@ -251,9 +256,10 @@ impl ActivityTracker {
     /// The alerts to raise or update at `now`.
     ///
     /// A folder whose growth in the window is at least the alert amount
-    /// (and no more than the volume's used space grew in it) raises one
-    /// alert per hour, `id` = folder and hour. Later calls in the same hour
-    /// return it again only when it grew further, as an update of that id.
+    /// (and no more than the volume's used space grew in it) raises at most
+    /// one alert per rolling hour, `id` = folder and the hour it was first
+    /// raised in. Later calls within the hour return it again only when it
+    /// grew further, as an update of that id.
     pub fn poll_alerts(&mut self, now: i64) -> Vec<AlertRecord> {
         let window = self.settings.window_secs;
         let volume: i64 = self
@@ -276,15 +282,34 @@ impl ActivityTracker {
             }
             let owner = owners.get(folder).copied().flatten();
             let name = owner.and_then(|o| self.names.get(o)).map(String::as_str);
-            let rec = alerts::record(folder, owner, name, amount, window, now);
-            if self.raised.get(&rec.id).is_some_and(|b| *b >= amount) {
-                continue;
+            let mut rec = alerts::record(folder, owner, name, amount, window, now);
+            let live = self
+                .raised
+                .get(folder)
+                .filter(|r| now - r.at < HOUR && r.at <= now);
+            if let Some(r) = live {
+                if r.bytes >= amount {
+                    continue;
+                }
+                rec.id = r.id.clone();
             }
             found.push(rec);
         }
         found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.folder.cmp(&b.folder)));
         for r in &found {
-            self.raised.insert(r.id.clone(), r.bytes);
+            let at = self
+                .raised
+                .get(&r.folder)
+                .filter(|x| x.id == r.id)
+                .map_or(now, |x| x.at);
+            self.raised.insert(
+                r.folder.clone(),
+                Raised {
+                    id: r.id.clone(),
+                    at,
+                    bytes: r.bytes,
+                },
+            );
         }
         found
     }

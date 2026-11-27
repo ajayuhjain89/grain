@@ -198,6 +198,9 @@ protocol EngineAPI: Sendable {
     func recordSample(reason: SampleReason) async throws
     /// Write the activity's buckets to the history file.
     func flushHistory() async throws
+    /// "Grain couldn't read its history and started recording again." once,
+    /// when the history file couldn't be read; else `nil`.
+    func historyNotice() async throws -> String?
     /// The frontmost app and the apps with windows (bundle ids).
     func setFrontmost(frontmost: String?, withWindows: [String]) async throws
     /// Alerts, Storage Health and notification settings.

@@ -288,3 +288,16 @@ private struct Rig {
     #expect(GrowthChart.dayName(day0, "d MMMM") == "20 November")
     #expect(GrowthPage.rangeNote([growthPoint(2, used: 1), growthPoint(0, used: 1)]) == "20 November to today")
 }
+
+@Test @MainActor func growthShowsTheHistoryResetNoticeForTheRun() async {
+    // Final review 7: the reset notice reaches the user.
+    let r = Rig()
+    let notice = "Grain couldn't read its history and started recording again."
+    r.fake.historyNoticeText = notice
+    await r.model.load()
+    #expect(r.model.historyNotice == notice)
+    // The engine says it once; the model keeps it for the rest of the run.
+    await r.model.load()
+    #expect(r.model.historyNotice == notice)
+    #expect(r.fake.calls.filter { $0.method == "historyNotice" }.count == 1)
+}
