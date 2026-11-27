@@ -105,6 +105,17 @@ struct SafeClean: Equatable {
     }
 }
 
+/// A suggestion another surface asked Suggestions to open (the menu bar's
+/// Clean and Review): `act` goes on to the confirmation of its trash, as
+/// "Move to Trash" on a safe row does. Never trashes by itself.
+struct SuggestionOpenRequest: Equatable {
+    let id = UUID()
+    let row: SuggestionRow
+    let act: Bool
+
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+}
+
 /// Where a reclaim list is: before its first page (`loading`, placeholder
 /// rows), unreadable with nothing to show (`failed`), read and empty
 /// (`empty`), or with rows (`ready`). A reload never goes back to
@@ -140,6 +151,8 @@ final class ReclaimModel {
     private(set) var safe: SafeClean?
     /// Why Suggestions couldn't be read, shown inline.
     private(set) var error: String?
+    /// A suggestion to open once Suggestions shows (`takeOpenRequest`).
+    private(set) var openRequest: SuggestionOpenRequest?
 
     @ObservationIgnored let app: AppModel
     @ObservationIgnored private let runningApps: any RunningApps
@@ -184,6 +197,18 @@ final class ReclaimModel {
     private var engine: (any EngineAPI)? { app.engine }
 
     // MARK: - the list
+
+    /// Ask Suggestions to open `row` when it next shows, and with `act` to
+    /// ask to move it to the Trash (the confirmation decides).
+    func requestOpen(_ row: SuggestionRow, act: Bool) {
+        openRequest = SuggestionOpenRequest(row: row, act: act)
+    }
+
+    /// The pending request, taken once.
+    func takeOpenRequest() -> SuggestionOpenRequest? {
+        defer { openRequest = nil }
+        return openRequest
+    }
 
     /// The rows that free something, in the engine's order, without the
     /// "Couldn't tell" ones.

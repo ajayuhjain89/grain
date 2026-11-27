@@ -75,6 +75,14 @@ final class SuggestionsModel {
         await trashTicked()
     }
 
+    /// Open what another surface asked for (the menu bar's Clean and
+    /// Review): its detail, and for Clean the confirmation of its trash.
+    func openRequested() async {
+        guard let request = reclaim.takeOpenRequest() else { return }
+        if showsPage { back() }
+        await open(request.row, act: request.act)
+    }
+
     /// Back to the list, where it was: from a suggestion's detail or from
     /// "Probably important to you".
     func back() {

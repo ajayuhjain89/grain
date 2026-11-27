@@ -86,6 +86,8 @@ enum AuditSurface: Hashable, Sendable {
     case growth(AuditGrowth)
     /// Over time › Live activity.
     case activity(AuditActivity)
+    /// The menu bar popover (320 pt).
+    case menuBar(AuditMenuBar)
 }
 
 /// The screens audited while the snapshot loads: the map's and history's
@@ -159,6 +161,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         }
         out.append(AuditState(surface: .filterPopover, width: 360))
         out += AuditSettingsTab.allCases.map { AuditState(surface: .settings($0), width: 520) }
+        out += AuditMenuBar.allCases.map { AuditState(surface: .menuBar($0), width: AuditMenuBar.size.width) }
         return out
     }()
 
@@ -192,6 +195,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .health(kind): return "health-\(kind.rawValue)\(w)"
         case let .growth(kind): return "growth-\(kind.rawValue)\(w)"
         case let .activity(kind): return "activity-\(kind.rawValue)\(w)"
+        case let .menuBar(kind): return "menubar-\(kind.rawValue)"
         }
     }
 
@@ -204,6 +208,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .inspector: CGSize(width: InspectorPlacement(windowWidth: width).width, height: height)
         case .filterPopover: CGSize(width: 360, height: 420)
         case .settings: CGSize(width: 520, height: 380)
+        case .menuBar: AuditMenuBar.size
         default: CGSize(width: width, height: height)
         }
     }
@@ -409,6 +414,8 @@ final class AuditScene {
             return AnyView(AuditWindow(sidebar: sidebar) {
                 ActivityScreen(app: self.app, model: activity, windowWidth: width, refreshes: false)
             })
+        case let .menuBar(kind):
+            return AnyView(AuditMenuBar.view(kind.model(app)))
         case let .yourMac(kind):
             let reclaim = ReclaimModel(app: app)
             if kind != .systemDataLoading { AuditReclaim.seedYourMac(reclaim) }

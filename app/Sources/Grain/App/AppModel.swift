@@ -380,6 +380,28 @@ final class AppModel {
         }
     }
 
+    // MARK: - menu bar and quit (spec §5.7)
+
+    /// No window is open any more (Grain stays in the menu bar): the engine
+    /// compacts its index if it is idle and enough was removed.
+    func compactIfIdle() async {
+        guard hasIndex, let engine else { return }
+        do {
+            _ = try await engine.compactIfIdle()
+        } catch {
+            report("couldn't compact the index", error)
+        }
+    }
+
+    /// The app is quitting: save the snapshot, take the Quit sample and
+    /// flush the history's write buckets, in that order.
+    func prepareToQuit() async {
+        guard hasIndex, let engine else { return }
+        do { try await engine.saveNow() } catch { report("couldn't save on quit", error) }
+        do { try await engine.recordSample(reason: .quit) } catch { report("couldn't take the quit sample", error) }
+        do { try await engine.flushHistory() } catch { report("couldn't flush the history", error) }
+    }
+
     // MARK: - launch
 
     /// Load the snapshot: with one, the map is ready at once; without one,

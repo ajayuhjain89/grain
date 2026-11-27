@@ -98,6 +98,8 @@ struct SuggestionsScreen: View {
             }, trashContext: { [model] in model.trashKeyContext() }, actions: SuggestionsModel.actions.union([.inspector]))
         }
         .onDisappear { app.commands.detach(commandsOwner) }
+        // The menu bar's Clean and Review, here or on the way here.
+        .task(id: reclaim.openRequest?.id) { await model.openRequested() }
     }
 
     @ViewBuilder private var main: some View {

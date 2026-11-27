@@ -23,14 +23,14 @@ enum OpenAt: String, Sendable, CaseIterable {
 }
 
 /// The app as a login item (`SMAppService.mainApp`); tests pass a fake.
-protocol LoginItem {
+protocol LoginItemService {
     var isEnabled: Bool { get }
     func register() throws
     func unregister() throws
 }
 
 /// `SMAppService.mainApp`.
-struct MainAppLoginItem: LoginItem {
+struct MainAppLoginItem: LoginItemService {
     var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
     func register() throws { try SMAppService.mainApp.register() }
     func unregister() throws { try SMAppService.mainApp.unregister() }
@@ -43,7 +43,7 @@ struct MainAppLoginItem: LoginItem {
 @Observable
 final class SettingsStore {
     @ObservationIgnored let defaults: UserDefaults
-    @ObservationIgnored let loginItem: any LoginItem
+    @ObservationIgnored let loginItem: any LoginItemService
     /// Whether the system's Reduce Motion is on (tests pass their own).
     @ObservationIgnored let systemReduceMotion: () -> Bool
 
@@ -78,6 +78,10 @@ final class SettingsStore {
             if keepUpToDate != oldValue { onKeepUpToDate?(keepUpToDate) }
         }
     }
+    /// Settings › General › "Show in menu bar" (on by default): the menu
+    /// bar extra, and closing the last window keeps Grain running there.
+    /// Off, closing the window quits.
+    var showInMenuBar: Bool { didSet { save(showInMenuBar, Keys.showInMenuBar) } }
     /// When the window last closed or the app last quit (Growth's "Since you
     /// last opened Grain"); `nil` on a first launch. Set by `AppModel`.
     var lastOpenedAt: Date? {
@@ -97,9 +101,9 @@ final class SettingsStore {
     /// The Settings window's tab (not saved): "turn off in Settings ›
     /// Cleanup" opens it at Cleanup.
     var tab: SettingsTab = .general
-    /// Launch at login, as the system has it (read by
-    /// `refreshLaunchAtLogin`, when Settings opens: asking the system is an
-    /// XPC round trip, not for every launch).
+    /// Settings › General › "Launch at login" (off by default), as the
+    /// system has it (read by `refreshLaunchAtLogin`, when Settings opens:
+    /// asking the system is an XPC round trip, not for every launch).
     private(set) var launchAtLogin = false
     /// Why the last launch-at-login change failed, shown under the switch.
     private(set) var launchAtLoginError: String?
@@ -117,6 +121,7 @@ final class SettingsStore {
         static let dupesMinBytes = "dupesMinBytes"
         static let keepUpToDate = "keepUpToDate"
         static let lastOpenedAt = "lastOpenedAt"
+        static let showInMenuBar = "showInMenuBar"
     }
 
     static let defaultConfirmAboveBytes: UInt64 = 10_000_000_000
@@ -128,7 +133,7 @@ final class SettingsStore {
     ]
     static let defaultDupesMinBytes: UInt64 = 1_000_000
 
-    init(defaults: UserDefaults = .standard, loginItem: any LoginItem = MainAppLoginItem(),
+    init(defaults: UserDefaults = .standard, loginItem: any LoginItemService = MainAppLoginItem(),
          systemReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         self.defaults = defaults
         self.loginItem = loginItem
@@ -150,6 +155,7 @@ final class SettingsStore {
             .flatMap { b in Self.dupesMinChoices.contains { $0.bytes == b } ? b : nil }
             ?? Self.defaultDupesMinBytes
         keepUpToDate = defaults.object(forKey: Keys.keepUpToDate) as? Bool ?? true
+        showInMenuBar = defaults.object(forKey: Keys.showInMenuBar) as? Bool ?? true
         lastOpenedAt = (defaults.object(forKey: Keys.lastOpenedAt) as? NSNumber)
             .map { Date(timeIntervalSince1970: $0.doubleValue) }
     }
