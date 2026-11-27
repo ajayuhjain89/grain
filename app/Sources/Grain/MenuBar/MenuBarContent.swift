@@ -53,6 +53,10 @@ final class MenuBarModel {
     @ObservationIgnored var openMain: () -> Void = {}
     /// Shows the Dock icon again and activates the app (`Lifecycle`).
     @ObservationIgnored var bringForward: () -> Void = {}
+    /// Puts the main window in front once it is open, even when macOS keeps
+    /// another app active: a press through Accessibility (VoiceOver)
+    /// activates nothing, unlike a click (`Lifecycle`).
+    @ObservationIgnored var revealMain: () -> Void = {}
 
     /// How many suggestions the popover lists.
     nonisolated static let suggestionCount = 3
@@ -106,9 +110,20 @@ final class MenuBarModel {
     var liveState: LiveState { sidebar.liveState }
 
     nonisolated static let grewTitle = "Grew this week"
+    nonisolated static let shrankTitle = "Shrank this week"
     nonisolated static let noHistoryLine = "Grain will chart your disk as it records it."
 
-    /// "+19 GB, mostly Docker (+15 GB)"; `nil` until this week is read.
+    /// "Grew this week", or "Shrank this week" when the week's change is
+    /// negative (on-screen finding F4: "Grew this week −29 MB").
+    var grewTitle: String { Self.title(week) }
+
+    nonisolated static func title(_ week: Growth?) -> String {
+        guard let week, week.change < 0 else { return grewTitle }
+        return shrankTitle
+    }
+
+    /// "+19 GB, mostly Docker (+15 GB)"; under "Shrank this week", "29 MB,
+    /// mostly Xcode (−40 MB)"; `nil` until this week is read.
     var grewLine: String? {
         guard let week else { return nil }
         return Self.grewLine(week, binary: binary)
@@ -116,6 +131,15 @@ final class MenuBarModel {
 
     nonisolated static func grewLine(_ week: Growth, binary: Bool = false) -> String {
         guard week.change != 0 || !week.rows.isEmpty else { return noHistoryLine }
+        if week.change < 0 {
+            // The title says it shrank: the amount without its sign, and the
+            // folder that shrank most.
+            let change = ByteFormat.string(week.change.magnitude, binary: binary)
+            guard let top = week.rows.filter({ $0.delta < 0 }).min(by: { $0.delta < $1.delta }) else {
+                return change
+            }
+            return "\(change), mostly \(top.name) (\(GrowthModel.signed(top.delta, binary: binary)))"
+        }
         let change = GrowthModel.signed(week.change, binary: binary)
         guard let top = week.rows.first(where: { $0.delta > 0 }) else { return change }
         return "\(change), mostly \(top.name) (\(GrowthModel.signed(top.delta, binary: binary)))"
@@ -157,6 +181,7 @@ final class MenuBarModel {
     func openGrain() {
         bringForward()
         openMain()
+        revealMain()
     }
 
     /// Clean on a safe suggestion, Review on the others: the main window on
@@ -203,21 +228,32 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dismiss) private var dismiss
 
     nonisolated static let width: CGFloat = 320
+
+    /// Run a row's action after the press returns, with the popover
+    /// closed: an Accessibility press (VoiceOver's) waits for the action,
+    /// and opening the main window inside it timed out with no window
+    /// (on-screen finding F6); a click closed the popover by activating
+    /// the app, which such a press doesn't.
+    private func fromPopover(_ body: @escaping @MainActor () -> Void) {
+        dismiss()
+        DispatchQueue.main.async { MainActor.assumeIsolated(body) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             PopoverDivider()
             if let line = model.grewLine {
-                PopoverRow(tile: Tokens.accent, symbol: "chart.line.uptrend.xyaxis", title: MenuBarModel.grewTitle,
-                           detail: line, chevron: true) { model.openGrowth() }
+                PopoverRow(tile: Tokens.accent, symbol: "chart.line.uptrend.xyaxis", title: model.grewTitle,
+                           detail: line, chevron: true) { fromPopover { model.openGrowth() } }
             }
             if let title = model.healthTitle {
                 PopoverRow(tile: model.unusual ? HealthStyle.amber(scheme) : SafetyTint.color(.safe, scheme),
                            symbol: "waveform.path.ecg", title: title, detail: model.healthDetail,
-                           chevron: true) { model.openHealth() }
+                           chevron: true) { fromPopover { model.openHealth() } }
             }
             if let notice = model.activeNotice {
                 noticeRow(notice)
@@ -232,8 +268,10 @@ struct MenuBarContent: View {
                 ForEach(rows, id: \.id) { row in suggestion(row) }
             }
             PopoverDivider()
-            PopoverMenuItem(title: "Open Grain") { model.openGrain() }
-            PopoverMenuItem(title: "Settings…", shortcut: "⌘,") { model.openSettings { openSettings() } }
+            PopoverMenuItem(title: "Open Grain") { fromPopover { model.openGrain() } }
+            PopoverMenuItem(title: "Settings…", shortcut: "⌘,") {
+                fromPopover { model.openSettings { openSettings() } }
+            }
             PopoverMenuItem(title: "Quit Grain", shortcut: "⌘Q") { model.quit() }
         }
         .padding(14)
@@ -317,7 +355,7 @@ struct MenuBarContent: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button { model.act(on: row) } label: { Text(MenuBarModel.actionTitle(row)).auditText() }
+            Button { fromPopover { model.act(on: row) } } label: { Text(MenuBarModel.actionTitle(row)).auditText() }
                 .controlSize(.small)
                 .help(row.safety == .safe ? "Opens Grain to confirm moving it to the Trash" : "Opens it in Grain")
         }

@@ -47,6 +47,23 @@ let menuBarWeek = Growth(
     recordingSince: "2 Sep", availableRanges: [.week, .month], byCategoryRing: [])
 
 @Suite struct MenuBarTests {
+    @Test func aWeekThatShrankSaysSo() {
+        // On-screen finding F4: "Grew this week −29 MB".
+        let shrank = Growth(points: [], change: -29_000_000,
+                            rows: [GrowthRow(key: "a", name: "Downloads", node: nil, start: 50_000_000,
+                                             end: 60_000_000, delta: 10_000_000),
+                                   GrowthRow(key: "b", name: "Xcode", node: nil, start: 90_000_000,
+                                             end: 50_000_000, delta: -40_000_000)],
+                            recordingSince: nil, availableRanges: [.week], byCategoryRing: [])
+        #expect(MenuBarModel.title(shrank) == "Shrank this week")
+        #expect(MenuBarModel.grewLine(shrank) == "29 MB, mostly Xcode (−40 MB)")
+        var plain = shrank
+        plain.rows = []
+        #expect(MenuBarModel.grewLine(plain) == "29 MB")
+        #expect(MenuBarModel.title(menuBarWeek) == "Grew this week")
+        #expect(MenuBarModel.title(nil) == "Grew this week")
+    }
+
     @Test @MainActor func amberDotWhenLowOrUnusual() async {
         // The rule: free under the low-space ratio, or anything unusual.
         #expect(!MenuBarModel.amber(free: 72 * gb, capacity: 494 * gb, unusual: 0, lowSpaceRatio: 0.10))
