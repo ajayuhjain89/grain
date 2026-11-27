@@ -580,6 +580,14 @@ impl Engine {
         }))
     }
 
+    /// The save a scan makes when it ends (fixture scans never save).
+    pub fn debug_save_after_scan(&self) -> Result<(), FfiError> {
+        guard_ffi(AssertUnwindSafe(|| {
+            crate::scan::save_after_scan(&self.shared);
+            Ok(())
+        }))
+    }
+
     /// [snapshot saves, name-index builds started by live updates].
     pub fn debug_live_counts(&self) -> Result<Vec<u64>, FfiError> {
         guard_ffi(AssertUnwindSafe(|| {

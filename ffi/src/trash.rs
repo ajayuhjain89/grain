@@ -222,37 +222,53 @@ pub(crate) fn save_current(shared: &Shared) -> Result<bool, FfiError> {
     let Some(path) = &content.source.snapshot else {
         return Ok(false);
     };
-    store::save_snapshot(&content.index, content.applied_id(), path)?;
-    // A NeedsRescan outlives a relaunch: the snapshot's event id moved past
-    // the changes that weren't applied (final review 2).
+    // A NeedsRescan outlives a relaunch: the snapshot's event id moves past
+    // the changes that weren't applied (final review 2). So the marker is
+    // durable BEFORE a snapshot that advances the id is written, and it is
+    // removed only AFTER a snapshot that no longer needs it. When it can't
+    // be written the snapshot is not saved at all (the id never advances
+    // unmarked): the error is returned and the older snapshot stays.
     let marker = rescan_marker(path);
     let io = |source: std::io::Error| GrainError::Io {
         path: marker.clone(),
         source,
     };
-    match shared.live.rescan_reason() {
-        Some(reason) => {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&marker)
-                .and_then(|mut f| f.write_all(reason.as_bytes()))
-                .map_err(io)?;
-        }
-        None => match std::fs::remove_file(&marker) {
+    let reason = shared.live.rescan_reason();
+    if let Some(reason) = &reason {
+        write_marker(&marker, reason).map_err(io)?;
+    }
+    store::save_snapshot(&content.index, content.applied_id(), path)?;
+    if reason.is_none() {
+        match std::fs::remove_file(&marker) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e).into()),
             _ => {}
-        },
+        }
     }
     shared
         .live
         .saves
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(true)
+}
+
+/// Write the marker (mode 0600) and make it durable: the file, then its
+/// folder entry.
+fn write_marker(marker: &Path, reason: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(marker)?;
+    f.write_all(reason.as_bytes())?;
+    f.sync_all()?;
+    if let Some(dir) = marker.parent() {
+        // Best effort: not every file system syncs a folder.
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    Ok(())
 }
 
 /// Next to a snapshot: why its index needs a full scan, when it does.

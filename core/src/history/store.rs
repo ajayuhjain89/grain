@@ -245,6 +245,26 @@ fn bad_path(path: &Path) -> PathBuf {
     PathBuf::from(bad)
 }
 
+/// How many set-aside files are kept: `.bad`, `.bad.1` ... `.bad.4`.
+const BAD_KEPT: usize = 5;
+
+/// Where to set the file aside: the first of `<path>.bad`, `<path>.bad.1`,
+/// ... that doesn't exist, so an earlier one is never overwritten. When all
+/// [`BAD_KEPT`] are taken the last one is replaced.
+fn free_bad_path(path: &Path) -> PathBuf {
+    let first = bad_path(path);
+    let mut candidate = first.clone();
+    for n in 1..BAD_KEPT {
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+        let mut next = first.as_os_str().to_owned();
+        next.push(format!(".{n}"));
+        candidate = PathBuf::from(next);
+    }
+    candidate
+}
+
 /// Pending write buckets, merged by (start, folder, owner, background):
 /// one Buckets record per flush, however many batches added to them
 /// (final review 6).
@@ -304,7 +324,7 @@ impl HistoryStore {
             Err(_) => {
                 // Unreadable (permissions, I/O): set aside, never pruned
                 // over (final review 7).
-                if !writable || std::fs::rename(path, bad_path(path)).is_err() {
+                if !writable || std::fs::rename(path, free_bad_path(path)).is_err() {
                     store.read_only = true;
                 }
                 return (store, notice);
@@ -312,7 +332,7 @@ impl HistoryStore {
         };
         match parse(&bytes) {
             Parsed::Foreign => {
-                if !writable || std::fs::rename(path, bad_path(path)).is_err() {
+                if !writable || std::fs::rename(path, free_bad_path(path)).is_err() {
                     store.read_only = true;
                 }
                 (store, notice)
@@ -322,13 +342,22 @@ impl HistoryStore {
                 if valid < bytes.len() && writable {
                     // A damaged record mid-file loses what follows it: keep
                     // the whole file aside first (final review 10).
+                    let mut cut = true;
                     if !torn {
-                        let _ = std::fs::copy(path, bad_path(path));
+                        // Cut only when the copy is kept; otherwise the
+                        // file stays as it is and the store never writes
+                        // (like an unreadable file that can't be moved).
+                        if std::fs::copy(path, free_bad_path(path)).is_err() {
+                            cut = false;
+                            store.read_only = true;
+                        }
                         out = notice;
                     }
                     // Cut the tail so new records follow valid ones.
-                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
-                        let _ = f.set_len(valid as u64);
+                    if cut {
+                        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+                            let _ = f.set_len(valid as u64);
+                        }
                     }
                 }
                 for r in records {
@@ -771,6 +800,69 @@ mod tests {
         assert_eq!(r.samples().len(), 1);
         let bad = d.path().join("history-x.v1.log.bad");
         assert_eq!(std::fs::metadata(&bad).unwrap().len() as usize, whole);
+    }
+
+    fn damaged_file(p: &Path) -> Vec<u8> {
+        let (mut s, _) = HistoryStore::open(p);
+        s.append_sample(sample(1, 1, 2)).unwrap();
+        s.flush().unwrap();
+        let first_len = std::fs::metadata(p).unwrap().len() as usize;
+        s.append_sample(sample(2, 2, 2)).unwrap();
+        s.append_sample(sample(3, 3, 2)).unwrap();
+        s.flush().unwrap();
+        let mut bytes = std::fs::read(p).unwrap();
+        bytes[first_len + 6] ^= 0xFF;
+        std::fs::write(p, &bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_failed_bad_copy_leaves_the_file_whole_and_read_only() {
+        let (d, p) = path();
+        let bytes = damaged_file(&p);
+        // Directories in every slot: the copy can't be written.
+        std::fs::create_dir(d.path().join("history-x.v1.log.bad")).unwrap();
+        for n in 1..BAD_KEPT {
+            std::fs::create_dir(d.path().join(format!("history-x.v1.log.bad.{n}"))).unwrap();
+        }
+        let (mut r, notice) = HistoryStore::open(&p);
+        assert_eq!(notice.as_deref(), Some(RESET_NOTICE));
+        assert!(!r.is_on_disk());
+        r.append_sample(sample(9, 9, 2)).unwrap();
+        r.flush().unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), bytes, "never cut or written");
+    }
+
+    #[test]
+    fn each_damaged_open_keeps_its_own_bad_file_up_to_a_few() {
+        let (d, p) = path();
+        let name = |n: usize| {
+            let base = "history-x.v1.log.bad";
+            d.path().join(if n == 0 {
+                base.to_string()
+            } else {
+                format!("{base}.{n}")
+            })
+        };
+        let mut firsts = Vec::new();
+        for i in 0..(BAD_KEPT + 2) {
+            std::fs::remove_file(&p).ok();
+            let mut bytes = damaged_file(&p);
+            // Make each round's file distinct.
+            bytes.push(i as u8);
+            std::fs::write(&p, &bytes).unwrap();
+            if i < BAD_KEPT {
+                firsts.push(bytes);
+            }
+            let (_r, notice) = HistoryStore::open(&p);
+            assert_eq!(notice.as_deref(), Some(RESET_NOTICE));
+        }
+        for (n, b) in firsts.iter().enumerate().take(BAD_KEPT - 1) {
+            assert_eq!(&std::fs::read(name(n)).unwrap(), b, "slot {n} kept");
+        }
+        assert!(!name(BAD_KEPT).exists(), "at most {BAD_KEPT} kept");
+        let mode = std::fs::metadata(name(0)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

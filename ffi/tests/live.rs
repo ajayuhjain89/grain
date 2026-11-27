@@ -565,6 +565,46 @@ fn compaction_aborts_when_content_changed_meanwhile() {
 /// `kFSEventStreamEventFlagHistoryDone`.
 const HISTORY_DONE: u32 = 0x10;
 
+/// The `.rescan` marker next to the fixture snapshot.
+fn marker_of(data: &Path) -> PathBuf {
+    let mut p = fixture_snapshot(data).into_os_string();
+    p.push(".rescan");
+    PathBuf::from(p)
+}
+
+#[test]
+fn a_marker_that_cant_be_written_keeps_the_snapshot_from_advancing() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    save_fixture_snapshot(&f, data.path(), 7);
+    let before = std::fs::read(fixture_snapshot(data.path())).unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    engine.debug_save_here().unwrap();
+    let s = engine
+        .apply_changes(vec![change(f.root(), MUST_SCAN_SUB_DIRS, 10)], 10)
+        .unwrap();
+    assert!(matches!(s.state, LiveState::NeedsRescan { .. }), "{s:?}");
+    // A directory where the marker goes: it can't be written.
+    std::fs::create_dir(marker_of(data.path())).unwrap();
+    assert!(engine.save_now().is_err());
+    assert_eq!(
+        std::fs::read(fixture_snapshot(data.path())).unwrap(),
+        before,
+        "the snapshot advanced without its marker"
+    );
+    // With the marker writable, it is there (0600) when the snapshot is.
+    std::fs::remove_dir(marker_of(data.path())).unwrap();
+    engine.save_now().unwrap();
+    let marker = marker_of(data.path());
+    assert!(marker.exists());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&marker).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
 #[test]
 fn needs_rescan_survives_a_save_and_relaunch() {
     // Final review 2: later batches move the saved id past the skipped one.
@@ -595,9 +635,13 @@ fn needs_rescan_survives_a_save_and_relaunch() {
         relaunched.live_state()
     );
     // A scan and a save clear it for the next launch too.
+    let marker = marker_of(data.path());
+    assert!(marker.exists());
     scan(&relaunched);
     relaunched.debug_save_here().unwrap();
-    relaunched.save_now().unwrap();
+    // The save a scan makes itself removes the marker (no save_now).
+    relaunched.debug_save_after_scan().unwrap();
+    assert!(!marker.exists(), "a stale marker outlived the scan's save");
     drop(relaunched);
     let again = engine_for(&f, data.path());
     again.load_snapshot().unwrap().expect("a snapshot");
