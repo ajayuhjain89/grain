@@ -26,7 +26,7 @@ struct GrainApp: App {
         MenuBarExtra(isInserted: Bindable(model.settings).showInMenuBar) {
             MenuBarContent(model: lifecycle.menu)
         } label: {
-            MenuBarIcon(fill: lifecycle.menu.fill, amber: lifecycle.menu.amber)
+            MenuBarLabel(menu: lifecycle.menu)
         }
         .menuBarExtraStyle(.window)
     }
@@ -73,7 +73,11 @@ struct MainWindow: View {
         // never over a fixture, in the UI audit, a smoke or perf launch.
         if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
         // Live updates from the next loaded index on; same gate.
-        if LiveController.allowed(model.launchArgs) { await model.enableLive(.system()) }
+        if LiveController.allowed(model.launchArgs) {
+            await model.enableLive(.system())
+            // Reads what the user decided and delivers; never asks.
+            model.notifications.start()
+        }
         await model.launch()
     }
 
@@ -153,5 +157,18 @@ struct MainWindow: View {
         case .liveActivity:
             ActivityScreen(app: model, model: sidebar.activity, windowWidth: width)
         }
+    }
+}
+
+/// The menu bar icon, which is always there: it gives the menu bar model
+/// the scene's `openWindow`, so a notification's click can open the main
+/// window before the popover has ever been shown.
+private struct MenuBarLabel: View {
+    let menu: MenuBarModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        MenuBarIcon(fill: menu.fill, amber: menu.amber)
+            .onAppear { menu.openMain = { [openWindow] in openWindow(id: MainWindow.sceneID) } }
     }
 }

@@ -28,9 +28,25 @@ final class MenuBarModel {
     /// Task 16's one-time notification line, while it is pending.
     var notice: MenuBarNotice?
     /// Free space under this share of the disk turns the icon's dot amber
-    /// (the engine's low-space default; Settings › Notifications sets it
-    /// from Task 16).
-    var lowSpaceRatio: Double = OverTimeSettings.defaults(tzOffsetSecs: 0).lowSpaceRatio
+    /// (Settings › Notifications › Low space means).
+    var lowSpaceRatio: Double { app.settings.lowSpaceRatio }
+
+    /// The line the popover shows: Task 15's `notice`, else the one-time
+    /// notification offer while it is pending.
+    var activeNotice: MenuBarNotice? {
+        if let notice { return notice }
+        guard app.notifications.offersCard else { return nil }
+        let service = app.notifications!
+        return MenuBarNotice(text: NotificationService.offerText, action: NotificationCard.turnOnTitle) {
+            Task { await service.turnOn() }
+        }
+    }
+
+    /// A notification was clicked: the main window on that screen.
+    func open(route: Route) {
+        sidebar.selection = SidebarItem(route: route)
+        openGrain()
+    }
 
     /// Opens (or brings to the front) the main window: the scene's
     /// `openWindow`, set by the popover.
@@ -203,7 +219,7 @@ struct MenuBarContent: View {
                            symbol: "waveform.path.ecg", title: title, detail: model.healthDetail,
                            chevron: true) { model.openHealth() }
             }
-            if let notice = model.notice {
+            if let notice = model.activeNotice {
                 noticeRow(notice)
             }
             let rows = model.suggestions

@@ -92,6 +92,8 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
         hidesFirstWindow = login && app.settings.showInMenuBar
         super.init()
         menu.bringForward = { [weak self] in self?.bringForward() }
+        // A notification's click opens the main window on its screen.
+        app.notifications.onRoute = { [weak self] route in self?.menu.open(route: route) }
     }
 
     // MARK: - NSApplicationDelegate

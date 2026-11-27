@@ -80,6 +80,8 @@ final class AppModel {
     private(set) var flyRequest: NodeRef?
     /// The app's toasts (design §32).
     let toasts: ToastCenter
+    /// Notifications and the one-time offer (spec §5.8).
+    private(set) var notifications: NotificationService!
     /// Move to Trash and Put back; made with the engine.
     private(set) var trash: TrashService?
     @ObservationIgnored private let mover: any FileMover
@@ -105,7 +107,8 @@ final class AppModel {
     init(launchArgs: LaunchArgs = .current, engine: (any EngineAPI)? = nil,
          probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
          settings: SettingsStore = SettingsStore(), mover: any FileMover = SystemFileMover(),
-         toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper()) {
+         toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper(),
+         notificationCenter: (any NotificationCenterAPI)? = nil) {
         self.sleeper = sleeper
         self.launchArgs = launchArgs
         self.engine = engine
@@ -118,6 +121,22 @@ final class AppModel {
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
         if let engine { makeTrashService(engine) }
+        let center: any NotificationCenterAPI = notificationCenter
+            ?? (SystemNotificationCenter.isAvailable(launchArgs) ? SystemNotificationCenter()
+                : UnavailableNotificationCenter())
+        notifications = NotificationService(
+            center: center, settings: settings, engine: { [weak self] in self?.engine },
+            scanning: { [weak self] in
+                if case .scanning = self?.phase { return true }
+                return false
+            },
+            caughtUp: { [weak self] in
+                guard let self else { return false }
+                return hasIndex && liveState != .catchingUp
+            }, sleeper: sleeper)
+        settings.onOverTimeSettings = { [weak self] _ in
+            Task { await self?.pushOverTimeSettings() }
+        }
         settings.onDupesMinBytes = { [weak self] _ in
             Task { await self?.pushDupesMinSize() }
         }
@@ -293,6 +312,18 @@ final class AppModel {
         }
     }
 
+    /// Send Settings › Notifications' alert, low-space, Storage Health and
+    /// notification settings to the engine, with this Mac's time zone (the
+    /// live controller sends them at start, this on every change); a refusal is only logged.
+    func pushOverTimeSettings() async {
+        guard let engine else { return }
+        do {
+            try await engine.setOverTimeSettings(s: settings.overTimeSettings())
+        } catch {
+            report("couldn't set the alert settings", error)
+        }
+    }
+
     /// Ask the map to fly to `node` (it shows next).
     func requestFly(to node: NodeRef) {
         flyRequest = node
@@ -361,9 +392,11 @@ final class AppModel {
             await live.indexChanged()
             return
         }
-        let made = LiveController(engine: engine, config: config) { [weak self] in
+        let made = LiveController(engine: engine, config: config, keepUpToDate: { [weak self] in
             self?.settings.keepUpToDate ?? false
-        }
+        }, overTimeSettings: { [weak self] in
+            self?.settings.overTimeSettings() ?? .defaults(tzOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
+        })
         made.onSummary = { [weak self] summary in self?.liveApplied(summary) }
         live = made
         await made.start()

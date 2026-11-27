@@ -100,6 +100,8 @@ final class LiveController {
     @ObservationIgnored private let engine: any EngineAPI
     @ObservationIgnored private let config: LiveConfig
     @ObservationIgnored private let keepUpToDate: @MainActor () -> Bool
+    /// The settings to push at start (Settings › Notifications' own).
+    @ObservationIgnored private let overTimeSettings: @MainActor () -> OverTimeSettings
 
     /// `start()` was called (an index is loaded).
     @ObservationIgnored private var active = false
@@ -119,10 +121,14 @@ final class LiveController {
     @ObservationIgnored private var launchSampled = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
-    init(engine: any EngineAPI, config: LiveConfig, keepUpToDate: @escaping @MainActor () -> Bool) {
+    init(engine: any EngineAPI, config: LiveConfig, keepUpToDate: @escaping @MainActor () -> Bool,
+         overTimeSettings: @escaping @MainActor () -> OverTimeSettings = {
+             .defaults(tzOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
+         }) {
         self.engine = engine
         self.config = config
         self.keepUpToDate = keepUpToDate
+        self.overTimeSettings = overTimeSettings
     }
 
     isolated deinit {
@@ -350,12 +356,11 @@ final class LiveController {
 
     // MARK: - settings
 
-    /// The engine's default alert, Health and notification settings with
-    /// this Mac's time zone (Settings › Notifications, Task 16, pushes the
-    /// user's own on change).
+    /// The alert, Health and notification settings as Settings has them
+    /// (`AppModel` sends them again on every change), with this Mac's time
+    /// zone.
     private func pushOverTimeSettings() async {
-        let s = OverTimeSettings.defaults(tzOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
-        try? await engine.setOverTimeSettings(s: s)
+        try? await engine.setOverTimeSettings(s: overTimeSettings())
     }
 }
 

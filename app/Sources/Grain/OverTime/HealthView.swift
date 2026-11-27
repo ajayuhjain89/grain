@@ -11,7 +11,9 @@ struct HealthScreen: View {
     var body: some View {
         let placement = InspectorPlacement(windowWidth: windowWidth)
         HStack(spacing: 0) {
-            HealthPage(model: model, disk: app.disk, binary: app.settings.binary)
+            HealthPage(model: model, disk: app.disk, binary: app.settings.binary) {
+                NotificationCardSlot(service: app.notifications)
+            }
                 .overlay(alignment: .trailing) {
                     if case .overlay = placement { panel(placement) }
                 }
@@ -71,7 +73,8 @@ struct HealthPage<Slot: View>: View {
     var disk: DiskInfo?
     var binary = false
     var now: Date = Date()
-    /// Above the hero: the one-time notification card (Task 16).
+    /// Above the hero: the one-time notification card (it has its own
+    /// 26 pt below).
     @ViewBuilder var slot: () -> Slot
 
     @Environment(\.colorScheme) private var scheme
@@ -79,7 +82,7 @@ struct HealthPage<Slot: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                slot().padding(.bottom, 26)
+                slot()
                 hero.padding(.bottom, 28)
                 if let info = model.info { sections(info) }
             }

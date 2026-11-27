@@ -94,6 +94,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     var activityHandler: ((ActivityBy, ActivityRange) throws -> Activity)?
     var alertsHandler: (() -> [AlertInfo])?
     var sinceHandler: ((Int64) -> SinceLastOpen?)?
+    /// Notifications: what `pendingNotifications` answers, and each ask.
+    var pendingHandler: ((Int64, Bool) -> [NotificationRequest])?
+    var pendingAsked: [(now: Int64, scanning: Bool)] { lock.withLock { _pendingAsked } }
+    private var _pendingAsked: [(now: Int64, scanning: Bool)] = []
 
     /// Storage Health: what `health()` answers, and what was dismissed and
     /// restored (handlers run after the call is logged).
@@ -734,7 +738,11 @@ extension FakeEngine {
         lock.withLock { _restored.append(id) }
         restoreHandler?(id)
     }
-    func pendingNotifications(now: Int64, scanning: Bool) -> [NotificationRequest] { record(); return [] }
+    func pendingNotifications(now: Int64, scanning: Bool) -> [NotificationRequest] {
+        record()
+        lock.withLock { _pendingAsked.append((now, scanning)) }
+        return pendingHandler?(now, scanning) ?? []
+    }
 }
 
 extension LiveState {
