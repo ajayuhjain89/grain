@@ -65,12 +65,15 @@ struct MainWindow: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: sidebar.selection) { _, item in model.settings.lastPlace = item.place }
         .onAppear { model.windowAppeared() }
+        // The window closed: when Grain was last open.
+        .onDisappear { model.recordLastOpened() }
         .task {
             // Suggestions and the rest follow every index from the first.
             sidebar.reclaim.start()
             sidebar.dupes.start()
             // Storage Health: the sidebar's count and forecast card follow it.
             sidebar.health.start()
+            sidebar.growth.start()
             // Smart suggestions' passes, after each snapshot load or scan;
             // never over a fixture, in the UI audit, a smoke or perf launch.
             if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
@@ -119,7 +122,7 @@ struct MainWindow: View {
         case .health:
             HealthScreen(app: model, model: sidebar.health, windowWidth: width)
         case .growth:
-            OverTimePending(title: SidebarItem.growth.title)
+            GrowthScreen(app: model, model: sidebar.growth, health: sidebar.health, windowWidth: width)
         case .liveActivity:
             OverTimePending(title: SidebarItem.liveActivity.title)
         }

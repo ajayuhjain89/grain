@@ -91,6 +91,13 @@ final class AppModel {
     /// The engine's content version of the last applied batch.
     @ObservationIgnored private var liveContentVersion: UInt64?
 
+    /// When Grain was last open before this visit: what "Since you last
+    /// opened Grain" compares from. Set at launch (the last close or quit)
+    /// and when the window comes back after more than 12 h; cleared when
+    /// the card is dismissed.
+    private(set) var sinceReference: Date?
+    @ObservationIgnored private var terminateObserver: (any NSObjectProtocol)?
+
     @ObservationIgnored private var scanTask: ScanTask?
     @ObservationIgnored private var accessPoll: Task<Void, Never>?
     @ObservationIgnored private var smokeDone = false
@@ -106,6 +113,7 @@ final class AppModel {
         self.toasts = toasts
         self.probe = probe
         self.settings = settings
+        sinceReference = settings.lastOpenedAt
         self.accessPollInterval = accessPollInterval
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
@@ -578,11 +586,41 @@ final class AppModel {
     }
     #endif
 
+    // MARK: - since you last opened Grain
+
+    /// How long the window has to have been away to count as a new visit.
+    static let reopenGap: TimeInterval = 12 * 3600
+
+    /// The window opened at `now`: after more than 12 h away, the visit
+    /// compares from when it closed (a launch already does).
+    func noteWindowOpened(now: Date) {
+        guard sinceReference == nil, let last = settings.lastOpenedAt,
+              now.timeIntervalSince(last) > Self.reopenGap else { return }
+        sinceReference = last
+    }
+
+    /// The window closed or the app is quitting: this is when Grain was
+    /// last open.
+    func recordLastOpened(_ now: Date = Date()) {
+        settings.lastOpenedAt = now
+    }
+
+    /// The card was dismissed: this visit has nothing more to compare.
+    func finishSinceReference() {
+        sinceReference = nil
+    }
+
     // MARK: - smoke test
 
     /// The first window appeared: under `-GrainSmoke YES`, write the smoke
     /// marker and quit.
-    func windowAppeared() {
+    func windowAppeared(now: Date = Date()) {
+        noteWindowOpened(now: now)
+        if terminateObserver == nil {
+            terminateObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.recordLastOpened() } }
+        }
         guard launchArgs.smoke, !smokeDone else { return }
         smokeDone = true
         do {

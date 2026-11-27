@@ -88,6 +88,10 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
     /// record (0x10) and reports NeedsRescan on a RootChanged one (0x20).
     var applyChangesHandler: (([FsChangeRecord], UInt64) throws -> ChangeSummary)?
 
+    /// Growth: what `growth(range:by:)` and `sinceLastOpen(lastOpen:)` answer.
+    var growthHandler: ((GrowthRange, GrowthBy) throws -> Growth)?
+    var sinceHandler: ((Int64) -> SinceLastOpen?)?
+
     /// Storage Health: what `health()` answers, and what was dismissed and
     /// restored (handlers run after the call is logged).
     var healthHandler: (() throws -> HealthInfo)?
@@ -697,8 +701,15 @@ extension FakeEngine {
 
     // MARK: - over time (milestone 4): unscripted until their screens.
 
-    func growth(range: GrowthRange, by: GrowthBy) throws -> Growth { record(); throw unscripted() }
-    func sinceLastOpen(lastOpen: Int64) -> SinceLastOpen? { record(); return nil }
+    func growth(range: GrowthRange, by: GrowthBy) throws -> Growth {
+        record()
+        guard let growthHandler else { throw unscripted() }
+        return try growthHandler(range, by)
+    }
+    func sinceLastOpen(lastOpen: Int64) -> SinceLastOpen? {
+        record()
+        return sinceHandler?(lastOpen)
+    }
     func liveActivity(by: ActivityBy, range: ActivityRange) throws -> Activity { record(); throw unscripted() }
     func recentAlerts() -> [AlertInfo] { record(); return [] }
     func health() throws -> HealthInfo {

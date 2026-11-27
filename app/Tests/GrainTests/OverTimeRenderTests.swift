@@ -126,5 +126,74 @@ extension WindowRenderTests {
             #expect(strings.contains("Cleanup history"))
             #expect(strings.contains("Live activity"))
         }
+
+        /// The Growth window for `kind` in `theme`.
+        private func renderGrowth(_ kind: AuditGrowth, _ theme: ThemeID, name: String,
+                                  size: CGSize = CGSize(width: 1280, height: 800)) async -> (Set<String>, NSBitmapImageRep) {
+            let app = app()
+            let growth = kind.model(app)
+            let sidebar = SidebarModel(app: app, growth: growth)
+            sidebar.selection = .growth
+            let view = AuditWindow(sidebar: sidebar) {
+                GrowthScreen(app: app, model: growth, health: sidebar.health, windowWidth: size.width)
+            }
+            let audit = UIAudit.shared
+            let (wasEnabled, wasScreen) = (audit.isEnabled, audit.screen)
+            audit.isEnabled = true
+            audit.screen = name
+            audit.clear(screen: name)
+            let host = OffscreenHost(view, size: size)
+            host.setAppearance(theme)
+            await host.settle()
+            await host.settle()
+            let rep = host.snapshot()
+            host.save(name)
+            let strings = audit.shownStrings(screen: name)
+            audit.clear(screen: name)
+            audit.isEnabled = wasEnabled
+            audit.screen = wasScreen
+            host.close()
+            return (strings, rep)
+        }
+
+        @Test func growth() async {
+            for theme in ThemeID.allCases {
+                let (strings, rep) = await renderGrowth(.month, theme, name: "growth-\(theme)")
+                #expect(strings.contains("Since Wednesday: +6.4 GB, mostly Docker (+5.8 GB)"), "\(theme)")
+                #expect(strings.contains("Used on Macintosh HD"))
+                #expect(strings.contains("+26 GB in 30 days"))
+                #expect(strings.contains("Freed with Grain"))
+                #expect(strings.contains("Used space") && strings.contains("One point a day"))
+                for title in ["Week", "Month", "3 months", "Year"] { #expect(strings.contains(title), "\(title)") }
+                #expect(strings.contains("Capacity, 494 GB"))
+                #expect(strings.contains("What grew"))
+                #expect(strings.contains("By app") && strings.contains("By folder") && strings.contains("By category"))
+                #expect(strings.contains("Docker") && strings.contains("31 GB to 50 GB"))
+                #expect(strings.contains("+19 GB") && strings.contains("\u{2212}1.4 GB"))
+                // The inspector.
+                #expect(strings.contains("Growth by category") && strings.contains("Biggest grower"))
+                #expect(strings.contains("Recording since"))
+                #expect(rep.drawnSamples(pointWidth: 1280) > 500)
+            }
+        }
+
+        @Test func growthByCategory() async {
+            let (strings, _) = await renderGrowth(.byCategory, .light, name: "growth-category-light")
+            #expect(strings.contains("Developer") && strings.contains("Videos"))
+            #expect(!strings.contains("Since Wednesday: +6.4 GB, mostly Docker (+5.8 GB)"))
+        }
+
+        @Test func growthNoHistory() async {
+            for theme in ThemeID.allCases {
+                let (strings, rep) = await renderGrowth(.noHistory, theme, name: "growth-nohistory-\(theme)")
+                #expect(strings.contains("Grain started recording on 25 Nov"), "\(theme)")
+                #expect(strings.contains("Grain will chart your disk as it records it."))
+                #expect(strings.contains("Since the last scan"))
+                #expect(strings.contains("49 GB to 50 GB"), "the snapshot comparison")
+                #expect(strings.contains("Forecast"))
+                #expect(!strings.contains("What grew") && !strings.contains("One point a day"))
+                #expect(rep.drawnSamples(pointWidth: 1280) > 500)
+            }
+        }
     }
 }

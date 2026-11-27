@@ -40,6 +40,7 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
          vmLeaf, longNames
     case history, historyItem
     case health
+    case growth
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
@@ -80,6 +81,8 @@ enum AuditSurface: Hashable, Sendable {
     case launching(AuditLaunching)
     /// Over time › Storage Health.
     case health(AuditHealth)
+    /// Over time › Growth.
+    case growth(AuditGrowth)
 }
 
 /// The screens audited while the snapshot loads: the map's and history's
@@ -140,6 +143,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         surfaces += AuditLaunching.allCases.map(AuditSurface.launching)
         surfaces += AuditHealth.allCases.map(AuditSurface.health)
+        surfaces += AuditGrowth.allCases.map(AuditSurface.growth)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -182,6 +186,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         case let .launching(kind): return "launching-\(kind.rawValue)\(w)"
         case let .health(kind): return "health-\(kind.rawValue)\(w)"
+        case let .growth(kind): return "growth-\(kind.rawValue)\(w)"
         }
     }
 
@@ -248,6 +253,7 @@ final class AuditScene {
     private var synthetic: DetailLayout?
     private var history: HistoryModel?
     private var healthInspector: HealthModel?
+    private var growthInspector: GrowthModel?
 
     /// A scene over `app`, once its fixture scan has finished.
     static func make(app: AppModel, onboardingData: URL) async throws -> AuditScene {
@@ -383,6 +389,13 @@ final class AuditScene {
             sidebar.selection = .health
             sidebar.liveStateOverride = kind.live
             return AnyView(AuditWindow(sidebar: sidebar) { HealthScreen(app: self.app, model: health, windowWidth: width) })
+        case let .growth(kind):
+            let growth = kind.model(app)
+            let sidebar = SidebarModel(app: app, growth: growth)
+            sidebar.selection = .growth
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                GrowthScreen(app: self.app, model: growth, health: sidebar.health, windowWidth: width)
+            })
         case let .yourMac(kind):
             let reclaim = ReclaimModel(app: app)
             if kind != .systemDataLoading { AuditReclaim.seedYourMac(reclaim) }
@@ -408,6 +421,8 @@ final class AuditScene {
             }
         } else if let history {
             HistoryInspector(model: history)
+        } else if let growthInspector {
+            GrowthInspector(model: growthInspector, forecast: nil, binary: false)
         } else if let healthInspector {
             HealthInspector(model: healthInspector, disk: disk)
         } else if let inspector {
@@ -427,6 +442,7 @@ final class AuditScene {
         synthetic = nil
         history = nil
         healthInspector = nil
+        growthInspector = nil
         AuditHooks.shared.reset()
         if case let .inspector(kind) = state.surface { try await makeInspector(kind) }
     }
@@ -456,7 +472,7 @@ final class AuditScene {
             sidebar.selection = .systemData
         case .yourMac(.macOS):
             sidebar.selection = .macOS
-        case .health:
+        case .health, .growth:
             // Its own sidebar (the count and the forecast card follow its model).
             break
         default:
@@ -633,6 +649,9 @@ final class AuditScene {
             return
         case .health:
             healthInspector = AuditHealth.unusual.model(app)
+            return
+        case .growth:
+            growthInspector = AuditGrowth.month.model(app)
             return
         case .history, .historyItem:
             let h = Self.historyModel()

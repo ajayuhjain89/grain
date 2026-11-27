@@ -78,6 +78,17 @@ final class SettingsStore {
             if keepUpToDate != oldValue { onKeepUpToDate?(keepUpToDate) }
         }
     }
+    /// When the window last closed or the app last quit (Growth's "Since you
+    /// last opened Grain"); `nil` on a first launch. Set by `AppModel`.
+    var lastOpenedAt: Date? {
+        didSet {
+            if let lastOpenedAt {
+                save(NSNumber(value: lastOpenedAt.timeIntervalSince1970), Keys.lastOpenedAt)
+            } else {
+                defaults.removeObject(forKey: Keys.lastOpenedAt)
+            }
+        }
+    }
     /// Called with the new Keep up to date (`AppModel` tells the live
     /// controller).
     @ObservationIgnored var onKeepUpToDate: ((Bool) -> Void)?
@@ -105,6 +116,7 @@ final class SettingsStore {
         static let confirmAboveBytes = "confirmAboveBytes"
         static let dupesMinBytes = "dupesMinBytes"
         static let keepUpToDate = "keepUpToDate"
+        static let lastOpenedAt = "lastOpenedAt"
     }
 
     static let defaultConfirmAboveBytes: UInt64 = 10_000_000_000
@@ -138,6 +150,8 @@ final class SettingsStore {
             .flatMap { b in Self.dupesMinChoices.contains { $0.bytes == b } ? b : nil }
             ?? Self.defaultDupesMinBytes
         keepUpToDate = defaults.object(forKey: Keys.keepUpToDate) as? Bool ?? true
+        lastOpenedAt = (defaults.object(forKey: Keys.lastOpenedAt) as? NSNumber)
+            .map { Date(timeIntervalSince1970: $0.doubleValue) }
     }
 
     /// A byte count from UserDefaults: the number `defaults write … -int`
