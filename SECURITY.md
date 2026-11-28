@@ -24,4 +24,4 @@ You'll get a reply within a week. Once a fix is ready, it will be released, and 
 
 ## Supported versions
 
-Grain hasn't had a release yet. Security fixes go to the `main` branch.
+Security fixes go into the latest release, and to the `main` branch first. The website's [security page](https://grain-eight-jet.vercel.app/security) explains what Grain reads, keeps and never does.

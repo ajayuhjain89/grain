@@ -39,7 +39,7 @@
 
   <header>
     <a class="word" href="#">Grain<span>.</span></a>
-    <nav aria-label="Main"><a href="#inside">How it works</a><a href="#try">Try it</a><a href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="#download" data-download>Download</a></nav>
+    <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="#download" data-download>Download</a></nav>
   </header>
 
   <main>
@@ -304,8 +304,8 @@ Not filling up soon</pre>
 <section class="sec s7">
   <h2 class="big">Fair questions.</h2>
   <div>
-    <details open><summary>Is it safe to let Grain clean things?</summary><p>It only moves things to the Trash, so Put Back works, and every cleanup can be undone from its history. Personal files are never selected for you, and protected places like your Photos library are refused.</p></details>
-    <details><summary>Why does it want Full Disk Access?</summary><p>Without it, macOS hides folders like Mail, Messages and parts of your Library, and the totals wouldn't add up. With it, Grain still sends nothing anywhere.</p></details>
+    <details open><summary>Is it safe to let Grain clean things?</summary><p>It only moves things to the Trash, so Put Back works, and every cleanup can be undone from its history. Personal files are never selected for you, and protected places like your Photos library are refused. <a class="ul" href="/security#checks">The four checks before anything moves</a>.</p></details>
+    <details><summary>Why does it want Full Disk Access?</summary><p>Without it, macOS hides folders like Mail, Messages and parts of your Library, and the totals wouldn't add up. With it, Grain still sends nothing anywhere. <a class="ul" href="/security">What it reads, and what it never does</a>.</p></details>
     <details><summary>Why don't its numbers match System Settings exactly?</summary><p>They're close, and where they differ Grain shows why: purgeable space, local snapshots, files shared between APFS clones. It never hides a difference.</p></details>
     <details><summary>Why not the Mac App Store?</summary><p>App Store apps can't see the whole disk, which is the whole point. Grain comes as a download from GitHub instead.</p></details>
     <details><summary>Intel Macs?</summary><p>Yes. Apple Silicon and Intel, on macOS 15 or later.</p></details>
@@ -336,14 +336,15 @@ Not filling up soon</pre>
     <nav class="fcol" aria-labelledby="f-grain">
       <h2 id="f-grain">Grain</h2>
       <a href="#download">Download</a>
-      <a href="#inside">How it works</a>
-      <a href="https://github.com/ajayuhjain89/grain/blob/main/CHANGELOG.md">What's new</a>
+      <a href="#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
     </nav>
     <nav class="fcol" aria-labelledby="f-project">
       <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/contributing">Contributing</a>
       <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
-      <a href="https://github.com/ajayuhjain89/grain/blob/main/CONTRIBUTING.md">Contributing</a>
-      <a href="https://github.com/ajayuhjain89/grain/blob/main/SECURITY.md">Security</a>
       <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
     </nav>
     <p class="pen-s fnote">made on a Mac with too much in System Data</p>

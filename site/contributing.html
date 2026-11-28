@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contributing - Grain</title>
+<meta name="description" content="How to report bugs, suggest features, improve cleanup rules and send code to Grain.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Contributing - Grain">
+<meta property="og:description" content="How to report bugs, suggest features, improve cleanup rules and send code to Grain.">
+<meta property="og:url" content="https://grain-eight-jet.vercel.app/contributing">
+<meta property="og:image" content="https://grain-eight-jet.vercel.app/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body class="inner">
+  <header>
+    <a class="word" href="/">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <section class="doc-head">
+    <div class="eyebrow">Contributing</div>
+    <h1>Help make Grain better.</h1>
+    <p class="lede">Grain looks after people's disks, so it touches their files. The bar is high for anything that removes data, and gentle for everything else. A clearer sentence or a safer rule helps as much as code.</p>
+  </section>
+
+  <div class="doc">
+    <nav class="toc" aria-label="On this page"><p>On this page</p><a href="#ways">Ways to help</a><a href="#setup">Setting up</a><a href="#layout">Where things are</a><a href="#before">Before a pull request</a><a href="#rules-of-grain">Ground rules</a><a href="#rules">Cleanup rules</a><a href="#style">Style</a></nav>
+    <article>
+      <section id="ways">
+        <h2>Ways to help</h2>
+        <ul class="marks yes">
+          <li><b>Report a bug.</b> Use the <a href="https://github.com/ajayuhjain89/grain/issues/new?template=bug_report.yml">bug report form</a>. Include your macOS version, your Mac (Apple Silicon or Intel), what you did and what you expected.</li>
+          <li><b>Suggest a feature.</b> Use the <a href="https://github.com/ajayuhjain89/grain/issues/new?template=feature_request.yml">feature request form</a>, and say what you were trying to do, not only the feature you have in mind.</li>
+          <li><b>Improve a cleanup rule.</b> The rules are plain TOML. A missing app, a wrong path or a safer explanation are great first contributions.</li>
+          <li><b>Fix something.</b> Issues labelled <a href="https://github.com/ajayuhjain89/grain/labels/good%20first%20issue">good first issue</a> are a good place to start.</li>
+        </ul>
+        <p style="margin-top:18px">Found a security problem? Don't open an issue: <a href="/security#report">report it privately</a>.</p>
+      </section>
+
+      <section id="setup">
+        <h2>Setting up</h2>
+        <p>You need macOS 15 or later, the Command Line Tools and Rust. Xcode isn't needed.</p>
+        <pre><code>xcode-select --install
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+git clone https://github.com/ajayuhjain89/grain.git
+cd grain
+make doctor        <span class="c"># checks everything and picks a macOS SDK</span>
+make app           <span class="c"># builds build.noindex/Grain.app</span></code></pre>
+        <p style="margin-top:18px">For development, create a self-signed code-signing identity named <b>"Grain Development"</b>, or you'll have to grant Full Disk Access again after every build. The README's <a href="https://github.com/ajayuhjain89/grain#build-and-run">Build and run</a> section explains how.</p>
+      </section>
+
+      <section id="layout">
+        <h2>Where things are</h2>
+        <table>
+          <tr><th>Folder</th><th>What lives there</th></tr>
+          <tr><td><code>core/</code></td><td>The Rust engine: scanning, the index, accounting, categories, layout, rules, duplicates, relevance, live updates, history and Storage Health</td></tr>
+          <tr><td><code>ffi/</code></td><td>The UniFFI bridge that gives the engine to Swift</td></tr>
+          <tr><td><code>cli/</code></td><td>The <code>grain</code> command line tool</td></tr>
+          <tr><td><code>app/</code></td><td>The SwiftUI app and its tests</td></tr>
+          <tr><td><code>rules/</code></td><td>Cleanup rules, one TOML file per family</td></tr>
+          <tr><td><code>docs/</code></td><td>Designs, plans, mockups and measured results</td></tr>
+          <tr><td><code>site/</code></td><td>This website</td></tr>
+        </table>
+        <p style="margin-top:18px">The rule of thumb: anything that touches many files or needs speed goes in Rust. Anything that needs Apple's frameworks goes in Swift.</p>
+      </section>
+
+      <section id="before">
+        <h2>Before you open a pull request</h2>
+        <p>Run these and make sure they pass:</p>
+        <pre><code>make lint             <span class="c"># formatting, clippy, FFI checks</span>
+make test             <span class="c"># every Rust and Swift test, then the speed budgets</span>
+scripts/app-lint.sh   <span class="c"># checks on the Swift code</span></code></pre>
+        <p style="margin-top:18px">If you changed anything people see, also run <code>scripts/ui-audit.sh</code>. It opens a real window for a few minutes, so leave the Mac alone while it runs; it must end with no issues.</p>
+      </section>
+
+      <section id="rules-of-grain">
+        <h2>Ground rules</h2>
+        <p>These keep Grain trustworthy. A pull request that breaks one won't be merged.</p>
+        <div class="steps">
+          <div class="step"><div><h3>Never delete outright</h3><p>Removing anything goes through the Trash, so Put Back works, and is recorded in the cleanup history.</p></div></div>
+          <div class="step"><div><h3>No network</h3><p>No telemetry, analytics, update checks, crash reporters or remote rules. Not even optional ones.</p></div></div>
+          <div class="step"><div><h3>Read contents only when a feature needs them</h3><p>Only the duplicate check and spotting personal files read inside files. Scanning and watching never do.</p></div></div>
+          <div class="step"><div><h3>Never pre-select personal files</h3><p>Suggestions never tick anything personal or sensitive for removal.</p></div></div>
+          <div class="step"><div><h3>Explain every suggestion</h3><p>What it is, what removing it does, whether it comes back, and how sure Grain is. Nothing is safe on age alone.</p></div></div>
+          <div class="step"><div><h3>No new unsafe Rust</h3><p>Not without a very good reason, written down in the pull request.</p></div></div>
+        </div>
+      </section>
+
+      <section id="rules">
+        <h2>Adding or changing a cleanup rule</h2>
+        <p>Each rule in <code>rules/*.toml</code> has an <code>id</code>, a <code>title</code>, a <code>match</code> (a path pattern), a <code>safety</code> (<code>safe</code> or <code>review</code>), an <code>explanation</code>, a <code>consequence</code>, <code>comes_back</code>, <code>evidence</code> and <code>stays</code>. Read the comment at the top of a file before adding to it, and give every rule a test: copy a neighbouring rule's.</p>
+        <div class="note" data-sketch="41" data-r="12"><p><b>When in doubt, mark it <code>review</code>.</b> A cautious rule can be relaxed later. A wrong <code>safe</code> costs someone their data.</p></div>
+        <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/rules/README.md">read the rules: rules/</a>
+      </section>
+
+      <section id="style">
+        <h2>Style</h2>
+        <ul>
+          <li><b>Rust:</b> <code>cargo fmt</code>, and clippy with no warnings. Small functions, errors through <code>GrainError</code>, no panics on user data.</li>
+          <li><b>Swift:</b> Swift 6 with strict concurrency. Views stay thin; logic lives in models you can test.</li>
+          <li><b>Words people see:</b> sentence case, plain and short. Say what something is and what happens next. No exclamation marks, no jargon.</li>
+          <li><b>Commits:</b> the short <code>type(scope): what changed</code> style used in the history, like <code>fix(live): …</code>.</li>
+        </ul>
+        <p style="margin-top:18px">Everyone taking part follows the <a href="https://github.com/ajayuhjain89/grain/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a>. By contributing, you agree your work is licensed under the <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">MIT licence</a>.</p>
+      </section>
+    </article>
+  </div>
+
+  <section class="doc-end">
+    <h2>Ready to start?</h2>
+    <div class="get"><a class="btn go" href="https://github.com/ajayuhjain89/grain"><b>Open the repository</b><small>on GitHub</small></a><div class="alt">or <a href="https://github.com/ajayuhjain89/grain/labels/good%20first%20issue">find a first issue</a></div></div>
+  </section>
+
+  </main>
+
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="/">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="/#download">Download</a>
+      <a href="/#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/contributing">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>

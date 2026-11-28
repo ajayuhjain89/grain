@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What's new - Grain</title>
+<meta name="description" content="Every release of Grain and what changed in it, in plain words.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="What's new - Grain">
+<meta property="og:description" content="Every release of Grain and what changed in it, in plain words.">
+<meta property="og:url" content="https://grain-eight-jet.vercel.app/changelog">
+<meta property="og:image" content="https://grain-eight-jet.vercel.app/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body class="inner">
+  <header>
+    <a class="word" href="/">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <section class="doc-head">
+    <div class="eyebrow">What's new</div>
+    <h1>Every release, in plain words.</h1>
+    <p class="lede">What changed in each version of Grain. Grain never checks for updates by itself, since it never goes online, so this page and <a href="https://github.com/ajayuhjain89/grain/releases" style="border-bottom:1.5px solid #C7853F;color:var(--ink)">GitHub's releases</a> are where to look.</p>
+  </section>
+
+  <div class="doc">
+    <nav class="toc" aria-label="On this page"><p>On this page</p><a href="#v0.2.1">0.2.1</a><a href="#v0.2.0">0.2.0</a></nav>
+    <article>
+      <section id="v0.2.1" class="rel">
+        <h2>0.2.1 <small>28 November 2026</small></h2>
+        <h3>Changed</h3>
+        <ul>
+          <li>Grain has an app icon: the site's ring mark on a sheet of paper. Before, macOS showed a blank placeholder.</li>
+          <li>The disk image opens on the site's paper, with an arrow showing where to drag Grain.</li>
+        </ul>
+        <p style="margin-top:14px"><a href="https://github.com/ajayuhjain89/grain/releases/tag/v0.2.1">Download 0.2.1 from GitHub</a></p>
+      </section>
+
+      <section id="v0.2.0" class="rel">
+        <h2>0.2.0 <small>28 November 2026, the first release</small></h2>
+        <h3>The disk map</h3>
+        <ul>
+          <li>A whole-disk scan (about 25 s for 2.3 million files), saved as a snapshot so later launches open instantly.</li>
+          <li>Disk accounting matched against System Settings' own labels: the APFS container, its volumes, local snapshots, purgeable space and unattributed bytes.</li>
+          <li>A zoomable treemap with Type, App and Age lenses, colour modes, filters, a list view, a file gallery, Quick Look and ⌘K search.</li>
+          <li>An inspector for any file, folder, category or app.</li>
+          <li>Move to Trash with Undo, and a cleanup history with Put Back.</li>
+        </ul>
+        <h3>Free up space</h3>
+        <ul>
+          <li>Suggestions: ranked, explained and with evidence and confidence, plus Keep and Not now. It learns what matters to you.</li>
+          <li>Junk files from readable TOML rules, grouped by safety.</li>
+          <li>Duplicates: identical files and folders, similar projects and APFS clones, always keeping one copy.</li>
+          <li>The macOS and System Data screens, with an explanation and action for each item.</li>
+          <li>Your own category rules.</li>
+        </ul>
+        <h3>Over time</h3>
+        <ul>
+          <li>Live updates through FSEvents: changes appear within seconds without a rescan. Grain catches up at launch on what changed while it was closed.</li>
+          <li>A local, append-only disk history.</li>
+          <li>Storage Health: six checks against your own baseline, with evidence charts.</li>
+          <li>Growth, with a forecast, "What grew" and "Since you last opened Grain".</li>
+          <li>Live activity: what's growing now, background writers, a timeline and fast-growth alerts.</li>
+          <li>A menu bar extra with a popover, a launch-at-login option and opt-in notifications.</li>
+        </ul>
+        <h3>Command line</h3>
+        <ul>
+          <li><code>grain</code> commands: <code>scan</code>, <code>accounting</code>, <code>categories</code>, <code>large</code>, <code>junk</code>, <code>dupes</code>, <code>suggestions</code>, <code>history</code>, <code>health</code>, <code>activity</code> and <code>bench</code>, each with <code>--json</code>.</li>
+        </ul>
+        <p style="margin-top:14px"><a href="https://github.com/ajayuhjain89/grain/releases/tag/v0.2.0">0.2.0 on GitHub</a></p>
+      </section>
+
+      <section class="rel">
+        <h2>Coming next</h2>
+        <ul>
+          <li>Notarization by Apple, so macOS opens Grain without asking you to confirm first.</li>
+          <li>The <code>grain</code> command line tool in the download, not only in the code.</li>
+        </ul>
+        <p style="margin-top:14px">To hear about new versions, open the repository on GitHub and choose <b>Watch › Custom › Releases</b>.</p>
+      </section>
+    </article>
+  </div>
+
+  <section class="doc-end">
+    <h2>Try the latest.</h2>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain/releases/latest" data-download><b data-dl-label>Download Grain</b><small data-dl-note data-released="free, for macOS 15 and up">free, for macOS 15 and up</small></a><div class="alt">or <a href="/#try">try it in your browser</a></div></div>
+    
+  </section>
+
+  </main>
+
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="/">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="/#download">Download</a>
+      <a href="/#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/contributing">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>

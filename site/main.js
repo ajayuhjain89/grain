@@ -366,11 +366,11 @@ function fixScroll() {
   // visitor left off; only a fresh load or a refresh starts at the top. Manual restoration is stored with
   // the history entry, so the position is kept here by hand.
   addEventListener("pagehide", () => {
-    try { sessionStorage.setItem("grain-y", String(Math.round(scrollY))); } catch { /* storage blocked */ }
+    try { sessionStorage.setItem("grain-y:" + location.pathname, String(Math.round(scrollY))); } catch { /* storage blocked */ }
   });
   const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
   let back = NaN;
-  try { back = nav && nav.type === "back_forward" ? parseInt(sessionStorage.getItem("grain-y"), 10) : NaN; } catch { /* storage blocked */ }
+  try { back = nav && nav.type === "back_forward" ? parseInt(sessionStorage.getItem("grain-y:" + location.pathname), 10) : NaN; } catch { /* storage blocked */ }
   if (back >= 0) {
     const go = () => !userMoved && scrollTo(0, back);
     go();
@@ -533,8 +533,22 @@ function photoViewer() {
   });
 }
 
+/* ---------- inner pages: the "On this page" list follows the reader ---------- */
+function followToc() {
+  const links = [...document.querySelectorAll(".toc a[href^='#']")];
+  if (!links.length || !("IntersectionObserver" in window)) return;
+  const byId = new Map(links.map((a) => [a.getAttribute("href").slice(1), a]));
+  const seen = new Set();
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((e) => (e.isIntersecting ? seen.add(e.target.id) : seen.delete(e.target.id)));
+    const first = links.find((a) => seen.has(a.getAttribute("href").slice(1)));
+    if (first) links.forEach((a) => a.classList.toggle("on", a === first));
+  }, { rootMargin: "-20% 0px -60% 0px" });
+  byId.forEach((_, id) => { const el = document.getElementById(id); if (el) io.observe(el); });
+}
+
 // each part starts on its own, so one failing never stops the rest
-[fixScroll, photoViewer, sketchBoxes, startGrains, startDemo, loadRelease, loadStars].forEach((f) => {
+[fixScroll, photoViewer, sketchBoxes, startGrains, startDemo, followToc, loadRelease, loadStars].forEach((f) => {
   try {
     const p = f();
     if (p && p.catch) p.catch(() => {});

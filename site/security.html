@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security and privacy - Grain</title>
+<meta name="description" content="What Grain can see with Full Disk Access, what it reads, what it keeps, and what it never does, with links to the code.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Security and privacy - Grain">
+<meta property="og:description" content="What Grain can see with Full Disk Access, what it reads, what it keeps, and what it never does, with links to the code.">
+<meta property="og:url" content="https://grain-eight-jet.vercel.app/security">
+<meta property="og:image" content="https://grain-eight-jet.vercel.app/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body class="inner">
+  <header>
+    <a class="word" href="/">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security" aria-current="page">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <section class="doc-head">
+    <div class="eyebrow">Security and privacy</div>
+    <h1>What Grain can see, and what it does with it.</h1>
+    <p class="lede">Grain asks for <b>Full Disk Access</b>, which lets it see every file on your Mac. That's a lot of trust to ask for. This page says exactly what Grain does with it, and links each claim to the code that does it, so you don't have to take our word for it.</p>
+    <div class="facts">
+      <div class="fact" data-sketch="21" data-r="12"><b>No network</b><span>Grain never connects to the internet. Not even to check for updates.</span></div>
+      <div class="fact" data-sketch="22" data-r="12"><b>Trash only</b><span>It never deletes a file. Put Back always works.</span></div>
+      <div class="fact" data-sketch="23" data-r="12"><b>Names, not contents</b><span>The scan reads names, sizes and dates. It never opens your files.</span></div>
+      <div class="fact" data-sketch="24" data-r="12"><b>One folder</b><span>Everything it knows lives there. Delete it and Grain forgets.</span></div>
+    </div>
+  </section>
+
+  <div class="doc">
+    <nav class="toc" aria-label="On this page"><p>On this page</p><a href="#access">Why Full Disk Access</a><a href="#reads">What it reads</a><a href="#never">What it never does</a><a href="#checks">Before anything moves</a><a href="#keeps">What it keeps</a><a href="#app">The app you download</a><a href="#site">This website</a><a href="#report">Report a problem</a></nav>
+    <article>
+      <section id="access">
+        <h2>Why it asks for Full Disk Access</h2>
+        <p>Without it, macOS hides large parts of your disk from apps: Mail, Messages, Safari, other apps' data and much of your Library folder. Grain would show you a smaller disk than you have, and "System Data" would stay a mystery, which is the problem Grain exists to solve.</p>
+        <p>You give it in <b>System Settings › Privacy &amp; Security › Full Disk Access</b>, and you can take it back there at any time.</p>
+        <p>It is not an administrator password. Grain never asks for one, and it has no helper running in the background with extra rights. If something can only be removed by an administrator, Grain shows it to you and leaves it for you to do.</p>
+      </section>
+
+      <section id="reads">
+        <h2>What it reads</h2>
+        <p>Most of what Grain does needs only the names and sizes of files. It reads inside a file in just two cases, both on your Mac.</p>
+        <div class="rows" style="margin-top:24px">
+          <div><h3>The scan</h3><div><p>The name, size, dates and type of every file and folder, read in bulk from macOS. It never opens a file, never follows a link, and never downloads an iCloud file that isn't on your Mac.</p><p class="keep"><b>Keeps:</b> a snapshot of names and sizes, so the next launch opens instantly.</p><a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/core/src/scan/attrs.rs">read the code: attrs.rs</a></div></div>
+          <div><h3>Watching for changes</h3><div><p>Which folders changed, from macOS's own file system events. It never opens your files to do this.</p><p class="keep"><b>Keeps:</b> the updated snapshot, and how big things were over time for Growth and Storage Health.</p></div></div>
+          <div><h3>Finding duplicates</h3><div><p>To tell whether two files of the same size are identical, Grain fingerprints them: first the first and last 16 KB, and the whole file only if those match.</p><p class="keep"><b>Keeps:</b> the fingerprints, so it doesn't read the same file twice. Never the contents.</p><a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/core/src/dupes/hash.rs">read the code: hash.rs</a></div></div>
+          <div><h3>Spotting personal files</h3><div><p>Before it suggests removing something from your own folders, Grain looks inside to make sure it isn't personal: ID numbers, keys, scanned documents, photos of people. It reads the text of a PDF's first 20 pages, the first 1 MB of a text file, a document's text, and pictures through Apple's Vision framework, shrunk to 2,048 pixels. For videos it reads only the camera name.</p><p class="keep"><b>Keeps:</b> categories only, such as "has an ID number" or "shows a face". Never the text it read.</p><a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/core/src/relevance/sensitive.rs">read the code: sensitive.rs</a></div></div>
+        </div>
+        <p class="pen-note">the words it reads are checked in memory, then dropped</p>
+      </section>
+
+      <section id="never">
+        <h2>What it never does</h2>
+        <ul class="marks">
+          <li><b>Connect to the internet.</b> Grain's code makes no network requests: no analytics, crash reports, update checks or downloaded rules, not even optional ones. Its Rust engine doesn't include a networking library at all. <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/Cargo.lock">check the dependencies: Cargo.lock</a></li>
+          <li><b>Delete a file.</b> Removing anything means moving it to the Trash with macOS's own Trash function, the one Finder uses, so Put Back works. Grain never empties your Trash. <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/app/Sources/Grain/Actions/TrashService.swift">read the code: TrashService.swift</a></li>
+          <li><b>Touch protected places.</b> macOS's system folders, every Photos library, iPhone and iPad backups, sign-in tokens, AI assistants' chat histories, anything inside an app, and Grain's own data. No rule can offer them, and no folder that holds them can be moved whole. <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/core/src/safety.rs">read the code: safety.rs</a></li>
+          <li><b>Tick your personal files for you.</b> Photos, documents and anything that looks sensitive are shown, never selected in advance.</li>
+          <li><b>Call something safe because it's old.</b> Every suggestion says what the item is, what removing it does, whether it comes back and how sure Grain is.</li>
+        </ul>
+      </section>
+
+      <section id="checks">
+        <h2>Before anything moves</h2>
+        <p>A cleanup goes through four checks, and any one of them can stop it.</p>
+        <div class="steps">
+          <div class="step"><div><h3>It gets a safety level</h3><p>Every item is <b>Safe</b>, <b>Review</b>, <b>Managed</b> (macOS frees it by itself) or <b>Protected</b>. Grain never moves a Protected or Managed item, and anything else moves only when you choose it.</p></div></div>
+          <div class="step"><div><h3>The plan is worked out again</h3><p>Grain doesn't trust what it decided earlier. It checks protection afresh and refuses anything protected, anything inside an app, anything macOS manages, and any folder with something protected inside it.</p></div></div>
+          <div class="step"><div><h3>The file is checked just before it moves</h3><p>Grain confirms it is still the same file it scanned: the same disk and file ID, and not swapped for a link. So nothing can redirect a cleanup somewhere else.</p></div></div>
+          <div class="step"><div><h3>It goes to the Trash, and into the history</h3><p>Every cleanup is written down, with Undo in Grain and Put Back in Finder.</p></div></div>
+        </div>
+      </section>
+
+      <section id="keeps">
+        <h2>What it keeps, and where</h2>
+        <p>Everything Grain knows is in one folder on your Mac: <code>~/Library/Application Support/Grain/</code>. Its history and what it has learned are saved so that only your user account can read them.</p>
+        <table>
+          <tr><th>What</th><th>File</th></tr>
+          <tr><td>The last scan, so launches are instant</td><td><code>snapshots/</code></td></tr>
+          <tr><td>Every cleanup and Put Back</td><td><code>history.jsonl</code></td></tr>
+          <tr><td>Disk history, for Growth and Storage Health</td><td><code>history-&lt;volume&gt;.v1.log</code></td></tr>
+          <tr><td>What you kept and dismissed</td><td><code>learning.v1.json</code>, <code>overrides.json</code></td></tr>
+          <tr><td>Your own category rules</td><td><code>category-rules.json</code></td></tr>
+          <tr><td>Duplicate fingerprints, and personal-file categories</td><td><code>dupes-hashes.v2.bin</code>, <code>relevance.v1.bin</code></td></tr>
+        </table>
+        <p style="margin-top:22px">To make Grain forget everything, quit it and delete that folder. To uninstall it, also drag Grain from Applications to the Trash.</p>
+      </section>
+
+      <section id="app">
+        <h2>The app you download</h2>
+        <p>Each release is built from the public code as one app for Apple Silicon and Intel, with Apple's hardened runtime turned on.</p>
+        <p>It isn't notarized by Apple yet. That needs a paid developer account, and it's coming. Until then, macOS asks you to confirm once that you want to open it. The steps are on <a href="/#download">the download section</a>.</p>
+        <p>Every release lists the SHA-256 checksum of its disk image. To check yours, run this in Terminal and compare:</p>
+        <pre><code>shasum -a 256 ~/Downloads/Grain-0.2.1-universal.dmg</code></pre>
+        <p style="margin-top:18px">Or skip the download and build it yourself from the code. <a href="/contributing#setup">Here's how</a>, and it takes a few minutes.</p>
+      </section>
+
+      <section id="site">
+        <h2>This website</h2>
+        <p>No analytics, no cookies and no trackers. The fonts are served from this site. Your browser asks GitHub's public API for two things only: the latest release, so the download button points at it, and the number of stars. The site is hosted on Vercel, which keeps standard request logs like any web host.</p>
+      </section>
+
+      <section id="report">
+        <h2>Found a problem?</h2>
+        <p>Please don't open a public issue. <a href="https://github.com/ajayuhjain89/grain/security/advisories/new">Report it privately on GitHub</a>, with what you found, what a bug or an attacker could do with it, and how to reproduce it, ideally with a small test folder rather than your real files. You'll get a reply within a week, and with your permission you'll be credited when the fix is released.</p>
+        <h3>What counts</h3>
+        <ul class="marks yes">
+          <li>Anything that removes, moves or changes a file you didn't choose, or gets around the Trash.</li>
+          <li>A rule or suggestion that could mark important data as safe to remove.</li>
+          <li>Reading or exposing file contents beyond the two cases above.</li>
+          <li>Any network connection made by Grain.</li>
+          <li>A crash caused by a crafted file name, path, metadata or saved Grain file.</li>
+        </ul>
+        <p style="margin-top:18px">Fixes go into the latest release. The full policy is in <a href="https://github.com/ajayuhjain89/grain/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+      </section>
+    </article>
+  </div>
+
+  <section class="doc-end">
+    <h2>Seen enough to trust it?</h2>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain/releases/latest" data-download><b data-dl-label>Download Grain</b><small data-dl-note data-released="free, for macOS 15 and up">free, for macOS 15 and up</small></a><div class="alt">or <a href="/#try">try it in your browser</a></div></div>
+    
+  </section>
+
+  </main>
+
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="/">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="/#download">Download</a>
+      <a href="/#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/contributing">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>

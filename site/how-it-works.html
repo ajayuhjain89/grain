@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How it works - Grain</title>
+<meta name="description" content="How Grain maps every byte on your Mac, matches System Settings, explains what it finds and cleans only through the Trash.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="How it works - Grain">
+<meta property="og:description" content="How Grain maps every byte on your Mac, matches System Settings, explains what it finds and cleans only through the Trash.">
+<meta property="og:url" content="https://grain-eight-jet.vercel.app/how-it-works">
+<meta property="og:image" content="https://grain-eight-jet.vercel.app/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body class="inner">
+  <header>
+    <a class="word" href="/">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="/how-it-works" aria-current="page">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <section class="doc-head">
+    <div class="eyebrow">How it works</div>
+    <h1>From "System Data" to every byte, named.</h1>
+    <p class="lede">A fast engine written in Rust reads your disk, and a native Mac app explains what it found. Here's what happens from the moment you open Grain, and why you can trust each step.</p>
+  </section>
+
+  <div class="doc">
+    <nav class="toc" aria-label="On this page"><p>On this page</p><a href="#steps">What happens</a><a href="#rules">The cleanup rules</a><a href="#inside">What it's made of</a><a href="#speed">How fast</a><a href="#cli">The command line</a></nav>
+    <article>
+      <section id="steps">
+        <h2>What happens when you open it</h2>
+        <div class="steps">
+          <div class="step"><div><h3>It maps the whole disk</h3><p>Grain walks every folder at once, reading only names, sizes and dates in bulk from macOS. It never opens a file. On an M1 Mac, <b>2.3 million files take about 24 seconds</b>. The result is saved, so next time Grain opens instantly and catches up on what changed in seconds.</p></div></div>
+          <div class="step"><div><h3>It makes the numbers add up</h3><p>Grain matches its totals against System Settings' own labels: the APFS container and its volumes, local Time Machine snapshots, purgeable space, and anything it can't attribute, which it shows as such instead of hiding. If its numbers differ from System Settings, it tells you why.</p></div></div>
+          <div class="step"><div><h3>It names everything</h3><p>Every file gets a category (Apps, Photos, Developer, System Data and so on), the app it belongs to, and a safety level: Safe, Review, Managed by macOS, or Protected. The map shows it three ways: by type, by app and by age.</p></div></div>
+          <div class="step"><div><h3>It suggests, with reasons</h3><p>Suggestions rank what you could free. Each one says what the item is, what removing it does, whether it comes back and how sure Grain is. Personal files are spotted on your Mac and never selected for you. When you press Keep or Not now, Grain learns what matters to you.</p></div></div>
+          <div class="step"><div><h3>It cleans through the Trash</h3><p>Nothing is deleted. Items move to the Trash the way Finder moves them, so Put Back works, and every cleanup is written down with Undo. <a href="/security#checks">The four checks before anything moves</a> are on the Security page.</p></div></div>
+          <div class="step"><div><h3>It keeps watching, quietly</h3><p>macOS tells Grain which folders changed, so the map stays current without rescanning. Grain keeps a history of how your disk grows, learns your normal week, and tells you when something jumps, like a runaway cache. In the menu bar it uses about 1.8% of the CPU.</p></div></div>
+        </div>
+        <p class="pen-note">want to see it? <a href="/#try" style="border:0;color:inherit">the demo on the home page</a> runs right in your browser</p>
+      </section>
+
+      <section id="rules">
+        <h2>The cleanup rules are readable</h2>
+        <p>Grain doesn't guess what junk is. Its rules are plain text files, one per family: Xcode, Docker, caches, package managers, simulators, virtual machines and more. Each rule says what it matches, how safe it is, what removing it does, whether it comes back and what stays. Every rule has a test, and anyone can read them or <a href="/contributing#rules">suggest a better one</a>.</p>
+        <pre><code><span class="c"># rules/caches.toml</span>
+[[rule]]
+id = "caches.app_caches"
+title = "App caches"
+safety = "safe"
+explanation = "Files apps keep to start and load faster; each app makes them again as it needs them."
+consequence = "Apps may open a little slower the first time, while they rebuild their caches."
+comes_back = "automatically"
+stays = "The apps themselves, your settings, your documents and your sign-ins"
+action = "trash"
+match = { path_glob = "~/Library/Caches/*", not_macos = true }</code></pre>
+        <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/rules/README.md">read all the rules: rules/</a>
+      </section>
+
+      <section id="inside">
+        <h2>What it's made of</h2>
+        <p>Two halves, each doing what it's best at, joined by a small bridge.</p>
+        <div class="arch">
+          <div data-sketch="31" data-r="12"><b>Grain.app, in SwiftUI</b><p>Everything you see: the map, inspector, Suggestions, Junk, Duplicates, Storage Health, Growth, Live activity and the menu bar. And everything that needs Apple's frameworks: watching for changes, the Trash, Quick Look, Vision and notifications.</p></div>
+          <p class="wire">joined by UniFFI, one small universal library</p>
+          <div data-sketch="32" data-r="12"><b>The engine, in Rust</b><p>Anything that touches many files or needs speed: the parallel disk walk, the index and its compressed snapshot, accounting, categories, the treemap layout, search, the rules, duplicates, history and Storage Health.</p></div>
+          <p class="wire">the same engine also runs</p>
+          <div data-sketch="33" data-r="12"><b>grain, the command line</b><p>Every number the app shows, for scripts, with <code>--json</code> on every command.</p></div>
+        </div>
+        <p style="margin-top:20px">It's built without an Xcode project: Swift Package Manager, Cargo and a few scripts. <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/README.md">the full layout is in the README</a></p>
+      </section>
+
+      <section id="speed">
+        <h2>How fast</h2>
+        <p>Measured on an M1 Mac with 8 GB of memory. The method, and the numbers that didn't flatter us, are written up in the repository.</p>
+        <table>
+          <tr><th>What</th><th>Measured</th></tr>
+          <tr><td>Map the whole disk</td><td>2.28 million files, 190 GB, in about 24 s, using about 281 MB of memory at its peak</td></tr>
+          <tr><td>Open again</td><td>Instantly, from the saved snapshot, then catches up in seconds</td></tr>
+          <tr><td>Take in a burst of changes across 1,000 folders</td><td>36 ms</td></tr>
+          <tr><td>In the menu bar</td><td>About 1.8% CPU on average, 0% most of the time</td></tr>
+          <tr><td>With the window open</td><td>About 8% CPU on average</td></tr>
+          <tr><td>Draw a map of 2,000 blocks</td><td>About 3 ms</td></tr>
+        </table>
+        <a class="code-link" href="https://github.com/ajayuhjain89/grain/blob/main/docs/m4-results.md">read the measurements: docs/m4-results.md</a>
+      </section>
+
+      <section id="cli">
+        <h2>The command line</h2>
+        <p>The <code>grain</code> tool runs the same engine, so a script sees exactly what you'd see. Every command takes <code>--json</code>.</p>
+        <pre><code>grain scan          <span class="c"># map a folder or the whole disk</span>
+grain accounting    <span class="c"># the disk, matched to System Settings</span>
+grain junk          <span class="c"># what the rules found, by safety</span>
+grain dupes         <span class="c"># identical files and folders</span>
+grain suggestions   <span class="c"># what you could free, with reasons</span>
+grain health        <span class="c"># anything unusual this week</span></code></pre>
+        <p style="margin-top:18px">It isn't in the download yet. Build it from the code with <code>make build</code>; <a href="/contributing#setup">setting up</a> takes a few minutes.</p>
+      </section>
+    </article>
+  </div>
+
+  <section class="doc-end">
+    <h2>See it on your own disk.</h2>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain/releases/latest" data-download><b data-dl-label>Download Grain</b><small data-dl-note data-released="free, for macOS 15 and up">free, for macOS 15 and up</small></a><div class="alt">or <a href="/#try">try it in your browser</a></div></div>
+    
+  </section>
+
+  </main>
+
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="/">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="/#download">Download</a>
+      <a href="/#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/contributing">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>

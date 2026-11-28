@@ -20,13 +20,16 @@ fi
 
 # 1. HTML parses. libxml2's parser predates HTML5 and inline SVG, so it calls
 #    those tags "invalid"; every other parser error counts.
-errors=$(xmllint --html --noout "$INDEX" 2>&1 | awk '
-  /HTML parser error :/ { skip = ($0 ~ /Tag [A-Za-z0-9]+ invalid/); if (!skip) print; next }
-  { if (!skip) print }')
-if [ -n "$errors" ]; then
-  fail "xmllint reports errors in $INDEX"
-  echo "$errors"
-fi
+PAGES=(site/*.html)
+for page in "${PAGES[@]}"; do
+  errors=$(xmllint --html --noout "$page" 2>&1 | awk '
+    /HTML parser error :/ { skip = ($0 ~ /Tag [A-Za-z0-9]+ invalid/); if (!skip) print; next }
+    { if (!skip) print }')
+  if [ -n "$errors" ]; then
+    fail "xmllint reports errors in $page"
+    echo "$errors"
+  fi
+done
 
 # 2. No em or en dashes anywhere (binary font files are skipped).
 dashes=$(grep -rnI $'\xe2\x80\x94\|\xe2\x80\x93' site/ 2>/dev/null)
@@ -36,7 +39,7 @@ if [ -n "$dashes" ]; then
 fi
 
 # 3. Every src=, href= and url( points at a local file, an in-page anchor,
-#    the repo on GitHub, or mailto:.
+#    the repo on GitHub, or mailto:. A page can be linked without .html (/security), as Vercel serves it.
 check_ref() { # $1 = reference, $2 = file it appears in, $3 = base dir for relative paths
   local ref="$1" where="$2" base="$3" path
   case "$ref" in
@@ -50,10 +53,12 @@ check_ref() { # $1 = reference, $2 = file it appears in, $3 = base dir for relat
     *) path="$base/$path" ;;
   esac
   case "$path" in */) path="${path}index.html" ;; esac
-  [ -e "$path" ] || fail "$where: $ref points at a missing file"
+  [ -e "$path" ] || [ -e "$path.html" ] || fail "$where: $ref points at a missing file"
 }
-while IFS= read -r ref; do check_ref "$ref" "$INDEX" site; done < <(
-  grep -oE '(src|href)="[^"]*"' "$INDEX" | sed -E 's/^(src|href)="//; s/"$//')
+for page in "${PAGES[@]}"; do
+  while IFS= read -r ref; do check_ref "$ref" "$page" site; done < <(
+    grep -oE '(src|href)="[^"]*"' "$page" | sed -E 's/^(src|href)="//; s/"$//')
+done
 for f in "$CSS" "$INDEX"; do
   [ -f "$f" ] || { fail "$f is missing"; continue; }
   while IFS= read -r ref; do check_ref "$ref" "$f" "$(dirname "$f")"; done < <(
@@ -67,11 +72,11 @@ SITE="https://grain-eight-jet.vercel.app"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
-    "$SITE"/|"$SITE"/img/og.jpg) ;;
-    "$REPO"|"$REPO"/*|"$REPO"#*) ;;
+    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing) ;;
+    "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git) ;;
     *) fail "remote URL $url" ;;
   esac
-done < <(cat "$INDEX" "$CSS" 2>/dev/null | grep -oE 'https?://[^"'"'"' )<>]+')
+done < <(cat "${PAGES[@]}" "$CSS" 2>/dev/null | grep -oE 'https?://[^"'"'"' )<>]+')
 
 # 4. Scripts fetch only the two GitHub API URLs, and mention no other remote URL.
 shopt -s nullglob
