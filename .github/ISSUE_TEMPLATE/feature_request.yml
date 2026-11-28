@@ -1,0 +1,20 @@
+name: Feature request
+description: An idea for Grain
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation and what gets in the way, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The feature you have in mind, if you have one.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything you've tried
