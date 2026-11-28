@@ -479,6 +479,19 @@ pub fn apply(index: &mut Index) {
     with_env(|env| apply_in(index, env));
 }
 
+/// [`apply`] as the user whose home is `home` instead of `$HOME`, with no
+/// running app: an index built in memory for another user (the app's DEBUG
+/// demo disk). Run [`crate::classify::apply_as`] first.
+pub fn apply_as(index: &mut Index, home: &str) {
+    apply_in(
+        index,
+        &Env {
+            home: Some(home),
+            app: None,
+        },
+    );
+}
+
 /// [`apply`] as the user whose home is `home`, with no running app, for
 /// tests outside this module that build `/Users/<name>` trees.
 #[cfg(any(test, feature = "testkit"))]

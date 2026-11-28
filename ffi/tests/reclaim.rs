@@ -76,6 +76,7 @@ impl World {
             data_dir: Some(data.path().to_string_lossy().into_owned()),
             fixture_root: Some(f.root().to_string_lossy().into_owned()),
             tool_path: Some(tools.path().to_string_lossy().into_owned()),
+            demo: false,
         })
         .expect("engine");
         before_load(&engine, f.root());

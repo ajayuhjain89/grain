@@ -63,6 +63,15 @@ struct MainWindow: View {
     /// Start the models that follow the index, live updates, then load the
     /// snapshot (once per app: `Lifecycle.boot`).
     static func boot(_ model: AppModel, _ sidebar: SidebarModel) async {
+        #if DEBUG
+        // The demo disk: loaded, then every screen seeded to agree with it;
+        // nothing follows the index or the disk.
+        if model.launchArgs.demo {
+            await model.launch()
+            await DemoDisk.seed(sidebar)
+            return
+        }
+        #endif
         // Suggestions and the rest follow every index from the first.
         sidebar.reclaim.start()
         sidebar.dupes.start()

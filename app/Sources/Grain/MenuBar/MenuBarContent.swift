@@ -166,6 +166,8 @@ final class MenuBarModel {
 
     /// Read this week's growth (when the popover opens).
     func refresh() async {
+        // The demo disk's screens are seeded (`DemoDisk`): nothing reads over them.
+        if app.launchArgs.demo { return }
         guard app.hasIndex, let engine = app.engine else { return }
         if let fresh = try? await engine.growth(range: .week, by: .app) { week = fresh }
     }

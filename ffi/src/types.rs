@@ -37,6 +37,11 @@ pub struct EngineConfig {
     /// tool here.
     #[uniffi(default = None)]
     pub tool_path: Option<String>,
+    /// Demo mode (the DEBUG app's `-GrainDemo`): a made-up 494 GB Mac built
+    /// in memory as the snapshot, never the real disk. Like fixture mode it
+    /// never saves a snapshot; it never scans, and its rules find no tools.
+    #[uniffi(default = false)]
+    pub demo: bool,
 }
 
 /// The whole disk.

@@ -946,6 +946,12 @@ pub(crate) fn pass_path(index: &Index, id: NodeId) -> Vec<u8> {
     path
 }
 
+/// [`apply`] as the user whose home is `home` instead of `$HOME`: an index
+/// built in memory for another user (the app's DEBUG demo disk).
+pub fn apply_as(index: &mut Index, home: &str) {
+    apply_with_home(index, normalize_home(Some(home)));
+}
+
 pub(crate) fn apply_with_home(index: &mut Index, home: Option<&str>) {
     let root_display = index.display_path(index.root()).into_bytes();
     run_pass(index, index.root(), root_display, Ctx::ROOT, home);
