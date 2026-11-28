@@ -1,6 +1,6 @@
 # Contributing to Grain
 
-Thanks for wanting to help. Grain is a storage manager, so it touches people's files. The bar is high for anything that removes data, and gentle for everything else.
+Thanks for wanting to help. Grain looks after people's disks, so it touches their files. The bar is high for anything that removes data, and gentle for everything else.
 
 ## Ways to help
 
