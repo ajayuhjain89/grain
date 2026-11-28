@@ -29,6 +29,28 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const prog = (t, a, d) => clamp01((t - a) / d);
 const out3 = (k) => 1 - (1 - k) * (1 - k) * (1 - k);
 const sine = (k) => .5 - .5 * Math.cos(Math.PI * k);
+// A line through points P, the way a pencil draws it: every 9 px or so the point drifts a little off the
+// straight line, smoothly (two slow waves plus a touch of noise), like the old displacement filter did.
+// Returns the path and its length, for the dash animation.
+function pencil(P, rnd) {
+  let d = "", len = 0, px = 0, py = 0;
+  const n = (v) => v.toFixed(1);
+  for (let i = 0; i + 1 < P.length; i++) {
+    const [x0, y0] = P[i], [x1, y1] = P[i + 1], L = Math.hypot(x1 - x0, y1 - y0) || 1;
+    const nx = -(y1 - y0) / L, ny = (x1 - x0) / L, steps = Math.max(2, Math.round(L / 9));
+    const f1 = L / (40 + rnd() * 30), f2 = L / (14 + rnd() * 8), a1 = rnd() * 6.3, a2 = rnd() * 6.3;
+    for (let s = i ? 1 : 0; s <= steps; s++) {
+      const u = s / steps, edge = Math.min(1, u * 6, (1 - u) * 6); // the ends stay on their corners
+      const off = edge * (.9 * Math.sin(a1 + u * f1) + .35 * Math.sin(a2 + u * f2) + (rnd() - .5) * .35);
+      const x = x0 + (x1 - x0) * u + nx * off, y = y0 + (y1 - y0) * u + ny * off;
+      if (d) len += Math.hypot(x - px, y - py);
+      d += (d ? "L" : "M") + n(x) + " " + n(y);
+      px = x;
+      py = y;
+    }
+  }
+  return { d, len };
+}
 let raf = 0, lastW = 0, animating = false, placeNotes = null;
 
 function tone(h, a) {
@@ -49,8 +71,7 @@ function dot(c, dpr) {
 }
 
 // animate: true plays the map in once; false draws the settled map straight away.
-// at (debug, ?frames=<ms>): draws the play frozen at that moment.
-function run(animate, at) {
+function run(animate) {
   const sh = $("sheet"), cv = $("cv"), sk = $("sk"), skw = $("skw"), labs = $("labs"), p1 = $("pen1"), p2 = $("pen2");
   if (!sh || !cv || !sk || !skw || !cv.getContext) return;
   const ctx = cv.getContext("2d");
@@ -70,7 +91,7 @@ function run(animate, at) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   sk.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-  const still = !animate || (at != null && at >= END) || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const still = !animate || matchMedia("(prefers-reduced-motion: reduce)").matches;
   sh.classList.toggle("still", still);
   sh.classList.toggle("anim", !still);
   // seeded, so the map is the same on every visit and the last frame is exactly the settled map
@@ -82,19 +103,19 @@ function run(animate, at) {
   [...used].sort((a, b) => b.w * b.h - a.w * a.h).forEach((r, i) => (r.rank = i));
   const draws = []; // strokes drawn on like a pencil: {el, a (start), d (length in ms), len (px)}
 
-  // sketched outlines, each drawn twice, slightly off, like a pencil going over a line
+  // sketched outlines, each drawn twice, slightly off, like a pencil going over a line. The wobble is baked
+  // into the points (seeded), so no SVG filter is redrawn while the dash offset animates
   const outl = [];
-  let svg = `<g id="lines" fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)">`;
+  let svg = `<g id="lines" fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round">`;
   R.forEach((r) => {
     if (!r.c) svg += '<g id="freeo">';
     for (let k = 0; k < 2; k++) {
       const o = k ? 1.2 : 0, j = () => (rnd() - .5) * 2.2;
       const x = r.x + 3 + o, y = r.y + 3 + o, w = r.w - 6, h = r.h - 6;
       const P = [[x + j(), y + j()], [x + w + j(), y + j()], [x + w + j(), y + h + j()], [x + j(), y + h + j()]];
-      let len = 0;
-      P.forEach((p, i) => (len += Math.hypot(P[(i + 1) % 4][0] - p[0], P[(i + 1) % 4][1] - p[1])));
+      const { d, len } = pencil([...P, P[0]], rnd);
       if (r.c) outl.push({ a: r.rank * 28 + k * 70, d: k ? 260 : 330, len: len + 2 });
-      svg += `<path d="M${P[0][0]} ${P[0][1]} L${P[1][0]} ${P[1][1]} L${P[2][0]} ${P[2][1]} L${P[3][0]} ${P[3][1]} Z" stroke-width="${k ? 0.7 : 1.3}" opacity="${k ? .45 : .8}" ${r.c ? "" : 'stroke-dasharray="7 6"'}/>`;
+      svg += `<path d="${d}" stroke-width="${k ? 0.7 : 1.3}" opacity="${k ? .45 : .8}" ${r.c ? "" : 'stroke-dasharray="7 6"'}/>`;
     }
     if (!r.c) svg += "</g>";
   });
@@ -102,18 +123,19 @@ function run(animate, at) {
   // free space: loose pencil hatching. Each line is cut to the clip box (plus a margin), so it can be drawn on quickly
   const f = by("free"), hat = [];
   const cx0 = f.x + 2, cx1 = f.x + f.w - 2, cy0 = f.y + 2, cy1 = f.y + f.h - 2;
-  svg += `<clipPath id="fc"><rect x="${f.x + 8}" y="${f.y + 8}" width="${Math.max(0, f.w - 16)}" height="${Math.max(0, f.h - 16)}"/></clipPath><g id="hatch" clip-path="url(#fc)" stroke="#9A9080" stroke-width=".9" opacity=".7"><g filter="url(#wob)">`;
+  svg += `<clipPath id="fc"><rect x="${f.x + 8}" y="${f.y + 8}" width="${Math.max(0, f.w - 16)}" height="${Math.max(0, f.h - 16)}"/></clipPath><g id="hatch" clip-path="url(#fc)" stroke="#9A9080" stroke-width=".9" opacity=".7">`;
   for (let k = -f.h; k < f.w + f.h; k += 12) {
     // the line runs from (f.x + k, f.y) down and left at 45 degrees: points (f.x + k - s, f.y + s)
     const s0 = Math.max(0, cy0 - f.y, f.x + k - cx1), s1 = Math.min(f.h, cy1 - f.y, f.x + k - cx0);
     if (s1 <= s0) continue;
-    hat.push((s1 - s0) * Math.SQRT2 + 2);
-    svg += `<line x1="${f.x + k - s0}" y1="${f.y + s0}" x2="${f.x + k - s1}" y2="${f.y + s1}"/>`;
+    const { d, len } = pencil([[f.x + k - s0, f.y + s0], [f.x + k - s1, f.y + s1]], rnd);
+    hat.push(len + 2);
+    svg += `<path d="${d}"/>`;
   }
-  svg += "</g></g>";
+  svg += "</g>";
   sk.innerHTML = svg;
   sk.querySelectorAll("#lines > path").forEach((el, i) => draws.push({ el, ...outl[i] }));
-  sk.querySelectorAll("#hatch line").forEach((el, i, all) =>
+  sk.querySelectorAll("#hatch path").forEach((el, i, all) =>
     draws.push({ el, a: 400 + 150 * (i / Math.max(1, all.length - 1)), d: 130, len: hat[i] }));
   const freeo = $("freeo");
 
@@ -165,7 +187,7 @@ function run(animate, at) {
     d.className = "lab";
     d.style.left = r.x + 6 + "px";
     d.style.top = r.y + 5 + "px";
-    d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#8A8172">${r.s}</b>`;
+    d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#686256">${r.s}</b>`;
     labs.appendChild(d);
     const m = r.s.match(/^(\d+)(.*)$/);
     labels.push({ el: d, b: d.lastElementChild, v: +m[1], unit: m[2], txt: r.s, a: r.c ? r.la + (r.lb - r.la) * .4 : 1650, op: -1 });
@@ -175,10 +197,10 @@ function run(animate, at) {
   const sd = by("System Data");
   p1.style.left = sd.x + 18 + "px";
   p1.style.top = sd.y + sd.h + 18 + "px";
-  p1.innerHTML = '<svg width="40" height="36" viewBox="0 0 40 36" style="left:-4px;top:-38px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M10 34 C 12 22, 16 12, 22 4"/><path d="M14 8 L22 3 L26 12"/></svg>the mystery 108 GB, opened up';
+  p1.innerHTML = '<svg width="40" height="36" viewBox="0 0 40 36" style="left:-4px;top:-38px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M10 34 C 12 22, 16 12, 22 4"/><path d="M14 8 L22 3 L26 12"/></svg>the mystery 108 GB, opened up';
   // pen note 2: above Photos, arrow curling down into it
   const ph = by("Photos");
-  p2.innerHTML = 'Grain never touches this one<svg width="30" height="30" viewBox="0 0 30 30" style="right:-24px;top:16px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M4 4 C 14 6, 20 12, 22 24"/><path d="M15 19 L22 26 L27 17"/></svg>';
+  p2.innerHTML = 'Grain never touches this one<svg width="30" height="30" viewBox="0 0 30 30" style="right:-24px;top:16px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 4 C 14 6, 20 12, 22 24"/><path d="M15 19 L22 26 L27 17"/></svg>';
   placeNotes = () => (p2.style.left = Math.max(-10, ph.x + ph.w * .45 - 22 - p2.offsetWidth) + "px");
   placeNotes();
   p2.style.top = ph.y - 38 + "px";
@@ -273,10 +295,6 @@ function run(animate, at) {
   if (still) return finish();
   draws.forEach((s) => (s.el.style.strokeDasharray = `${s.len}px ${s.len + 10}px`));
   pens.forEach((p) => p.el.classList.add("on"));
-  if (at != null) {
-    grains(at);
-    return scene(at);
-  }
   // the first painted frame is t = 0: the blank sheet, ready for the pencil
   grains(0);
   scene(0);
@@ -297,25 +315,27 @@ function startGrains() {
   if (!sh) return;
   // the pen note's width depends on its font
   if (document.fonts) document.fonts.ready.then(() => placeNotes && placeNotes());
-  // debug: ?frames=<ms> freezes the play at that moment (for checking frames)
-  const fr = new URLSearchParams(location.search).get("frames");
-  if (fr !== null && fr !== "" && isFinite(fr)) return run(true, +fr);
-  // Decided once, at load: play only if the map is on screen now. Scrolling never starts it later.
+  // Decided once, at load: play only if a good part (40%) of the map is on screen now, so it never plays
+  // to a sliver below the fold. Scrolling never starts it later.
   const r = sh.getBoundingClientRect();
-  const onScreen = r.width > 0 && r.bottom > 0 && r.top < innerHeight;
+  const seen = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+  const onScreen = r.width > 0 && r.height > 0 && seen >= r.height * .4;
   run(onScreen && !document.hidden);
   // a hidden tab doesn't keep a half-played animation: it jumps to the settled map
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && animating) run(false);
   });
-  // resizing redraws the settled map, it never replays
+  // a change of the sheet's width (a resize, or the web fonts swapping in and moving the columns) redraws
+  // the settled map; it never replays
   let rt = 0;
-  addEventListener("resize", () => {
+  const later = () => {
     clearTimeout(rt);
     rt = setTimeout(() => {
       if (sh.clientWidth !== lastW) run(false);
     }, 200);
-  });
+  };
+  if ("ResizeObserver" in window) new ResizeObserver(later).observe(sh);
+  else addEventListener("resize", later);
 }
 
 /* ---------- scroll position on load ---------- */
@@ -324,7 +344,10 @@ function startGrains() {
 let userMoved = false;
 function toStart() {
   if (userMoved) return;
-  const id = decodeURIComponent(location.hash.slice(1));
+  let id = "";
+  try {
+    id = decodeURIComponent(location.hash.slice(1));
+  } catch { /* a mangled #hash: start at the top */ }
   const el = id && document.getElementById(id);
   if (el) el.scrollIntoView();
   else scrollTo(0, 0);
@@ -333,6 +356,21 @@ function fixScroll() {
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";
   ["wheel", "touchstart", "keydown", "pointerdown"].forEach((t) =>
     addEventListener(t, () => (userMoved = true), { once: true, passive: true }));
+  // Back and Forward (when the page isn't kept whole in the back-forward cache) return to where the
+  // visitor left off; only a fresh load or a refresh starts at the top. Manual restoration is stored with
+  // the history entry, so the position is kept here by hand.
+  addEventListener("pagehide", () => {
+    try { sessionStorage.setItem("grain-y", String(Math.round(scrollY))); } catch { /* storage blocked */ }
+  });
+  const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+  let back = NaN;
+  try { back = nav && nav.type === "back_forward" ? parseInt(sessionStorage.getItem("grain-y"), 10) : NaN; } catch { /* storage blocked */ }
+  if (back >= 0) {
+    const go = () => !userMoved && scrollTo(0, back);
+    go();
+    addEventListener("load", go, { once: true });
+    return;
+  }
   toStart();
   // fonts and images can shift the layout before load; settle on the same place again
   addEventListener("load", toStart, { once: true });
@@ -445,8 +483,9 @@ async function loadStars() {
   const repo = await getJSON((signal) => fetch("https://api.github.com/repos/ajayuhjain89/grain", { signal }));
   const txt = formatStars(repo && repo.stargazers_count);
   if (!txt) return;
+  // data-stars="{n} ..." writes the count into that text; an empty data-stars gets "· 1,204"
   document.querySelectorAll("[data-stars]").forEach((el) => {
-    el.textContent = "· " + txt;
+    el.textContent = el.dataset.stars ? el.dataset.stars.replace("{n}", txt).replace(/^1 stars/, "1 star") : "· " + txt;
     el.hidden = false;
   });
 }
@@ -474,9 +513,10 @@ function photoViewer() {
   });
 }
 
-fixScroll();
-photoViewer();
-sketchBoxes();
-startGrains();
-loadRelease();
-loadStars();
+// each part starts on its own, so one failing never stops the rest
+[fixScroll, photoViewer, sketchBoxes, startGrains, loadRelease, loadStars].forEach((f) => {
+  try {
+    const p = f();
+    if (p && p.catch) p.catch(() => {});
+  } catch { /* the page still works without it */ }
+});
