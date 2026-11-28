@@ -43,14 +43,24 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 .lede q{quotes:"\201C" "\201D";color:var(--ink)}
 .lede em{color:var(--ink)}
 
-.get{margin-top:40px;display:flex;align-items:flex-end;gap:26px;flex-wrap:wrap}
-.btn{display:inline-block;font:700 17px var(--display);letter-spacing:-.015em;background:var(--ink);color:var(--paper);
-  padding:17px 24px 16px;border-radius:5px;position:relative}
-.btn b{font-weight:inherit}
-.btn small{display:block;font:400 13px var(--text);font-style:italic;opacity:.62;letter-spacing:0;margin-top:3px}
-.alt{font:500 16px var(--display);letter-spacing:-.01em;padding-bottom:16px}
-.alt a{border-bottom:1.5px solid var(--ink)}
-.alt span{color:var(--faint);font-weight:500}
+.get{margin-top:40px;display:flex;align-items:center;gap:18px 34px;flex-wrap:wrap}
+/* The download button is a strip of ink laid down by hand: rough edges, a pen-brown shadow offset
+   like the sketched boxes, a pencil arrow, and the small line written in pen. It is drawn as one SVG
+   behind the text, so the edges stay hand-made at any width. */
+.btn{position:relative;isolation:isolate;display:inline-grid;grid-template-columns:auto auto;align-items:center;column-gap:14px;
+  color:var(--paper);padding:15px 34px 20px 22px;transform:rotate(-.8deg);transition:transform .18s ease}
+.btn::after{content:"";position:absolute;inset:0;z-index:-1;background:url("img/btn-ink.svg") 0 0 / 100% 100% no-repeat}
+.btn::before{content:"";grid-row:1 / 3;width:30px;height:30px;background:url("img/btn-arrow.svg") center / 26px no-repeat;transition:transform .18s ease}
+.btn:hover{transform:rotate(-.2deg) translateY(-2px)}
+.btn:hover::before{transform:translateY(3px)}
+.btn:active{transform:rotate(-.8deg) translate(2px,3px)}
+.btn b{font:700 19px/1.1 var(--display);letter-spacing:-.025em}
+.btn small{font:400 22px/1 var(--pen);letter-spacing:0;color:#E0BE8C;margin-top:3px;transform:rotate(-1deg);transform-origin:left}
+/* the other way to get it: a note in pen beside the button, underlined in pencil */
+.alt{font:400 27px/1 var(--pen);color:#8A5A2B;transform:rotate(-1.5deg)}
+.alt a{color:#3B362F;padding-bottom:7px;background:url("img/pencil-wave.svg") 0 100% / 100% 8px no-repeat;transition:color .15s ease}
+.alt a:hover{color:#8A5A2B}
+.alt span{color:var(--faint);font-size:22px}
 .scrib{margin-top:16px;font:400 23px/1 var(--pen);color:#8A5A2B;display:flex;align-items:center;gap:6px;transform:rotate(-1.5deg);transform-origin:left}
 
 .art{position:relative;margin-top:5vh;padding-bottom:40px}
@@ -306,7 +316,7 @@ details p{font:400 17.5px/1.55 var(--text);color:var(--soft);margin-top:10px;max
 
 /* reduced motion: the settled map, drawn at once */
 @media (prefers-reduced-motion:reduce){
-  .lab,.pen{transition:none}
+  .lab,.pen,.btn,.btn::before,.alt a{transition:none}
 }
 
 /* under 900 px: stack, unstick, 2 by 2 */
@@ -349,7 +359,7 @@ details p{font:400 17.5px/1.55 var(--text);color:var(--soft);margin-top:10px;max
   .skey,.axis{font-size:14px}
   .item .tag{font-size:13px}
   .sug dt{font-size:14px}
-  .small,.btn small{font-size:14px}
+  .small{font-size:14px}
   .term pre,.term .pr{font-size:14px}
 }
 /* under 700 px: the pen notes in the hero and the margin note hide */

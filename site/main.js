@@ -483,9 +483,9 @@ async function loadStars() {
   const repo = await getJSON((signal) => fetch("https://api.github.com/repos/ajayuhjain89/grain", { signal }));
   const txt = formatStars(repo && repo.stargazers_count);
   if (!txt) return;
-  // data-stars="{n} ..." writes the count into that text; an empty data-stars gets "· 1,204"
+  // data-stars="{n} ..." writes the count into that text; an empty data-stars gets "· 1,204 stars"
   document.querySelectorAll("[data-stars]").forEach((el) => {
-    el.textContent = el.dataset.stars ? el.dataset.stars.replace("{n}", txt).replace(/^1 stars/, "1 star") : "· " + txt;
+    el.textContent = el.dataset.stars ? el.dataset.stars.replace("{n}", txt).replace(/^1 stars/, "1 star") : "· " + txt + (repo.stargazers_count === 1 ? " star" : " stars");
     el.hidden = false;
   });
 }
