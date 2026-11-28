@@ -75,7 +75,7 @@ SITE="https://grain-eight-jet.vercel.app"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
-    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/feedback|"$SITE"/404) ;;
+    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/feedback|"$SITE"/licence|"$SITE"/404) ;;
     "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git|"$BMC") ;;
     *) fail "remote URL $url" ;;
   esac
@@ -118,7 +118,8 @@ done
 
 # 5. Size: site/ minus fonts and images stays under 300 KB, and each image
 #    in site/img/ (screenshots, the Open Graph image) is under 300 KB itself.
-bytes=$(find site -type f ! -path 'site/fonts/*' ! -path 'site/img/*' -print0 | xargs -0 cat | wc -c | tr -d ' ')
+#    The serverless functions (api/) and tests (test/) are never sent to a browser, so they don't count.
+bytes=$(find site -type f ! -path 'site/fonts/*' ! -path 'site/img/*' ! -path 'site/api/*' ! -path 'site/test/*' -print0 | xargs -0 cat | wc -c | tr -d ' ')
 kb=$(( (bytes + 1023) / 1024 ))
 if [ "$kb" -ge 300 ]; then
   fail "site/ is ${kb} KB without fonts and images (limit 300)"

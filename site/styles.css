@@ -874,3 +874,17 @@ details p a.ul{color:var(--ink);border-bottom:1.5px solid #C7853F}
   .an-10{margin-left:22%;max-width:76%}
   .fb textarea,.fb select,.fb input[type=text]{font-size:17px}
 }
+/* Licence */
+.lic-card{width:min(100%,430px);margin-left:auto;transform:rotate(1.4deg)}
+.an-11{margin:24px 0 0 22%;white-space:normal;transform:rotate(-2deg)}
+.doc .lic-text code{white-space:pre-wrap;font-size:13.5px}
+.lib{padding:22px 0;border-top:1px solid #CFC5B3}
+.lib:first-of-type{margin-top:26px;border-top:1.4px solid #3B362F}
+.doc .lib h3{margin:0 0 8px}
+.lib h3 span{font:500 14px var(--display);color:var(--faint);margin-left:6px;letter-spacing:0}
+.doc .lib-note{font-size:16.5px;margin-bottom:10px}
+.doc .lib-list{font-size:15px;line-height:2}
+.lib-list code{white-space:nowrap}
+.fbrand p a{border-bottom:1.5px solid #C7853F}
+@media (max-width:1099px){.lic-card{margin-left:0}}
+@media (max-width:699px){.an-11{margin-left:24%;max-width:74%}.doc .lic-text code{font-size:12px}}
