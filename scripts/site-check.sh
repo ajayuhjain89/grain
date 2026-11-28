@@ -88,12 +88,19 @@ for js in ${scripts[@]+"${scripts[@]}"}; do
   done < <(grep -oE 'https?://[^"'"'"'` )]+' "$js")
 done
 
-# 5. Size: site/ minus fonts and the Open Graph image stays under 300 KB.
-bytes=$(find site -type f ! -path 'site/fonts/*' ! -path 'site/img/og.png' -print0 | xargs -0 cat | wc -c | tr -d ' ')
+# 5. Size: site/ minus fonts and images stays under 300 KB, and each image
+#    in site/img/ (screenshots, the Open Graph image) is under 300 KB itself.
+bytes=$(find site -type f ! -path 'site/fonts/*' ! -path 'site/img/*' -print0 | xargs -0 cat | wc -c | tr -d ' ')
 kb=$(( (bytes + 1023) / 1024 ))
 if [ "$kb" -ge 300 ]; then
-  fail "site/ is ${kb} KB without fonts and og.png (limit 300)"
+  fail "site/ is ${kb} KB without fonts and images (limit 300)"
 fi
+while IFS= read -r -d '' img; do
+  ib=$(wc -c < "$img" | tr -d ' ')
+  if [ "$ib" -ge 307200 ]; then
+    fail "$img is $(( (ib + 1023) / 1024 )) KB (limit 300 per image)"
+  fi
+done < <(find site/img -type f -print0)
 
 # 6. The figures and copy that must appear.
 for s in "108 GB" "390 GB of 494 GB used" "an example Mac" "Get notified at launch" "1.8%"; do

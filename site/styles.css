@@ -13,14 +13,18 @@
   --pen:"Nanum Pen Script","Bradley Hand",cursive;
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{background:var(--paper);color:var(--ink)}
+html{background:var(--paper);color:var(--ink)}
 body{font-family:var(--text);-webkit-font-smoothing:antialiased;min-height:100vh;overflow-x:hidden}
 a{color:inherit;text-decoration:none}
 a:focus-visible,summary:focus-visible{outline:2px solid #8A5A2B;outline-offset:3px;border-radius:2px}
 [hidden]{display:none !important}
-/* paper: fibres + a faint fold, not a flat colour */
-body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opacity:.75;mix-blend-mode:multiply;
-  background:url(img/paper.svg)}
+/* paper: fibres, not a flat colour. Part of body's own background, so scrolling never repaints a full-page layer */
+body{background:var(--paper) url(img/paper.svg)}
+
+/* hand-drawn boxes: main.js draws the wobbly edge, paper and shadow as one static SVG behind the content (no CSS filters) */
+[data-sketch]{position:relative;isolation:isolate}
+[data-sketch]:not(.drawn){background:#FBF8F2;border:1.4px solid #3B362F;box-shadow:5px 6px 0 rgba(59,54,47,.10)}
+.edge{position:absolute;inset:0;width:100%;height:100%;overflow:visible;z-index:-1;pointer-events:none}
 
 header{position:relative;z-index:2;display:flex;align-items:baseline;justify-content:space-between;padding:30px 5.2vw 0}
 .word{font:800 26px var(--display);letter-spacing:-.04em}
@@ -52,8 +56,10 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 .art{position:relative;margin-top:5vh;padding-bottom:40px}
 .sheet{position:relative;width:100%;aspect-ratio:1.18}
 .sheet canvas,.sheet svg.sk{position:absolute;inset:0;width:100%;height:100%}
-/* each layer fades as one finished image, so the filters aren't redrawn every frame */
-.sheet svg.sk{will-change:opacity;opacity:0;transition:opacity .4s ease}
+.sheet svg.sk{opacity:0;transition:opacity .4s ease}
+/* while it fades in, each layer is one finished image, so the filters aren't redrawn every frame. Dropped once settled */
+.sheet.anim svg.sk{will-change:opacity}
+.sheet.still svg.sk,.sheet.still .lab,.sheet.still .pen{transition:none}
 .sheet svg.wash-layer{transition:opacity .8s ease}
 .sheet svg.sk.on{opacity:1}
 @media (prefers-reduced-motion:reduce){.sheet svg.sk{transition:none}}
@@ -75,8 +81,7 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 /* 1. the problem: System Settings' bar */
 .s1{display:grid;grid-template-columns:1fr;justify-items:center;text-align:center}
 .s1 .big{max-width:17ch}
-.settings{margin:7vh auto 0;width:min(760px,90%);background:#FBF8F2;border:1.4px solid #3B362F;border-radius:10px;padding:26px 28px 24px;text-align:left;
-  filter:url(#wob);box-shadow:5px 6px 0 rgba(59,54,47,.10)}
+.settings{margin:7vh auto 0;width:min(760px,90%);border-radius:10px;padding:26px 28px 24px;text-align:left}
 .settings .hd{font:600 15px var(--display);letter-spacing:-.01em;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
 .settings .hd span{color:var(--faint);font-weight:500}
 .sbar{display:flex;height:22px;border-radius:5px;overflow:hidden;margin:16px 0 14px;border:1.2px solid #3B362F}
@@ -111,7 +116,7 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 
 /* 4. over time: health card + menu bar */
 .s4{display:grid;grid-template-columns:58fr 42fr;column-gap:5vw;align-items:center}
-.card{background:#FBF8F2;border:1.4px solid #3B362F;border-radius:12px;padding:28px 30px;filter:url(#wob);box-shadow:5px 6px 0 rgba(59,54,47,.10)}
+.card{border-radius:12px;padding:28px 30px}
 .card .ct{font:700 19px var(--display);letter-spacing:-.025em}
 .card p{font:400 16.5px/1.5 var(--text);color:var(--soft);margin:6px 0 18px}
 .card p.ct{color:var(--ink);margin:0}
@@ -122,14 +127,16 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 .bars .usual span{position:absolute;left:4px;top:-34px;font:400 21px var(--pen);color:#5D564B}
 .axis{display:flex;justify-content:space-between;font:500 12.5px var(--display);color:var(--faint);margin-top:7px}
 .mb{margin-top:34px;display:flex;align-items:center;gap:16px}
-.mb .gauge{flex:none;width:30px;height:30px;border-radius:50%;border:2px solid #3B362F;position:relative;filter:url(#wob)}
+.mb .gauge{flex:none;width:30px;height:30px;border-radius:50%;border:2px solid #3B362F;position:relative}
 .mb .gauge::after{content:"";position:absolute;right:-4px;top:-4px;width:9px;height:9px;border-radius:50%;background:#D49352;border:1.5px solid #F1EBDF}
 .mb p{font:400 17px/1.45 var(--text);color:var(--soft);max-width:36ch}
 .mb p b{font-weight:500;color:var(--ink)}
 
 /* 5. measured: a lab notebook page */
 .s5 .nb{margin-top:6vh;display:grid;grid-template-columns:repeat(4,1fr);border-top:1.6px solid var(--ink)}
-.nb div{padding:26px 22px 24px 0;border-right:1px solid #CFC5B3}
+/* every cell keeps room on both sides, so a number never touches a divider */
+.nb div{padding:26px 28px 24px 28px;border-right:1px solid #CFC5B3;min-width:0}
+.nb div:first-child{padding-left:0}
 .nb div:last-child{border-right:0}
 .nb b{display:block;font:800 clamp(40px,4vw,62px)/1 var(--display);letter-spacing:-.05em}
 .nb span{display:block;font:400 17px/1.4 var(--text);color:var(--soft);margin-top:10px;max-width:22ch}
@@ -179,7 +186,8 @@ footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--so
   .s2,.s4,.s6,.s7{grid-template-columns:1fr;row-gap:5vh}
   .s2 .stick{position:static}
   .s5 .nb{grid-template-columns:repeat(2,1fr)}
-  .nb div:nth-child(2n){border-right:0;padding-left:22px}
+  .nb div:nth-child(2n){border-right:0}
+  .nb div:nth-child(2n+1){padding-left:0}
   .nb div:nth-child(n+3){border-top:1px solid #CFC5B3}
   .s5 .pen-s{position:static;display:inline-block;margin-top:14px}
   .s3{grid-template-columns:minmax(0,1fr)}
@@ -205,8 +213,10 @@ footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--so
   .item .sz{font-size:22px}
   .letter{padding:44px 24px 116px}
   .letter h2{font-size:30px}
-  .nb div{padding-right:12px}
-  .nb div:nth-child(2n){padding-left:14px}
+  .nb div{padding:22px 18px 20px 18px}
+  .nb div:nth-child(2n+1){padding-left:0}
+  .nb b{font-size:clamp(30px,9vw,40px)}
+  .nb span{font-size:16px}
   footer.f{flex-direction:column;gap:14px}
   footer.f nav{flex-wrap:wrap;gap:10px 20px}
 }

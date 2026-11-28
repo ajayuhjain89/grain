@@ -121,7 +121,7 @@ Visitors should feel **calm, trustworthy, and like they finally understand what'
    - **The field-guide items all live inside System Data:** Xcode build data 27 GB, Docker's virtual disk 21 GB, Time Machine snapshots 14 GB, iOS simulators 9.4 GB and Slack's cache 2.6 GB. Together that's 74 of the 108 GB.
    - **A small faint caption under the hero art** says: "an example Mac".
 3. **Images:**
-   - The Open Graph image (1200×630) is a PNG of the settled hero art. The controller makes it after the build by rendering the page and capturing that region. The builder leaves a `site/img/og.png` slot and the meta tags.
+   - The Open Graph image (1200×630) is a JPEG of the settled hero art (`site/img/og.jpg`, under 300 KB). The controller makes it after the build by rendering the page and capturing that region. The builder leaves a `site/img/og.jpg` slot and the meta tags.
    - The favicon is an SVG of the small gauge mark.
    - `docs/images/*` (the README screenshots) aren't used on the site.
 4. **Links:**
