@@ -107,7 +107,7 @@ while IFS= read -r -d '' img; do
 done < <(find site/img -type f -print0)
 
 # 6. The figures and copy that must appear.
-for s in "108 GB" "390 GB of 494 GB used" "an example Mac" "Get notified at launch" "1.8%"; do
+for s in "108 GB" "390 GB of 494 GB used" "an example Mac" "Download Grain" "1.8%"; do
   grep -qF "$s" "$INDEX" || fail "\"$s\" is missing from $INDEX"
 done
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pickDmg, versionFrom, formatStars, releaseState } from "../release.mjs";
+import { pickDmg, versionFrom, formatStars, releaseState, FALLBACK } from "../release.mjs";
 
 test("pickDmg prefers the universal .dmg", () => {
   const a = [
@@ -65,4 +65,10 @@ test("releaseState without a .dmg is not released", () => {
 test("releaseState ignores a download link that is not on the repo", () => {
   const r = releaseState({ tag_name: "v0.1.0", assets: [{ name: "Grain.dmg", browser_download_url: "javascript:alert(1)" }] });
   assert.equal(r.released, false);
+});
+
+test("the fallback still downloads, from the repo's always-latest release link", () => {
+  assert.equal(FALLBACK.released, true);
+  assert.equal(FALLBACK.url, "https://github.com/ajayuhjain89/grain/releases/latest");
+  assert.equal(FALLBACK.label, "Download Grain");
 });

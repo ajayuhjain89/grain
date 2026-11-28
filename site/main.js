@@ -1,6 +1,6 @@
 // Grain website: scroll position on load, the settling-grains hero, the hand-drawn boxes,
 // the release-aware download buttons, and the star count.
-import { releaseState, formatStars } from "./release.mjs";
+import { releaseState, formatStars, FALLBACK } from "./release.mjs";
 import { startDemo } from "./demo.js";
 
 /* ---------- the grains ---------- */
@@ -488,9 +488,10 @@ async function loadRelease() {
   const release = await getJSON((signal) => fetch("https://api.github.com/repos/ajayuhjain89/grain/releases/latest", { signal }));
   let state;
   try {
-    state = releaseState(release);
+    // no answer at all (offline, or over GitHub's hourly limit): keep the download working
+    state = release === null ? FALLBACK : releaseState(release);
   } catch {
-    state = releaseState(null);
+    state = FALLBACK;
   }
   applyRelease(state);
 }

@@ -410,6 +410,11 @@ details p{font:400 17.5px/1.55 var(--text);color:var(--soft);margin-top:10px;max
   .fbrand .word{font-size:38px}
 }
 
+/* pen links that lead from a still picture to the live demo */
+.try{display:inline-block;margin-top:20px;font:400 26px/1 var(--pen);color:#8A5A2B;padding-bottom:7px;background:url("img/pencil-wave.svg") 0 100% / 100% 8px no-repeat;transform:rotate(-1.5deg);transform-origin:left}
+.try:hover{color:#3B362F}
+.lens-note .try{margin:0 0 0 10px;font-size:inherit}
+
 /* ---------- Try it: a working copy of Grain's window ---------- */
 .st-head{display:grid;grid-template-columns:1fr 1fr;column-gap:6vw;align-items:end}
 .st-head .prose{max-width:40ch}

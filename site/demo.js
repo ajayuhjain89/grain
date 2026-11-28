@@ -228,7 +228,7 @@ function render() {
   const sums = {
     sug: sum(live().filter((x) => x.k === "safe" && !st.kept.has(x.id))),
     dup: sum(DUP.filter((u) => !st.gone.has(u.id))),
-    jnk: sum(live().filter((x) => JUNK.some(([id]) => id === x.id))),
+    jnk: sum(live().filter((x) => CAN_TRASH.has(x.k) && JUNK.some(([id]) => id === x.id))),
     sys: sum(live().filter((x) => x.type === "System Data")),
   };
   root.querySelectorAll("[data-sum]").forEach((e) => {

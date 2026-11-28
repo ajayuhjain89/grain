@@ -40,3 +40,12 @@ export function releaseState(release) {
     note: "not signed by Apple yet. macOS asks you to confirm once, we'll show you how",
   };
 }
+
+// When GitHub's API doesn't answer (it allows 60 requests an hour per network), the buttons still
+// download: this link always redirects to the newest release.
+export const FALLBACK = {
+  released: true,
+  url: REPO_URL + "/releases/latest",
+  label: "Download Grain",
+  note: "not signed by Apple yet. macOS asks you to confirm once, we'll show you how",
+};
