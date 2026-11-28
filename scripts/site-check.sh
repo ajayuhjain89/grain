@@ -10,6 +10,8 @@ REPO="https://github.com/ajayuhjain89/grain"
 API_REPO="https://api.github.com/repos/ajayuhjain89/grain"
 API_LATEST="https://api.github.com/repos/ajayuhjain89/grain/releases/latest"
 INDEX="site/index.html"
+# The one link off GitHub: the Buy Me a Coffee page that pays for notarization. A plain link, never fetched.
+BMC="https://buymeacoffee.com/ayushjjainn"
 CSS="site/styles.css"
 
 if [ ! -f "$INDEX" ]; then
@@ -45,6 +47,7 @@ check_ref() { # $1 = reference, $2 = file it appears in, $3 = base dir for relat
   case "$ref" in
     '#'*|mailto:*) return ;;
     "$REPO"|"$REPO"/*|"$REPO"#*) return ;;
+    "$BMC") return ;;
     *://*|//*|data:*|javascript:*) fail "$where: disallowed reference $ref"; return ;;
   esac
   path="${ref%%[?#]*}"
@@ -73,7 +76,7 @@ while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
     "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/404) ;;
-    "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git) ;;
+    "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git|"$BMC") ;;
     *) fail "remote URL $url" ;;
   esac
 done < <(cat "${PAGES[@]}" "$CSS" 2>/dev/null | grep -oE 'https?://[^"'"'"' )<>]+')

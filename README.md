@@ -158,7 +158,7 @@ Everything the app knows is also available as `grain`, with JSON output for scri
 Download the latest `.dmg` from [Releases](https://github.com/ajayuhjain89/grain/releases/latest) or the [website](https://grain-eight-jet.vercel.app/install), which walks through the first launch screen by screen.
 
 > [!NOTE]
-> Grain isn't notarized by Apple yet. It's made by a student, and the Apple Developer account that notarization needs costs $99 a year, which isn't in the budget yet. So the first time you open it, macOS asks you to confirm once in **System Settings › Privacy & Security**. All the code is here, so you can read it, check the release's SHA-256, or build it yourself, as below. It takes a few minutes, and Xcode isn't needed.
+> Grain isn't notarized by Apple yet. It's made by a student, and the Apple Developer account that notarization needs costs $99 a year, which isn't in the budget yet. So the first time you open it, macOS asks you to confirm once in **System Settings › Privacy & Security**. All the code is here, so you can read it, check the release's SHA-256, or build it yourself, as below. If Grain helps you, you can [buy me a coffee](https://buymeacoffee.com/ayushjjainn) toward the $99; once it's covered, the warning goes away for everyone. Grain will stay free, with no paid version: support goes to notarization first, then to keeping Grain maintained as macOS changes. It takes a few minutes, and Xcode isn't needed.
 
 ### Requirements
 
