@@ -61,9 +61,13 @@ for f in "$CSS" "$INDEX"; do
 done
 
 # 3b. No other remote URLs in the page or stylesheet (the SVG namespace is not a request).
+#     The Open Graph image is the one exception: link previews need an absolute URL, and until the
+#     site has a domain it points at the file on GitHub. Only crawlers fetch it, never the page.
+OG_IMAGE="https://raw.githubusercontent.com/ajayuhjain89/grain/main/site/img/og.jpg"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
+    "$OG_IMAGE") ;;
     "$REPO"|"$REPO"/*|"$REPO"#*) ;;
     *) fail "remote URL $url" ;;
   esac

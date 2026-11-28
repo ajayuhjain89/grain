@@ -37,6 +37,6 @@ export function releaseState(release) {
     released: true,
     url: dmg.browser_download_url,
     label: "Download Grain " + version,
-    note: "not signed by Apple yet. two clicks to open it, we'll show you how",
+    note: "not signed by Apple yet. macOS asks you to confirm once, we'll show you how",
   };
 }

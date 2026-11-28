@@ -53,7 +53,7 @@ test("releaseState with a .dmg links to it", () => {
       released: true,
       url,
       label: "Download Grain 0.1.0",
-      note: "not signed by Apple yet. two clicks to open it, we'll show you how",
+      note: "not signed by Apple yet. macOS asks you to confirm once, we'll show you how",
     },
   );
 });
