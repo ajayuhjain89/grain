@@ -288,7 +288,7 @@ Not filling up soon</pre>
   <div>
     <div class="eyebrow">Free, MIT licensed</div>
     <h2 class="big">Getting Grain.</h2>
-    <p class="prose" id="get-intro" style="margin-top:24px" data-released="Grain isn't signed by Apple yet (that costs $99 a year, and it's coming). Until then, macOS asks you to confirm once, in System Settings." data-unreleased="The first release is on its way. To hear about it, open the repo and choose Watch › Custom › Releases. Until then, you can build it yourself.">Grain isn't signed by Apple yet (that costs $99 a year, and it's coming). Until then, macOS asks you to confirm once, in System Settings.</p>
+    <p class="prose" id="get-intro" style="margin-top:24px" data-released="Grain isn't notarized by Apple yet. It's made by a student, and Apple's developer account costs $99 a year, which isn't in the budget yet. So macOS asks you to confirm once, in System Settings." data-unreleased="The first release is on its way. To hear about it, open the repo and choose Watch › Custom › Releases. Until then, you can build it yourself.">Grain isn't notarized by Apple yet. It's made by a student, and Apple's developer account costs $99 a year, which isn't in the budget yet. So macOS asks you to confirm once, in System Settings.</p>
     <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain/releases/latest" data-download><b data-dl-label>Download Grain</b><small data-dl-note data-released=".dmg, for macOS 15 and up" data-unreleased="watch the repo on GitHub">.dmg, for macOS 15 and up</small></a><div class="alt">or <a href="https://github.com/ajayuhjain89/grain#build-and-run">build it yourself</a></div></div>
   </div>
   <div class="steps">
@@ -308,6 +308,7 @@ Not filling up soon</pre>
     <details><summary>Why does it want Full Disk Access?</summary><p>Without it, macOS hides folders like Mail, Messages and parts of your Library, and the totals wouldn't add up. With it, Grain still sends nothing anywhere. <a class="ul" href="/security">What it reads, and what it never does</a>.</p></details>
     <details><summary>Why don't its numbers match System Settings exactly?</summary><p>They're close, and where they differ Grain shows why: purgeable space, local snapshots, files shared between APFS clones. It never hides a difference.</p></details>
     <details><summary>Why not the Mac App Store?</summary><p>App Store apps can't see the whole disk, which is the whole point. Grain comes as a download from GitHub instead.</p></details>
+    <details><summary>Why isn't it notarized by Apple?</summary><p>Notarization needs Apple's developer account, which costs $99 a year, and Grain is made by a student with no budget for it yet. It changes nothing about what Grain does: it only means macOS asks you to confirm once. All the code is public, so you can read it, <a class="ul" href="/security#app">check the download</a> or build it yourself.</p></details>
     <details><summary>Intel Macs?</summary><p>Yes. Apple Silicon and Intel, on macOS 15 or later.</p></details>
   </div>
 </section>
@@ -346,6 +347,7 @@ Not filling up soon</pre>
       <a href="/security">Security</a>
       <a href="/security#reads">Privacy</a>
       <a href="/contributing">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain/issues/new?template=feedback.yml">Feedback</a>
       <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
       <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
     </nav>

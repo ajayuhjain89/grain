@@ -1,0 +1,32 @@
+name: Share feedback
+description: What you think of Grain, what confused you, what you'd change
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying Grain. Anything helps, even one line. For a bug with steps to reproduce, the bug report form works better; for a security problem, report it privately instead.
+  - type: textarea
+    id: thoughts
+    attributes:
+      label: What do you think?
+      description: What you liked, what confused you, what you expected to be different.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where was this?
+      options:
+        - The website
+        - Installing or opening it the first time
+        - The disk map
+        - Suggestions, Junk files or Duplicates
+        - Storage Health, Growth or Live activity
+        - The menu bar
+        - Somewhere else
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac (optional)
+      placeholder: "macOS 15.4, MacBook Air M2"

@@ -155,8 +155,10 @@ Everything the app knows is also available as `grain`, with JSON output for scri
 
 ## Install
 
+Download the latest `.dmg` from [Releases](https://github.com/ajayuhjain89/grain/releases/latest) or the [website](https://grain-eight-jet.vercel.app/install), which walks through the first launch screen by screen.
+
 > [!NOTE]
-> Grain doesn't have a signed release yet. A notarized download and a Homebrew cask are on the [roadmap](#roadmap). Until then, build it from source. It takes a few minutes, and Xcode isn't needed.
+> Grain isn't notarized by Apple yet. It's made by a student, and the Apple Developer account that notarization needs costs $99 a year, which isn't in the budget yet. So the first time you open it, macOS asks you to confirm once in **System Settings › Privacy & Security**. All the code is here, so you can read it, check the release's SHA-256, or build it yourself, as below. It takes a few minutes, and Xcode isn't needed.
 
 ### Requirements
 
