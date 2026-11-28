@@ -1,0 +1,245 @@
+// Grain website: the settling-grains hero, the release-aware download buttons, and the star count.
+import { releaseState, formatStars } from "./release.mjs";
+
+/* ---------- the grains ---------- */
+
+// The example Mac: a 494 GB disk, 390 GB used. x, y, w, h (0..1), name, size, wash colour.
+const BL = [
+  [0, 0, .2803, .4333, "Apps", "60 GB", "#7690B3"],
+  [.2803, 0, .2102, .4333, "Developer", "45 GB", "#B07C86"],
+  [.4905, 0, .299, .4333, "Photos", "64 GB", "#7FA391"],
+  [0, .4333, .36, .5667, "System Data", "108 GB", "#B5A78D"],
+  [.36, .4333, .17, .3315, "Videos", "31 GB", "#C08C6A"],
+  [.36, .7648, .17, .2352, "Documents", "22 GB", "#8DA77A"],
+  [.53, .4333, .13, .421, "macOS", "26 GB", "#A39E92"],
+  [.53, .8543, .13, .1457, "Other", "9 GB", "#B7AF9F"],
+  [.66, .4333, .1295, .3173, "Music", "14 GB", "#A88FB0"],
+  [.66, .7506, .1295, .2494, "Caches", "11 GB", "#C7A46E"],
+  [.7895, 0, .2105, 1, "free", "104 GB free", ""],
+];
+const LAB_W = 70, LAB_H = 44; // a block shows its label only at this size or larger
+const SETTLE = 2600, FADE_END = 4300, STOP = SETTLE + 1500 + 300; // ms; stop drawing once the grains have faded
+
+const $ = (id) => document.getElementById(id);
+let raf = 0, timers = [], lastW = 0;
+
+function tone(h, a) {
+  const n = parseInt(h.slice(1), 16), c = (v) => Math.max(0, Math.min(255, v | 0));
+  return `rgb(${c((n >> 16) + a)},${c(((n >> 8) & 255) + a)},${c((n & 255) + a)})`;
+}
+
+function later(fn, ms, instant) {
+  if (instant) fn();
+  else timers.push(setTimeout(fn, ms));
+}
+
+function run() {
+  const sh = $("sheet"), cv = $("cv"), sk = $("sk"), labs = $("labs"), p1 = $("pen1"), p2 = $("pen2");
+  if (!sh || !cv || !sk || !cv.getContext) return;
+  const ctx = cv.getContext("2d");
+  cancelAnimationFrame(raf);
+  timers.forEach(clearTimeout);
+  timers = [];
+  labs.innerHTML = "";
+  p1.className = p2.className = "pen";
+  p1.innerHTML = p2.innerHTML = "";
+
+  const W = sh.clientWidth, H = sh.clientHeight;
+  if (!W || !H) return;
+  lastW = W;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr);
+  cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sk.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+  const red = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const fade = (s) => (red ? "" : `;transition:opacity ${s}s ease`);
+  const R = BL.map((b) => ({ x: b[0] * W, y: b[1] * H, w: b[2] * W, h: b[3] * H, n: b[4], s: b[5], c: b[6] }));
+  const by = (n) => R.find((r) => r.n === n);
+
+  // sketched outlines (drawn twice, slightly off, like a pencil going over a line) + washes, hidden until the grains settle
+  let svg = `<g id="washes" style="opacity:0${fade(1.6)}">`;
+  R.forEach((r) => {
+    if (!r.c) return;
+    const j = () => (Math.random() - .5) * 5;
+    svg += `<rect x="${r.x + 7 + j()}" y="${r.y + 7 + j()}" width="${Math.max(0, r.w - 14)}" height="${Math.max(0, r.h - 14)}" rx="4" fill="${r.c}" opacity=".78" filter="url(#wash)"/><rect x="${r.x + 8 + j()}" y="${r.y + 8 + j()}" width="${Math.max(0, r.w - 16)}" height="${Math.max(0, r.h - 16)}" rx="4" fill="none" stroke="${tone(r.c, -30)}" stroke-width="2.4" opacity=".35" filter="url(#wash)"/>`;
+  });
+  svg += `</g><g id="lines" fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)" style="opacity:0${fade(1)}">`;
+  R.forEach((r) => {
+    for (let k = 0; k < 2; k++) {
+      const o = k ? 1.2 : 0, j = () => (Math.random() - .5) * 2.2;
+      const x = r.x + 3 + o, y = r.y + 3 + o, w = r.w - 6, h = r.h - 6;
+      svg += `<path d="M${x + j()} ${y + j()} L${x + w + j()} ${y + j()} L${x + w + j()} ${y + h + j()} L${x + j()} ${y + h + j()} Z" stroke-width="${k ? 0.7 : 1.3}" opacity="${k ? .45 : .8}" ${r.c ? "" : 'stroke-dasharray="7 6"'}/>`;
+    }
+  });
+  svg += "</g>";
+  // free space: loose pencil hatching
+  const f = by("free");
+  svg += `<clipPath id="fc"><rect x="${f.x + 8}" y="${f.y + 8}" width="${Math.max(0, f.w - 16)}" height="${Math.max(0, f.h - 16)}"/></clipPath><g id="hatch" clip-path="url(#fc)" stroke="#9A9080" stroke-width=".9" style="opacity:0${fade(1.4)}"><g filter="url(#wob)">`;
+  for (let k = -f.h; k < f.w + f.h; k += 12) svg += `<line x1="${f.x + k}" y1="${f.y}" x2="${f.x + k - f.h}" y2="${f.y + f.h}"/>`;
+  svg += "</g></g>";
+  sk.innerHTML = svg;
+
+  // grains
+  const used = R.filter((r) => r.c), A = used.reduce((s, r) => s + r.w * r.h, 0);
+  const N = Math.round(Math.min(3600, (W * H) / 75)), P = [];
+  used.forEach((r) => {
+    const n = Math.round((N * r.w * r.h) / A);
+    for (let i = 0; i < n; i++) {
+      const tx = r.x + 9 + Math.random() * Math.max(0, r.w - 18), ty = r.y + 9 + Math.random() * Math.max(0, r.h - 18);
+      P.push({
+        sx: Math.random() * W, sy: -30 - Math.random() * H * .8, tx, ty,
+        d: Math.random() * 1000 + (ty / H) * 700, s: .9 + Math.random() * 1.5, j: Math.random() * 6.28,
+        c: tone(r.c, (Math.random() - .5) * 36), a: .65 + Math.random() * .35,
+      });
+    }
+  });
+
+  function reveal() {
+    $("lines").style.opacity = 1;
+    $("hatch").style.opacity = .7;
+    later(() => ($("washes").style.opacity = 1), 300, red);
+    R.forEach((r, i) => {
+      if (r.w < LAB_W || r.h < LAB_H) return;
+      const d = document.createElement("div");
+      d.className = "lab";
+      d.style.left = r.x + 6 + "px";
+      d.style.top = r.y + 5 + "px";
+      d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#8A8172">${r.s}</b>`;
+      labs.appendChild(d);
+      later(() => d.classList.add("on"), 500 + 90 * i, red);
+    });
+    // pen note 1: under System Data, arrow pointing up into it
+    const sd = by("System Data");
+    p1.style.left = sd.x + 18 + "px";
+    p1.style.top = sd.y + sd.h + 18 + "px";
+    p1.innerHTML = '<svg width="40" height="36" viewBox="0 0 40 36" style="left:-4px;top:-38px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M10 34 C 12 22, 16 12, 22 4"/><path d="M14 8 L22 3 L26 12"/></svg>the mystery 108 GB, opened up';
+    // pen note 2: above Photos, arrow curling down into it
+    const ph = by("Photos");
+    p2.innerHTML = 'Grain never touches this one<svg width="30" height="30" viewBox="0 0 30 30" style="right:-24px;top:16px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M4 4 C 14 6, 20 12, 22 24"/><path d="M15 19 L22 26 L27 17"/></svg>';
+    p2.style.left = Math.max(-10, ph.x + ph.w * .45 - 22 - p2.offsetWidth) + "px";
+    p2.style.top = ph.y - 38 + "px";
+    later(() => p1.classList.add("on"), 1300, red);
+    later(() => p2.classList.add("on"), 2100, red);
+  }
+
+  const t0 = performance.now(), D = 2200, ez = (t) => 1 - Math.pow(1 - t, 3);
+  let done = false;
+  function frame(now) {
+    const t = red ? 1e9 : now - t0;
+    ctx.clearRect(0, 0, W, H);
+    const fd = Math.max(0, Math.min(1, (t - 2900) / (FADE_END - 2900)));
+    for (const p of P) {
+      const k = Math.max(0, Math.min(1, (t - p.d) / D)), e = ez(k);
+      let x = p.sx + (p.tx - p.sx) * e;
+      const y = p.sy + (p.ty - p.sy) * e;
+      if (k < 1) x += Math.sin(p.j + t / 450) * (1 - e) * 22;
+      ctx.globalAlpha = p.a * (k < 1 ? .5 + .5 * e : 1 - fd * .55);
+      ctx.fillStyle = p.c;
+      ctx.beginPath();
+      ctx.arc(x, y, p.s, 0, 6.283);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (!done && t > SETTLE) {
+      done = true;
+      reveal();
+    }
+    if (t < STOP) raf = requestAnimationFrame(frame);
+  }
+  if (red) frame(t0);
+  else raf = requestAnimationFrame(frame);
+}
+
+function startGrains() {
+  const sh = $("sheet");
+  if (!sh) return;
+  let started = false;
+  const go = () => {
+    if (started) return;
+    started = true;
+    run();
+    let rt = 0;
+    addEventListener("resize", () => {
+      clearTimeout(rt);
+      rt = setTimeout(() => {
+        if (sh.clientWidth !== lastW) run();
+      }, 200);
+    });
+  };
+  const fontsReady = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+  fontsReady.catch(() => {}).then(() => {
+    if (!("IntersectionObserver" in window)) return go();
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        io.disconnect();
+        go();
+      }
+    });
+    io.observe(sh);
+  });
+}
+
+/* ---------- release and stars ---------- */
+
+// `request` makes the fetch itself, so every URL this page asks for is written out in full below.
+async function getJSON(request) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 4000);
+  try {
+    const res = await request(ctl.signal);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Swap a text node between its unreleased (markup) copy and its data-released copy.
+function setCopy(el, released) {
+  if (!el) return;
+  if (el.dataset.unreleased === undefined) el.dataset.unreleased = el.textContent;
+  el.textContent = released && el.dataset.released ? el.dataset.released : el.dataset.unreleased;
+}
+
+function applyRelease(s) {
+  document.querySelectorAll("[data-download]").forEach((el) => {
+    const label = el.querySelector("[data-dl-label]");
+    if (!label) return; // the nav link always goes to #download
+    el.href = s.url;
+    label.textContent = s.label;
+    setCopy(el.querySelector("[data-dl-note]"), s.released);
+  });
+  const pen = $("dl-pen");
+  if (pen) pen.textContent = s.note;
+  setCopy($("get-intro"), s.released);
+  document.querySelectorAll("[data-when-label]").forEach((el) => (el.hidden = s.released));
+}
+
+async function loadRelease() {
+  const release = await getJSON((signal) => fetch("https://api.github.com/repos/ajayuhjain89/grain/releases/latest", { signal }));
+  let state;
+  try {
+    state = releaseState(release);
+  } catch {
+    state = releaseState(null);
+  }
+  applyRelease(state);
+}
+
+async function loadStars() {
+  const repo = await getJSON((signal) => fetch("https://api.github.com/repos/ajayuhjain89/grain", { signal }));
+  const txt = formatStars(repo && repo.stargazers_count);
+  if (!txt) return;
+  document.querySelectorAll("[data-stars]").forEach((el) => {
+    el.textContent = "· " + txt;
+    el.hidden = false;
+  });
+}
+
+startGrains();
+loadRelease();
+loadStars();

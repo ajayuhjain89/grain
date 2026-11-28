@@ -162,6 +162,11 @@ footer.f{position:relative;z-index:1;display:flex;justify-content:space-between;
   font:400 15px var(--text);color:var(--faint)}
 footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--soft)}
 
+/* reduced motion: the settled map, drawn at once */
+@media (prefers-reduced-motion:reduce){
+  .lab,.pen{transition:none}
+}
+
 /* under 900 px: stack, unstick, 2 by 2 */
 @media (max-width:899px){
   main{grid-template-columns:1fr;min-height:0;padding-top:5vh}
@@ -178,8 +183,8 @@ footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--so
 }
 /* under 700 px: the pen notes in the hero and the margin note hide */
 @media (max-width:699px){
-  header{padding-top:22px}
-  header nav{gap:16px;font-size:14px}
+  header{padding-top:22px;flex-wrap:wrap;gap:8px 14px}
+  header nav{gap:14px;font-size:14px}
   h1{font-size:clamp(46px,13vw,62px)}
   .lede{font-size:19px}
   .pen,.margin-note{display:none}
