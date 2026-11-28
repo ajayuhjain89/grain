@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grain - your Mac's disk, explained</title>
+<meta name="description" content="Grain is a free, open-source Mac app that opens up &quot;System Data&quot; and tells you what's really on your disk. It only ever moves things to the Trash.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Grain - your Mac's disk, explained">
+<meta property="og:description" content="Grain is a free, open-source Mac app that opens up &quot;System Data&quot; and tells you what's really on your disk. It only ever moves things to the Trash.">
+<!-- link previews need an absolute image URL. This one works before the site has a domain; once the Vercel
+     production domain is known, change both image tags to https://<domain>/img/og.jpg and add og:url -->
+<meta property="og:image" content="https://raw.githubusercontent.com/ajayuhjain89/grain/main/site/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A hand-drawn map of a Mac's disk, with System Data as the biggest block.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Grain - your Mac's disk, explained">
+<meta name="twitter:description" content="Grain is a free, open-source Mac app that opens up &quot;System Data&quot; and tells you what's really on your disk. It only ever moves things to the Trash.">
+<meta name="twitter:image" content="https://raw.githubusercontent.com/ajayuhjain89/grain/main/site/img/og.jpg">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script>if ("scrollRestoration" in history) history.scrollRestoration = "manual";</script>
+<script type="module" src="/main.js"></script>
+</head>
+<body>
+  <!-- displacement filter: makes clean SVG strokes wobble like pencil -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <!-- uneven stamp ink: speckled gaps and a slightly rough edge, drawn once (the stamp never moves) -->
+    <filter id="ink" x="-5%" y="-10%" width="110%" height="120%"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="5" result="n"></feTurbulence><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -2.2 2" result="m"></feColorMatrix><feComposite in="SourceGraphic" in2="m" operator="in" result="c"></feComposite><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="9" result="w"></feTurbulence><feDisplacementMap in="c" in2="w" scale="2.6"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
+
+  <header>
+    <a class="word" href="#">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="#inside">How it works</a><a href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <div class="hero">
+    <section>
+      <h1>Your Mac's disk, <span class="u">explained.<svg viewBox="0 0 300 30" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M3 18 C 60 9, 140 7, 220 12 S 290 16, 297 11" fill="none" stroke="#C7853F" stroke-width="9" stroke-linecap="round" opacity=".55" filter="url(#wob)"></path><path d="M14 24 C 90 17, 170 16, 262 21" fill="none" stroke="#C7853F" stroke-width="4" stroke-linecap="round" opacity=".4" filter="url(#wob)"></path></svg></span></h1>
+      <p class="lede">System Settings calls 108 GB of your Mac <q>System Data</q> and leaves it at that. Grain opens it up, tells you what each thing is, and only ever moves things to the Trash, <em>so you can always put them back.</em></p>
+      <div class="get">
+        <a class="btn" href="https://github.com/ajayuhjain89/grain" data-download><b data-dl-label>Get notified at launch</b><small data-dl-note data-released="for macOS 15 and up, Apple Silicon or Intel">for macOS 15 and up, Apple Silicon or Intel</small></a>
+        <div class="alt">or <a href="https://github.com/ajayuhjain89/grain">star it on GitHub</a> <span data-stars hidden></span></div>
+      </div>
+      <div class="scrib">
+        <svg width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="#8A5A2B" stroke-width="1.8" stroke-linecap="round" filter="url(#wob)" aria-hidden="true" focusable="false"><path d="M30 22 C 22 20, 12 14, 6 5"></path><path d="M3 13 L6 4 L14 8"></path></svg>
+        <a id="dl-pen" href="#download">first release is on its way. watch the repo to hear about it</a>
+      </div>
+    </section>
+
+    <section class="art" aria-label="An example Mac">
+      <div class="sheet" id="sheet" role="img" aria-label="A hand-drawn map of an example Mac's 494 GB disk. System Data is the biggest block at 108 GB, then Photos 64 GB, Apps 60 GB, Developer 45 GB, Videos 31 GB, macOS 26 GB, Documents 22 GB, Music 14 GB, Caches 11 GB and Other 9 GB, with 104 GB free.">
+        <canvas id="cv"></canvas>
+        <div class="washes" id="skw" aria-hidden="true"></div>
+        <svg class="sk" id="sk" preserveAspectRatio="none" aria-hidden="true" focusable="false"></svg>
+        <div id="labs"></div>
+        <div class="pen" id="pen1"></div>
+        <div class="pen" id="pen2"></div>
+      </div>
+      <p class="cap">an example Mac</p>
+    </section>
+  </div>
+
+<!-- 1. THE PROBLEM -->
+<section class="sec s1">
+  <h2 class="big">Your Mac is full. System Settings shrugs.</h2>
+  <div class="settings" data-sketch="3" data-r="10">
+    <div class="hd">Macintosh HD <span>390 GB of 494 GB used</span></div>
+    <div class="sbar">
+      <i style="width:12.15%;background:#7690B3"></i><i style="width:12.96%;background:#7FA391"></i><i style="width:4.45%;background:#8DA77A"></i><i style="width:9.11%;background:#B07C86"></i><i style="width:6.28%;background:#C08C6A"></i>
+      <i style="width:2.83%;background:#A88FB0"></i><i style="width:2.23%;background:#C7A46E"></i><i style="width:1.82%;background:#B7AF9F"></i><i style="width:5.26%;background:#A39E92"></i><i style="width:21.86%;background:#C9C1B1"></i><i style="width:21.05%;background:#F1EBDF"></i>
+    </div>
+    <div class="skey"><span style="--c:#7690B3">Applications</span><span style="--c:#7FA391">Photos</span><span style="--c:#8DA77A">Documents</span><span style="--c:#B07C86">Developer</span><span style="--c:#C08C6A">Videos</span><span style="--c:#A88FB0">Music</span><span style="--c:#C7A46E">Caches</span><span style="--c:#B7AF9F">Other</span><span style="--c:#A39E92">macOS</span><span style="--c:#C9C1B1">System Data</span></div>
+  </div>
+  <div class="ask">
+    <svg width="60" height="48" viewBox="0 0 60 48" fill="none" stroke="#8A5A2B" stroke-width="2" stroke-linecap="round" filter="url(#wob)" aria-hidden="true" focusable="false"><path d="M8 44 C 20 30, 36 20, 52 6"></path><path d="M40 6 L53 5 L51 18"></path></svg>
+    <span class="pen-s">108 GB of ... what, exactly?</span>
+  </div>
+</section>
+
+<!-- 2. WHAT GRAIN SHOWS -->
+<section class="sec s2" id="inside">
+  <div class="stick">
+    <div class="eyebrow">Inside "System Data"</div>
+    <h2 class="big">Every piece, named and explained.</h2>
+    <p class="prose" style="margin-top:24px">Grain walks the whole disk, 190 GB in about 25 seconds on an M1, and tells you what each thing is, which app it belongs to, and <b>what happens if you remove it</b>. Nothing is marked safe just because it's old.</p>
+  </div>
+  <div class="guide">
+    <div class="item"><h3>Xcode build data</h3><span class="sz">27 GB</span><p>DerivedData and old archives. Xcode rebuilds what it needs the next time you build, so this is safe to clear.</p><div><span class="tag safe">Safe to clean</span></div>
+      <span class="margin-note" style="right:96px;top:-6px;transform:rotate(-3deg);width:auto">the easy win</span></div>
+    <div class="item"><h3>Docker's virtual disk</h3><span class="sz">21 GB</span><p>Every container image and volume lives in one big file. Old images you no longer run can be cleared from inside Docker.</p><div><span class="tag rev">Review first</span></div></div>
+    <div class="item"><h3>Time Machine snapshots</h3><span class="sz">14 GB</span><p>Local copies macOS keeps between backups. They count as "used" but macOS removes them on its own when space runs low.</p><div><span class="tag keep">macOS handles this</span></div></div>
+    <div class="item"><h3>iOS simulators</h3><span class="sz">9.4 GB</span><p>Three simulator runtimes for iOS versions you haven't opened in a year.</p><div><span class="tag safe">Safe to clean</span></div></div>
+    <div class="item"><h3>Slack's cache</h3><span class="sz">2.6 GB</span><p>Comes back as you use Slack. Grain notices when a cache keeps returning and tells you, so you don't clean it every week.</p><div><span class="tag rev">Comes back</span></div></div>
+  </div>
+</section>
+
+<!-- A. THREE WAYS TO LOOK -->
+<section class="sec sl">
+  <h2 class="big">Three ways to look at the same disk.</h2>
+  <div class="lenses">
+    <figure><svg class="mini" viewBox="0 0 320 232" role="img" aria-label="By type: System Data 108 GB, Photos 64 GB, Apps 60 GB, Developer 45 GB, Videos and the rest, with free space hatched."><g fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round"><clipPath id="h1"><rect x="262" y="128" width="48" height="94"/></clipPath><g clip-path="url(#h1)" stroke="#9A9080" stroke-width=".8" opacity=".7"><path d="M150 122L44.6 228"/><path d="M160.4 122L54.7 228"/><path d="M170.1 122L63.6 228"/><path d="M180.5 122L73.3 228"/><path d="M190.7 122L84.5 228"/><path d="M199.6 122L94.4 228"/><path d="M209.5 122L104.1 228"/><path d="M219.4 122L114 228"/><path d="M230.5 122L124.4 228"/><path d="M239.8 122L134 228"/><path d="M249.8 122L144.2 228"/><path d="M260.4 122L154.6 228"/><path d="M269.7 122L163.6 228"/><path d="M280.7 122L174.7 228"/><path d="M289.8 122L184.2 228"/><path d="M299.9 122L193.3 228"/><path d="M310.2 122L204 228"/><path d="M319.3 122L213.5 228"/><path d="M330.6 122L224.7 228"/><path d="M339.9 122L234.2 228"/><path d="M350.5 122L243.4 228"/><path d="M360.5 122L254.1 228"/><path d="M370.3 122L263.7 228"/><path d="M380.3 122L273.5 228"/><path d="M389.3 122L284.7 228"/><path d="M399.7 122L294.7 228"/><path d="M410.4 122L303.9 228"/><path d="M420.3 122L313.6 228"/></g><rect x="9.3" y="10.8" width="116" height="212" rx="3" fill="#B5A78D" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M6.4 6.1L130.9 6.9L129.8 226.1L5.8 225Z" stroke-width="1.3" opacity="0.85"/><path d="M6 6.6L130.1 7.8L131.4 226.6L6.7 225.9Z" stroke-width="0.7" opacity="0.45"/><text x="13" y="24" class="ml">System Data</text><text x="13" y="41" class="ms">108 GB</text><rect x="139.4" y="10.7" width="90" height="106" rx="3" fill="#7FA391" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M133.6 6.7L232.9 6.7L232.2 121.1L134.2 120.1Z" stroke-width="1.3" opacity="0.85"/><path d="M135.4 7.1L233.4 6.5L233 120.9L135.1 121.2Z" stroke-width="0.7" opacity="0.45"/><text x="141" y="24" class="ml">Photos</text><text x="141" y="41" class="ms">64 GB</text><rect x="241.2" y="8.9" width="70" height="106" rx="3" fill="#7690B3" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M236.3 5.2L314.7 6.2L314.5 119L236.6 118.9Z" stroke-width="1.3" opacity="0.85"/><path d="M236.5 7.1L314.4 7.6L315.1 120.8L237.7 121.9Z" stroke-width="0.7" opacity="0.45"/><text x="243" y="24" class="ml">Apps</text><text x="243" y="41" class="ms">60 GB</text><rect x="139.4" y="127.5" width="58" height="94" rx="3" fill="#B07C86" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M134.8 124.6L200.7 124.7L199.6 226.6L133.4 225.1Z" stroke-width="1.3" opacity="0.85"/><path d="M134.2 125.8L201.4 125.4L201 226.1L134.3 227.1Z" stroke-width="0.7" opacity="0.45"/><text x="141" y="142" class="ml">Developer</text><text x="141" y="159" class="ms">45 GB</text><rect x="206.4" y="128.4" width="42" height="52" rx="3" fill="#C08C6A" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M204.8 124L254.9 123.6L255.1 184L204.7 184.1Z" stroke-width="1.3" opacity="0.85"/><path d="M205 124.1L255.8 124.6L254.2 186.1L205 185.8Z" stroke-width="0.7" opacity="0.45"/><rect x="207.9" y="193.9" width="42" height="30" rx="3" fill="#A88FB0" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M203.1 188.3L253 188L253.2 225.8L204.3 225.9Z" stroke-width="1.3" opacity="0.85"/><path d="M205.2 188.4L255.5 189.8L255.6 226L204.3 226.9Z" stroke-width="0.7" opacity="0.45"/><path d="M257.2 123.7L314.6 123.3L313.3 226L258.4 225.3Z" stroke-width="1.3" opacity="0.85" stroke-dasharray="6 5"/><path d="M258.6 124.4L314 124.4L314.8 226.1L257.9 227.7Z" stroke-width="0.7" opacity="0.45" stroke-dasharray="6 5"/></g></svg><figcaption><b>By type</b>Photos, Apps, Developer, System Data. What kind of thing is filling it.</figcaption></figure>
+    <figure><svg class="mini" viewBox="0 0 320 232" role="img" aria-label="By app: Photos 64 GB, Xcode 52 GB with its build data, Docker 31 GB with its virtual disk, then Spotify, Chrome and Slack."><g fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round"><rect x="10.1" y="10" width="138" height="118" rx="3" fill="#7690B3" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M6.4 6.2L152.4 5.5L151.3 131.3L6 131.8Z" stroke-width="1.3" opacity="0.85"/><path d="M7.5 6.7L152.7 7.3L152.9 132.4L7.8 133.7Z" stroke-width="0.7" opacity="0.45"/><path d="M9.6 91.7L148.5 91.6" stroke-width=".8" opacity=".5" stroke-dasharray="3 4"/><text x="13" y="24" class="ml">Xcode</text><text x="13" y="41" class="ms">52 GB</text><rect x="160" y="11.8" width="150" height="118" rx="3" fill="#7FA391" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M156.5 6.9L314.3 6.5L313.3 132.2L155.9 132.5Z" stroke-width="1.3" opacity="0.85"/><path d="M156.6 6L314.2 6L315.8 132.1L156 132.9Z" stroke-width="0.7" opacity="0.45"/><text x="163" y="24" class="ml">Photos</text><text x="163" y="41" class="ms">64 GB</text><rect x="11.1" y="138.8" width="98" height="82" rx="3" fill="#9FB0C4" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M5.9 136.2L112.1 135.9L111.1 226.8L7 225Z" stroke-width="1.3" opacity="0.85"/><path d="M7.3 137.8L112.6 137.1L112.2 226.7L8 226.1Z" stroke-width="0.7" opacity="0.45"/><path d="M69.8 139.8L69.8 222.2" stroke-width=".8" opacity=".5" stroke-dasharray="3 4"/><text x="13" y="154" class="ml">Docker</text><text x="13" y="171" class="ms">31 GB</text><rect x="120.3" y="140.5" width="64" height="82" rx="3" fill="#C7A46E" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M115.2 135.2L187.1 135.7L187.7 226.5L116.5 226.2Z" stroke-width="1.3" opacity="0.85"/><path d="M116.3 136.6L188.9 137.2L188.9 226.1L116.6 226.2Z" stroke-width="0.7" opacity="0.45"/><text x="123" y="154" class="ml">Chrome</text><text x="123" y="171" class="ms">8 GB</text><rect x="196" y="138.7" width="54" height="82" rx="3" fill="#8DA77A" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M191.3 135L253.8 136.4L253.6 226.4L192.1 225.3Z" stroke-width="1.3" opacity="0.85"/><path d="M192.1 138L255.4 138L255.8 225.9L193.4 226.4Z" stroke-width="0.7" opacity="0.45"/><text x="199" y="154" class="ml">Spotify</text><text x="199" y="171" class="ms">9 GB</text><rect x="263.2" y="139.2" width="48" height="38" rx="3" fill="#B07C86" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M258.1 136.3L313.2 135.4L315 182.3L257.3 181.9Z" stroke-width="1.3" opacity="0.85"/><path d="M258.5 137.4L316.1 138L315.9 184L259.2 182.6Z" stroke-width="0.7" opacity="0.45"/><text x="265" y="154" class="ml">Slack</text><rect x="263.8" y="189.8" width="48" height="32" rx="3" fill="#A88FB0" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M257.1 186L313.6 186.1L313.6 226.2L259.1 225.4Z" stroke-width="1.3" opacity="0.85"/><path d="M258.9 188L316 187.8L313.9 227.1L259.4 227.8Z" stroke-width="0.7" opacity="0.45"/></g></svg><figcaption><b>By app</b>Each app with its data, caches and leftovers, all in one block.</figcaption></figure>
+    <figure><svg class="mini" viewBox="0 0 320 232" role="img" aria-label="By age: 96 GB not opened in over a year, shown in amber, then what was opened this year, this month and this week."><g fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round"><rect x="11.7" y="8.2" width="108" height="212" rx="3" fill="#D49352" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M6.8 6.8L121.4 6.6L121 225.4L6.4 226.2Z" stroke-width="1.3" opacity="0.85"/><path d="M8 8L123.9 7.7L123.2 226.5L7.8 226.3Z" stroke-width="0.7" opacity="0.45"/><text x="13" y="24" class="ml">a year+</text><text x="13" y="41" class="ms">96 GB</text><rect x="129.8" y="10.8" width="98" height="128" rx="3" fill="#C7A46E" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M125.5 5.9L231 5L231.4 141.3L126.4 142.5Z" stroke-width="1.3" opacity="0.85"/><path d="M126.2 7.8L232.8 7.1L234 142.2L126.9 143.9Z" stroke-width="0.7" opacity="0.45"/><text x="133" y="24" class="ml">this year</text><text x="133" y="41" class="ms">71 GB</text><rect x="238.3" y="10.6" width="70" height="70" rx="3" fill="#C7A46E" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M237 5.7L313.8 5.5L313.6 84.8L237 84Z" stroke-width="1.3" opacity="0.85"/><path d="M235.9 8L315.9 7.2L315.7 86L236 84Z" stroke-width="0.7" opacity="0.45"/><rect x="239.3" y="90.4" width="70" height="46" rx="3" fill="#D49352" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M236.8 88.9L314.9 87.3L314.6 143L235.2 142.6Z" stroke-width="1.3" opacity="0.85"/><path d="M237 89.5L314.6 89.8L316.1 143L236.6 142.3Z" stroke-width="0.7" opacity="0.45"/><rect x="128.5" y="151.4" width="80" height="72" rx="3" fill="#8DA77A" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M125.2 145.5L214.3 145.4L214.6 225.6L125 226.5Z" stroke-width="1.3" opacity="0.85"/><path d="M126.7 147.7L215 146.4L215.3 226.9L126 228Z" stroke-width="0.7" opacity="0.45"/><text x="133" y="164" class="ml">this week</text><text x="133" y="181" class="ms">38 GB</text><rect x="221.7" y="149.6" width="88" height="72" rx="3" fill="#8DA77A" stroke="none" opacity=".8" filter="url(#wash)"/><path d="M218.6 145.6L315 146.1L313.4 225L217.2 225.2Z" stroke-width="1.3" opacity="0.85"/><path d="M219.6 146.1L315.7 146.6L315.2 227.2L218.2 226.6Z" stroke-width="0.7" opacity="0.45"/><text x="225" y="164" class="ml">this month</text></g></svg><figcaption><b>By age</b>What you haven't opened in a year, at a glance.</figcaption></figure>
+  </div>
+  <p class="pen-s lens-note">click any block to zoom in. <span class="key">⌘K</span> finds any file</p>
+</section>
+
+<!-- B. SUGGESTIONS -->
+<section class="sec sg">
+  <div class="sug-wrap">
+    <div class="sug" data-sketch="11" data-r="10">
+      <p class="st">Xcode DerivedData · 17 GB</p>
+      <dl>
+        <div><dt>What it is</dt><dd>build files Xcode makes while compiling</dd></div>
+        <div><dt>If you remove it</dt><dd>Xcode rebuilds it on the next build</dd></div>
+        <div><dt>Comes back</dt><dd>yes, as you build</dd></div>
+        <div class="sure"><dt>How sure</dt><dd>Sure</dd></div>
+      </dl>
+      <p class="pen-s sug-note"><svg width="44" height="22" viewBox="0 0 44 22" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true" focusable="false"><path d="M42 14 C 30 18, 17 15, 5 11"></path><path d="M11 4 L4 11 L12 17"></path></svg>never guesses on age alone</p>
+      <div class="acts" aria-hidden="true"><span class="fbtn">Move to Trash</span><span class="fkeep">Keep</span></div>
+    </div>
+  </div>
+  <div class="sg-text">
+    <h2 class="big">Suggestions that show their working.</h2>
+    <p class="prose">Every suggestion says what the item is, what happens if it goes, whether it comes back and how sure Grain is. When you press <b>Keep</b> or <b>Not now</b>, Grain learns what matters to you and leaves it be. Nothing is marked safe just because it's old.</p>
+  </div>
+</section>
+
+<!-- 3. THE PROMISE -->
+<section class="sec s3">
+  <div class="letter">
+    <h2>Grain never deletes anything.</h2>
+    <p>When you clean something up, Grain moves it to the Trash, the same way Finder does. So <b>Put Back</b> works, and nothing is really gone until you empty the Trash yourself.</p>
+    <p>Every cleanup is written down in a history you can undo. Your documents, photos and anything personal are never ticked for you.</p>
+    <p>And Grain never talks to the internet. There's no account and nothing that tracks you. What it learns about your disk stays on your Mac.</p>
+    <div class="sig">- Grain</div>
+    <svg class="trash" viewBox="0 0 140 150" fill="none" stroke="#3B362F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)" role="img" aria-label="A sketched bin, with an arrow coming back out of it labelled put back">
+      <path d="M28 40 L112 40 L104 140 L36 140 Z" fill="#E7DFCF"></path><path d="M20 40 L120 40"></path><path d="M56 28 L84 28 L86 40 L54 40 Z"></path>
+      <path d="M52 58 L56 124"></path><path d="M70 58 L70 124"></path><path d="M88 58 L84 124"></path>
+      <path d="M118 18 C 100 2, 70 4, 60 20" stroke="#8A5A2B"></path><path d="M68 10 L60 21 L73 25" stroke="#8A5A2B"></path>
+      <text x="74" y="0" font-family="Nanum Pen Script" font-size="22" fill="#8A5A2B" stroke="none">put back</text>
+    </svg>
+  </div>
+</section>
+
+<!-- C. THE REAL APP -->
+<section class="sec ss">
+  <h2 class="big">This is what it looks like.</h2>
+  <p class="ss-sub">Taken on a made-up demo Mac, so the numbers are invented and nobody's files are in them.</p>
+  <div class="photos">
+    <figure class="ph"><button type="button" class="ph-open"><span class="vh">View full size: </span><img src="/img/app-map.jpg" srcset="/img/app-map-1000.jpg 1000w, /img/app-map.jpg 2000w" sizes="(max-width:699px) 92vw, (min-width:1400px) 1180px, 90vw" width="2000" height="1310" loading="lazy" decoding="async" alt="Grain's disk map: the whole 494 GB disk as coloured blocks by type, Videos, Photos and Apps the biggest, free space hatched on the right and a summary of the disk beside it."></button><figcaption>the whole disk, one map</figcaption></figure>
+    <figure class="ph"><button type="button" class="ph-open"><span class="vh">View full size: </span><img src="/img/app-suggestions.jpg" srcset="/img/app-suggestions-1000.jpg 1000w, /img/app-suggestions.jpg 2000w" sizes="(max-width:699px) 92vw, (min-width:1400px) 1180px, 90vw" width="2000" height="1310" loading="lazy" decoding="async" alt="Grain's Suggestions screen: 48 GB you could free, split into Safe to clean, led by Xcode DerivedData at 17 GB, and Review first, where each item says how sure Grain is."></button><figcaption>48 GB to free, with reasons</figcaption></figure>
+    <figure class="ph"><button type="button" class="ph-open"><span class="vh">View full size: </span><img src="/img/app-health.jpg" srcset="/img/app-health-1000.jpg 1000w, /img/app-health.jpg 2000w" sizes="(max-width:699px) 92vw, (min-width:1400px) 1180px, 90vw" width="2000" height="1310" loading="lazy" decoding="async" alt="Grain's Storage Health screen: one thing looks unusual, Docker grew 14 GB since Monday when it usually grows about 1 GB a week, with a chart of the last 12 weeks and a forecast of full in about 5 months."></button><figcaption>it noticed Docker growing</figcaption></figure>
+  </div>
+  <dialog class="viewer" aria-label="Screenshot, full size"><form method="dialog"><button class="vclose">Close</button></form><div class="vscroll"><img alt=""></div></dialog>
+</section>
+
+<!-- 4. OVER TIME -->
+<section class="sec s4">
+  <div class="card" data-sketch="5" data-r="12">
+    <p class="ct">Docker grew much faster than usual</p>
+    <p>Docker grew 16 GB since Wednesday. It usually grows about 1 GB a week.</p>
+    <div class="bars" aria-hidden="true">
+      <i style="height:9%"></i><i style="height:12%"></i><i style="height:8%"></i><i style="height:11%"></i><i style="height:10%"></i><i style="height:7%"></i>
+      <i style="height:13%"></i><i style="height:9%"></i><i style="height:11%"></i><i style="height:10%"></i><i style="height:12%"></i><i class="hi" style="height:94%"></i>
+      <div class="usual" style="bottom:10%"><span>a usual week</span></div>
+    </div>
+    <div class="axis"><span>September</span><span>this week</span></div>
+  </div>
+  <div>
+    <div class="eyebrow">While it runs</div>
+    <h2 class="big">It notices when something's off.</h2>
+    <p class="prose" style="margin-top:24px">Grain watches the disk quietly, learns how it usually grows, and tells you when something jumps, like a runaway cache or a build folder that keeps piling up.</p>
+  </div>
+</section>
+
+<!-- D. MENU BAR -->
+<section class="sec sm">
+  <div class="mbar" aria-hidden="true">
+    <span class="mb-l"><b>Finder</b> File Edit View Go</span>
+    <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" focusable="false"><path d="M0 4.2L50 3.6L100 4.6L150 3.9L200 4.4L250 3.4L300 4.1L350 4.8L400 3.7L450 4.2L500 3.5L550 4.4L600 4.7L650 3.8L700 4.3L750 3.6L800 4.5L850 4L900 3.5L950 4.4L1000 4" stroke-width="1.3" opacity=".8"></path></svg>
+    <span class="mb-r"><svg class="gauge" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3B362F" stroke-linecap="round" focusable="false"><path d="M19.1 16.9Q17.3 19 14.7 20Q12.1 21 9.4 20.3Q6.6 19.7 5.1 17.3Q3.7 14.8 3.4 12Q3.1 9.3 4.9 7.1Q6.7 5 9.3 3.9Q11.9 2.9 14.6 3.7Q17.4 4.4 19 6.7Q20.6 9.1 21.2 11.6Q21.8 14.2 19.5 16.6" stroke-width="1.7"></path><path d="M12 12 L17.5 8" stroke-width="1.6"></path><circle cx="20.5" cy="3.8" r="3.2" fill="#D49352" stroke="#F1EBDF" stroke-width="1.2"></circle></svg>Fri 9:41</span>
+  </div>
+  <div class="sm-text">
+    <h2 class="big">It stays out of the way.</h2>
+    <p class="prose">Close the window and Grain keeps going in the menu bar, using about <b>1.8% of your CPU</b>. A small gauge there shows how full the disk is, with an amber dot when space runs low or something looks unusual. Notifications come only if you ask for them, and Grain asks once, never at launch.</p>
+  </div>
+  <div class="pop" data-sketch="17" data-r="12">
+    <p class="pf"><b>88 GB</b> free</p>
+    <span class="pbar" aria-hidden="true"><i></i></span>
+    <p class="prow">Grew this week <b>+16 GB</b>, mostly Docker</p>
+    <p class="prow warn">1 thing looks unusual</p>
+    <ul>
+      <li>Xcode DerivedData<span>17 GB</span></li>
+      <li>Docker images not in use<span>5.8 GB</span></li>
+      <li>App caches<span>4.5 GB</span></li>
+    </ul>
+    <p class="popen">Open Grain</p>
+  </div>
+</section>
+
+<!-- 5. MEASURED -->
+<section class="sec s5">
+  <div class="eyebrow">Measured on an M1 Mac with 8 GB of memory</div>
+  <h2 class="big" style="max-width:16ch">Fast enough to forget it's there.</h2>
+  <span class="pen-s">yes, the 8 GB one</span>
+  <div class="nb">
+    <div><b>24 s</b><span>to map 2.3 million files, 190 GB</span></div>
+    <div><b>36 ms</b><span>to take in a burst of changes across 1,000 folders</span></div>
+    <div><b>1.8%</b><span>average CPU in the menu bar, 0% most of the time</span></div>
+    <div><b>0</b><span>network connections, ever</span></div>
+  </div>
+  <p class="small">Medians from Grain's own test suite and from the app on a real disk. The scan uses about 280 MB of memory at its peak. How these were measured is written up in the repository, numbers that didn't flatter us included.</p>
+</section>
+
+<!-- E. COMMAND LINE -->
+<section class="sec sc">
+  <div class="sc-head">
+    <h2 class="big">And a command line, for scripts.</h2>
+    <p class="prose">The <code>grain</code> tool runs the same engine as the app, so a script sees exactly what you'd see. Try <code>grain scan</code>, <code>grain junk</code>, <code>grain dupes</code>, <code>grain suggestions</code> or <code>grain health</code>, and add <code>--json</code> to any of them.</p>
+  </div>
+  <div class="term" data-sketch="23" data-r="10">
+    <svg class="lights" width="56" height="20" viewBox="0 0 56 20" fill="none" stroke="#3B362F" stroke-width="1.2" aria-hidden="true" focusable="false"><path d="M13.8 12.8Q13.2 14.2 11.6 14.7Q10.1 15.2 8.7 14.5Q7.3 13.8 6.5 12.6Q5.6 11.5 5.2 10Q4.9 8.4 5.9 7.1Q6.9 5.8 8.4 5.6Q9.9 5.3 11.5 5.5Q13.1 5.7 14 7Q14.9 8.3 15.1 9.6Q15.3 10.8 14.2 12.5"></path><path d="M31.7 12.6Q30.8 13.8 29.4 14.4Q28.1 15 26.6 14.6Q25.1 14.2 24.1 12.9Q23.1 11.7 23.1 10.1Q23 8.5 24 7.2Q25 6 26.5 5.3Q27.9 4.7 29.3 5.4Q30.7 6.2 31.6 7.3Q32.5 8.5 32.9 9.6Q33.3 10.8 32.1 12.3"></path><path d="M49.7 12.6Q48.8 13.8 47.4 14.3Q46.1 14.8 44.7 14.3Q43.3 13.8 42.4 12.7Q41.6 11.5 41.2 10Q40.9 8.4 42.1 7.3Q43.2 6.2 44.6 5.4Q45.9 4.6 47.5 5.1Q49.1 5.6 50 7Q50.8 8.4 51.1 9.6Q51.4 10.8 50.1 12.3"></path></svg>
+<pre><span class="pr">$</span> grain health
+1 thing looks unusual
+
+Docker grew 16 GB since Wednesday
+  It usually grows about 1 GB a week.
+  Grew: 16 GB (since Wednesday)
+  Usually: 1 GB a week (over 6 weeks)
+
+Not filling up soon</pre>
+  </div>
+</section>
+
+<!-- F. OPEN SOURCE: the words on the left, a real rule from the repo on the right -->
+<section class="sec so">
+  <div class="so-text">
+    <h2 class="big">Every line of it is on GitHub.</h2>
+    <p class="prose">Grain is MIT licensed and built with Rust and SwiftUI. Contributions are welcome, from a better cleanup rule to a whole feature.</p>
+    <p class="so-links"><a href="https://github.com/ajayuhjain89/grain">Read the code</a><a href="https://github.com/ajayuhjain89/grain/blob/main/CONTRIBUTING.md">How to contribute</a></p>
+    <p class="pen-s so-stars" data-stars="{n} stars on GitHub so far" hidden></p>
+  </div>
+  <figure class="printout" aria-label="A printout of one real cleanup rule from Grain's repository, rules/caches.toml">
+    <div class="pt-sheet">
+      <span class="pt-tab">rules/caches.toml</span>
+      <span class="pt-shadow" aria-hidden="true"></span>
+      <div class="pt-paper"><pre><span class="l"><span class="h">[[rule]]</span></span><span class="l"><span class="k">id</span> = <span class="s">"caches.app_caches"</span></span><span class="l"><span class="k">title</span> = <span class="s">"App caches"</span></span><span class="l"><span class="hit"><span class="k">safety</span> = <span class="s">"safe"</span><svg class="ring" viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M10.3 25L12.1 22.7L14 20.6L16.5 18.2L19.5 16.3L24.3 14.5L29.2 12.5L35.9 11.3L42.4 9.5L49.6 8.1L56.8 7L65.2 6.2L73.6 5.8L81.9 5.3L90.3 4.8L98.8 4.9L107.3 5.2L115.2 5.9L123.2 6.6L130.9 7.3L138.5 8.1L145.9 8.8L153.2 10.1L159.9 11.1L166.5 12.7L172.2 14.5L177.9 16L182.3 18.1L186.8 19.9L189.9 21.9L193 24.1L194.3 26.5L195.9 28.6L195.8 31L195.5 33.2L192.8 35.4L190.1 37.6L186.6 39.6L183.1 41.7L177.5 43.2L172.1 45.1L166.5 46.6L161 48.4L154 49.4L146.9 50.6L140 52.1L132.9 52.9L125 53.6L117.1 54.4L108.7 55L100.4 55.2L91.8 55.6L83.2 55.1L74.6 54.9L66.1 54.2L58.4 53.1L50.8 52L43.7 50.9L36.7 49.4L31.4 47.5L26.1 45.7L22.3 43.8L18.6 41.7L16.1 39.4L13.2 37.5L11.2 35.4L9.2 33.3L8.9 31.1L9.4 28.9L9.8 26.7L10.4 24.5L12.5 22.5L14.2 20.2L17.6 18.4L20.6 16L25.4 14.4L29.9 12.1"/></svg></span><span class="pen-s why"><svg width="40" height="24" viewBox="0 0 40 24" aria-hidden="true" focusable="false"><path d="M38 6L32.9 8.8L28 12L21.9 13.3L16 15L10.5 14.8L5 14"/><path d="M11 8L7.7 11.2L4 14L7.5 16.9L11 20"/></svg>you can read exactly why</span></span><span class="l"><span class="k">explanation</span> = <span class="s">"Files apps keep to start and load faster; each app makes them again as it needs them."</span></span><span class="l"><span class="k">consequence</span> = <span class="s">"Apps may open a little slower the first time, while they rebuild their caches."</span></span><span class="l"><span class="k">comes_back</span> = <span class="s">"automatically"</span></span><span class="l"><span class="k">evidence</span> = [<span class="s">"rule"</span>]</span><span class="l"><span class="k">stays</span> = <span class="s">"The apps themselves, your settings, your documents and your sign-ins"</span></span><span class="l"><span class="k">action</span> = <span class="s">"trash"</span></span><span class="l"><span class="k">match</span> = { path_glob = <span class="s">"~/Library/Caches/*"</span>, not_macos = true }</span></pre></div>
+      <span class="pt-fold" aria-hidden="true"></span>
+      <svg class="stamp" viewBox="0 0 150 86" role="img" aria-label="Stamped MIT" focusable="false"><g filter="url(#ink)"><path d="M133.9 5.2L136.7 6.2L139.8 6.3L142 8.1L143.5 10.5L144.6 13.3L144.8 16.2L145.3 27L145.4 37.7L145.4 48.4L145.4 59.1L144.9 69.8L143.9 72.6L143.8 75.6L141.5 77.5L139.4 79.7L136.9 80.7L134.2 80.9L124.3 80.7L114.5 80.6L104.7 80.7L94.8 80.8L85 80.9L75.2 80.8L65.3 80.9L55.5 80.8L45.7 80.8L35.8 80.7L26 80.9L16.2 81.1L13.6 79.7L10.7 79.3L8.4 77.5L6.2 75.6L5.2 72.9L4.9 70.1L4.6 59.3L4.8 48.4L4.8 37.5L4.9 26.7L5.2 15.8L6.1 13.1L6.2 10.2L8.3 8.2L10.6 6.6L13.2 5.7L15.9 5.1L26.2 5.3L36.5 5.6L46.9 5.7L57.2 5.8L67.5 5.8L77.9 5.8L88.2 5.7L98.5 5.6L108.9 5.4L119.2 5.4L129.5 5.4" fill="none" stroke-width="4.2"/><path d="M131.2 12.3L133 12.6L134.8 13.1L135.7 14.7L137.3 15.7L137.7 17.3L138.1 19L137.7 28.7L137.7 38.3L137.6 47.9L137.7 57.6L137.8 67.2L137.6 68.9L137 70.4L135.4 71.6L134.4 73.2L132.8 73.6L131.2 73.8L121 73.6L110.8 73.5L100.6 73.6L90.4 73.9L80.2 73.9L70 74.2L59.8 74.2L49.6 74.2L39.5 74.3L29.3 74.2L19.1 74.1L17.4 73.2L15.6 73.2L14.6 71.7L13.1 70.8L13 68.9L12 67.2L11.7 57.6L11.7 47.9L11.7 38.2L11.8 28.5L12.1 18.9L12.3 17L12.9 15.2L14.2 13.9L15.7 12.7L17.5 12.5L19.1 11.9L29 11.9L38.8 12L48.7 12.1L58.6 12.2L68.4 12.3L78.3 12.4L88.1 12.5L98 12.4L107.8 12.5L117.7 12.3L127.5 12.1" fill="none" stroke-width="1.6"/><text x="75" y="60" text-anchor="middle">MIT</text></g></svg>
+    </div>
+    <ul class="tree pen-s">
+      <li><b>core/</b> the engine</li>
+      <li><b>app/</b> the Mac app</li>
+      <li><b>rules/</b> every cleanup rule</li>
+    </ul>
+  </figure>
+</section>
+
+<!-- 6. GET IT -->
+<section class="sec s6" id="download">
+  <div>
+    <div class="eyebrow">Free, MIT licensed</div>
+    <h2 class="big">Getting Grain.</h2>
+    <p class="prose" id="get-intro" style="margin-top:24px" data-released="Grain isn't signed by Apple yet (that costs $99 a year, and it's coming). Until then, macOS asks you to confirm once, in System Settings.">The first release is on its way. To hear about it, open the repo and choose Watch › Custom › Releases. Until then, you can build it yourself.</p>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain" data-download><b data-dl-label>Get notified at launch</b><small data-dl-note data-released=".dmg, for macOS 15 and up">watch the repo on GitHub</small></a><div class="alt">or <a href="https://github.com/ajayuhjain89/grain#build-and-run">build it yourself</a></div></div>
+  </div>
+  <div class="steps">
+    <div class="eyebrow when" data-when-label>When it's out</div>
+    <div class="step" data-when-released><div><h3>Open the .dmg and drag Grain to Applications</h3><p>Like any other Mac app.</p></div></div>
+    <div class="step" data-when-released><div><h3>Open it once, then allow it</h3><p>macOS says it can't check the app. Open <b>System Settings › Privacy &amp; Security</b>, scroll down, and click <b>Open Anyway</b>. You only do this once.</p></div></div>
+    <div class="step" data-when-released><div><h3>Give it Full Disk Access</h3><p>So it can see the whole disk, including Mail and Messages. Grain shows you where, and starts scanning by itself.</p></div></div>
+    <div class="step"><div><h3>Or build it yourself</h3><p>You need macOS 15, the Command Line Tools (<code>xcode-select --install</code>) and Rust (from rustup.rs). Then <code>git clone https://github.com/ajayuhjain89/grain</code>, <code>cd grain</code>, <code>make doctor</code> and <code>make app</code>. Xcode isn't needed. <code>make doctor</code> tells you if anything is missing, and every step is in the <a class="ul" href="https://github.com/ajayuhjain89/grain#build-and-run">README</a>.</p></div></div>
+  </div>
+</section>
+
+<!-- 7. QUESTIONS -->
+<section class="sec s7">
+  <h2 class="big">Fair questions.</h2>
+  <div>
+    <details open><summary>Is it safe to let Grain clean things?</summary><p>It only moves things to the Trash, so Put Back works, and every cleanup can be undone from its history. Personal files are never selected for you, and protected places like your Photos library are refused.</p></details>
+    <details><summary>Why does it want Full Disk Access?</summary><p>Without it, macOS hides folders like Mail, Messages and parts of your Library, and the totals wouldn't add up. With it, Grain still sends nothing anywhere.</p></details>
+    <details><summary>Why don't its numbers match System Settings exactly?</summary><p>They're close, and where they differ Grain shows why: purgeable space, local snapshots, files shared between APFS clones. It never hides a difference.</p></details>
+    <details><summary>Why not the Mac App Store?</summary><p>App Store apps can't see the whole disk, which is the whole point. Grain comes as a download from GitHub instead.</p></details>
+    <details><summary>Intel Macs?</summary><p>Yes. Apple Silicon and Intel, on macOS 15 or later.</p></details>
+  </div>
+</section>
+
+<!-- 8. END: a sketched MacBook with your System Data still to fill in -->
+<section class="end" aria-labelledby="end-h">
+  <div class="mac">
+    <svg class="mac-sk" viewBox="0 0 700 360" role="img" aria-label="A pencil sketch of a MacBook showing a small disk map, where the System Data block is blank with a question mark: yours goes here." focusable="false"><g fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round"><rect x="245.4" y="48.4" width="84.3" height="94.2" rx="3" fill="#7690B3" opacity=".8" filter="url(#wash)"/><rect x="344.6" y="47.9" width="91.6" height="94.2" rx="3" fill="#7FA391" opacity=".8" filter="url(#wash)"/><rect x="448.7" y="50" width="62.4" height="94.2" rx="3" fill="#B07C86" opacity=".8" filter="url(#wash)"/><rect x="389.5" y="158.6" width="55.2" height="67.2" rx="3" fill="#C08C6A" opacity=".8" filter="url(#wash)"/><rect x="390.6" y="239.6" width="55.2" height="42.6" rx="3" fill="#8DA77A" opacity=".8" filter="url(#wash)"/><rect x="461.1" y="155.9" width="51.5" height="59.8" rx="3" fill="#A88FB0" opacity=".8" filter="url(#wash)"/><rect x="459.4" y="229.6" width="51.5" height="50" rx="3" fill="#C7A46E" opacity=".8" filter="url(#wash)"/><g stroke="#9A9080" stroke-width=".8" opacity=".7"><path d="M526.3 270L531.3 275L536.3 280"/><path d="M526.3 259L533 266.2L539.9 273.3L547.3 280"/><path d="M526.3 248L532.8 254.3L539.3 260.6L545.8 266.9L552.2 273.3L558.3 280"/><path d="M526.3 237L533.2 244.4L540.5 251.5L547.6 258.7L554.8 265.9L562 272.9L569.3 280"/><path d="M526.3 226L533.2 232.5L540 239.3L546.9 245.9L553.6 252.7L560.3 259.5L567 266.3L573.7 273.1L580.3 280"/><path d="M526.3 215L533.5 222.3L540.6 229.5L547.9 236.7L555.1 243.9L562.4 251.1L569.6 258.4L576.8 265.6L584.1 272.8L591.3 280"/><path d="M526.3 204L533.2 210.6L540 217.4L546.8 224.1L553.5 230.9L560.3 237.7L567.1 244.5L573.8 251.3L580.4 258.2L587.1 265L594 271.7"/><path d="M526.3 193L533.2 199.7L540 206.4L546.7 213.2L553.3 220.1L560.1 226.9L566.8 233.7L573.5 240.6L580.1 247.5L587 254.2L594 260.7"/><path d="M526.3 182L532.8 189L539.4 195.9L546.4 202.5L553.2 209.3L560.1 215.9L566.8 222.7L573.5 229.6L580.3 236.3L587.1 243.1L594 249.7"/><path d="M526.3 171L533.3 177.6L540.1 184.2L546.8 191.1L553.6 197.9L560.3 204.7L567.1 211.5L573.9 218.2L580.7 224.9L587.5 231.7L594 238.7"/><path d="M526.3 160L533 166.8L539.7 173.7L546.4 180.5L553.1 187.4L559.7 194.3L566.5 201.1L573.2 207.8L580.1 214.5L587 221.2L594 227.7"/><path d="M526.3 149L533.2 155.6L540.2 162.2L547 168.9L553.6 175.8L560.4 182.6L567.1 189.4L573.9 196.1L580.7 202.9L587.3 209.9L594 216.7"/><path d="M526.3 138L533.3 144.5L540.2 151.2L546.9 158L553.6 164.9L560.4 171.6L567 178.5L573.9 185.2L580.6 192L587.3 198.9L594 205.7"/><path d="M526.3 127L533 133.8L539.8 140.6L546.5 147.4L553.2 154.3L559.9 161.1L566.6 168L573.3 174.8L580 181.7L586.9 188.2L594 194.7"/><path d="M526.3 116L533.2 122.6L540 129.4L546.6 136.3L553.3 143.2L560 150L566.8 156.8L573.6 163.5L580.4 170.3L587.2 177L594 183.7"/><path d="M526.3 105L533.3 111.5L540.2 118.2L546.9 125L553.6 131.9L560.2 138.8L566.9 145.6L573.7 152.4L580.4 159.3L587.2 166L594 172.7"/><path d="M526.3 94L533.1 100.7L540 107.4L546.8 114.1L553.7 120.7L560.5 127.5L567.3 134.3L574.1 141L580.8 147.8L587.4 154.8L594 161.7"/><path d="M526.3 83L533.2 89.6L540.2 96.2L547 102.9L553.8 109.7L560.5 116.5L567.2 123.3L574 130.1L580.6 137L587.3 143.9L594 150.7"/><path d="M526.3 72L533 78.8L539.9 85.5L546.7 92.2L553.6 98.9L560.4 105.6L567 112.5L573.8 119.3L580.5 126.1L587.3 132.9L594 139.7"/><path d="M526.3 61L533.1 67.7L539.9 74.5L546.7 81.2L553.5 87.9L560.3 94.7L567.1 101.4L573.9 108.2L580.6 115.1L587.3 121.8L594 128.7"/><path d="M526.3 50L533.1 56.7L540 63.3L546.9 70L553.6 76.8L560.4 83.6L567.2 90.4L574 97.1L580.6 104L587.4 110.8L594 117.7"/><path d="M537.3 50L544.7 56.7L551.9 63.8L558.8 71L565.8 78.2L572.8 85.4L579.9 92.5L586.9 99.6L594 106.7"/><path d="M548.3 50L555.7 57.8L563.3 65.4L571 73L578.8 80.5L586.5 88L594 95.7"/><path d="M559.3 50L566.7 56.5L573.5 63.5L580.5 70.5L587.4 77.5L594 84.7"/><path d="M570.3 50L577.9 58.2L585.9 66L594 73.7"/><path d="M581.3 50L587.9 56.1L594 62.7"/></g><path d="M239.9 44.3L250.3 44.7L260.8 44.7L271.3 44.4L281.8 44.2L292.2 44.2L302.7 44.2L313.2 44.5L323.6 44.3L334.1 44.5L334 54.8L334 65.2L334.3 75.6L334.7 85.9L334.8 96.3L335 106.7L335.1 117L335 127.4L334.6 137.8L334.2 148.2L323.8 148L313.3 147.9L302.9 147.9L292.4 148L282 147.9L271.5 147.8L261.1 147.8L250.7 148.1L240.2 148.8L239.9 138.4L239.6 128L239.6 117.5L239.4 107.1L239.4 96.6L239.1 86.2L239.2 75.8L239.3 65.3L239.7 54.9L239.8 44.4" stroke-width="1.2" opacity=".85"/><path d="M241.2 45L251.7 44.5L262.2 44.2L272.7 44.2L283.1 44.2L293.6 44.4L304.1 44.5L314.5 44.8L325 45L335.5 45.1L335.3 55.5L335.4 66L335.7 76.4L335.8 86.8L335.9 97.2L335.9 107.6L335.7 118L335.7 128.4L335.7 138.8L335.6 149.2L325.1 149.9L314.7 150.4L304.2 150.3L293.8 150.3L283.3 150.3L272.9 150.3L262.4 150.2L252 150L241.5 149.6L241.6 139.1L241.7 128.6L241.7 118.2L241.9 107.7L241.9 97.2L242.2 86.8L242.2 76.3L242.1 65.9L241.4 55.4L240.7 44.9" stroke-width="0.6" opacity=".45"/><path d="M337.6 43.5L347.8 43.2L358.1 42.8L368.4 42.8L378.6 42.8L388.9 42.6L399.2 42.8L409.5 42.8L419.7 43.1L430 43.5L440.3 43.3L440.7 53.8L441 64.3L440.7 74.7L440.8 85.2L440.4 95.6L440.3 106.1L439.8 116.5L439.3 127L439.3 137.5L439.4 147.9L429.3 147.9L419.2 148L409.1 148.2L399 148.4L388.9 148.6L378.9 148.9L368.8 149.2L358.7 149.5L348.6 149.3L338.5 148.8L338.4 139.2L338.3 129.6L338.2 120.1L337.8 110.5L337.3 100.9L337.2 91.4L336.9 81.8L336.7 72.2L336.6 62.7L337.1 53.1L337.6 43.5" stroke-width="1.2" opacity=".85"/><path d="M338.4 44L348.7 44.1L359 43.8L369.3 43.6L379.6 43.6L389.9 43.6L400.2 43.6L410.5 43.6L420.8 43.6L431.1 43.6L441.4 43.9L440.9 53.4L440.4 63L440.3 72.5L440.5 82.1L440.4 91.6L440.4 101.2L440 110.7L440 120.3L439.9 129.9L440 139.4L440.1 149L430.1 148.4L420 148L410 147.9L399.9 148.2L389.9 148.2L379.8 148.2L369.8 148.5L359.7 148.9L349.7 149.2L339.6 149.4L340 139.8L340.4 130.3L340.1 120.7L340 111.2L339.8 101.6L339.8 92L339.4 82.5L339.2 72.9L339.1 63.4L338.9 53.8L338.5 44.3" stroke-width="0.6" opacity=".45"/><path d="M444.1 44L454.4 44.2L464.7 44.3L475.1 44.2L485.4 44.1L495.8 44.2L506.1 44.1L516.4 43.9L516.9 54.3L517.4 64.8L517.5 75.3L517.7 85.8L517.7 96.3L517.8 106.8L517.4 117.3L517.3 127.8L516.9 138.3L516.8 148.7L506.3 149.7L495.8 149.9L485.3 149.5L474.7 149.3L464.2 149.4L453.7 149.2L443.1 148.8L443.2 138.3L443.6 127.9L443.8 117.5L444 107L444.4 96.6L444.5 86.1L444.7 75.7L444.4 65.2L444.1 54.8L443.7 44.4" stroke-width="1.2" opacity=".85"/><path d="M444.7 44.6L455.1 44.9L465.5 45.1L476 45.2L486.4 45.6L496.9 45.5L507.3 45.4L517.8 44.6L517.8 55.1L518 65.6L518.2 76.1L518.5 86.6L518.5 97L518.6 107.5L518.8 118L518.6 128.5L518 139L517.6 149.5L507.1 149.5L496.6 149.8L486.1 150L475.6 150.2L465.1 150.2L454.6 150.2L444.1 149.9L444.2 139.5L444.3 129L444.6 118.6L444.5 108.2L444.4 97.7L444.3 87.3L443.9 76.8L443.9 66.4L444 56L444.6 45.5" stroke-width="0.6" opacity=".45"/><path d="M240.5 151.9L250.6 151.8L260.6 151.8L270.7 151.6L280.8 151.8L290.8 151.8L300.9 152.1L310.9 152.3L321 152.5L331 152.9L341.1 152.9L351.1 152.8L361.2 152.6L371.2 152.1L381.3 151.7L381.3 162.1L381.5 172.4L381.4 182.8L381.6 193.1L382.1 203.5L382.3 213.8L382.4 224.1L382.6 234.5L382.6 244.8L382.8 255.2L382.5 265.5L382.1 275.9L381.8 286.2L371.8 286.5L361.7 286.8L351.6 286.9L341.5 286.9L331.4 286.7L321.4 286.8L311.3 287.1L301.2 286.9L291.1 287.2L281.1 287.3L271 287.1L260.9 287.2L250.8 286.7L240.7 286.4L240.9 276L241 265.7L241.4 255.3L241.6 245L241.7 234.6L241.8 224.2L241.7 213.9L241.7 203.5L241.7 193.1L241.3 182.8L240.9 172.4L240.7 162.1L240.7 151.7" stroke-width="1.2" opacity=".85"/><path d="M241.9 152.9L251.9 152.8L261.9 152.8L271.9 152.6L282 152.6L292 152.4L302 151.9L312 151.9L322 151.6L332.1 151.8L342.1 151.7L352.1 151.8L362.1 152.1L372.2 152.6L382.2 152.8L382.1 163.1L382.5 173.4L382.8 183.7L383 194L383.3 204.3L383.3 214.7L383.4 225L383.2 235.3L383.4 245.6L383.3 255.9L383.5 266.2L383.4 276.5L383.1 286.9L373 286.6L362.9 286.5L352.8 286.8L342.8 287.1L332.7 287.2L322.6 287.2L312.5 287.5L302.4 287.4L292.3 287.4L282.2 287.4L272.1 287.2L262 287.4L251.9 287.6L241.8 287.4L241.3 277L240.9 266.7L240.8 256.3L241.1 246L241.1 235.6L241.4 225.3L241.3 214.9L241.4 204.5L241.4 194.2L241.1 183.8L241.3 173.5L241.6 163.1L241.9 152.8" stroke-width="0.6" opacity=".45"/><path d="M385.2 152.8L394.6 153.2L404 153.2L413.4 153L422.7 152.5L432.1 152.2L441.5 151.8L450.9 152.1L451.2 161.7L451.2 171.3L451.1 181L451.3 190.6L451.1 200.2L451.1 209.8L451.2 219.5L450.9 229.1L441.6 229.9L432.2 230L422.9 230.2L413.6 230.1L404.2 229.8L394.9 229.7L385.6 229.8L384.7 220.2L384.5 210.5L384.7 200.9L384.8 191.3L385.1 181.6L385.5 172L385.4 162.3L385.5 152.7" stroke-width="1.2" opacity=".85"/><path d="M386.6 153.9L395.8 153.5L405.1 153.4L414.4 153.3L423.7 153.3L433 153.1L442.3 153.2L451.6 153.2L452.4 162.8L452.4 172.4L452.3 182L452.2 191.6L452.1 201.2L452 210.8L451.9 220.4L451.8 230L442.5 229.4L433.3 229.3L424 229.4L414.7 229.3L405.4 229.6L396.1 229.9L386.8 230.3L386.5 220.7L386.3 211.1L385.9 201.4L385.6 191.8L385.7 182.2L385.4 172.6L385.6 162.9L386.5 153.3" stroke-width="0.6" opacity=".45"/><path d="M384.8 232.7L394.2 232.2L403.6 232.1L412.9 232.2L422.3 232.2L431.7 232.6L441 233.2L450.4 233.5L450.1 244.2L450.2 254.8L450 265.5L450.3 276.1L451.1 286.7L440.3 285.6L429.5 285.5L418.7 285.3L407.9 285L397.1 285L386.3 285.9L385.5 275.3L385.7 264.7L385.6 254.2L385.4 243.6L385.3 233.1" stroke-width="1.2" opacity=".85"/><path d="M385.5 233.3L394.9 234.3L404.3 234.6L413.6 234.9L423 235.3L432.4 235.4L441.8 235.3L451.2 234.7L451.4 245.3L451.9 255.8L452.2 266.4L452.3 276.9L451.8 287.5L441 286.6L430.3 286.2L419.5 286L408.7 286L398 285.9L387.2 286.8L386.7 276.2L386.6 265.7L386.4 255.2L386.1 244.6L386.3 234.1" stroke-width="0.6" opacity=".45"/><path d="M454.1 152.6L464.4 152.7L474.8 152.6L485.2 152.7L495.5 152.9L505.9 152.6L516.3 152.7L516.9 162.5L517.2 172.3L517.4 182.1L517.1 192L517.2 201.8L517 211.6L516.5 221.4L506.2 221.6L495.9 221.5L485.6 221.5L475.3 221.7L465 221.8L454.7 222.2L454.3 212.3L454.4 202.3L454.9 192.4L455 182.5L454.9 172.6L454.9 162.6L454.3 152.7" stroke-width="1.2" opacity=".85"/><path d="M455.2 153.2L465.5 154.2L475.9 154.2L486.2 153.8L496.6 153.7L507 153.5L517.3 153.2L516.3 163.1L516.3 173L516.3 183L516.5 192.9L516.8 202.8L517 212.7L517.1 222.6L506.9 223.5L496.6 223.4L486.4 223.8L476.2 223.8L466 223.6L455.8 223.3L455.5 213.2L455.5 203.2L455.4 193.2L455.1 183.2L454.9 173.2L455 163.2L455.6 153.2" stroke-width="0.6" opacity=".45"/><path d="M454.6 226L464.9 226.7L475.1 226.6L485.4 226.5L495.6 226.5L505.9 226.7L516.1 226.7L516.6 236.6L516.5 246.5L516.5 256.4L516.3 266.3L516.2 276.2L515.9 286.1L505.8 286L495.7 286L485.6 285.5L475.5 285.6L465.4 285.4L455.3 286.7L456.1 276.5L456.3 266.4L456 256.2L456 246.1L455.8 235.9L454.7 225.8" stroke-width="1.2" opacity=".85"/><path d="M455.5 226.7L465.9 226.3L476.2 226.3L486.5 226.7L496.8 227L507.1 227.3L517.4 227.9L518.3 237.7L518.1 247.5L518 257.4L518 267.2L517.6 277L517 286.8L506.9 287L496.8 287.3L486.8 287.6L476.7 287.7L466.6 287.9L456.6 287.1L455.9 277.1L455.6 267L455.4 257L455.1 246.9L455.1 236.9L456 226.8" stroke-width="0.6" opacity=".45"/><path d="M520.9 44.4L530.9 43.9L540.8 43.6L550.8 43.3L560.7 43.2L570.7 43L580.7 43L590.6 43.1L600.6 43.4L600.6 53.5L600.5 63.6L600.5 73.7L600.4 83.8L600.2 93.9L600.3 104L600.1 114.1L599.8 124.2L599.5 134.3L599.5 144.5L599.3 154.6L599.3 164.7L599.4 174.8L599.6 184.9L599.8 195L600 205.1L600 215.2L600.2 225.3L600.3 235.4L600.1 245.5L600.1 255.6L600.2 265.7L600.2 275.8L600.3 285.9L590.4 285.3L580.4 285.2L570.5 285.2L560.6 285.1L550.7 285.2L540.7 285.4L530.8 285.8L520.9 286.1L521 276L521.1 266L521.2 255.9L521.1 245.8L521.3 235.8L521.1 225.7L521.2 215.7L521.2 205.6L521 195.5L520.9 185.5L520.7 175.4L520.5 165.4L520.4 155.3L520.3 145.2L520.2 135.2L520.2 125.1L520.2 115.1L520.3 105L520.5 94.9L520.8 84.9L521.1 74.8L521.3 64.8L521.3 54.7L521.3 44.6" stroke-width="1.1" opacity=".85" stroke-dasharray="6 5"/><path d="M521.9 45.4L531.9 44.7L541.9 44.1L551.8 44.2L561.8 44.2L571.8 44.1L581.7 44.4L591.7 44.4L601.7 44.4L601.5 54.4L601.3 64.5L601.4 74.6L601.5 84.7L601.7 94.8L601.8 104.9L601.8 115L602 125.1L601.9 135.2L601.9 145.3L601.8 155.4L602 165.5L602.3 175.6L602.4 185.7L602.4 195.8L602.8 205.9L602.8 215.9L602.4 226L602.3 236.1L602.2 246.2L601.9 256.3L601.7 266.4L601.7 276.5L601.7 286.6L591.7 287.2L581.6 287.6L571.6 287.6L561.6 287.2L551.6 287L541.6 286.7L531.5 286.5L521.5 286.5L521.7 276.5L521.9 266.4L522.1 256.4L522.3 246.3L522.5 236.3L522.7 226.2L522.7 216.2L522.8 206.1L522.6 196.1L522.8 186L522.4 176L522.5 165.9L522.2 155.9L522.2 145.8L522.1 135.8L522.1 125.7L521.9 115.7L522 105.6L522.2 95.6L522.2 85.5L522.4 75.5L522.4 65.4L522.5 55.4L522.6 45.3" stroke-width="0.55" opacity=".45" stroke-dasharray="6 5"/><path d="M613.8 14L617.7 16L622.2 16.2L625 19L627.7 21.9L628.9 25.9L630.3 29.9L630.1 39.8L629.9 49.7L630.1 59.6L630.3 69.5L630.4 79.5L630.7 89.4L631.1 99.3L631 109.2L631.1 119.1L631 129.1L630.9 139L630.8 148.9L630.9 158.8L630.9 168.7L631.1 178.7L631.1 188.6L631.3 198.5L631 208.4L630.7 218.3L630.5 228.3L630.1 238.2L629.9 248.1L629.5 258L629.7 268L629.9 277.9L630 287.8L630.2 297.7L629.1 301.8L627.8 305.9L624.7 308.7L622.2 312.1L618.5 314.2L614.3 314.1L604.3 314.2L594.4 314.3L584.4 314.3L574.4 314.2L564.5 313.9L554.5 313.7L544.5 313.5L534.6 313.2L524.6 313.4L514.6 313.3L504.7 313.6L494.7 313.4L484.8 313.3L474.8 313.3L464.8 313.1L454.9 313L444.9 312.9L434.9 312.9L425 313L415 313.1L405 313.6L395.1 313.8L385.1 314L375.2 314.5L365.2 314.5L355.2 314.9L345.3 314.9L335.3 314.5L325.3 314.4L315.4 314.4L305.4 314.5L295.4 314.6L285.5 314.4L275.5 314.5L265.6 314.4L255.6 314.4L245.6 314.2L235.7 313.9L225.7 313.8L222.1 311.9L218.1 312L215.1 309L212.4 305.9L212 301.8L210 298.2L209.9 288.3L209.7 278.3L209.3 268.4L209.1 258.5L208.8 248.6L208.9 238.6L208.8 228.7L209.1 218.8L209.4 208.8L209.5 198.9L209.6 189L209.5 179L209.7 169.1L209.6 159.2L209.3 149.3L209.6 139.3L209.8 129.4L209.8 119.5L210.3 109.5L210.6 99.6L210.9 89.7L210.6 79.7L210.5 69.8L210.4 59.9L210.1 50L210 40L210 30.1L211.7 26.1L212.3 21.7L215.4 19.1L218.1 16.1L221.9 14.7L225.9 14.1L236 14.2L246.2 14.4L256.3 14.4L266.4 14.5L276.5 14.6L286.6 14.7L296.7 14.9L306.8 14.9L316.9 15.1L327 15.3L337.1 15.2L347.2 15.3L357.3 15L367.4 14.9L377.5 14.6L387.7 14.5L397.8 14.3L407.9 13.9L418 13.8L428.1 13.7L438.2 14L448.3 14L458.4 14L468.5 14L478.6 13.8L488.7 13.7L498.8 13.7L508.9 13.5L519.1 13.2L529.2 13.2L539.3 13L549.4 13.1L559.5 13.3L569.6 13.7L579.7 13.9L589.8 14L599.9 14.2L610 14.2" stroke-width="1.5" opacity=".85"/><path d="M614.6 15.1L618.7 17.1L623.2 16.8L626.5 19.3L629 22.6L630.8 26.3L631.4 30.5L631.3 40.4L631.1 50.3L630.7 60.3L630.3 70.2L630.3 80.1L630.2 90.1L630.4 100L630.6 109.9L630.7 119.9L631 129.8L631.1 139.7L631.2 149.6L631.4 159.6L631.3 169.5L631.3 179.4L631.3 189.4L631.6 199.3L631.7 209.2L632.2 219.2L632.2 229.1L632.5 239L632.5 249L632.3 258.9L632 268.8L631.6 278.8L631.4 288.7L631.3 298.6L630 302.8L628.8 306.9L625.8 309.6L623.2 312.7L619.2 313.6L615.4 315.1L605.4 315.1L595.4 315.2L585.5 315.3L575.5 315.4L565.6 315.5L555.6 315.7L545.6 315.9L535.7 315.9L525.7 316.1L515.7 315.8L505.8 315.9L495.8 315.4L485.9 315.5L475.9 314.8L465.9 314.7L456 314.4L446 313.9L436 313.8L426.1 313.8L416.1 313.5L406.2 313.7L396.2 313.8L386.2 313.9L376.3 313.8L366.3 314.2L356.3 314.5L346.4 314.4L336.4 314.5L326.4 314.5L316.5 314.8L306.5 314.8L296.6 314.9L286.6 314.7L276.6 314.6L266.7 314.8L256.7 314.7L246.7 314.6L236.8 314.5L226.8 314.4L223 312.7L218.9 312.4L216.2 309.4L213.1 306.8L212.1 303.1L211.2 299.3L211.2 289.4L211.2 279.5L211.1 269.5L211.1 259.6L211 249.7L211.4 239.7L211.5 229.8L211.5 219.9L211.6 210L211.8 200L212.2 190.1L212.3 180.2L212.3 170.2L212.4 160.3L212.2 150.4L212 140.4L211.9 130.5L211.4 120.6L211.1 110.6L210.9 100.7L210.8 90.8L210.7 80.9L210.3 70.9L210.5 61L210.8 51.1L211 41.1L211.1 31.2L213.2 27.1L213.4 22.4L215.6 19.2L218.9 17.2L222.5 15.1L226.7 15L236.8 14.8L247 14.8L257.1 14.8L267.2 14.8L277.3 14.8L287.4 14.9L297.5 14.9L307.6 14.9L317.7 14.9L327.9 14.9L338 15.1L348.1 15.2L358.2 15.6L368.3 15.8L378.4 16.2L388.5 16.4L398.6 16.5L408.8 16.2L418.9 16.2L429 16L439.1 16L449.2 15.7L459.3 15.8L469.4 15.7L479.5 15.5L489.7 15.6L499.8 15.7L509.9 15.7L520 15.5L530.1 15.2L540.2 15L550.3 14.7L560.4 14.8L570.6 14.7L580.7 14.9L590.8 15.1L600.9 15.3L611 15.4" stroke-width="0.8" opacity=".45"/><path d="M230.2 34.2L240.2 34.3L250.2 34.5L260.2 34.6L270.2 34.6L280.2 34.7L290.2 34.6L300.2 34.6L310.2 34.6L320.2 34.3L330.2 34.3L340.2 34.4L350.2 34.5L360.2 34.4L370.2 34.6L380.2 34.4L390.2 34.3L400.2 34.2L410.2 33.9L420.2 33.8L430.2 33.3L440.2 33.4L450.2 33.1L460.2 33.2L470.3 33.1L480.3 33.2L490.3 33.3L500.3 33.3L510.3 33.4L520.3 33.3L530.3 33.3L540.3 33.2L550.3 33.1L560.3 33L570.3 33.3L580.3 33.4L590.3 33.6L600.3 33.7L610.3 33.7L610.4 43.8L610.5 53.9L610.8 63.9L611.1 74L611.1 84.1L611.1 94.1L610.9 104.2L610.8 114.3L610.8 124.4L610.5 134.4L610.3 144.5L610.3 154.6L610.3 164.6L610.3 174.7L610.4 184.8L610.5 194.8L610.4 204.9L610.2 215L610 225L609.9 235.1L609.7 245.2L609.5 255.2L609.4 265.3L609.4 275.4L609.6 285.5L609.7 295.5L599.7 295.6L589.7 295.6L579.7 295.7L569.7 295.7L559.7 295.5L549.7 295.4L539.7 295.5L529.6 295.4L519.6 295.6L509.6 295.6L499.6 295.6L489.6 295.6L479.6 295.5L469.6 295.5L459.6 295.4L449.6 295.2L439.6 295.1L429.6 295.1L419.6 294.8L409.6 294.8L399.6 295L389.6 295.1L379.6 295.3L369.6 295.5L359.6 295.7L349.6 295.8L339.6 295.8L329.5 296L319.5 296L309.5 295.8L299.5 295.8L289.5 296L279.5 296.1L269.5 296L259.5 296.1L249.5 296.3L239.5 296.3L229.5 296.3L229.3 286.2L229.2 276.1L229.1 266.1L229.2 256L229.2 245.9L229.3 235.9L229.3 225.8L229.2 215.7L229 205.7L229.2 195.6L229.1 185.5L229.5 175.5L229.7 165.4L230.1 155.3L230.3 145.3L230.4 135.2L230.6 125.1L230.5 115.1L230.6 105L230.5 94.9L230.5 84.8L230.6 74.8L230.7 64.7L230.7 54.6L230.5 44.6L230.3 34.5" stroke-width="1.2" opacity=".85"/><path d="M231.3 34.8L241.3 34.7L251.3 34.6L261.3 34.5L271.3 34.4L281.3 34.3L291.3 34.4L301.3 34.2L311.3 34.2L321.4 34.2L331.4 34.1L341.4 34L351.4 33.9L361.4 33.7L371.4 33.7L381.4 33.8L391.4 33.8L401.4 34.2L411.4 34.3L421.5 34.4L431.5 34.5L441.5 34.4L451.5 34.6L461.5 34.5L471.5 34.4L481.5 34.5L491.5 34.6L501.5 34.8L511.6 34.8L521.6 35.1L531.6 35.3L541.6 35.5L551.6 35.3L561.6 35L571.6 34.9L581.6 34.7L591.6 34.6L601.6 34.5L611.7 34.4L611.7 44.5L611.8 54.6L612.1 64.6L612.1 74.7L612.2 84.8L611.9 94.9L611.7 104.9L611.8 115L611.7 125.1L611.9 135.2L612 145.2L611.9 155.3L611.8 165.4L611.7 175.4L611.1 185.5L610.9 195.6L610.5 205.7L610.3 215.7L610.3 225.8L610.1 235.9L610.1 245.9L610.2 256L610.3 266.1L610.3 276.2L610.3 286.2L610.4 296.3L600.4 296.2L590.4 296L580.4 296L570.4 295.9L560.4 296.1L550.4 296.3L540.4 296.2L530.4 296.4L520.4 296.3L510.4 296.4L500.4 296.2L490.4 296.2L480.4 296.3L470.5 296.4L460.5 296.6L450.5 297L440.5 297.3L430.5 297.5L420.5 297.5L410.5 297.6L400.5 297.5L390.5 297.3L380.5 297.3L370.5 297.4L360.5 297.4L350.5 297.6L340.5 297.7L330.5 297.7L320.5 298L310.5 298L300.5 297.8L290.5 297.8L280.5 297.4L270.5 297.3L260.5 297.2L250.5 297.2L240.5 297.2L230.5 297.2L230.6 287.2L230.6 277.1L230.5 267L230.4 257L230.6 246.9L230.6 236.9L230.7 226.8L230.8 216.7L230.7 206.7L230.5 196.6L230.3 186.5L230.1 176.5L230 166.4L229.9 156.4L230 146.3L230.3 136.2L230.5 126.2L230.7 116.1L230.8 106.1L230.9 96L230.7 85.9L230.8 75.9L231 65.8L231 55.7L231.2 45.7L231.3 35.6" stroke-width="0.6" opacity=".45"/><path d="M418 23L420 22.4L422 21.6L423.1 22.8L424 24.2L422.4 25.1L421 26.4L419.3 25.4L417.6 24.6L418.1 23.6L418.6 22.6" stroke-width="1.2" opacity=".8"/><path d="M166 324L176 324L185.9 324.1L195.9 324.3L205.8 324.5L215.8 324.8L225.8 324.8L235.7 324.9L245.7 324.6L255.6 324.6L265.6 324.5L275.6 324.4L285.5 324.5L295.5 324.7L305.5 324.7L315.4 324.3L325.4 324.4L335.3 323.9L345.3 323.7L355.3 323.2L365.2 322.9L375.2 322.8L385.1 322.7L395.1 322.9L405.1 323L415 323.3L425 323.3L434.9 323.4L444.9 323.5L454.9 323.4L464.8 323.5L474.8 323.3L484.7 323.7L494.7 323.9L504.7 324.2L514.6 324.9L524.6 324.9L534.5 325.2L544.5 325L554.5 325.2L564.4 325.1L574.4 324.9L584.4 324.4L594.3 324.3L604.3 324.5L614.2 324.4L624.2 324.3L634.2 324.2L644.1 324.2L654.1 324L664 324L674 324" stroke-width="1.5" opacity=".85"/><path d="M166.9 324.4L176.8 324.6L186.8 324.8L196.8 325L206.7 324.9L216.7 325L226.7 324.6L236.6 324.6L246.6 324.2L256.5 324L266.5 324.2L276.5 324L286.4 324.1L296.4 324.1L306.4 324.2L316.3 323.9L326.3 323.8L336.2 323.6L346.2 323.3L356.2 323.2L366.1 323.5L376.1 323.8L386.1 324.3L396 324.5L406 324.9L415.9 325.3L425.9 325.3L435.9 325.3L445.8 325.4L455.8 325.2L465.8 325.3L475.7 325.4L485.7 325.4L495.6 325.7L505.6 326L515.6 326.1L525.5 325.9L535.5 325.7L545.5 325.6L555.4 324.9L565.4 324.6L575.3 324.5L585.3 324.3L595.3 324.5L605.2 324.3L615.2 324.6L625.2 324.6L635.1 324.7L645.1 324.8L655 324.8L665 324.9L675 325" stroke-width="0.8" opacity=".45"/><path d="M166 324L158.7 329.7L152 336L152.6 339.1L154 342L162.5 344.6L171.2 345.9L180 346L190 345.8L200 345.6L210 345.5L220 345.6L230 345.7L240 345.5L250 345.4L260 345.3L270 345.3L280 345.6L290 345.3L300 345.4L310 345.6L320 345.9L330 346.4L340 346.4L350 346.8L360 347L370 347.4L380 347.4L390 347.5L400 347.2L410 347.1L420 347L430 346.9L440 347L450 347.1L460 347.1L470 346.8L480 346.6L490 346.8L500 346.9L510 347.1L520 347.2L530 347.5L540 347.8L550 347.8L560 347.8L570 347.4L580 347.2L590 346.8L600 346.7L610 346.6L620 346.7L630 346.5L640 346.3L650 346.2L660 346L668.6 344.2L677.2 342.7L686 342L688.1 339.4L688 336L680.7 330.4L674 324" stroke-width="1.5" opacity=".85"/><path d="M166.6 324.7L159 329.9L152.9 336.7L153 340.3L155.2 343.2L163.8 345.2L172.6 346.3L181.4 347L191.3 347L201.3 347.1L211.3 347.1L221.3 347.1L231.2 347.1L241.2 346.9L251.2 346.6L261.2 346.4L271.2 346.3L281.1 346.3L291.1 346.3L301.1 346.2L311.1 346.6L321 346.8L331 347L341 347.3L351 347.2L360.9 347.1L370.9 346.9L380.9 347.1L390.9 347.1L400.8 347.5L410.8 347.8L420.8 348L430.8 348L440.8 348.2L450.8 348.4L460.9 348.9L470.9 349.2L480.9 349.2L490.9 349.1L501 348.6L511 348.5L521 348.1L531 348L541 347.6L551.1 347.5L561.1 347.7L571.1 347.7L581.1 347.7L591.1 347.4L601.2 347.1L611.2 346.7L621.2 346.3L631.2 346.2L641.3 346.2L651.3 346.5L661.3 346.8L669.9 346.7L678.4 345.2L686.6 342.8L688.4 339.8L689.4 336.5L681.5 331.4L674.7 325" stroke-width="0.8" opacity=".45"/><path d="M382 324.5L384.9 327.4L388 330L398.7 329.5L409.3 329.6L420 329.7L430.7 329.8L441.3 329.9L452 330L455.1 327.4L458 324.5" stroke-width="1.1" opacity=".7"/><path d="M216 318L226 318L235.9 318L245.9 317.9L255.8 317.7L265.8 317.6L275.7 317.4L285.7 317.2L295.6 317.1L305.6 317L315.5 317L325.5 317L335.4 317.2L345.4 317.3L355.3 317.4L365.3 317.4L375.2 317.6L385.2 317.6L395.1 317.5L405.1 317.6L415 317.5L425 317.6L434.9 317.5L444.9 317.5L454.8 317.6L464.8 317.6L474.7 317.7L484.7 317.8L494.6 318L504.6 318L514.5 318L524.5 318L534.4 317.9L544.4 317.7L554.3 317.6L564.3 317.4L574.2 317.2L584.2 317.1L594.1 317.1L604.1 317.1L614 317L624 317" stroke-width=".8" opacity=".5"/></g><text x="247" y="61" class="ml">Apps</text><text x="345.3" y="61" class="ml">Photos</text><text x="450.8" y="61" class="ml">Developer</text><text x="247" y="169.2" class="ml">System Data</text><text x="310.8" y="259.1" class="q" text-anchor="middle">?</text><g fill="none" stroke="#8A5A2B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M74 262L83.2 262.5L92.4 262.5L101.6 262.4L110.8 262.3L120 262L130 261.2L140.1 260.1L150.1 258.9L160.1 257.9L170 256L179.9 253.4L189.9 250.8L199.9 248.3L209.8 245.7L220 244L229.4 239.9L239 236.3L248.6 232.7L258.3 229.3L268 226"/><path d="M253 220L260.9 223.3L269 226L262.9 231.9L257 238"/></g></svg>
+    <p class="pen-s mac-note" aria-hidden="true">yours goes here</p>
+  </div>
+  <div class="end-text">
+    <h2 class="big" id="end-h">What's on yours?</h2>
+    <p class="prose">See every byte on your Mac, explained, in about 25 seconds.</p>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain" data-download><b data-dl-label>Get notified at launch</b><small data-dl-note data-released="free, for macOS 15 and up">free, for macOS 15 and up</small></a><div class="alt">or <a href="https://github.com/ajayuhjain89/grain">star it on GitHub</a> <span data-stars hidden></span></div></div>
+    <p class="pen-s end-note"><svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true" focusable="false"><path d="M30 26L26 24.1L22 22L17.8 18.1L13 15L10.1 10.5L7 6"/><path d="M3 13L4.5 8.5L6 4L10.1 5.3L14 7"/></svg>it only ever moves things to the Trash</p>
+  </div>
+</section>
+</main>
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="#">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="#download">Download</a>
+      <a href="#inside">How it works</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/CHANGELOG.md">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>

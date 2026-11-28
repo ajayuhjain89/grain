@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grain - your Mac's disk, explained</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Nanum+Pen+Script&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#F1EBDF; --ink:#1F1C18; --soft:#5D564B; --faint:#9A9080; --pencil:#3B362F;
+    --display:"Bricolage Grotesque",-apple-system,sans-serif;
+    --text:"Newsreader",Georgia,serif;
+    --pen:"Nanum Pen Script","Bradley Hand",cursive;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{background:var(--paper);color:var(--ink)}
+  body{font-family:var(--text);-webkit-font-smoothing:antialiased;min-height:100vh;overflow-x:hidden}
+  a{color:inherit;text-decoration:none}
+  /* paper: fibres + a faint fold, not a flat colour */
+  body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opacity:.75;mix-blend-mode:multiply;
+    background:
+      url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'><filter id='p'><feTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' seed='4'/><feColorMatrix values='0 0 0 0 .42  0 0 0 0 .37  0 0 0 0 .30  0 0 0 .10 0'/></filter><rect width='100%' height='100%' filter='url(%23p)'/></svg>")}
+
+  header{position:relative;z-index:2;display:flex;align-items:baseline;justify-content:space-between;padding:30px 5.2vw 0}
+  .word{font:800 26px var(--display);letter-spacing:-.04em}
+  .word span{display:inline-block;transform:translateY(-1px) rotate(-8deg);margin-left:1px;font:400 30px var(--pen);color:#8A5A2B;letter-spacing:0}
+  header nav{display:flex;gap:28px;font:500 15px var(--display);letter-spacing:-.01em}
+  header nav a{border-bottom:1.5px solid transparent}
+  header nav a:hover{border-color:currentColor}
+  header nav .dl{border-bottom:1.5px solid var(--ink)}
+
+  main{position:relative;z-index:1;min-height:88vh;display:grid;grid-template-columns:42fr 58fr;column-gap:3vw;padding:7vh 5.2vw 0;align-items:start}
+
+  h1{font:800 clamp(62px,6.4vw,104px)/.9 var(--display);letter-spacing:-.055em;margin-top:2vh}
+  h1 .u{position:relative;display:inline-block;white-space:nowrap}
+  h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overflow:visible}
+  .lede{font:400 21px/1.5 var(--text);color:var(--soft);max-width:30ch;margin:34px 0 0}
+  .lede q{quotes:"\201C" "\201D";color:var(--ink)}
+  .lede em{color:var(--ink)}
+
+  .get{margin-top:40px;display:flex;align-items:flex-end;gap:26px;flex-wrap:wrap}
+  .btn{display:inline-block;font:700 17px var(--display);letter-spacing:-.015em;background:var(--ink);color:var(--paper);
+    padding:17px 24px 16px;border-radius:5px;position:relative}
+  .btn small{display:block;font:400 13px var(--text);font-style:italic;opacity:.62;letter-spacing:0;margin-top:3px}
+  .alt{font:500 16px var(--display);letter-spacing:-.01em;padding-bottom:16px}
+  .alt a{border-bottom:1.5px solid var(--ink)}
+  .alt span{color:var(--faint);font-weight:500}
+  .scrib{margin-top:16px;font:400 23px/1 var(--pen);color:#8A5A2B;display:flex;align-items:center;gap:6px;transform:rotate(-1.5deg);transform-origin:left}
+
+  .art{position:relative;margin-top:5vh}
+  .sheet{position:relative;width:100%;aspect-ratio:1.18}
+  .sheet canvas,.sheet svg.sk{position:absolute;inset:0;width:100%;height:100%}
+  .lab{position:absolute;opacity:0;transition:opacity 1.1s ease;font:600 13px var(--display);letter-spacing:-.01em;color:#2B2722;padding:10px 11px;line-height:1.15}
+  .lab b{display:block;font:500 20px var(--text);letter-spacing:-.01em}
+  .lab.on{opacity:1}
+  .pen{position:absolute;opacity:0;transition:opacity 1.2s ease;font:400 27px/1 var(--pen);color:#8A5A2B;white-space:nowrap}
+  .pen.on{opacity:1}
+  .pen svg{position:absolute;overflow:visible}
+  .foot{position:relative;z-index:1;display:flex;justify-content:space-between;padding:5vh 5.2vw 4vh;font:400 15px var(--text);font-style:italic;color:var(--faint)}
+  .foot b{font:600 13px var(--display);font-style:normal;color:var(--soft);letter-spacing:-.005em}
+</style>
+</head>
+<body>
+  <!-- displacement filter: makes clean SVG strokes wobble like pencil -->
+  <svg width="0" height="0" style="position:absolute">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"/></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"/><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"/><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"/><feComposite in="d" in2="ma" operator="in"/></filter>
+  </svg>
+
+  <header>
+    <a class="word" href="#">Grain<span>.</span></a>
+    <nav><a href="#">How it works</a><a href="#">GitHub</a><a class="dl" href="#">Download</a></nav>
+  </header>
+
+  <main>
+    <section>
+      <h1>Your Mac's disk, <span class="u">explained.<svg viewBox="0 0 300 30" preserveAspectRatio="none"><path d="M3 18 C 60 9, 140 7, 220 12 S 290 16, 297 11" fill="none" stroke="#C7853F" stroke-width="9" stroke-linecap="round" opacity=".55" filter="url(#wob)"/><path d="M14 24 C 90 17, 170 16, 262 21" fill="none" stroke="#C7853F" stroke-width="4" stroke-linecap="round" opacity=".4" filter="url(#wob)"/></svg></span></h1>
+      <p class="lede">System Settings calls 108 GB of your Mac <q>System Data</q> and leaves it at that. Grain opens it up, tells you what each thing is, and only ever moves things to the Trash, <em>so you can always put them back.</em></p>
+      <div class="get">
+        <a class="btn" href="#">Download Grain<small>for macOS 15 and up, Apple Silicon or Intel</small></a>
+        <div class="alt">or <a href="#">star it on GitHub</a> <span>· 1,204</span></div>
+      </div>
+      <div class="scrib">
+        <svg width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="#8A5A2B" stroke-width="1.8" stroke-linecap="round" filter="url(#wob)"><path d="M30 22 C 22 20, 12 14, 6 5"/><path d="M3 13 L6 4 L14 8"/></svg>
+        not signed by Apple yet. two clicks to open it, we'll show you how
+      </div>
+    </section>
+
+    <section class="art">
+      <div class="sheet" id="sheet">
+        <canvas id="cv"></canvas>
+        <svg class="sk" id="sk" preserveAspectRatio="none"></svg>
+        <div id="labs"></div>
+        <div class="pen" id="pen1"></div>
+        <div class="pen" id="pen2"></div>
+      </div>
+    </section>
+  </main>
+
+  <style>
+  .sec{position:relative;z-index:1;padding:15vh 5.2vw 0}
+  .pen-s{font:400 26px/1.05 var(--pen);color:#8A5A2B}
+  .eyebrow{font:600 14px var(--display);letter-spacing:-.005em;color:var(--faint);margin-bottom:18px}
+  .big{font:800 clamp(44px,4.6vw,74px)/.98 var(--display);letter-spacing:-.05em}
+  .prose{font:400 21px/1.55 var(--text);color:var(--soft);max-width:34ch}
+  .prose b{font-weight:500;color:var(--ink)}
+  hr.rule{border:0;height:14px;margin:0 5.2vw;background:none;position:relative;z-index:1}
+
+  /* 1. the problem: System Settings' bar */
+  .s1{display:grid;grid-template-columns:1fr;justify-items:center;text-align:center}
+  .s1 .big{max-width:17ch}
+  .settings{margin:7vh auto 0;width:min(760px,90%);background:#FBF8F2;border:1.4px solid #3B362F;border-radius:10px;padding:26px 28px 24px;text-align:left;
+    filter:url(#wob);box-shadow:5px 6px 0 rgba(59,54,47,.10)}
+  .settings h4{font:600 15px var(--display);letter-spacing:-.01em;display:flex;justify-content:space-between}
+  .settings h4 span{color:var(--faint);font-weight:500}
+  .sbar{display:flex;height:22px;border-radius:5px;overflow:hidden;margin:16px 0 14px;border:1.2px solid #3B362F}
+  .sbar i{display:block}
+  .skey{display:flex;gap:18px;font:500 13px var(--display);color:var(--soft);flex-wrap:wrap}
+  .skey span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;background:var(--c);vertical-align:-1px}
+  .s1 .ask{position:relative;width:min(760px,90%);margin:0 auto;height:70px}
+  .s1 .ask .pen-s{position:absolute;left:47%;top:14px;transform:rotate(-3deg);font-size:31px}
+  .s1 .ask svg{position:absolute;left:44%;top:-18px}
+
+  /* 2. what Grain shows: a field-guide list */
+  .s2{display:grid;grid-template-columns:34fr 66fr;column-gap:6vw;align-items:start}
+  .s2 .stick{position:sticky;top:12vh}
+  .guide{border-top:1.6px solid var(--ink)}
+  .item{display:grid;grid-template-columns:1fr auto;column-gap:30px;padding:24px 0 22px;border-bottom:1px solid #CFC5B3;position:relative}
+  .item h5{font:700 21px var(--display);letter-spacing:-.025em}
+  .item p{grid-column:1/2;font:400 17.5px/1.5 var(--text);color:var(--soft);margin-top:6px;max-width:52ch}
+  .item .sz{font:500 26px var(--text);letter-spacing:-.01em;align-self:start}
+  .item .tag{display:inline-block;font:600 12px var(--display);margin-top:10px;padding:2px 0;border-bottom:1.5px solid}
+  .tag.safe{color:#4E7A47}.tag.rev{color:#9A6A2E}.tag.keep{color:#7B746A}
+  .item .m{position:absolute;right:-4vw;top:22px;width:3.4vw;text-align:left}
+  .margin-note{position:absolute;font:400 24px/1.05 var(--pen);color:#8A5A2B;width:200px}
+
+  /* 3. the promise: a short letter */
+  .s3{display:grid;grid-template-columns:1fr minmax(0,620px) 1fr}
+  .letter{grid-column:2;background:#FBF8F2;padding:56px 58px 50px;position:relative;transform:rotate(-.6deg);
+    box-shadow:0 1px 0 rgba(0,0,0,.04),6px 10px 0 rgba(59,54,47,.07)}
+  .letter::before{content:"";position:absolute;left:46px;top:-14px;width:84px;height:28px;background:rgba(214,196,160,.65);transform:rotate(-4deg)}
+  .letter h3{font:800 34px/1 var(--display);letter-spacing:-.04em;margin-bottom:20px}
+  .letter p{font:400 19.5px/1.6 var(--text);color:#3E3830;margin-bottom:14px}
+  .letter .sig{font:400 34px var(--pen);color:#8A5A2B;margin-top:16px}
+  .trash{position:absolute;right:-150px;bottom:30px;width:140px}
+
+  /* 4. over time: health card + menu bar */
+  .s4{display:grid;grid-template-columns:58fr 42fr;column-gap:5vw;align-items:center}
+  .card{background:#FBF8F2;border:1.4px solid #3B362F;border-radius:12px;padding:28px 30px;filter:url(#wob);box-shadow:5px 6px 0 rgba(59,54,47,.10)}
+  .card h6{font:700 19px var(--display);letter-spacing:-.025em}
+  .card p{font:400 16.5px/1.5 var(--text);color:var(--soft);margin:6px 0 18px}
+  .bars{display:flex;align-items:flex-end;gap:9px;height:140px;position:relative;border-bottom:1.3px solid #3B362F}
+  .bars i{flex:1;background:#B5A78D;border:1.2px solid #3B362F;border-bottom:0;border-radius:3px 3px 0 0;opacity:.85}
+  .bars i.hi{background:#D49352}
+  .bars .usual{position:absolute;left:0;right:0;border-top:1.4px dashed #3B362F;opacity:.6}
+  .bars .usual span{position:absolute;left:4px;top:-34px;font:400 21px var(--pen);color:#5D564B}
+  .axis{display:flex;justify-content:space-between;font:500 12.5px var(--display);color:var(--faint);margin-top:7px}
+  .mb{margin-top:34px;display:flex;align-items:center;gap:16px}
+  .mb .gauge{width:30px;height:30px;border-radius:50%;border:2px solid #3B362F;position:relative;filter:url(#wob)}
+  .mb .gauge::after{content:"";position:absolute;right:-4px;top:-4px;width:9px;height:9px;border-radius:50%;background:#D49352;border:1.5px solid #F1EBDF}
+  .mb p{font:400 17px/1.45 var(--text);color:var(--soft);max-width:36ch}
+
+  /* 5. measured: a lab notebook page */
+  .s5 .nb{margin-top:6vh;display:grid;grid-template-columns:repeat(4,1fr);border-top:1.6px solid var(--ink)}
+  .nb div{padding:26px 22px 24px 0;border-right:1px solid #CFC5B3}
+  .nb div:last-child{border-right:0}
+  .nb b{display:block;font:800 clamp(40px,4vw,62px)/1 var(--display);letter-spacing:-.05em}
+  .nb span{display:block;font:400 17px/1.4 var(--text);color:var(--soft);margin-top:10px;max-width:22ch}
+  .small{font:400 italic 15px/1.55 var(--text);color:var(--faint);margin-top:22px;max-width:80ch}
+  .s5 .pen-s{position:absolute;right:6vw;top:13vh;transform:rotate(3deg)}
+
+  /* 6. get it: first open, honestly */
+  .s6{display:grid;grid-template-columns:42fr 58fr;column-gap:6vw;align-items:start}
+  .steps{counter-reset:s;display:grid;gap:26px}
+  .step{display:grid;grid-template-columns:54px 1fr;align-items:start}
+  .step::before{counter-increment:s;content:counter(s);font:400 46px/0.9 var(--pen);color:#8A5A2B}
+  .step h5{font:700 20px var(--display);letter-spacing:-.025em}
+  .step p{font:400 17.5px/1.5 var(--text);color:var(--soft);margin-top:4px}
+  .step code{font:500 14.5px "SF Mono",Menlo,monospace;background:#E7DFCF;padding:1px 6px;border-radius:3px;color:var(--ink)}
+  .s6 .get{margin-top:34px}
+
+  /* 7. questions */
+  .s7{display:grid;grid-template-columns:34fr 66fr;column-gap:6vw}
+  details{border-bottom:1px solid #CFC5B3;padding:20px 0}
+  details:first-of-type{border-top:1.6px solid var(--ink)}
+  summary{list-style:none;cursor:pointer;font:700 20px var(--display);letter-spacing:-.025em;display:flex;justify-content:space-between}
+  summary::after{content:"+";font:400 30px/0.8 var(--pen);color:#8A5A2B}
+  details[open] summary::after{content:"-"}
+  details p{font:400 17.5px/1.55 var(--text);color:var(--soft);margin-top:10px;max-width:60ch}
+
+  /* 8. end */
+  .end{position:relative;z-index:1;padding:20vh 5.2vw 10vh;text-align:center}
+  .end .big{font-size:clamp(52px,6vw,96px);max-width:14ch;margin:0 auto}
+  .end .get{justify-content:center}
+  .end .pen-s{margin-top:28px}
+  footer.f{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:baseline;padding:4vh 5.2vw 5vh;border-top:1px solid #CFC5B3;margin:0 5.2vw;
+    font:400 15px var(--text);color:var(--faint)}
+  footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--soft)}
+</style>
+
+<!-- 1. THE PROBLEM -->
+<section class="sec s1">
+  <h2 class="big">Your Mac is full. System Settings shrugs.</h2>
+  <div class="settings">
+    <h4>Macintosh HD <span>422 GB of 494 GB used</span></h4>
+    <div class="sbar">
+      <i style="width:14%;background:#7690B3"></i><i style="width:11%;background:#7FA391"></i><i style="width:6%;background:#C08C6A"></i><i style="width:5%;background:#B07C86"></i>
+      <i style="width:22%;background:#A39E92"></i><i style="width:27%;background:#C9C1B1"></i><i style="width:15%;background:#F1EBDF"></i>
+    </div>
+    <div class="skey"><span style="--c:#7690B3">Applications</span><span style="--c:#7FA391">Photos</span><span style="--c:#C08C6A">Documents</span><span style="--c:#B07C86">Developer</span><span style="--c:#A39E92">macOS</span><span style="--c:#C9C1B1">System Data</span></div>
+  </div>
+  <div class="ask">
+    <svg width="60" height="48" viewBox="0 0 60 48" fill="none" stroke="#8A5A2B" stroke-width="2" stroke-linecap="round" filter="url(#wob)"><path d="M8 44 C 20 30, 36 20, 52 6"/><path d="M40 6 L53 5 L51 18"/></svg>
+    <span class="pen-s">108 GB of ... what, exactly?</span>
+  </div>
+</section>
+
+<!-- 2. WHAT GRAIN SHOWS -->
+<section class="sec s2">
+  <div class="stick">
+    <div class="eyebrow">Inside "System Data"</div>
+    <h2 class="big">Every piece, named and explained.</h2>
+    <p class="prose" style="margin-top:24px">Grain walks the whole disk in about 25 seconds and tells you what each thing is, which app it belongs to, and <b>what happens if you remove it</b>. Nothing is marked safe just because it's old.</p>
+  </div>
+  <div class="guide">
+    <div class="item"><h5>Docker's virtual disk</h5><span class="sz">21 GB</span><p>Every container image and volume lives in one big file. Old images you no longer run can be cleared from inside Docker.</p><div><span class="tag rev">Review first</span></div></div>
+    <div class="item"><h5>Xcode build data</h5><span class="sz">27 GB</span><p>DerivedData and old archives. Xcode rebuilds what it needs the next time you build, so this is safe to clear.</p><div><span class="tag safe">Safe to clean</span></div>
+      <span class="margin-note" style="right:96px;top:-6px;transform:rotate(-3deg);width:auto">the easy win</span></div>
+    <div class="item"><h5>Time Machine snapshots</h5><span class="sz">14 GB</span><p>Local copies macOS keeps between backups. They count as "used" but macOS removes them on its own when space runs low.</p><div><span class="tag keep">macOS handles this</span></div></div>
+    <div class="item"><h5>iOS simulators</h5><span class="sz">9.4 GB</span><p>Three simulator runtimes for iOS versions you haven't opened in a year.</p><div><span class="tag safe">Safe to clean</span></div></div>
+    <div class="item"><h5>Slack's cache</h5><span class="sz">2.6 GB</span><p>Comes back as you use Slack. Grain notices when a cache keeps returning and tells you, so you don't clean it every week.</p><div><span class="tag rev">Comes back</span></div></div>
+  </div>
+</section>
+
+<!-- 3. THE PROMISE -->
+<section class="sec s3">
+  <div class="letter">
+    <h3>Grain never deletes anything.</h3>
+    <p>When you clean something up, Grain moves it to the Trash, the same way Finder does. So <b>Put Back</b> works, and nothing is really gone until you empty the Trash yourself.</p>
+    <p>Every cleanup is written down in a history you can undo. Your documents, photos and anything personal are never ticked for you.</p>
+    <p>And Grain never talks to the internet. No account, no tracking, no update checks. What it learns about your disk stays on your Mac.</p>
+    <div class="sig">- Grain</div>
+    <svg class="trash" viewBox="0 0 140 150" fill="none" stroke="#3B362F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)">
+      <path d="M28 40 L112 40 L104 140 L36 140 Z" fill="#E7DFCF"/><path d="M20 40 L120 40"/><path d="M56 28 L84 28 L86 40 L54 40 Z"/>
+      <path d="M52 58 L56 124"/><path d="M70 58 L70 124"/><path d="M88 58 L84 124"/>
+      <path d="M118 18 C 100 2, 70 4, 60 20" stroke="#8A5A2B"/><path d="M68 10 L60 21 L73 25" stroke="#8A5A2B"/>
+      <text x="74" y="0" font-family="Nanum Pen Script" font-size="22" fill="#8A5A2B" stroke="none">put back</text>
+    </svg>
+  </div>
+</section>
+
+<!-- 4. OVER TIME -->
+<section class="sec s4">
+  <div class="card">
+    <h6>Docker grew much faster than usual</h6>
+    <p>Docker grew 15 GB since Tuesday. It usually grows about 1 GB a week.</p>
+    <div class="bars">
+      <i style="height:9%"></i><i style="height:12%"></i><i style="height:8%"></i><i style="height:11%"></i><i style="height:10%"></i><i style="height:7%"></i>
+      <i style="height:13%"></i><i style="height:9%"></i><i style="height:11%"></i><i style="height:10%"></i><i style="height:12%"></i><i class="hi" style="height:94%"></i>
+      <div class="usual" style="bottom:10%"><span>a usual week</span></div>
+    </div>
+    <div class="axis"><span>September</span><span>this week</span></div>
+  </div>
+  <div>
+    <div class="eyebrow">While it runs</div>
+    <h2 class="big">It notices when something's off.</h2>
+    <p class="prose" style="margin-top:24px">Grain watches the disk quietly, learns how it usually grows, and tells you when something jumps: a runaway cache, a build folder piling up, an app writing in the background.</p>
+    <div class="mb"><span class="gauge"></span><p>It lives in your menu bar using about <b>2% of your CPU</b>, with an amber dot when something needs a look.</p></div>
+  </div>
+</section>
+
+<!-- 5. MEASURED -->
+<section class="sec s5">
+  <div class="eyebrow">Measured on an M1 Mac with 8 GB of memory</div>
+  <h2 class="big" style="max-width:16ch">Fast enough to forget it's there.</h2>
+  <span class="pen-s">yes, the 8 GB one</span>
+  <div class="nb">
+    <div><b>24 s</b><span>to map 2.3 million files, 190 GB</span></div>
+    <div><b>36 ms</b><span>to take in a burst of changes across 1,000 folders</span></div>
+    <div><b>1.8%</b><span>average CPU in the menu bar, 0% most of the time</span></div>
+    <div><b>0</b><span>network connections, ever</span></div>
+  </div>
+  <p class="small">Medians from Grain's own test suite and from the app on a real disk. The scan uses about 280 MB of memory at its peak. How these were measured is written up in the repository, numbers that didn't flatter us included.</p>
+</section>
+
+<!-- 6. GET IT -->
+<section class="sec s6" id="download">
+  <div>
+    <div class="eyebrow">Free, MIT licensed</div>
+    <h2 class="big">Getting Grain.</h2>
+    <p class="prose" style="margin-top:24px">Grain isn't signed by Apple yet (that costs $99 a year, and it's coming). Until then, macOS asks you to confirm once. It takes two clicks.</p>
+    <div class="get"><a class="btn" href="#">Download Grain<small>.dmg, for macOS 15 and up</small></a><div class="alt">or <a href="#">build it yourself</a></div></div>
+  </div>
+  <div class="steps">
+    <div class="step"><div><h5>Open the .dmg and drag Grain to Applications</h5><p>Like any other Mac app.</p></div></div>
+    <div class="step"><div><h5>Open it once, then allow it</h5><p>macOS says it can't check the app. Open <b>System Settings › Privacy &amp; Security</b>, scroll down, and click <b>Open Anyway</b>. You only do this once.</p></div></div>
+    <div class="step"><div><h5>Give it Full Disk Access</h5><p>So it can see the whole disk, including Mail and Messages. Grain shows you where, and starts scanning by itself.</p></div></div>
+    <div class="step"><div><h5>Or install it from the terminal</h5><p><code>git clone https://github.com/ajayuhjain89/grain</code> then <code>make app</code>. No Xcode needed.</p></div></div>
+  </div>
+</section>
+
+<!-- 7. QUESTIONS -->
+<section class="sec s7">
+  <h2 class="big">Fair questions.</h2>
+  <div>
+    <details open><summary>Is it safe to let Grain clean things?</summary><p>It only moves things to the Trash, so Put Back works, and every cleanup can be undone from its history. Personal files are never selected for you, and protected places like your Photos library are refused.</p></details>
+    <details><summary>Why does it want Full Disk Access?</summary><p>Without it, macOS hides folders like Mail, Messages and parts of your Library, and the totals wouldn't add up. With it, Grain still sends nothing anywhere.</p></details>
+    <details><summary>Why don't its numbers match System Settings exactly?</summary><p>They're close, and where they differ Grain shows why: purgeable space, local snapshots, files shared between APFS clones. It never hides a difference.</p></details>
+    <details><summary>Why not the Mac App Store?</summary><p>App Store apps can't see the whole disk, which is the whole point. Grain comes as a download from GitHub instead.</p></details>
+    <details><summary>Intel Macs?</summary><p>Yes. Apple Silicon and Intel, on macOS 15 or later.</p></details>
+  </div>
+</section>
+
+<!-- 8. END -->
+<section class="end">
+  <h2 class="big">Find out what's really on your Mac.</h2>
+  <div class="get" style="margin-top:38px"><a class="btn" href="#download">Download Grain<small>free, for macOS 15 and up</small></a><div class="alt">or <a href="#">star it on GitHub</a> <span>· 1,204</span></div></div>
+  <div class="pen-s">it takes about 25 seconds</div>
+</section>
+<footer class="f"><span>Grain is free and open source under the MIT licence.</span><nav><a href="#">GitHub</a><a href="#">Changelog</a><a href="#">Security</a><a href="#">Contributing</a></nav></footer>
+
+
+<script>
+const BL=[ // x,y,w,h (0..1), name, size, wash colour
+  [0,0,.31,.55,'Photos','64 GB','#7FA391'],[.31,0,.27,.55,'Apps','60 GB','#7690B3'],[.58,0,.2,.55,'Developer','45 GB','#B07C86'],
+  [0,.55,.23,.45,'System Data','38 GB','#B5A78D'],[.23,.55,.18,.26,'Videos','31 GB','#C08C6A'],[.23,.81,.18,.19,'Documents','22 GB','#8DA77A'],
+  [.41,.55,.15,.45,'macOS','26 GB','#A39E92'],[.56,.55,.11,.24,'Music','14 GB','#A88FB0'],[.56,.79,.11,.21,'Caches','11 GB','#C7A46E'],
+  [.67,.55,.11,.45,'Other','9 GB','#B7AF9F'],[.78,0,.22,1,'free','72 GB free','']];
+let raf;
+function run(){
+  const sh=document.getElementById('sheet'),cv=document.getElementById('cv'),sk=document.getElementById('sk'),ctx=cv.getContext('2d');
+  const labs=document.getElementById('labs'),p1=document.getElementById('pen1'),p2=document.getElementById('pen2');
+  cancelAnimationFrame(raf);labs.innerHTML='';p1.className=p2.className='pen';
+  const W=sh.clientWidth,H=sh.clientHeight,dpr=Math.min(2,devicePixelRatio||1);cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
+  sk.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const R=BL.map(b=>({x:b[0]*W,y:b[1]*H,w:b[2]*W,h:b[3]*H,n:b[4],s:b[5],c:b[6]}));
+  // sketched outlines (drawn twice, slightly off, like a pencil going over a line) + washes, hidden until the grains settle
+  let svg='<g id="washes" style="opacity:0;transition:opacity 1.6s ease">';
+  R.forEach((r,i)=>{if(!r.c)return;const j=()=>(Math.random()-.5)*5;
+    svg+=`<rect x="${r.x+7+j()}" y="${r.y+7+j()}" width="${r.w-14}" height="${r.h-14}" rx="4" fill="${r.c}" opacity=".78" filter="url(#wash)"/><rect x="${r.x+8+j()}" y="${r.y+8+j()}" width="${r.w-16}" height="${r.h-16}" rx="4" fill="none" stroke="${tone(r.c,-30)}" stroke-width="2.4" opacity=".35" filter="url(#wash)"/>`;});
+  svg+='</g><g id="lines" fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)" style="opacity:.0;transition:opacity 1s ease">';
+  R.forEach(r=>{for(let k=0;k<2;k++){const o=k?1.2:0,j=()=>(Math.random()-.5)*2.2;
+    const x=r.x+3+o,y=r.y+3+o,w=r.w-6,h=r.h-6;
+    svg+=`<path d="M${x+j()} ${y+j()} L${x+w+j()} ${y+j()} L${x+w+j()} ${y+h+j()} L${x+j()} ${y+h+j()} Z" stroke-width="${k?0.7:1.3}" opacity="${k?.45:.8}" ${r.c?'':'stroke-dasharray="7 6"'}/>`;}});
+  svg+='</g>';
+  // free space: loose pencil hatching
+  const f=R[R.length-1];svg+=`<clipPath id="fc"><rect x="${f.x+8}" y="${f.y+8}" width="${f.w-16}" height="${f.h-16}"/></clipPath><g id="hatch" clip-path="url(#fc)" stroke="#9A9080" stroke-width=".9" opacity="0" style="transition:opacity 1.4s ease"><g filter="url(#wob)">`;
+  for(let k=-f.h;k<f.w+f.h;k+=12){svg+=`<line x1="${f.x+k}" y1="${f.y}" x2="${f.x+k-f.h}" y2="${f.y+f.h}"/>`;}
+  svg+='</g>';
+  svg+='</g>';sk.innerHTML=svg;
+  // grains
+  const used=R.filter(r=>r.c),A=used.reduce((s,r)=>s+r.w*r.h,0),N=Math.round(Math.min(3600,W*H/75)),P=[];
+  used.forEach(r=>{const n=Math.round(N*r.w*r.h/A);for(let i=0;i<n;i++){
+    const tx=r.x+9+Math.random()*(r.w-18),ty=r.y+9+Math.random()*(r.h-18);
+    P.push({sx:Math.random()*W,sy:-30-Math.random()*H*.8,tx,ty,d:Math.random()*1000+ty/H*700,s:.9+Math.random()*1.5,j:Math.random()*6.28,
+      c:tone(r.c,(Math.random()-.5)*36),a:.65+Math.random()*.35});}});
+  const red=matchMedia('(prefers-reduced-motion: reduce)').matches,t0=performance.now(),D=2200,ez=t=>1-Math.pow(1-t,3);let done=false;
+  function fr(now){const t=red?1e9:now-t0;ctx.clearRect(0,0,W,H);
+    const fade=Math.max(0,Math.min(1,(t-2900)/1400));
+    for(const p of P){const k=Math.max(0,Math.min(1,(t-p.d)/D)),e=ez(k);let x=p.sx+(p.tx-p.sx)*e,y=p.sy+(p.ty-p.sy)*e;
+      if(k<1)x+=Math.sin(p.j+t/450)*(1-e)*22;
+      ctx.globalAlpha=p.a*(k<1?.5+.5*e:1-fade*.55);ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(x,y,p.s,0,6.283);ctx.fill();}
+    if(!done&&t>2600){done=true;
+      document.getElementById('lines').style.opacity=1;document.getElementById('hatch').style.opacity=.7;
+      setTimeout(()=>document.getElementById('washes').style.opacity=1,300);
+      R.forEach((r,i)=>{if(r.w<70||r.h<50)return;const d=document.createElement('div');d.className='lab';d.style.left=r.x+6+'px';d.style.top=r.y+5+'px';
+        d.innerHTML=r.c?`${r.n}<b>${r.s}</b>`:`<b style="color:#8A8172">${r.s}</b>`;labs.appendChild(d);setTimeout(()=>d.classList.add('on'),500+90*i);});
+      const sd=R[3];p1.style.left=sd.x+18+'px';p1.style.top=sd.y+sd.h+18+'px';
+      p1.innerHTML='<svg width="40" height="36" viewBox="0 0 40 36" style="left:-4px;top:-38px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)"><path d="M10 34 C 12 22, 16 12, 22 4"/><path d="M14 8 L22 3 L26 12"/></svg>the mystery 38 GB, opened up';
+      const dv=R[2];p2.style.left=dv.x-10+'px';p2.style.top=dv.y-38+'px';
+      p2.innerHTML='27 GB of this rebuilds itself<svg width="30" height="30" viewBox="0 0 30 30" style="right:-24px;top:16px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)"><path d="M4 4 C 14 6, 20 12, 22 24"/><path d="M15 19 L22 26 L27 17"/></svg>';
+      setTimeout(()=>p1.classList.add('on'),1300);setTimeout(()=>p2.classList.add('on'),2100);}
+    raf=requestAnimationFrame(fr);}
+  raf=requestAnimationFrame(fr);
+}
+function tone(h,a){const n=parseInt(h.slice(1),16),c=v=>Math.max(0,Math.min(255,v|0));return `rgb(${c((n>>16)+a)},${c((n>>8&255)+a)},${c((n&255)+a)})`;}
+document.fonts.ready.then(run);addEventListener('resize',run);
+</script>
+</body>
+</html>
