@@ -114,6 +114,8 @@ final class JunkModel {
 
     init(reclaim: ReclaimModel) {
         self.reclaim = reclaim
+        // The demo disk's junk is seeded too: the header sums its items.
+        totalsFromEngine = !reclaim.app.launchArgs.demo
         adopt()
     }
 

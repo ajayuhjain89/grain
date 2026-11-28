@@ -1,74 +1,174 @@
-<h1 align="center">Grain</h1>
+<div align="center">
 
-<p align="center">
-  <strong>See what's really filling your Mac, and get the space back safely.</strong><br>
-  A fast, native storage manager for macOS. It runs entirely offline.
-</p>
+# Grain
 
-<p align="center">
-  <img src="docs/images/disk-map.png" alt="Grain's disk map: the whole disk as zoomable blocks by category, with free space and a summary panel" width="900">
-</p>
+### Your Mac's disk, explained.
+
+See what's really filling your Mac, and get the space back safely.<br>
+A native disk space analyzer and cleaner for macOS: free, open source and fully offline.
+
+[![macOS 15+](https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white)](#requirements)
+[![Apple Silicon and Intel](https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-555555)](#requirements)
+[![Rust](https://img.shields.io/badge/engine-Rust-B7410E?logo=rust&logoColor=white)](core/)
+[![SwiftUI](https://img.shields.io/badge/app-SwiftUI-F05138?logo=swift&logoColor=white)](app/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2E7D32)](LICENSE)
+[![No network](https://img.shields.io/badge/network-none-1565C0)](#privacy)
+
+[Features](#features) ·
+[Install](#install) ·
+[Command line](#command-line) ·
+[How it works](#how-it-works) ·
+[Privacy](#privacy) ·
+[FAQ](#faq) ·
+[Contributing](#contributing)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/disk-map-dark.png">
+  <img src="docs/images/disk-map-light.png" alt="Grain's disk map: the whole disk as zoomable blocks by category, with free space and a summary of the disk" width="920">
+</picture>
+
+</div>
 
 ---
 
-macOS's Storage settings show a few coloured bars. Two of them, **macOS** and **System Data**, are often the largest, and you can't look inside either one. Grain accounts for every byte on the disk and lays it out as a calm, zoomable map. It tells you what each thing is, and helps you clean up without the risk of losing something you needed.
+## Why Grain
 
-- **Every byte accounted for:** the APFS container and its volumes, local snapshots, purgeable space, and anything Grain can't attribute. The totals are matched against System Settings' own labels, and any difference is shown, not hidden.
-- **Safe by design:** Grain only ever moves items to the Trash, through Finder, so *Put Back* works. Every cleanup is kept in a history with Undo. Grain never empties the Trash and never deletes a file outright.
-- **Private:** no network use at all: no telemetry, no update checks, no accounts. Grain never reads the contents of your files to watch them.
-- **Native and fast:** a Rust engine scans a 2.3-million-file disk in about 25 seconds. The interface is SwiftUI, in light and dark.
+Open **System Settings › General › Storage** and you get a few coloured bars. Two of them, **macOS** and **System Data**, are often the biggest, and you can't look inside either. The cleanup apps that promise to fix it ask you to trust a big "Clean" button.
+
+Grain takes the opposite approach:
+
+- **It shows everything.** Every byte on the disk is accounted for: the APFS container and its volumes, local snapshots, purgeable space, and anything Grain can't attribute, which is shown as such instead of hidden. Its totals are matched against System Settings' own labels, and any difference is explained.
+- **It explains before it suggests.** Every suggestion says what the item is, what removing it does, whether it comes back, and how sure Grain is. Nothing is marked safe just because it's old.
+- **It never deletes.** Removing anything means moving it to the Trash through Finder, so *Put Back* works. Every cleanup is recorded in a history with Undo. Grain never empties your Trash.
+- **It stays on your Mac.** No network connections at all: no telemetry, no update checks, no accounts.
 
 ## Features
 
-### The disk map
-- A zoomable treemap of the whole disk with three lenses: by **type** (Apps, Documents, Photos, Developer, Caches…), by **app** (each app with its data, caches and leftovers) and by **age**.
-- Colour modes, filters, breadcrumbs, a list view and a file gallery with Quick Look.
-- **⌘K search** across every file, flying the map to the result.
-- An inspector for whatever you're pointing at: its size, what it is, who owns it, and what's safe to do with it.
+### 🗺️ A map of the whole disk
 
-### Free up space
-- **Suggestions:** ranked, explained recommendations ("Xcode's build data, 21 GB, rebuilds itself"), each with the evidence, how sure Grain is, what happens if you remove it, and whether it comes back. Keep or Not now teach it what matters to you.
-- **Junk files:** caches, logs, package-manager stores, old simulators and leftovers from apps you've deleted, found by a set of [readable rules](rules/) grouped by how safe they are to remove.
-- **Duplicates:** identical files and folders, similar projects, and APFS clones. One copy is always kept.
-- **macOS and System Data, explained:** each item that makes up these totals, with an explanation and what you can do about it.
+A calm, zoomable treemap of everything on the disk, grouped into categories that make sense: Apps, Documents, Photos, Videos, Developer, Caches, macOS, System Data and more.
 
-### Over time
-- **Live updates:** while Grain runs, new and deleted files show up within seconds, with no rescan.
-- **Storage Health:** Grain learns how your disk usually grows and flags what's unusual, with the evidence: a sudden jump, caches that keep coming back, build artifacts piling up, free space falling faster than usual, background writers.
-- **Growth:** used space day by day, what grew by app, folder or category, and a forecast ("Full in about 4 months").
-- **Live activity:** what is growing right now, which apps write in the background, and alerts when something grows fast.
+- **Three lenses.** *Type* groups by what files are. *App* puts each app together with its data, caches and leftovers. *Age* shows how long since things were used.
+- **Find anything.** ⌘K searches every file name and flies the map to the result. There are also filters, a sortable list view, and a gallery for photos and videos with Quick Look.
+- **An inspector for everything.** Point at a block to see its size, what it is, which app owns it, and what's safe to do with it.
 
 <p align="center">
-  <img src="docs/images/storage-health.png" alt="Storage Health flagging a sudden 16 GB jump against a usual week of about 1 GB, with the weekly chart and evidence" width="820">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/inspector-dark.png">
+    <img src="docs/images/inspector-light.png" alt="The map zoomed into Projects, with the inspector showing the Website folder's size, contents and what's safe to do with it" width="820">
+  </picture>
 </p>
 
-### Menu bar
-- A small gauge in the menu bar, with an amber dot when space runs low or Storage Health finds something.
-- A popover with free space, this week's change, the top suggestions, and Open Grain. Closing the window keeps Grain there. It can also launch at login.
-- Optional notifications for fast growth, low space, health findings and a weekly summary. Grain asks for permission once, never at launch.
+### ✨ Free up space, with reasons
 
-### Command line
-The same engine as a `grain` CLI, with JSON output: scan, accounting, categories, large files, junk, duplicates, suggestions, history, health and live activity. See [Command line](#command-line) below.
+- **Suggestions.** A short, ranked list of what you could remove ("Xcode DerivedData · 27 GB · rebuilt on the next build"), split into *Safe to clean* and *Review first*. Each item opens with its evidence, how sure Grain is, what stays and what happens next. *Keep* and *Not now* teach Grain what matters to you.
+- **Junk files.** Caches, logs, package-manager stores, old simulators and leftovers from apps you've deleted. They're found by [readable rules](rules/) grouped by how safe they are to remove.
+- **Duplicates.** Identical files and folders, similar projects and APFS clones. One copy is always kept, and personal files start unticked.
+- **macOS and System Data, opened up.** Each item that makes up these totals, with what it is and what you can do about it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/suggestions-dark.png">
+    <img src="docs/images/suggestions-light.png" alt="Suggestions: 48 GB you could free, split into Safe to clean and Review first, each with a reason" width="820">
+  </picture>
+</p>
+
+<table>
+  <tr>
+    <td width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/junk-files-dark.png">
+        <img src="docs/images/junk-files-light.png" alt="Junk files grouped by how safe they are to remove">
+      </picture>
+    </td>
+    <td width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/duplicates-dark.png">
+        <img src="docs/images/duplicates-light.png" alt="Duplicates: identical files and folders, keeping one copy of each">
+      </picture>
+    </td>
+    <td width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/system-data-dark.png">
+        <img src="docs/images/system-data-light.png" alt="System Data broken down into its parts, each with an explanation">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Junk files</b>: by how safe they are</sub></td>
+    <td align="center"><sub><b>Duplicates</b>: one copy always kept</sub></td>
+    <td align="center"><sub><b>System Data</b>: finally explained</sub></td>
+  </tr>
+</table>
+
+### 📈 Your disk over time
+
+- **Live updates.** While Grain runs, new and deleted files show up within seconds, with no rescan. At launch, it catches up on what changed while it was closed.
+- **Storage Health.** Grain learns how your disk usually grows, then points out what's unusual, with the evidence: a sudden jump, caches that keep coming back, build artifacts piling up, free space falling faster than usual, and apps writing heavily in the background.
+- **Growth.** Used space day by day, with cleanups marked; what grew by app, folder or category; and a forecast ("Full in about 4 months").
+- **Live activity.** What's growing right now, which apps write in the background, and an alert when something grows fast.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/storage-health-dark.png">
+    <img src="docs/images/storage-health-light.png" alt="Storage Health flagging that Docker grew 14 GB this week against a usual week of about 1 GB, with a weekly chart" width="820">
+  </picture>
+</p>
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/growth-dark.png">
+        <img src="docs/images/growth-light.png" alt="Growth: used space per day with cleanup markers and what grew">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/live-activity-dark.png">
+        <img src="docs/images/live-activity-light.png" alt="Live activity: folders growing now with rates and sparklines">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Growth</b>: what grew, day by day</sub></td>
+    <td align="center"><sub><b>Live activity</b>: what's growing right now</sub></td>
+  </tr>
+</table>
+
+### 🔘 In the menu bar
+
+A small gauge in the menu bar shows how full the disk is, with an amber dot when space runs low or Storage Health finds something. Its popover shows free space, this week's change, the top suggestions and *Open Grain*. Closing the window keeps Grain there. It can launch at login and send notifications if you ask it to: Grain asks once, through a card, never at launch.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-bar-dark.png">
+    <img src="docs/images/menu-bar-light.png" alt="The menu bar popover with free space, this week, Storage Health and top suggestions" width="340">
+  </picture>
+</p>
+
+### ⌨️ A command line too
+
+Everything the app knows is also available as `grain`, with JSON output for scripts. See [Command line](#command-line).
 
 ## Install
 
-There's no signed release yet. Build from source as shown below. A notarized download and a Homebrew cask are planned.
+> [!NOTE]
+> Grain doesn't have a signed release yet. A notarized download and a Homebrew cask are on the [roadmap](#roadmap). Until then, build it from source. It takes a few minutes, and Xcode isn't needed.
 
-## Building from source
-
-**Requirements**
+### Requirements
 
 - macOS 15 or later, on Apple Silicon or Intel.
-- **Command Line Tools** (`xcode-select --install`). Xcode isn't needed: the app builds with SwiftPM and a script.
-- **Rust** (stable) via [rustup](https://rustup.rs), with both macOS targets:
-  ```bash
-  rustup target add aarch64-apple-darwin x86_64-apple-darwin
-  ```
+- The **Command Line Tools**: `xcode-select --install`.
+- **Rust** (stable) from [rustup.rs](https://rustup.rs), with both macOS targets.
 - About 5 GB of free disk space for the builds.
 
-**Build and run**
+### Build and run
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 git clone https://github.com/ajayuhjain89/grain.git
 cd grain
 make doctor      # checks your setup and picks a macOS SDK
@@ -76,12 +176,15 @@ make app         # builds build.noindex/Grain.app (universal, release, signed)
 open build.noindex/Grain.app
 ```
 
-On first launch, Grain asks for **Full Disk Access**. Click **Open Settings**, turn Grain on, and the scan starts by itself. Later launches open the last snapshot straight away and catch up on what changed since.
+On first launch, Grain asks for **Full Disk Access** so it can see the whole disk. Click **Open Settings**, turn Grain on, and the first scan starts by itself. After that, launches open the saved snapshot straight away and catch up on what changed.
 
 <details>
-<summary><strong>Code signing</strong></summary>
+<summary><b>Code signing for development</b></summary>
+<br>
 
-`app/build.sh` signs with a code-signing identity named **"Grain Development"** if your keychain has one, and ad hoc otherwise. Full Disk Access is tied to the signature, and an ad-hoc signature changes with every build. So for development, create a stable self-signed identity: open Keychain Access, choose Certificate Assistant › Create a Certificate…, then pick Identity Type *Self Signed Root* and Certificate Type *Code Signing*. To use a different identity:
+`app/build.sh` signs with a code-signing identity named **"Grain Development"** if your keychain has one, and ad hoc otherwise. macOS ties Full Disk Access to the signature, and an ad-hoc signature changes with every build, so you'd have to grant access again each time.
+
+To create a stable identity, open Keychain Access and choose Certificate Assistant › Create a Certificate…. Pick Identity Type *Self Signed Root* and Certificate Type *Code Signing*. It doesn't need to be trusted. To use a different identity:
 
 ```bash
 app/build.sh --identity "Some Other Identity"
@@ -89,13 +192,15 @@ app/build.sh --identity "Some Other Identity"
 </details>
 
 <details>
-<summary><strong>All build targets</strong></summary>
+<summary><b>All build targets</b></summary>
+<br>
 
 | Command | What it does |
 |---|---|
+| `make doctor` | Check the toolchain and pick a macOS SDK that can build SwiftUI's macros |
 | `make build` | Release build of the Rust workspace |
-| `make universal` | Universal `grain` CLI binary |
-| `make ffi` | Universal `libgrain_ffi.a`, Swift bindings and C module, copied into `app/` |
+| `make universal` | A universal `grain` CLI binary |
+| `make ffi` | The universal engine library, Swift bindings and C module, copied into `app/` |
 | `make app` | `make ffi`, then `app/build.sh` → `build.noindex/Grain.app` |
 | `make dmg` | `make app`, plus `build.noindex/Grain-local.dmg` |
 | `make clean-rust` | `cargo clean` |
@@ -103,10 +208,11 @@ app/build.sh --identity "Some Other Identity"
 
 ## Command line
 
+The `grain` tool runs the same engine as the app.
+
 ```bash
-cargo run --release -p grain-cli -- <command>
-# or, after `make build`:
-target/release/grain <command>
+make build
+target/release/grain <command>        # or: cargo run --release -p grain-cli -- <command>
 ```
 
 | Command | What it does |
@@ -123,79 +229,148 @@ target/release/grain <command>
 | `grain activity` | Growth per folder in the last hour |
 | `grain bench` | Measure the performance targets on a generated tree |
 
-Every command takes `--json`. Run `grain <command> --help` for every option. To scan the whole disk, give your terminal Full Disk Access (System Settings › Privacy & Security › Full Disk Access).
+Every command takes `--json`. Run `grain <command> --help` for all options. To scan the whole disk, give your terminal Full Disk Access first (System Settings › Privacy & Security › Full Disk Access).
+
+```console
+$ grain health
+1 thing looks unusual
+
+Docker grew 16 GB since Wednesday
+  It usually grows about 1 GB a week.
+  Grew: 16 GB (since Wednesday)
+  Usually: 1 GB a week (over 6 weeks)
+
+Not filling up soon
+```
 
 ## How it works
 
 ```
 ┌──────────────────────────── Grain.app (SwiftUI) ─────────────────────────────┐
-│  Map · Sidebar · Inspector · Suggestions · Junk · Duplicates · Health ·      │
+│  Map · Inspector · Suggestions · Junk · Duplicates · System Data · Health ·  │
 │  Growth · Live activity · Menu bar · Settings                                │
 │  FSEvents watcher · Trash via Finder · Quick Look · Vision · Notifications   │
 └───────────────────────────────────┬──────────────────────────────────────────┘
-                                    │  UniFFI (generated Swift bindings,
-                                    │  one universal static library)
+                                    │  UniFFI: generated Swift bindings over
+                                    │  one universal static library
 ┌───────────────────────────────────┴──────────────────────────────────────────┐
 │  grain-ffi   the Engine: generations, locks, background work, panic guard    │
 ├──────────────────────────────────────────────────────────────────────────────┤
-│  grain-core  scan · index · live (incremental updates) · accounting ·        │
-│              classify · layout · lens · junk · dupes · relevance ·           │
-│              history · activity · health · safety · store                    │
+│  grain-core  scan · index · live updates · accounting · classify · layout ·  │
+│              lenses · junk rules · duplicates · relevance · history ·        │
+│              activity · Storage Health · safety · snapshots                  │
 └──────────────────────────────────────────────────────────────────────────────┘
         ▲
         └── grain-cli (`grain`): the same core, with JSON output
 ```
 
-- **Rust (`core/`)** does anything that touches many files or needs speed. That means walking the disk, indexing, sizing, classifying, treemap layout, search, applying live changes, and the history and health maths.
-- **Swift (`app/`)** does anything that needs Apple's frameworks: the interface, FSEvents, moving to the Trash (so Put Back works), Quick Look, Vision and notifications.
-- **The bridge (`ffi/`)** is a UniFFI crate. `make ffi` builds it for arm64 and x86_64 and joins the two into one static library. The SwiftPM app links it through a C module, so no Xcode project is involved.
-- **Cleanup rules** live in [`rules/`](rules/) as TOML. Each rule says what it matches, how safe it is, what removing it does, and whether it comes back. Every rule has a fixture test.
+- **Rust (`core/`)** does anything that touches many files or needs speed: a parallel disk walk, the index and its compressed snapshot, sizing and accounting, classification, the treemap layout, name search, applying live changes, and the history and health maths.
+- **Swift (`app/`)** does anything that needs Apple's frameworks: the interface, FSEvents, the Trash (so *Put Back* works), Quick Look, Vision and notifications.
+- **The bridge (`ffi/`)** is a [UniFFI](https://github.com/mozilla/uniffi-rs) crate. `make ffi` builds it for arm64 and x86_64 and joins the two into one static library. The SwiftPM app links it through a C module, so no Xcode project is involved.
+- **Cleanup rules** are TOML files in [`rules/`](rules/). Each rule says what it matches, how safe it is, what removing it does, whether it comes back and what stays. Every rule has a fixture test.
 
 <details>
-<summary><strong>Repository layout</strong></summary>
+<summary><b>Repository layout</b></summary>
+<br>
 
 ```
 grain/
-├── core/       Rust engine
+├── core/       Rust engine (grain-core)
 ├── ffi/        UniFFI bridge (grain-ffi)
 ├── cli/        The `grain` command-line tool
-├── app/        SwiftPM app (Sources/Grain, Tests/GrainTests, build.sh)
-├── rules/      Cleanup rules (TOML)
+├── app/        SwiftPM app: Sources/Grain, Tests/GrainTests, build.sh, Info.plist
+├── rules/      Cleanup rules, one TOML file per family
 ├── scripts/    doctor, test runner, FFI checks, lints, UI audit
-├── docs/       Design, plans, mockups, results
+├── docs/       Design, plans, mockups, measured results, images
 └── Makefile
 ```
 </details>
 
 ## Performance
 
-Measured on an Apple M1 with 8 GB of RAM:
+Measured on an Apple M1 Mac with 8 GB of RAM:
 
 | | |
 |---|---|
-| Whole-disk scan | 2.28 M files, 190 GB in about 24 s, with a peak of about 281 MB of memory |
+| Whole-disk scan | **2.28 M files, 190 GB in about 24 s**, with a peak of about 281 MB of memory |
 | Next launch | Opens the saved snapshot straight away, then catches up on changes in seconds |
-| A burst of changes across 1,000 folders | Applied in 36 ms |
-| Idle CPU, menu bar only | About 1.8 % on average, 0 % most of the time |
+| A burst of changes across 1,000 folders | Applied in **36 ms** |
+| Idle CPU, in the menu bar | **About 1.8 %** on average, 0 % most of the time |
 | Idle CPU, window open | About 8 % on average |
 | Map render, 2,000 blocks | About 3 ms |
 
+The full measurements are in [`docs/`](docs/) (`m1-results.md` to `m4-results.md`).
+
 ## Privacy
 
-Grain makes **no network connections**: no telemetry, no crash reporting, no update checks, no accounts. Everything it knows stays in `~/Library/Application Support/Grain/`:
+Grain makes **no network connections**. There's no telemetry, crash reporting, update check or account. Everything it knows stays in `~/Library/Application Support/Grain/`:
 
-| What | File |
+| What | Where |
 |---|---|
 | The last scan, so launches are instant | `snapshots/` |
-| Cleanup history (every trash and Put Back) | `history.jsonl` |
-| Disk history for Growth and Storage Health | `history-<volume>.v1.log` (mode 0600) |
+| Cleanup history: every trash and Put Back | `history.jsonl` |
+| Disk history for Growth and Storage Health | `history-<volume>.v1.log` (readable only by you) |
 | What you kept and dismissed | `learning.v1.json`, `overrides.json` |
 | Your category rules | `category-rules.json` |
 | Duplicate-check and relevance caches | `dupes-hashes.v2.bin`, `relevance.v1.bin` |
 
-To watch for changes, Grain uses folder-level file system events and never opens your files. It reads file contents only for the duplicate check (to compare identical files) and for relevance (text and images, on device, with Vision).
+To watch for changes, Grain uses folder-level file system events and never opens your files. File contents are read in only two places, both on your Mac: the duplicate check, to compare identical files, and relevance, which reads text and images with Apple's Vision framework. Delete the folder above and Grain forgets everything.
 
-## Testing
+## FAQ
+
+<details>
+<summary><b>Is it safe to let Grain clean things?</b></summary>
+<br>
+
+Grain only moves items to the Trash, using Finder's own mechanism, so *Put Back* works and nothing is gone until you empty the Trash yourself. Every cleanup is in *Cleanup history* with Undo. Personal files are never ticked for you. Locations Grain protects, like your Documents, Photos library and Mail, are refused or warned about.
+</details>
+
+<details>
+<summary><b>Why does it need Full Disk Access?</b></summary>
+<br>
+
+Without it, macOS hides folders like Mail, Messages and parts of `~/Library` from every app. Grain would then show them as unreadable, and its totals wouldn't add up. Full Disk Access lets it see everything. It still never sends anything anywhere.
+</details>
+
+<details>
+<summary><b>Why don't Grain's numbers match System Settings exactly?</b></summary>
+<br>
+
+They're close, and Grain shows where they differ and why: purgeable space, local snapshots, files shared by APFS clones, and space Grain couldn't attribute. Grain never hides a difference.
+</details>
+
+<details>
+<summary><b>Why isn't it on the Mac App Store?</b></summary>
+<br>
+
+The App Store sandbox doesn't allow an app to see the whole disk, which is the point of Grain. It will be distributed as a notarized download and through Homebrew.
+</details>
+
+<details>
+<summary><b>Does it run on Intel Macs?</b></summary>
+<br>
+
+Yes. The app and the CLI are universal binaries for Apple Silicon and Intel, on macOS 15 or later.
+</details>
+
+## Roadmap
+
+- [x] Disk map with lenses, search, inspector and Trash with Put Back
+- [x] Suggestions, Junk files, Duplicates, and the macOS and System Data screens
+- [x] Live updates, Storage Health, Growth, Live activity and the menu bar
+- [ ] **Files to review:** screenshots and downloads you probably don't need, sorted by relevance
+- [ ] **Organize:** tidy Downloads, offload to another disk, make iCloud files cloud-only, uninstall unused apps
+- [ ] Time Machine exclusions and external disks
+- [ ] Verified shrink, Shortcuts and a Finder "Analyze with Grain" action
+- [ ] A notarized release and a Homebrew cask
+
+**Out of scope:** a Mac App Store version, any cloud feature, stripping languages or architectures from apps, editing inside the Photos library, and Windows or Linux.
+
+## Contributing
+
+Contributions are welcome, from a better cleanup rule to a whole feature. Start with [CONTRIBUTING.md](CONTRIBUTING.md), which covers setup, the tests to run and the few rules that keep Grain trustworthy. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). To report a security problem, see [SECURITY.md](SECURITY.md). Changes are listed in the [CHANGELOG](CHANGELOG.md).
+
+### Running the tests
 
 | Command | What it runs |
 |---|---|
@@ -205,22 +380,10 @@ To watch for changes, Grain uses folder-level file system events and never opens
 | `scripts/app-lint.sh` | Checks on the Swift sources |
 | `scripts/ui-audit.sh` | Opens a real window and checks every screen in light and dark for clipping, contrast and layout |
 
-Swift tests use Swift Testing. Views are also rendered offscreen in both themes and checked for text contrast (at least 4.5:1).
+## Acknowledgements
 
-## Roadmap
-
-- **Relevance and organize:** "Files to review" for screenshots and downloads, tidying Downloads, offloading to another disk, making iCloud files cloud-only, uninstalling unused apps, Time Machine exclusions, external disks.
-- **Shrink and release:** verified shrink, Shortcuts, a Finder "Analyze with Grain" action, scheduled safe cleanups, a notarized release and a Homebrew cask.
-
-Out of scope: a Mac App Store version (the sandbox rules out this kind of tool), any cloud feature, stripping app languages or architectures, editing inside the Photos library, and Windows or Linux.
-
-## Documentation
-
-- [Design](docs/superpowers/specs/2026-10-30-grain-storage-manager-design.md): what Grain does and how it's built.
-- [UI design plan](docs/design/2026-10-30-grain-ui-design-plan.md): how every screen looks and moves.
-- [Live design](docs/superpowers/specs/2026-11-26-m4-live-design.md): live updates, history, Storage Health and the menu bar.
-- Results and measurements: [`docs/`](docs/) (`m1-results.md` … `m4-results.md`).
+Grain is built on [Rust](https://www.rust-lang.org) and [SwiftUI](https://developer.apple.com/xcode/swiftui/), with [UniFFI](https://github.com/mozilla/uniffi-rs), [rayon](https://github.com/rayon-rs/rayon), [serde](https://serde.rs), [bincode](https://github.com/bincode-org/bincode), [zstd](https://github.com/gyscos/zstd-rs), [BLAKE3](https://github.com/BLAKE3-team/BLAKE3), [globset](https://github.com/BurntSushi/ripgrep/tree/master/crates/globset), [clap](https://github.com/clap-rs/clap) and [objc2](https://github.com/madsmtm/objc2).
 
 ## License
 
-No license has been chosen yet, so all rights are reserved for now. An open-source license (MIT or Apache-2.0) will be added before the first release.
+Grain is released under the [MIT License](LICENSE).

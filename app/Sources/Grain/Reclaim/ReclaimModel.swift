@@ -270,6 +270,8 @@ final class ReclaimModel {
     /// Suggestions, Junk files, System Data and macOS again, then the open
     /// detail. A reload that a newer one overtook drops its results.
     func reload() async {
+        // The demo disk's screens are seeded (`DemoDisk`): nothing reads over them.
+        if app.launchArgs.demo { return }
         guard let engine else { return }
         reloads += 1
         let mine = reloads

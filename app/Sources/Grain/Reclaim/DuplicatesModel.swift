@@ -282,6 +282,8 @@ final class DuplicatesModel {
 
     /// The page again. A reload a newer one overtook drops its result.
     func reload() async {
+        // The demo disk's screens are seeded (`DemoDisk`): nothing reads over them.
+        if app.launchArgs.demo { return }
         guard let engine else { return }
         reloads += 1
         let mine = reloads

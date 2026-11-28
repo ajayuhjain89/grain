@@ -16,6 +16,11 @@ struct LaunchArgs: Sendable, Equatable {
     /// DEBUG: build the fixture there if missing and scan it instead of the
     /// disk.
     var fixture: URL?
+    /// DEBUG: the made-up demo disk (`-GrainDemo YES`): a 494 GB Mac built
+    /// in memory, with every screen seeded to agree with it, for product
+    /// screenshots. Never scans, watches or touches the real disk; without
+    /// `GrainDataDir` its data goes to a fresh temporary folder.
+    var demo = false
     /// DEBUG: run the live audit sweep and write its report there.
     var uiAudit: URL?
     /// Write in-app timings and memory there as JSON (at the launch's end
@@ -52,6 +57,11 @@ struct LaunchArgs: Sendable, Equatable {
         uiAudit = (domain["GrainUIAudit"] as? String).flatMap { $0.isEmpty ? nil : URL(filePath: $0) }
         theme = (domain["GrainTheme"] as? String).flatMap(Theme.init(rawValue:))
         reduceMotion = yes("GrainReduceMotion")
+        demo = yes("GrainDemo")
+        if demo, dataDir == nil {
+            dataDir = FileManager.default.temporaryDirectory.appending(
+                path: "GrainDemo-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
+        }
     }
 
     #if DEBUG

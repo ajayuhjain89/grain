@@ -670,7 +670,8 @@ final class AppModel {
                 }.value
             }
             #endif
-            let config = EngineConfig(dataDir: launchArgs.dataDir?.path, fixtureRoot: fixture?.path)
+            let config = EngineConfig(dataDir: launchArgs.dataDir?.path, fixtureRoot: fixture?.path,
+                                      demo: launchArgs.demo)
             let client = try EngineClient(config: config)
             engine = client
             makeTrashService(client)

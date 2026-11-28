@@ -21,6 +21,12 @@ enum AuditActivity: String, CaseIterable, Sendable {
 
     @MainActor func model(_ app: AppModel) -> ActivityModel {
         let model = ActivityModel(app: app)
+        seed(model)
+        return model
+    }
+
+    /// Seed `model` with this state.
+    @MainActor func seed(_ model: ActivityModel) {
         switch self {
         case .busy:
             model.seed(Self.activity(), alerts: Self.alerts, by: .app, range: .hour)
@@ -31,7 +37,6 @@ enum AuditActivity: String, CaseIterable, Sendable {
         case .off:
             model.seed(Self.off(), alerts: [], by: .app, range: .hour)
         }
-        return model
     }
 
     private static let node = NodeRef(generation: 1, id: 7)

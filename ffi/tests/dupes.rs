@@ -75,6 +75,7 @@ impl World {
             data_dir: Some(data.path().to_string_lossy().into_owned()),
             fixture_root: Some(f.root().to_string_lossy().into_owned()),
             tool_path: Some(tools.to_string_lossy().into_owned()),
+            demo: false,
         })
         .unwrap();
         engine
@@ -695,6 +696,7 @@ fn min_size_rejects_other_values() {
         data_dir: Some(data),
         fixture_root: Some(w.f.root().to_string_lossy().into_owned()),
         tool_path: None,
+        demo: false,
     })
     .unwrap();
     again
