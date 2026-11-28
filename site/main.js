@@ -19,34 +19,47 @@ const BL = [
   [.7895, 0, .2105, 1, "free", "104 GB free", ""],
 ];
 const LAB_W = 70, LAB_H = 44; // a block shows its label only at this size or larger
-// ms. The sketch is there from the first frame; grains settle into it in about a second.
-const SETTLE = 1000, FADE_START = 1000, FADE_END = 1700, STOP = 2000;
+// The play, in ms on one clock: the pencil draws the blocks (0 to 600), grains pour in block by
+// block, biggest first, and each block's wash and label bloom as it fills (300 to about 1900),
+// then the pen notes write themselves in (1900 to 2570). Nothing runs after END.
+const POUR = 300, POUR_STEP = 85, END = 2600, OVER = 1.4; // OVER: px a grain sinks past its spot before settling
 
 const $ = (id) => document.getElementById(id);
-let raf = 0, timers = [], lastW = 0, animating = false, placeNotes = null;
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const prog = (t, a, d) => clamp01((t - a) / d);
+const out3 = (k) => 1 - (1 - k) * (1 - k) * (1 - k);
+const sine = (k) => .5 - .5 * Math.cos(Math.PI * k);
+let raf = 0, lastW = 0, animating = false, placeNotes = null;
 
 function tone(h, a) {
   const n = parseInt(h.slice(1), 16), c = (v) => Math.max(0, Math.min(255, v | 0));
   return `rgb(${c((n >> 16) + a)},${c(((n >> 8) & 255) + a)},${c((n & 255) + a)})`;
 }
 
-function later(fn, ms, instant) {
-  if (instant) fn();
-  else timers.push(setTimeout(fn, ms));
+// A round grain, drawn once per colour and stamped with drawImage after that.
+function dot(c, dpr) {
+  const s = Math.ceil(6 * dpr), cv = document.createElement("canvas");
+  cv.width = cv.height = s;
+  const x = cv.getContext("2d");
+  x.fillStyle = c;
+  x.beginPath();
+  x.arc(s / 2, s / 2, s / 2, 0, Math.PI * 2);
+  x.fill();
+  return cv;
 }
 
-// animate: true plays the grains once; false draws the settled map straight away.
-function run(animate) {
-  const sh = $("sheet"), cv = $("cv"), sk = $("sk"), labs = $("labs"), p1 = $("pen1"), p2 = $("pen2");
-  if (!sh || !cv || !sk || !cv.getContext) return;
-  const ctx = cv.getContext("2d"), skw = $("skw");
+// animate: true plays the map in once; false draws the settled map straight away.
+// at (debug, ?frames=<ms>): draws the play frozen at that moment.
+function run(animate, at) {
+  const sh = $("sheet"), cv = $("cv"), sk = $("sk"), skw = $("skw"), labs = $("labs"), p1 = $("pen1"), p2 = $("pen2");
+  if (!sh || !cv || !sk || !skw || !cv.getContext) return;
+  const ctx = cv.getContext("2d");
   cancelAnimationFrame(raf);
   animating = false;
-  timers.forEach(clearTimeout);
-  timers = [];
   labs.innerHTML = "";
   p1.className = p2.className = "pen";
   p1.innerHTML = p2.innerHTML = "";
+  p1.style.clipPath = p2.style.clipPath = "";
 
   const W = sh.clientWidth, H = sh.clientHeight;
   if (!W || !H) return;
@@ -57,126 +70,236 @@ function run(animate) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   sk.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-  const still = !animate || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const still = !animate || (at != null && at >= END) || matchMedia("(prefers-reduced-motion: reduce)").matches;
   sh.classList.toggle("still", still);
   sh.classList.toggle("anim", !still);
+  // seeded, so the map is the same on every visit and the last frame is exactly the settled map
+  const rnd = seeded(7);
   const R = BL.map((b) => ({ x: b[0] * W, y: b[1] * H, w: b[2] * W, h: b[3] * H, n: b[4], s: b[5], c: b[6] }));
   const by = (n) => R.find((r) => r.n === n);
+  const used = R.filter((r) => r.c);
+  // pour order: the biggest block first
+  [...used].sort((a, b) => b.w * b.h - a.w * a.h).forEach((r, i) => (r.rank = i));
+  const draws = []; // strokes drawn on like a pencil: {el, a (start), d (length in ms), len (px)}
 
-  // sketched outlines (drawn twice, slightly off, like a pencil going over a line) + washes, hidden until the grains settle
-  let wsvg = "";
-  R.forEach((r) => {
-    if (!r.c) return;
-    const j = () => (Math.random() - .5) * 5;
-    wsvg += `<rect x="${r.x + 7 + j()}" y="${r.y + 7 + j()}" width="${Math.max(0, r.w - 14)}" height="${Math.max(0, r.h - 14)}" rx="4" fill="${r.c}" opacity=".78" filter="url(#wash)"/><rect x="${r.x + 8 + j()}" y="${r.y + 8 + j()}" width="${Math.max(0, r.w - 16)}" height="${Math.max(0, r.h - 16)}" rx="4" fill="none" stroke="${tone(r.c, -30)}" stroke-width="2.4" opacity=".35" filter="url(#wash)"/>`;
-  });
+  // sketched outlines, each drawn twice, slightly off, like a pencil going over a line
+  const outl = [];
   let svg = `<g id="lines" fill="none" stroke="#3B362F" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)">`;
   R.forEach((r) => {
+    if (!r.c) svg += '<g id="freeo">';
     for (let k = 0; k < 2; k++) {
-      const o = k ? 1.2 : 0, j = () => (Math.random() - .5) * 2.2;
+      const o = k ? 1.2 : 0, j = () => (rnd() - .5) * 2.2;
       const x = r.x + 3 + o, y = r.y + 3 + o, w = r.w - 6, h = r.h - 6;
-      svg += `<path d="M${x + j()} ${y + j()} L${x + w + j()} ${y + j()} L${x + w + j()} ${y + h + j()} L${x + j()} ${y + h + j()} Z" stroke-width="${k ? 0.7 : 1.3}" opacity="${k ? .45 : .8}" ${r.c ? "" : 'stroke-dasharray="7 6"'}/>`;
+      const P = [[x + j(), y + j()], [x + w + j(), y + j()], [x + w + j(), y + h + j()], [x + j(), y + h + j()]];
+      let len = 0;
+      P.forEach((p, i) => (len += Math.hypot(P[(i + 1) % 4][0] - p[0], P[(i + 1) % 4][1] - p[1])));
+      if (r.c) outl.push({ a: r.rank * 28 + k * 70, d: k ? 260 : 330, len: len + 2 });
+      svg += `<path d="M${P[0][0]} ${P[0][1]} L${P[1][0]} ${P[1][1]} L${P[2][0]} ${P[2][1]} L${P[3][0]} ${P[3][1]} Z" stroke-width="${k ? 0.7 : 1.3}" opacity="${k ? .45 : .8}" ${r.c ? "" : 'stroke-dasharray="7 6"'}/>`;
     }
+    if (!r.c) svg += "</g>";
   });
   svg += "</g>";
-  // free space: loose pencil hatching
-  const f = by("free");
+  // free space: loose pencil hatching. Each line is cut to the clip box (plus a margin), so it can be drawn on quickly
+  const f = by("free"), hat = [];
+  const cx0 = f.x + 2, cx1 = f.x + f.w - 2, cy0 = f.y + 2, cy1 = f.y + f.h - 2;
   svg += `<clipPath id="fc"><rect x="${f.x + 8}" y="${f.y + 8}" width="${Math.max(0, f.w - 16)}" height="${Math.max(0, f.h - 16)}"/></clipPath><g id="hatch" clip-path="url(#fc)" stroke="#9A9080" stroke-width=".9" opacity=".7"><g filter="url(#wob)">`;
-  for (let k = -f.h; k < f.w + f.h; k += 12) svg += `<line x1="${f.x + k}" y1="${f.y}" x2="${f.x + k - f.h}" y2="${f.y + f.h}"/>`;
+  for (let k = -f.h; k < f.w + f.h; k += 12) {
+    // the line runs from (f.x + k, f.y) down and left at 45 degrees: points (f.x + k - s, f.y + s)
+    const s0 = Math.max(0, cy0 - f.y, f.x + k - cx1), s1 = Math.min(f.h, cy1 - f.y, f.x + k - cx0);
+    if (s1 <= s0) continue;
+    hat.push((s1 - s0) * Math.SQRT2 + 2);
+    svg += `<line x1="${f.x + k - s0}" y1="${f.y + s0}" x2="${f.x + k - s1}" y2="${f.y + s1}"/>`;
+  }
   svg += "</g></g>";
   sk.innerHTML = svg;
-  skw.innerHTML = wsvg;
-  skw.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  sk.classList.remove("on");
-  skw.classList.remove("on");
+  sk.querySelectorAll("#lines > path").forEach((el, i) => draws.push({ el, ...outl[i] }));
+  sk.querySelectorAll("#hatch line").forEach((el, i, all) =>
+    draws.push({ el, a: 400 + 150 * (i / Math.max(1, all.length - 1)), d: 130, len: hat[i] }));
+  const freeo = $("freeo");
 
-  // grains: grouped into a few tones per block, so each frame is a handful of fills, not thousands
-  const used = R.filter((r) => r.c), A = used.reduce((s, r) => s + r.w * r.h, 0);
-  const N = Math.round(Math.min(2200, (W * H) / 120)), TONES = [-22, -8, 6, 20], groups = [];
+  // watercolour washes: one small window per block, so a block's wash is revealed from the bottom up by
+  // sliding the window (transforms only), while the painted wash inside it stays put and is never repainted
+  let wh = "";
   used.forEach((r) => {
-    const n = Math.round((N * r.w * r.h) / A);
-    const g = TONES.map((t) => ({ c: tone(r.c, t), p: [] }));
-    for (let i = 0; i < n; i++) {
-      const tx = r.x + 9 + Math.random() * Math.max(0, r.w - 18), ty = r.y + 9 + Math.random() * Math.max(0, r.h - 18);
-      g[i % TONES.length].p.push({
-        sx: tx + (Math.random() - .5) * W * .35, sy: -20 - Math.random() * H * .5, tx, ty,
-        d: Math.random() * 260 + (ty / H) * 220, s: 1.1 + Math.random() * 1.3,
-      });
-    }
-    groups.push(...g);
+    const j = () => (rnd() - .5) * 5;
+    const bx = Math.floor(r.x - 12), byy = Math.floor(r.y - 30), bw = Math.ceil(r.w + 24), bh = Math.ceil(r.h + 42);
+    r.win = bh;
+    wh += `<div class="wb" style="left:${bx}px;top:${byy}px;width:${bw}px;height:${bh}px"><svg width="${bw}" height="${bh}" viewBox="${bx} ${byy} ${bw} ${bh}"><rect x="${r.x + 7 + j()}" y="${r.y + 7 + j()}" width="${Math.max(0, r.w - 14)}" height="${Math.max(0, r.h - 14)}" rx="4" fill="${r.c}" opacity=".78" filter="url(#wash)"/><rect x="${r.x + 8 + j()}" y="${r.y + 8 + j()}" width="${Math.max(0, r.w - 16)}" height="${Math.max(0, r.h - 16)}" rx="4" fill="none" stroke="${tone(r.c, -30)}" stroke-width="2.4" opacity=".35" filter="url(#wash)"/></svg></div>`;
+  });
+  skw.innerHTML = wh;
+  const wins = [...skw.children].map((el) => ({ el, svg: el.firstElementChild }));
+
+  // grains: four tones per block, each a pre-drawn dot. A block's grains fall from just above it and
+  // pile up from the bottom: the lowest spots are poured first.
+  const A = used.reduce((s, r) => s + r.w * r.h, 0), maxA = Math.max(...used.map((r) => r.w * r.h));
+  const N = Math.round(Math.min(2200, (W * H) / 120)), TONES = [-22, -8, 6, 20];
+  used.forEach((r) => {
+    const n = Math.round((N * r.w * r.h) / A), pts = [];
+    for (let i = 0; i < n; i++)
+      pts.push({ tx: r.x + 9 + rnd() * Math.max(0, r.w - 18), ty: r.y + 9 + rnd() * Math.max(0, r.h - 18) });
+    pts.sort((a, b) => b.ty - a.ty);
+    const s0 = POUR + r.rank * POUR_STEP, dur = 300 + 450 * Math.sqrt((r.w * r.h) / maxA);
+    r.g = TONES.map((tn) => ({ spr: dot(tone(r.c, tn), dpr), p: [] }));
+    r.la = Infinity;
+    r.lb = 0;
+    r.first = Infinity;
+    pts.forEach((p, i) => {
+      p.sp = Math.max(POUR, s0 + dur * (i / Math.max(1, n - 1)) + (rnd() - .5) * 50);
+      p.sy = r.y - 8 - rnd() * 26;
+      p.sx = p.tx + (rnd() - .5) * 8;
+      p.f = 220 + Math.min(p.ty - p.sy, 320) * .6;
+      p.s = (1.1 + rnd() * 1.3) * 1.15;
+      r.first = Math.min(r.first, p.sp);
+      r.la = Math.min(r.la, p.sp + p.f);
+      r.lb = Math.max(r.lb, p.sp + p.f);
+      r.g[i % TONES.length].p.push(p);
+    });
+    if (!n) r.la = r.lb = r.first = s0;
   });
 
-  // the pencil sketch shows at once, so the art is never an empty space
-  if (still) sk.classList.add("on");
-  else requestAnimationFrame(() => sk.classList.add("on"));
-  function reveal() {
-    sk.classList.add("on");
-    skw.classList.add("on");
-    R.forEach((r, i) => {
-      if (r.w < LAB_W || r.h < LAB_H) return;
-      const d = document.createElement("div");
-      d.className = "lab";
-      d.style.left = r.x + 6 + "px";
-      d.style.top = r.y + 5 + "px";
-      d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#8A8172">${r.s}</b>`;
-      labs.appendChild(d);
-      later(() => d.classList.add("on"), 150 + 40 * i, still);
-    });
-    // pen note 1: under System Data, arrow pointing up into it
-    const sd = by("System Data");
-    p1.style.left = sd.x + 18 + "px";
-    p1.style.top = sd.y + sd.h + 18 + "px";
-    p1.innerHTML = '<svg width="40" height="36" viewBox="0 0 40 36" style="left:-4px;top:-38px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M10 34 C 12 22, 16 12, 22 4"/><path d="M14 8 L22 3 L26 12"/></svg>the mystery 108 GB, opened up';
-    // pen note 2: above Photos, arrow curling down into it
-    const ph = by("Photos");
-    p2.innerHTML = 'Grain never touches this one<svg width="30" height="30" viewBox="0 0 30 30" style="right:-24px;top:16px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M4 4 C 14 6, 20 12, 22 24"/><path d="M15 19 L22 26 L27 17"/></svg>';
-    placeNotes = () => (p2.style.left = Math.max(-10, ph.x + ph.w * .45 - 22 - p2.offsetWidth) + "px");
-    placeNotes();
-    p2.style.top = ph.y - 38 + "px";
-    later(() => p1.classList.add("on"), 500, still);
-    later(() => p2.classList.add("on"), 800, still);
-  }
+  // labels: each fades in as its block blooms, its size counting up from 0
+  const labels = [];
+  R.forEach((r) => {
+    if (r.w < LAB_W || r.h < LAB_H) return;
+    const d = document.createElement("div");
+    d.className = "lab";
+    d.style.left = r.x + 6 + "px";
+    d.style.top = r.y + 5 + "px";
+    d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#8A8172">${r.s}</b>`;
+    labs.appendChild(d);
+    const m = r.s.match(/^(\d+)(.*)$/);
+    labels.push({ el: d, b: d.lastElementChild, v: +m[1], unit: m[2], txt: r.s, a: r.c ? r.la + (r.lb - r.la) * .4 : 1650, op: -1 });
+  });
 
-  const t0 = performance.now(), D = 820, ez = (t) => 1 - Math.pow(1 - t, 4); // ease-out quart: a soft landing
-  let done = false;
-  function frame(now) {
-    const t = still ? 1e9 : now - t0;
+  // pen note 1: under System Data, arrow pointing up into it
+  const sd = by("System Data");
+  p1.style.left = sd.x + 18 + "px";
+  p1.style.top = sd.y + sd.h + 18 + "px";
+  p1.innerHTML = '<svg width="40" height="36" viewBox="0 0 40 36" style="left:-4px;top:-38px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M10 34 C 12 22, 16 12, 22 4"/><path d="M14 8 L22 3 L26 12"/></svg>the mystery 108 GB, opened up';
+  // pen note 2: above Photos, arrow curling down into it
+  const ph = by("Photos");
+  p2.innerHTML = 'Grain never touches this one<svg width="30" height="30" viewBox="0 0 30 30" style="right:-24px;top:16px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" filter="url(#wob)" aria-hidden="true"><path d="M4 4 C 14 6, 20 12, 22 24"/><path d="M15 19 L22 26 L27 17"/></svg>';
+  placeNotes = () => (p2.style.left = Math.max(-10, ph.x + ph.w * .45 - 22 - p2.offsetWidth) + "px");
+  placeNotes();
+  p2.style.top = ph.y - 38 + "px";
+  // the notes write in left to right; their arrows draw on
+  const pens = [{ el: p1, a: 1900, d: 380 }, { el: p2, a: 2060, d: 380 }];
+  [[p1, 1900, 200, 2080, 110], [p2, 2330, 170, 2470, 100]].forEach(([p, a0, d0, a1, d1]) =>
+    p.querySelectorAll("path").forEach((el, i) => {
+      let len = 40;
+      try { len = el.getTotalLength() + 2; } catch { /* not rendered: the default will do */ }
+      draws.push({ el, a: i ? a1 : a0, d: i ? d1 : d0, len });
+    }));
+
+  // the canvas at time t
+  function grains(t) {
     ctx.clearRect(0, 0, W, H);
-    const fd = Math.max(0, Math.min(1, (t - FADE_START) / (FADE_END - FADE_START)));
-    ctx.globalAlpha = .9 * (1 - fd * .6);
-    for (const g of groups) {
-      ctx.fillStyle = g.c;
-      ctx.beginPath();
-      for (const p of g.p) {
-        const k = t <= p.d ? 0 : Math.min(1, (t - p.d) / D);
-        if (k === 0) continue;
-        const e = ez(k), x = p.sx + (p.tx - p.sx) * e, y = p.sy + (p.ty - p.sy) * e;
-        ctx.rect(x - p.s / 2, y - p.s / 2, p.s, p.s);
+    for (const r of used) {
+      if (t < r.first) continue;
+      const span = r.lb - r.la;
+      // grains fade to a light texture as the wash covers them, and shrink from pouring size to resting size
+      const fd = sine(prog(t, r.la + span * .45, span * .55 + 350)), big = 1.4 - .4 * fd;
+      ctx.globalAlpha = .9 - .54 * fd;
+      for (const g of r.g) {
+        for (const p of g.p) {
+          const u = (t - p.sp) / p.f;
+          if (u <= 0) continue;
+          let x = p.tx, y = p.ty, s = p.s * big;
+          if (u < .85) {
+            // falls, gathering speed, to a hair past its spot...
+            const k = u / .85, e = .35 * k + .65 * k * k;
+            x = p.sx + (p.tx - p.sx) * e;
+            y = p.sy + (p.ty + OVER - p.sy) * e;
+            if (u < .12) s *= .35 + .65 * (u / .12);
+          } else if (u < 1) y = p.ty + OVER * (1 - out3((u - .85) / .15)); // ...then settles back onto it
+          ctx.drawImage(g.spr, x - s / 2, y - s / 2, s, s);
+        }
       }
-      ctx.fill();
     }
     ctx.globalAlpha = 1;
-    if (!done && t > SETTLE) {
-      done = true;
-      reveal();
+  }
+
+  // everything else at time t: only stroke dash offsets, transforms, opacity and clips change
+  function scene(t) {
+    for (const s of draws) {
+      const k = sine(prog(t, s.a, s.d));
+      if (k === s.k) continue;
+      s.k = k;
+      s.el.style.strokeDashoffset = (s.len + 1) * (1 - k) + "px";
     }
-    if (t < STOP) raf = requestAnimationFrame(frame);
-    else if (animating) {
-      // settled: nothing runs from here on
-      animating = false;
-      timers.push(setTimeout(() => sh.classList.remove("anim"), 900));
+    freeo.style.opacity = sine(prog(t, 380, 220));
+    used.forEach((r, i) => {
+      // the wash's top edge follows the top of the pile
+      const k = prog(t, r.la, Math.max(1, r.lb - r.la)), w = wins[i], off = (1 - k) * r.win;
+      if (k === w.k) return;
+      w.k = k;
+      w.el.style.opacity = clamp01(k * 3);
+      w.el.style.transform = `translateY(${off}px)`;
+      w.svg.style.transform = `translateY(${-off}px)`;
+    });
+    for (const l of labels) {
+      const op = out3(prog(t, l.a, 320)), txt = Math.round(out3(prog(t, l.a, 520)) * l.v) + l.unit;
+      if (op !== l.op) l.el.style.opacity = l.op = op;
+      if (txt !== l.b.textContent) l.b.textContent = txt;
+    }
+    for (const p of pens) {
+      const k = sine(prog(t, p.a, p.d));
+      if (k === p.k) continue;
+      p.k = k;
+      p.el.style.clipPath = `inset(-50px calc(${(1 - k) * 100}% + ${(1 - k) * 88 - 44}px) -24px -44px)`;
     }
   }
-  if (still) frame(t0);
-  else {
-    animating = true;
+
+  // the settled map; nothing runs after this
+  function finish() {
+    cancelAnimationFrame(raf);
+    grains(Infinity);
+    draws.forEach((s) => (s.el.style.strokeDasharray = s.el.style.strokeDashoffset = ""));
+    freeo.style.opacity = "";
+    wins.forEach((w) => (w.el.style.transform = w.el.style.opacity = w.svg.style.transform = ""));
+    labels.forEach((l) => {
+      l.b.textContent = l.txt;
+      l.el.classList.add("on");
+      l.el.style.opacity = "";
+    });
+    pens.forEach((p) => {
+      p.el.classList.add("on");
+      p.el.style.clipPath = "";
+    });
+    animating = false;
+    sh.classList.remove("anim");
+  }
+
+  if (still) return finish();
+  draws.forEach((s) => (s.el.style.strokeDasharray = `${s.len}px ${s.len + 10}px`));
+  pens.forEach((p) => p.el.classList.add("on"));
+  if (at != null) {
+    grains(at);
+    return scene(at);
+  }
+  // the first painted frame is t = 0: the blank sheet, ready for the pencil
+  grains(0);
+  scene(0);
+  animating = true;
+  let t0 = -1;
+  raf = requestAnimationFrame(function frame(now) {
+    if (t0 < 0) t0 = now;
+    const t = now - t0;
+    if (t >= END) return finish();
+    grains(t);
+    scene(t);
     raf = requestAnimationFrame(frame);
-  }
+  });
 }
 
 function startGrains() {
   const sh = $("sheet");
   if (!sh) return;
+  // the pen note's width depends on its font
+  if (document.fonts) document.fonts.ready.then(() => placeNotes && placeNotes());
+  // debug: ?frames=<ms> freezes the play at that moment (for checking frames)
+  const fr = new URLSearchParams(location.search).get("frames");
+  if (fr !== null && fr !== "" && isFinite(fr)) return run(true, +fr);
   // Decided once, at load: play only if the map is on screen now. Scrolling never starts it later.
   const r = sh.getBoundingClientRect();
   const onScreen = r.width > 0 && r.bottom > 0 && r.top < innerHeight;
@@ -193,8 +316,6 @@ function startGrains() {
       if (sh.clientWidth !== lastW) run(false);
     }, 200);
   });
-  // the pen note's width depends on its font
-  if (document.fonts) document.fonts.ready.then(() => placeNotes && placeNotes());
 }
 
 /* ---------- scroll position on load ---------- */
