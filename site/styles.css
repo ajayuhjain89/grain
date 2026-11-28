@@ -743,6 +743,67 @@ details p a.ul{color:var(--ink);border-bottom:1.5px solid #C7853F}
   .art-new{height:290px}
   .rel-note{width:230px}
 }
+
+/* Installing: each step beside a sketch of the screen it's about */
+.inst{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:44px;align-items:center;padding:30px 0;border-top:1px solid #CFC5B3}
+.inst:first-of-type{border-top:1.4px solid #3B362F}
+.inst-t h3{margin:4px 0 6px}
+.inst-t p{font-size:17.5px}
+.step-n{font:400 46px/0.9 var(--pen);color:#8A5A2B}
+.sk{position:relative}
+.sk-wrap{position:relative}
+.sk-dmg{display:flex;align-items:center;justify-content:center;gap:10px;border-radius:12px;padding:26px 18px;transform:rotate(-1deg)}
+.dmg-ic{display:flex;flex-direction:column;align-items:center;gap:6px;font:500 13px var(--display);color:#3B362F}
+.dmg-ic img{border-radius:14px}
+.dmg-folder{display:block;width:70px;height:54px;border-radius:6px 6px 8px 8px;background:#9DBBE0;border:1.4px solid #3B362F;position:relative;margin-top:8px}
+.dmg-folder::before{content:"";position:absolute;left:4px;top:-9px;width:26px;height:10px;border-radius:4px 4px 0 0;background:#9DBBE0;border:1.4px solid #3B362F;border-bottom:0}
+.sk-alert{width:min(100%,300px);margin:0 auto;border-radius:14px;padding:22px 22px 18px;text-align:center;transform:rotate(1.2deg)}
+.sk-alert img{border-radius:12px}
+.sk-alert.small{width:min(100%,260px)}
+.al-t{font:700 16px var(--display);letter-spacing:-.02em;margin-top:10px}
+.al-b{font:400 14px/1.4 var(--text);color:var(--soft);margin:6px 0 14px}
+.al-btn{display:block;font:600 13.5px var(--display);padding:7px 10px;border-radius:7px;border:1.3px solid #3B362F;margin-top:7px;color:#3B362F}
+.al-btn.hi{background:#3B362F;color:#FBF8F2}
+.sk-set{border-radius:12px;padding:18px 20px;transform:rotate(-1deg)}
+.set-path{font:500 12.5px var(--display);color:var(--faint)}
+.set-path b{color:var(--ink)}
+.set-h{font:700 15px var(--display);margin:14px 0 8px}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:12px;font:400 14.5px/1.35 var(--text);color:var(--soft);border-top:1px solid #DDD4C3;padding-top:12px}
+.set-row .al-btn{margin:0;flex:none;display:inline-block}
+.an-6{margin:22px 0 0 auto;width:fit-content;transform:rotate(-2deg)}
+.an-7{margin:16px 0 0 18px;transform:rotate(-2deg)}
+.inst .fda{transform:rotate(1deg)}
+.checklist{border-radius:10px;padding:22px 26px 18px;transform:rotate(1.5deg);width:min(100%,380px);margin-left:auto}
+.cl-h{font:400 26px var(--pen);color:#8A5A2B;margin-bottom:8px}
+.cl{display:flex;align-items:center;gap:12px;font:400 17px/1.4 var(--text);color:var(--soft);padding:7px 0;border-top:1px solid #E3DACA}
+.cl i{flex:none;width:18px;height:18px;border:1.5px solid #3B362F;border-radius:4px;position:relative}
+.cl.done i::after{content:"";position:absolute;left:-3px;top:-7px;width:22px;height:22px;background:url("img/mark-yes.svg") center / contain no-repeat}
+.cl.done{color:var(--ink)}
+.an-9{margin:20px 0 0 auto;width:fit-content;transform:rotate(-2deg)}
+/* sketch text keeps its own type inside a page's article (".doc p" would otherwise win) */
+.doc .art-note{font:400 25px/1.05 var(--pen);color:#8A5A2B}
+.doc .al-t{font:700 16px var(--display);letter-spacing:-.02em;color:var(--ink)}
+.doc .al-b{font:400 14px/1.4 var(--text);color:var(--soft)}
+.doc .set-path{font:500 12.5px var(--display);color:var(--faint)}
+.doc .set-h{font:700 15px var(--display);color:var(--ink);margin-top:14px}
+.doc .fda-path{font:500 13px var(--display);color:var(--faint)}
+.doc .sk p + p{margin-top:0}
+.doc .al-b{margin:6px 0 14px}
+/* 404 */
+.nf{min-height:62vh}
+.nf-links{display:flex;flex-wrap:wrap;gap:12px 22px;margin-top:30px;font:500 16px var(--display)}
+.nf-links a{border-bottom:1.5px solid #C7853F}
+.nf-links a:hover{border-color:var(--ink)}
+.art-nf svg{width:100%;height:auto}
+.nf-q{font:400 90px var(--pen);fill:#8A5A2B}
+.an-8{margin:10px 0 0 auto;width:fit-content;transform:rotate(-2deg)}
+@media (max-width:899px){
+  .inst{grid-template-columns:1fr;row-gap:22px}
+}
+@media (max-width:699px){
+  .an-6,.an-9,.an-8{white-space:normal;max-width:80%}
+  .checklist{margin-left:0}
+}
 @media (max-width:899px){
   .facts{grid-template-columns:1fr 1fr}
   .doc{grid-template-columns:minmax(0,1fr)}

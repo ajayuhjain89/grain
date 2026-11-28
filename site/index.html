@@ -53,7 +53,7 @@
       </div>
       <div class="scrib">
         <svg width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="#8A5A2B" stroke-width="1.8" stroke-linecap="round" filter="url(#wob)" aria-hidden="true" focusable="false"><path d="M30 22 C 22 20, 12 14, 6 5"></path><path d="M3 13 L6 4 L14 8"></path></svg>
-        <a id="dl-pen" href="#download">not signed by Apple yet<span class="wide">. macOS asks you to confirm once</span>, we'll show you how</a>
+        <a id="dl-pen" href="/install">not signed by Apple yet<span class="wide">. macOS asks you to confirm once</span>, we'll show you how</a>
       </div>
     </section>
 
@@ -294,7 +294,7 @@ Not filling up soon</pre>
   <div class="steps">
     <div class="eyebrow when" data-when-label hidden>When it's out</div>
     <div class="step" data-when-released><div><h3>Open the .dmg and drag Grain to Applications</h3><p>Like any other Mac app.</p></div></div>
-    <div class="step" data-when-released><div><h3>Open it once, then allow it</h3><p>macOS says it can't check the app. Open <b>System Settings › Privacy &amp; Security</b>, scroll down, and click <b>Open Anyway</b>. You only do this once.</p></div></div>
+    <div class="step" data-when-released><div><h3>Open it once, then allow it</h3><p>macOS says it can't check the app. Open <b>System Settings › Privacy &amp; Security</b>, scroll down, and click <b>Open Anyway</b>. You only do this once. <a class="ul" href="/install">Every screen, step by step</a>.</p></div></div>
     <div class="step" data-when-released><div><h3>Give it Full Disk Access</h3><p>So it can see the whole disk, including Mail and Messages. Grain shows you where, and starts scanning by itself.</p></div></div>
     <div class="step"><div><h3>Or build it yourself</h3><p>You need macOS 15, the Command Line Tools (<code>xcode-select --install</code>) and Rust (from rustup.rs). Then <code>git clone https://github.com/ajayuhjain89/grain</code>, <code>cd grain</code>, <code>make doctor</code> and <code>make app</code>. Xcode isn't needed. <code>make doctor</code> tells you if anything is missing, and every step is in the <a class="ul" href="https://github.com/ajayuhjain89/grain#build-and-run">README</a>.</p></div></div>
   </div>
@@ -336,6 +336,7 @@ Not filling up soon</pre>
     <nav class="fcol" aria-labelledby="f-grain">
       <h2 id="f-grain">Grain</h2>
       <a href="#download">Download</a>
+      <a href="/install">Installing</a>
       <a href="#try">Try it</a>
       <a href="/how-it-works">How it works</a>
       <a href="/changelog">What's new</a>
@@ -343,6 +344,7 @@ Not filling up soon</pre>
     <nav class="fcol" aria-labelledby="f-project">
       <h2 id="f-project">Project</h2>
       <a href="/security">Security</a>
+      <a href="/security#reads">Privacy</a>
       <a href="/contributing">Contributing</a>
       <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
       <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>

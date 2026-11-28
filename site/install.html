@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install - Grain</title>
+<meta name="description" content="How to open Grain the first time on macOS 15, give it Full Disk Access, fix common problems and uninstall it.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Install - Grain">
+<meta property="og:description" content="How to open Grain the first time on macOS 15, give it Full Disk Access, fix common problems and uninstall it.">
+<meta property="og:url" content="https://grain-eight-jet.vercel.app/install">
+<meta property="og:image" content="https://grain-eight-jet.vercel.app/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body class="inner">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
+  <header>
+    <a class="word" href="/">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <section class="doc-head">
+    <div class="dh-text">
+    <div class="eyebrow">Installing Grain</div>
+    <h1>Up and running in about two minutes.</h1>
+    <p class="lede">Grain isn't notarized by Apple yet, so the first time you open it, macOS asks you to confirm. Nothing is wrong with your download. Here's every screen you'll see, and what to click.</p>
+    <div class="get" style="margin-top:34px"><a class="btn" href="https://github.com/ajayuhjain89/grain/releases/latest" data-download><b data-dl-label>Download Grain</b><small data-dl-note data-released="for macOS 15 and up, Apple Silicon or Intel">for macOS 15 and up, Apple Silicon or Intel</small></a></div>
+    </div>
+    <div class="doc-art art-inst" aria-hidden="true">
+      <div class="checklist" data-sketch="90" data-r="10">
+        <p class="cl-h">first launch</p>
+        <p class="cl done"><i></i>drag Grain to Applications</p>
+        <p class="cl done"><i></i>open it, click Done</p>
+        <p class="cl done"><i></i>Privacy &amp; Security › Open Anyway</p>
+        <p class="cl"><i></i>switch on Full Disk Access</p>
+      </div>
+      <p class="art-note an-9">then it maps your disk by itself</p>
+    </div>
+  </section>
+
+  <div class="doc">
+    <nav class="toc" aria-label="On this page"><p>On this page</p><a href="#open">Opening it</a><a href="#access">Full Disk Access</a><a href="#trouble">If something's off</a><a href="#uninstall">Uninstalling</a></nav>
+    <article>
+      <section id="open">
+        <h2>Opening it the first time</h2>
+        <div class="inst">
+          <div class="inst-t"><div class="step-n">1</div><h3>Drag Grain to Applications</h3><p>Open the <code>.dmg</code> you downloaded. A window opens with Grain on the left and your Applications folder on the right. Drag Grain across, then eject the disk image.</p></div>
+          <div class="sk sk-dmg" data-sketch="91" data-r="12" aria-hidden="true">
+          <div class="dmg-ic"><img src="/img/grain-icon.png" alt="" width="64" height="64"><span>Grain</span></div>
+          <svg class="art-arrow" width="92" height="36" viewBox="0 0 92 36" style="position:static" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M4 22 C 30 12, 58 12, 86 22"/><path d="M76 14 L87 22 L76 30"/></svg>
+          <div class="dmg-ic"><span class="dmg-folder"></span><span>Applications</span></div>
+        </div>
+        </div>
+        <div class="inst">
+          <div class="inst-t"><div class="step-n">2</div><h3>Open Grain, and click Done</h3><p>Open Grain from Applications. macOS says it can't check the app, because Apple hasn't reviewed it yet. Click <b>Done</b>. Don't choose Move to Trash.</p><p>Why it happens: Apple's check (notarization) needs a paid developer account. It's coming. Until then, you can <a href="/security#app">check the download yourself</a> or build Grain from the code.</p></div>
+          <div class="sk-wrap" aria-hidden="true">
+        <div class="sk sk-alert" data-sketch="92" data-r="14">
+          <img src="/img/grain-icon.png" alt="" width="52" height="52">
+          <p class="al-t">"Grain" Not Opened</p>
+          <p class="al-b">Apple could not verify "Grain" is free of malware that may harm your Mac or compromise your privacy.</p>
+          <span class="al-btn hi">Done</span><span class="al-btn">Move to Trash</span>
+        </div>
+        <p class="art-note an-6"><svg class="art-arrow" width="64" height="36" viewBox="0 0 64 36" style="left:-58px;top:-14px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M60 4 C 50 14, 40 22, 26 30"/><path d="M26 19 L25 31 L37 31"/></svg>click Done, not Move to Trash</p>
+        </div>
+        </div>
+        <div class="inst">
+          <div class="inst-t"><div class="step-n">3</div><h3>Allow it in System Settings</h3><p>Open <b>System Settings › Privacy &amp; Security</b> and scroll down to <b>Security</b>. You'll see that Grain was blocked. Click <b>Open Anyway</b>.</p></div>
+          <div class="sk-wrap" aria-hidden="true">
+        <div class="sk sk-set" data-sketch="93" data-r="12">
+          <p class="set-path">System Settings › <b>Privacy &amp; Security</b></p>
+          <p class="set-h">Security</p>
+          <div class="set-row"><span>"Grain" was blocked to protect your Mac.</span><span class="al-btn hi">Open Anyway</span></div>
+        </div>
+        <p class="art-note an-7">scroll down to Security</p>
+        </div>
+        </div>
+        <div class="inst">
+          <div class="inst-t"><div class="step-n">4</div><h3>Confirm once</h3><p>macOS asks one last time. Click <b>Open Anyway</b> and enter your password or use Touch ID. From now on Grain opens like any other app.</p></div>
+          <div class="sk sk-alert small" data-sketch="94" data-r="14" aria-hidden="true">
+          <img src="/img/grain-icon.png" alt="" width="44" height="44">
+          <p class="al-t">Open "Grain"?</p>
+          <p class="al-b">Then your password or Touch ID, once.</p>
+          <span class="al-btn hi">Open Anyway</span><span class="al-btn">Cancel</span>
+        </div>
+        </div>
+      </section>
+
+      <section id="access">
+        <h2>Give it Full Disk Access</h2>
+        <div class="inst">
+          <div class="inst-t"><div class="step-n">5</div><h3>Switch Grain on</h3><p>Grain's welcome screen has an <b>Open Settings</b> button that takes you straight to <b>Privacy &amp; Security › Full Disk Access</b>. Switch Grain on. Within a couple of seconds Grain notices and starts mapping your disk by itself.</p><p>You can scan without it, but macOS then hides Mail, Messages, Safari and parts of your Library, and Grain tells you some folders couldn't be read. <a href="/security#access">Why it asks, and what it does with it.</a></p></div>
+          <div class="sk fda" data-sketch="95" data-r="14" aria-hidden="true">
+          <p class="fda-path">Privacy &amp; Security › <b>Full Disk Access</b></p>
+          <div class="fda-row on"><img src="/img/grain-icon.png" alt="" width="34" height="34"><b>Grain</b><span class="tog"></span></div>
+          <div class="fda-row"><i></i><b>Terminal</b><span class="tog"></span></div>
+        </div>
+        </div>
+        <p class="pen-note">the first map takes about half a minute; after that it opens instantly</p>
+      </section>
+
+      <section id="trouble">
+        <h2>If something's off</h2>
+        <h3>There's no Open Anyway button</h3>
+        <p>It only appears for about an hour after you try to open Grain. Open Grain again from Applications, click Done, then go back to Privacy &amp; Security.</p>
+        <h3>Grain didn't start scanning after I gave it access</h3>
+        <p>Quit Grain with <b>⌘Q</b> (or Quit Grain from its menu bar icon) and open it again.</p>
+        <h3>My Mac is older than macOS 15</h3>
+        <p>Grain needs macOS 15 Sequoia or later. It runs on both Apple Silicon and Intel Macs.</p>
+        <h3>Its numbers don't match System Settings</h3>
+        <p>Grain counts some things System Settings lumps together, like purgeable space and local snapshots. It explains every difference on the macOS and System Data screens.</p>
+        <h3>Still stuck?</h3>
+        <p><a href="https://github.com/ajayuhjain89/grain/issues/new?template=bug_report.yml">Report it on GitHub</a> with your macOS version and your Mac (Apple Silicon or Intel), and what you saw.</p>
+      </section>
+
+      <section id="uninstall">
+        <h2>Uninstalling</h2>
+        <ol class="plain">
+          <li>Quit Grain from its menu bar icon, or with <b>⌘Q</b>.</li>
+          <li>Drag Grain from Applications to the Trash.</li>
+          <li>To remove what it learned too, delete <code>~/Library/Application Support/Grain/</code>.</li>
+          <li>Optional: in <b>Privacy &amp; Security › Full Disk Access</b>, select Grain and click the minus button.</li>
+        </ol>
+        <p style="margin-top:16px">That's everything. Grain installs nothing else, and runs no helper in the background.</p>
+      </section>
+    </article>
+  </div>
+
+  <section class="doc-end">
+    <h2>Ready when you are.</h2>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain/releases/latest" data-download><b data-dl-label>Download Grain</b><small data-dl-note data-released="free, for macOS 15 and up">free, for macOS 15 and up</small></a><div class="alt">or <a href="/#try">try it in your browser</a></div></div>
+    
+  </section>
+
+  </main>
+
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="/">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="/#download">Download</a>
+      <a href="/install">Installing</a>
+      <a href="/#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/security#reads">Privacy</a>
+      <a href="/contributing">Contributing</a>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -72,7 +72,7 @@ SITE="https://grain-eight-jet.vercel.app"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
-    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing) ;;
+    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/404) ;;
     "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git) ;;
     *) fail "remote URL $url" ;;
   esac
