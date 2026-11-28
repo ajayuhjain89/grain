@@ -96,6 +96,7 @@ echo "==> Creating application bundle at $APP_BUNDLE..."
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 lipo -create -output "$CONTENTS/MacOS/$APP_NAME" "${BINARIES[@]}"
 cp "$APP_DIR/Info.plist" "$CONTENTS/Info.plist"
+cp "$APP_DIR/Resources/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 printf 'APPL????' >"$CONTENTS/PkgInfo"
 
 echo "==> Signing ($IDENTITY)..."
@@ -104,20 +105,64 @@ codesign --verify --deep --strict "$APP_BUNDLE"
 
 if [ "$MAKE_DMG" = "true" ]; then
   echo "==> Creating $DMG_PATH..."
+  # A read-write image first, so Finder can lay out its window (the paper background
+  # from app/packaging, the two icons either side of the arrow); then compressed.
   DMG_STAGING="$BUILD_DIR/.dmg_staging"
-  rm -rf "$DMG_STAGING"
-  mkdir -p "$DMG_STAGING"
+  DMG_RW="$BUILD_DIR/.dmg_rw.dmg"
+  rm -rf "$DMG_STAGING" "$DMG_RW"
+  mkdir -p "$DMG_STAGING/.background"
   cp -R "$APP_BUNDLE" "$DMG_STAGING/"
   ln -s /Applications "$DMG_STAGING/Applications"
-  # `hdiutil create` is deprecated on macOS 27 (it prints a warning naming
-  # `diskutil image create`); older systems have no `diskutil image`.
-  if diskutil image create from --help >/dev/null 2>&1; then
-    rm -f "$DMG_PATH"
-    diskutil image create from --format UDZO --volumeName "$APP_NAME" "$DMG_STAGING" "$DMG_PATH"
-  else
-    hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
-  fi
+  cp "$APP_DIR/packaging/dmg-background.tiff" "$DMG_STAGING/.background/background.tiff"
+  hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$DMG_STAGING" -fs HFS+ -format UDRW -ov "$DMG_RW"
   rm -rf "$DMG_STAGING"
+
+  # An earlier Grain volume still mounted would take the name; detach it first.
+  [ -d "/Volumes/$APP_NAME" ] && hdiutil detach -quiet -force "/Volumes/$APP_NAME" || true
+  MOUNT_DIR="$(hdiutil attach -readwrite -noverify -noautoopen "$DMG_RW" | awk -F'\t' '/\/Volumes\//{print $NF}')"
+  VOLUME="$(basename "$MOUNT_DIR")"
+  if ! osascript - "$VOLUME" <<'APPLESCRIPT'
+on run argv
+  set volName to item 1 of argv
+  tell application "Finder"
+    tell disk volName
+      open
+      set win to container window
+      set current view of win to icon view
+      set toolbar visible of win to false
+      set statusbar visible of win to false
+      set the bounds of win to {200, 120, 860, 568}
+      set opts to the icon view options of win
+      set arrangement of opts to not arranged
+      set icon size of opts to 128
+      set text size of opts to 13
+      set background picture of opts to file ".background:background.tiff"
+      set position of item "Grain.app" of win to {170, 225}
+      set position of item "Applications" of win to {490, 225}
+      update without registering applications
+      delay 1
+      close
+      -- Open and close once more: Finder writes the window's size and place into
+      -- the volume's .DS_Store only when the window closes after they were set.
+      open
+      set the bounds of container window to {200, 120, 860, 568}
+      delay 1
+      close
+    end tell
+  end tell
+end run
+APPLESCRIPT
+  then
+    echo "warning: Finder could not lay out the disk image window (allow Terminal to control Finder in" >&2
+    echo "         System Settings > Privacy & Security > Automation); the image works, unstyled." >&2
+  fi
+  for _ in $(seq 1 20); do [ -f "$MOUNT_DIR/.DS_Store" ] && break; sleep 0.5; done
+  sync
+  hdiutil detach -quiet "$MOUNT_DIR" || hdiutil detach -quiet -force "$MOUNT_DIR"
+
+  rm -f "$DMG_PATH"
+  hdiutil convert -quiet "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH"
+  rm -f "$DMG_RW"
 fi
 
 echo "==> Done: $APP_BUNDLE"
