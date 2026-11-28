@@ -55,6 +55,15 @@ If you changed anything people see, also run the UI audit. It opens a real windo
 scripts/ui-audit.sh   # must end with "audit-done … 0 issues"
 ```
 
+## Screenshots
+
+The README's screenshots come from a made-up 494 GB Mac (demo mode, DEBUG builds only), rendered offscreen in light and dark. Nothing from your own disk ends up in them. To regenerate them after changing the interface:
+
+```bash
+make ffi
+GRAIN_SCREENSHOTS=$PWD/docs/images scripts/swift-test.sh --package-path app --filter ScreenshotTests
+```
+
 ## Ground rules
 
 These keep Grain trustworthy. Pull requests that break them won't be merged.
