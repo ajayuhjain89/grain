@@ -40,7 +40,7 @@ if [ -n "$dashes" ]; then
   echo "$dashes"
 fi
 
-# 3. Every src=, href= and url( points at a local file, an in-page anchor,
+# 3. Every src=, href=, action= and url( points at a local file, an in-page anchor,
 #    the repo on GitHub, or mailto:. A page can be linked without .html (/security), as Vercel serves it.
 check_ref() { # $1 = reference, $2 = file it appears in, $3 = base dir for relative paths
   local ref="$1" where="$2" base="$3" path
@@ -60,7 +60,7 @@ check_ref() { # $1 = reference, $2 = file it appears in, $3 = base dir for relat
 }
 for page in "${PAGES[@]}"; do
   while IFS= read -r ref; do check_ref "$ref" "$page" site; done < <(
-    grep -oE '(src|href)="[^"]*"' "$page" | sed -E 's/^(src|href)="//; s/"$//')
+    grep -oE '(src|href|action)="[^"]*"' "$page" | sed -E 's/^(src|href|action)="//; s/"$//')
 done
 for f in "$CSS" "$INDEX"; do
   [ -f "$f" ] || { fail "$f is missing"; continue; }
@@ -75,13 +75,14 @@ SITE="https://grain-eight-jet.vercel.app"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
-    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/404) ;;
+    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/feedback|"$SITE"/404) ;;
     "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git|"$BMC") ;;
     *) fail "remote URL $url" ;;
   esac
 done < <(cat "${PAGES[@]}" "$CSS" 2>/dev/null | grep -oE 'https?://[^"'"'"' )<>]+')
 
-# 4. Scripts fetch only the two GitHub API URLs, and mention no other remote URL.
+# 4. Scripts fetch only the two GitHub API URLs and the site's own feedback function,
+#    and mention no other remote URL.
 shopt -s nullglob
 scripts=(site/*.js site/*.mjs)
 for js in ${scripts[@]+"${scripts[@]}"}; do
@@ -89,6 +90,7 @@ for js in ${scripts[@]+"${scripts[@]}"}; do
     arg=$(printf '%s' "$call" | sed -E 's/^fetch\([[:space:]]*//')
     case "$arg" in
       "\"$API_LATEST\""*|"'$API_LATEST'"*|"\"$API_REPO\""*|"'$API_REPO'"*) ;;
+      '"/api/feedback"'*) ;;
       *) fail "$js: fetch of something other than the GitHub API: $call" ;;
     esac
   done < <(grep -oE 'fetch\([^,)]*' "$js")
@@ -98,6 +100,20 @@ for js in ${scripts[@]+"${scripts[@]}"}; do
       *) fail "$js: remote URL $url" ;;
     esac
   done < <(grep -oE 'https?://[^"'"'"'` )]+' "$js")
+done
+
+# 4b. The serverless functions in site/api/ talk to one place only: GitHub's API, to open an issue.
+API_ISSUES="$API_REPO/issues"
+api_js=(site/api/*.js)
+[ -f site/api/feedback.js ] || fail "site/api/feedback.js is missing"
+for js in ${api_js[@]+"${api_js[@]}"}; do
+  while IFS= read -r url; do
+    [ "$url" = "$API_ISSUES" ] || fail "$js: remote URL $url"
+  done < <(grep -oE 'https?://[^"'"'"'` )]+' "$js")
+  while IFS= read -r call; do
+    [ "$call" = "fetch(ISSUES_URL" ] || fail "$js: fetch of something other than ISSUES_URL: $call"
+  done < <(grep -oE 'fetch\([^,)]*' "$js")
+  grep -q 'process.env.GITHUB_FEEDBACK_TOKEN' "$js" || fail "$js: the token must come from GITHUB_FEEDBACK_TOKEN"
 done
 
 # 5. Size: site/ minus fonts and images stays under 300 KB, and each image

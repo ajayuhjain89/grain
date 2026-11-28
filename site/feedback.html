@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feedback - Grain</title>
+<meta name="description" content="Tell us what you think of Grain. No GitHub account needed.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Feedback - Grain">
+<meta property="og:description" content="Tell us what you think of Grain. No GitHub account needed.">
+<meta property="og:url" content="https://grain-eight-jet.vercel.app/feedback">
+<meta property="og:image" content="https://grain-eight-jet.vercel.app/img/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/nanum-pen-script.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script type="module" src="/main.js"></script>
+<script type="module" src="/feedback-form.js"></script>
+</head>
+<body class="inner">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
+  <header>
+    <a class="word" href="/">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+  <section class="doc-head">
+    <div class="dh-text">
+    <div class="eyebrow">Feedback</div>
+    <h1>Tell us what you think.</h1>
+    <p class="lede">What you liked, what confused you, what you'd change. Even one line helps, and <b>you don't need a GitHub account</b> to send it.</p>
+    </div>
+    <div class="doc-art art-fb" aria-hidden="true">
+      <div class="fb-issue" data-sketch="63" data-r="10">
+        <p class="fbi-path">ajayuhjain89/grain › Issues</p>
+        <p class="fbi-t"><i></i>Feedback: System Data finally makes sense</p>
+        <p class="fbi-l"><span>feedback</span><span>from website</span></p>
+        <p class="fbi-b">The disk map showed me 40 GB of old simulator files. Would love a way to...</p>
+      </div>
+      <p class="art-note an-10"><svg class="art-arrow" width="48" height="38" viewBox="0 0 48 38" style="left:-44px;top:-10px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M40 4 C 30 10, 20 18, 10 32"/><path d="M8 21 L9 33 L20 30"/></svg>it lands here, where anyone can read it</p>
+    </div>
+  </section>
+
+  <section class="fb">
+    <div class="fb-card" data-sketch="64" data-r="14">
+      <form id="fb-form" action="https://github.com/ajayuhjain89/grain/issues/new" method="get" novalidate>
+        <input type="hidden" name="template" value="feedback.yml">
+        <p class="fb-public"><b>This becomes a public issue on GitHub.</b> Anyone can read it, so please leave out your name, email address and anything else personal.</p>
+
+        <div class="fb-field">
+          <label for="fb-thoughts">What do you think?</label>
+          <p class="fb-hint" id="fb-thoughts-hint">What you liked, what confused you, what you expected to be different.</p>
+          <textarea id="fb-thoughts" name="thoughts" rows="7" minlength="10" maxlength="4000" required aria-describedby="fb-thoughts-hint fb-count"></textarea>
+          <p class="fb-count" id="fb-count" aria-live="polite">at least 10 characters</p>
+        </div>
+
+        <div class="fb-field">
+          <label for="fb-where">Where was this?</label>
+          <select id="fb-where" name="where" required>
+            <option value="">Choose one</option>
+            <option>The website</option>
+            <option>Installing or opening it the first time</option>
+            <option>The disk map</option>
+            <option>Suggestions, Junk files or Duplicates</option>
+            <option>Storage Health, Growth or Live activity</option>
+            <option>The menu bar</option>
+            <option>Somewhere else</option>
+          </select>
+        </div>
+
+        <div class="fb-field">
+          <label for="fb-mac">Your Mac <span>(optional)</span></label>
+          <input id="fb-mac" name="mac" type="text" maxlength="80" autocomplete="off" placeholder="macOS 15.4, MacBook Air M2">
+        </div>
+
+        <div class="fb-trap" aria-hidden="true">
+          <label for="fb-website">Leave this empty</label>
+          <input id="fb-website" name="website" type="text" tabindex="-1" autocomplete="off">
+        </div>
+
+        <p class="fb-error" id="fb-error" role="alert" hidden></p>
+
+        <div class="fb-send">
+          <button class="btn go" type="submit"><b>Send feedback</b><small>as a GitHub issue</small></button>
+          <p class="fb-sending" id="fb-sending" hidden>sending...</p>
+        </div>
+      </form>
+
+      <div class="fb-done" id="fb-done" hidden tabindex="-1">
+        <p class="fb-big">Thank you.</p>
+        <p>Your feedback is on GitHub now, where it'll be read. Any reply will show up there too.</p>
+        <p><a id="fb-link" href="https://github.com/ajayuhjain89/grain/issues">See your issue on GitHub</a></p>
+      </div>
+
+      <div class="fb-fail" id="fb-fail" hidden tabindex="-1">
+        <p class="fb-big">It didn't send from here.</p>
+        <p>The form on this site isn't working right now. You can still send it through GitHub's own feedback form, filled in with what you wrote. That one needs a GitHub account.</p>
+        <p><a id="fb-gh" href="https://github.com/ajayuhjain89/grain/issues/new?template=feedback.yml">Open GitHub's feedback form</a></p>
+      </div>
+    </div>
+
+    <p class="fb-else">Found a bug you can reproduce? The <a href="https://github.com/ajayuhjain89/grain/issues/new?template=bug_report.yml">bug report form</a> works better. A security problem? Please <a href="/security#report">report it privately</a>.</p>
+  </section>
+
+  </main>
+
+<footer class="foot">
+  <svg class="rule" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M0 3.4L40 4.2L80 3.3L120 3.3L160 3.8L200 4.3L240 4.5L280 4.8L320 3.2L360 3.3L400 3.2L440 4.3L480 3.6L520 4.4L560 3.8L600 3.4L640 4.7L680 3.5L720 4.5L760 4.5L800 3.5L840 4.1L880 4L920 3.6L960 4.8L1000 3.9" stroke-width="1.2" opacity=".7"></path><path d="M6 4.8L60 5.4L115 5.2L170 5L225 5L280 5.8L335 4.9L390 4.4L445 4.2L500 5.8L555 4.6L610 5.2L665 4.5L720 4.6L775 5.3L830 4.4L885 5.4L940 5.4" stroke-width=".7" opacity=".35"></path></svg>
+  <div class="fgrid">
+    <div class="fbrand">
+      <a class="word" href="/">Grain<span>.</span></a>
+      <p>Your Mac's disk, explained.<br>Free and open source, MIT licence.</p>
+    </div>
+    <nav class="fcol" aria-labelledby="f-grain">
+      <h2 id="f-grain">Grain</h2>
+      <a href="/#download">Download</a>
+      <a href="/install">Installing</a>
+      <a href="/#try">Try it</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/changelog">What's new</a>
+    </nav>
+    <nav class="fcol" aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <a href="/security">Security</a>
+      <a href="/security#reads">Privacy</a>
+      <a href="/contributing">Contributing</a>
+      <a href="/feedback">Feedback</a>
+      <a href="https://buymeacoffee.com/ayushjjainn">Support Grain</a>
+      <a href="https://github.com/ajayuhjain89/grain">GitHub</a>
+      <a href="https://github.com/ajayuhjain89/grain/blob/main/LICENSE">Licence</a>
+    </nav>
+    <p class="pen-s fnote">made on a Mac with too much in System Data</p>
+  </div>
+</footer>
+</body>
+</html>
