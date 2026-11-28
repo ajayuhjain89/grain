@@ -53,6 +53,27 @@ const L = [
   ["oth", "Other files", 9, "Other", "Your files", "This year", "personal", "Everything too small to group.", "Each file is listed in the app.", "No", "Personal"],
 ].map(([id, n, v, type, app, age, k, what, gone, back, sure]) => ({ id, n, v, type, app, age, k, what, gone, back, sure }));
 
+// Duplicates: extra copies inside the groups above. Trashing one keeps the other copy and takes its
+// size off the group it sits in.
+const DUP = [
+  { id: "dpe", n: "212 photos, exported twice", v: 1.6, parent: "pex", a: "Pictures/Exports", b: "Desktop/For Mum" },
+  { id: "dpr", n: "grain copy (a whole project)", v: 1.8, parent: "prj", a: "Developer/grain", b: "Desktop/grain copy" },
+  { id: "dmi", n: "macOS installer.dmg", v: 1.4, parent: "oth", a: "Downloads", b: "Desktop" },
+  { id: "dle", n: "Lecture 12.mp4", v: 1.1, parent: "rec", a: "Movies", b: "Downloads" },
+];
+// Junk files: what Grain's readable rules match, and the rule file each one comes from
+const JUNK = [["xdd", "xcode.toml"], ["sim", "simulators.toml"], ["nod", "projects.toml"], ["pyv", "projects.toml"], ["rst", "projects.toml"],
+  ["log", "caches.toml"], ["cch", "caches.toml"], ["csp", "caches.toml"], ["slk", "caches.toml"], ["cot", "caches.toml"], ["brw", "package-managers.toml"], ["dkd", "docker.toml"]];
+const MACOS = [
+  ["The system volume", 15.2, "macOS itself, sealed and read-only. Even Grain can't write to it, which is the point."],
+  ["Preboot and Recovery", 6.4, "What your Mac needs to start up, and the tools to repair it."],
+  ["Downloaded update", 3.1, "The next macOS update, waiting. It goes once it's installed."],
+  ["Cryptexes and Rosetta", 1.3, "Safari's engine, security fixes and the Intel translator."],
+];
+const WRITERS = [ // name, what it writes, MB per second
+  ["Docker", "its virtual disk", 38], ["Xcode", "DerivedData, while building", 12], ["Chrome", "its cache", 1.4], ["Spotlight", "its search index", .5],
+];
+
 // colours from the app's own Type lens, and a warm-to-cool ramp for age
 const COL = {
   "System Data": "#D9D2C6", Photos: "#A6E0CB", Apps: "#B9D4F1", Developer: "#F3BCD2", Videos: "#F4C4B2",
@@ -68,9 +89,17 @@ const CAN_TRASH = new Set(["safe", "comes"]);
 // inside a block, each item is coloured by what Grain says about it
 const KCOL = { safe: "#C9E4BF", comes: "#C6DAF1", review: "#F2DBB0", macos: "#DEDAD3", personal: "#E6DDF0", app: "#D6E4F3" };
 
-const st = { view: "map", lens: "Type", zoom: null, sel: null, group: null, gone: new Set(), kept: new Set(), toast: null };
+const st = { view: "map", lens: "Type", zoom: null, sel: null, group: null, gone: new Set(), kept: new Set(), toast: null, log: [] };
 const gb = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + " GB";
-const live = () => L.filter((x) => !st.gone.has(x.id));
+// the groups as they are now: trashed ones gone, trashed duplicates taken off their group
+const live = () => L.filter((x) => !st.gone.has(x.id)).map((x) => {
+  const d = DUP.filter((u) => u.parent === x.id && st.gone.has(u.id)).reduce((a, u) => a + u.v, 0);
+  return d ? { ...x, v: x.v - d } : x;
+});
+const find = (id) => L.find((l) => l.id === id) || DUP.find((u) => u.id === id);
+const sum = (a) => a.reduce((t, x) => t + x.v, 0);
+const RATE = 5; // GB a week, the example Mac's usual growth
+const monthsLeft = () => freeGB() / (RATE * 4.35);
 const freeGB = () => TOTAL - live().reduce((a, x) => a + x.v, 0);
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
@@ -127,6 +156,12 @@ const ICON = {
   sug: '<path d="M10 2.5l1.6 4.4 4.4 1.6-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6z"/><path d="M15.5 13.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
   sys: '<rect x="3" y="3.5" width="14" height="13" rx="2.5"/><path d="M6.5 7.5h7M6.5 10h7M6.5 12.5h4"/>',
   hlt: '<path d="M2.5 10.5h3.2l2-5 3.4 9 2-4h4.4"/>',
+  dup: '<rect x="3" y="5.5" width="9" height="11" rx="2"/><path d="M7 3.5h8a2 2 0 0 1 2 2v9"/>',
+  jnk: '<path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10.5h7.4L14.5 6"/><path d="M8.5 9v5M11.5 9v5"/>',
+  mac: '<path d="M13.2 10.6c0-2 1.6-2.8 1.7-2.9-1-1.4-2.4-1.6-2.9-1.6-1.2-.1-2.4.7-3 .7-.6 0-1.6-.7-2.6-.7C5 6.2 3.5 7.6 3.5 10.3c0 1.6.6 3.3 1.4 4.4.6.9 1.2 1.8 2.1 1.7.8 0 1.2-.5 2.2-.5s1.3.5 2.2.5c.9 0 1.5-.9 2-1.7.6-.9.9-1.8.9-1.9-.1 0-1.9-.7-2.1-2.7z"/><path d="M11.4 4.5c.4-.6.8-1.4.7-2.2-.7 0-1.5.5-2 1-.4.5-.8 1.3-.7 2.1.8.1 1.5-.4 2-.9z"/>',
+  grw: '<path d="M3 15.5l4.5-4.5 3 3L17 7.5"/><path d="M12.5 7.5H17V12"/>',
+  act: '<path d="M2.5 10h2.5l1.5-3 2 7 2-9 2 7 1.5-2H17.5"/>',
+  hst: '<path d="M3.5 10a6.5 6.5 0 1 0 2-4.7"/><path d="M3.5 3.5v3h3"/><path d="M10 6.5V10l2.5 1.5"/>',
 };
 const icon = (k) => `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
 
@@ -138,11 +173,18 @@ function build() {
       <p class="gd-h">Storage</p>
       <button class="gd-disk" data-view="map"><span class="gd-ring" aria-hidden="true"></span><span><b>Macintosh HD</b><small data-free></small></span></button>
       <p class="gd-h">Free up space</p>
-      <button class="gd-nav" data-view="sug">${icon("sug")}Suggestions<span data-sugsum></span></button>
+      <button class="gd-nav" data-view="sug">${icon("sug")}Suggestions<span data-sum="sug"></span></button>
+      <button class="gd-nav" data-view="dup">${icon("dup")}Duplicates<span data-sum="dup"></span></button>
+      <button class="gd-nav" data-view="jnk">${icon("jnk")}Junk files<span data-sum="jnk"></span></button>
       <p class="gd-h">Your Mac</p>
-      <button class="gd-nav" data-view="sys">${icon("sys")}System Data<span data-syssum></span></button>
+      <button class="gd-nav" data-view="mac">${icon("mac")}macOS<span>26 GB</span></button>
+      <button class="gd-nav" data-view="sys">${icon("sys")}System Data<span data-sum="sys"></span></button>
       <p class="gd-h">Over time</p>
       <button class="gd-nav" data-view="hlt">${icon("hlt")}Storage Health<span class="gd-badge">1</span></button>
+      <button class="gd-nav" data-view="grw">${icon("grw")}Growth</button>
+      <button class="gd-nav" data-view="act">${icon("act")}Live activity<span class="gd-live" aria-hidden="true"></span></button>
+      <button class="gd-nav" data-view="hst">${icon("hst")}Cleanup history<span data-sum="hst"></span></button>
+      <p class="gd-full" data-full></p>
       <button class="gd-reset" data-reset hidden>Reset the demo</button>
     </aside>
     <div class="gd-main"></div>
@@ -157,15 +199,21 @@ function render() {
   const free = freeGB();
   root.querySelector("[data-free]").textContent = `${gb(free)} free of ${TOTAL} GB`;
   root.querySelector(".gd-ring").style.setProperty("--used", ((TOTAL - free) / TOTAL * 100).toFixed(1));
-  const sug = live().filter((x) => CAN_TRASH.has(x.k) && !st.kept.has(x.id) && x.k === "safe");
-  root.querySelector("[data-sugsum]").textContent = gb(sug.reduce((a, x) => a + x.v, 0));
-  root.querySelector("[data-syssum]").textContent = gb(live().filter((x) => x.type === "System Data").reduce((a, x) => a + x.v, 0));
+  const sums = {
+    sug: gb(sum(live().filter((x) => x.k === "safe" && !st.kept.has(x.id)))),
+    dup: gb(sum(DUP.filter((u) => !st.gone.has(u.id)))),
+    jnk: gb(sum(live().filter((x) => JUNK.some(([id]) => id === x.id)))),
+    sys: gb(sum(live().filter((x) => x.type === "System Data"))),
+    hst: st.log.length ? String(st.log.length) : "",
+  };
+  root.querySelectorAll("[data-sum]").forEach((e) => (e.textContent = sums[e.dataset.sum]));
+  const m = monthsLeft();
+  root.querySelector("[data-full]").textContent = m > 24 ? "Not filling up soon" : `Full in about ${Math.max(1, Math.round(m))} months`;
   root.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === st.view));
   root.querySelector("[data-reset]").hidden = !st.gone.size && !st.kept.size;
-  if (st.view === "map") renderMap();
-  else if (st.view === "sug") renderSug();
-  else if (st.view === "sys") renderSys();
-  else renderHealth();
+  root.querySelector(".gd-win").dataset.view = st.view;
+  stopLive();
+  ({ map: renderMap, sug: renderSug, dup: renderDup, jnk: renderJunk, mac: renderMac, sys: renderSys, hlt: renderHealth, grw: renderGrowth, act: renderLive, hst: renderHistory })[st.view]();
   renderToast();
 }
 
@@ -337,19 +385,132 @@ function renderHealth() {
   </div>`;
 }
 
+function renderDup() {
+  const left = DUP.filter((u) => !st.gone.has(u.id));
+  els.main.innerHTML = `
+  <div class="gd-page">
+    <p class="gd-title">Duplicates</p>
+    <p class="gd-sub">${gb(sum(left))} in extra copies. Grain compares contents, not names, and always keeps one copy.</p>
+    <div class="gd-sys">${DUP.map((u) => {
+      const gone = st.gone.has(u.id);
+      return `<div class="gd-drow${gone ? " gone" : ""}"><span class="n">${esc(u.n)}<small>Keeping <b>${esc(u.a)}</b> · the copy in <b>${esc(u.b)}</b> goes</small></span>
+        <span class="v">${gb(u.v)}</span>${gone ? `<button class="gd-link" data-undo="${u.id}">Put back</button>` : `<button class="gd-primary" data-trash="${u.id}">Trash the copy</button>`}</div>`;
+    }).join("")}</div>
+    <p class="gd-why">Similar projects and APFS clones show up here too. A clone takes no extra space, so Grain never counts it as a win.</p>
+  </div>`;
+}
+
+function renderJunk() {
+  const rows = JUNK.map(([id, rule]) => ({ x: L.find((l) => l.id === id), rule })).sort((a, b) => b.x.v - a.x.v);
+  const safe = rows.filter((r) => CAN_TRASH.has(r.x.k) && !st.gone.has(r.x.id));
+  const group = (title, list) => `<p class="gd-ih gd-gh">${title}</p>` + list.map(({ x, rule }) => {
+    const gone = st.gone.has(x.id), [tag, cls] = TAG[x.k];
+    return `<div class="gd-drow${gone ? " gone" : ""}"><span class="n">${esc(x.n)}<small>${esc(x.gone)} <span class="gd-rule">rules/${rule}</span></small></span>
+      <span class="v">${gb(x.v)}</span>${gone ? `<button class="gd-link" data-undo="${x.id}">Put back</button>` : CAN_TRASH.has(x.k) ? `<button class="gd-quiet" data-trash="${x.id}">Move to Trash</button>` : `<span class="gd-tag ${cls}">${tag}</span>`}</div>`;
+  }).join("");
+  els.main.innerHTML = `
+  <div class="gd-page">
+    <div class="gd-bar"><p class="gd-title">Junk files</p>${safe.length ? `<button class="gd-primary gd-right" data-trashall>Clean all safe · ${gb(sum(safe.map((r) => r.x)))}</button>` : ""}</div>
+    <p class="gd-sub">Matched by rules you can read, one TOML file per kind of junk. Nothing personal is ever on this list.</p>
+    <div class="gd-sys">${group("Safe to clean", rows.filter((r) => CAN_TRASH.has(r.x.k)))}${group("Review first", rows.filter((r) => !CAN_TRASH.has(r.x.k)))}</div>
+  </div>`;
+}
+
+function renderMac() {
+  els.main.innerHTML = `
+  <div class="gd-page">
+    <p class="gd-title">macOS</p>
+    <p class="gd-sub">26 GB that System Settings calls "macOS". Grain explains it and leaves it alone.</p>
+    <div class="gd-sys">${MACOS.map(([n, v, what]) => `<div class="gd-drow"><span class="n">${n}<small>${what}</small></span><span class="v">${gb(v)}</span><span class="gd-tag keep">macOS handles this</span></div>`).join("")}</div>
+  </div>`;
+}
+
+function renderGrowth() {
+  // 26 weeks of used space up to last week (before anything was cleaned here), then where the disk is
+  // now, and a dashed line on to full
+  const BEFORE = 386;
+  const used = TOTAL - freeGB(), N = 26, W = 640, H = 220, top = TOTAL, bot = 200;
+  const pts = Array.from({ length: N }, (_, i) =>
+    i === N - 1 ? used : Math.min(top, Math.max(bot, BEFORE - (N - 2 - i) * RATE + Math.sin(i * 1.7) * 2)));
+  const xs = (i) => (i / (N - 1)) * (W * .72), ys = (v) => H - ((v - bot) / (top - bot)) * H;
+  const line = pts.map((v, i) => `${i ? "L" : "M"}${xs(i).toFixed(1)} ${ys(v).toFixed(1)}`).join("");
+  const m = monthsLeft(), fx = Math.min(W, xs(N - 1) + (W * .28) * Math.min(1, m / 8));
+  const grew = [["Docker's virtual disk", 16], ["Xcode build data", 4.2], ["Photos Library", 2.1], ["Chrome's cache", 1.1]];
+  els.main.innerHTML = `
+  <div class="gd-page">
+    <p class="gd-title">Growth</p>
+    <p class="gd-sub">${m > 24 ? "Not filling up soon." : `At this pace the disk is full in about ${Math.max(1, Math.round(m))} months.`} It usually grows about ${RATE} GB a week.</p>
+    <svg class="gd-chart" viewBox="-4 -10 ${W + 8} ${H + 34}" role="img" aria-label="Used space over 26 weeks, rising about ${RATE} GB a week, with a forecast to full">
+      <line x1="0" x2="${W}" y1="${ys(TOTAL)}" y2="${ys(TOTAL)}" class="cap"/><text x="${W}" y="${ys(TOTAL) - 4}" text-anchor="end">full, ${TOTAL} GB</text>
+      <path d="${line} L${xs(N - 1)} ${H} L0 ${H}Z" class="area"/><path d="${line}" class="ln"/>
+      <path d="M${xs(N - 1)} ${ys(used)} L${fx} ${ys(TOTAL)}" class="fc"/>
+      <circle cx="${xs(N - 1)}" cy="${ys(used)}" r="4" class="dot"/>
+      <text x="0" y="${H + 20}">26 weeks ago</text><text x="${xs(N - 1)}" y="${H + 20}" text-anchor="middle">now, ${gb(used)}</text>
+    </svg>
+    <p class="gd-ih gd-gh">What grew this month</p>
+    <div class="gd-sys">${grew.map(([n, v]) => `<div class="gd-drow"><span class="n">${n}</span><span class="v">+${gb(v)}</span></div>`).join("")}</div>
+  </div>`;
+}
+
+let liveTimer = 0;
+function stopLive() { clearInterval(liveTimer); liveTimer = 0; }
+function renderLive() {
+  els.main.innerHTML = `
+  <div class="gd-page">
+    <p class="gd-title">Live activity</p>
+    <p class="gd-sub"><span class="gd-watch">Watching</span> · What's writing to the disk right now. Grain reads only sizes, never what's inside.</p>
+    <div class="gd-sys">${WRITERS.map(([n, what], i) => `<div class="gd-arow"><span class="n">${n}<small>writing ${what}</small></span><span class="gd-spark" data-spark="${i}">${"<i></i>".repeat(24)}</span><span class="v" data-rate="${i}"></span><span class="v gd-tot" data-tot="${i}"></span></div>`).join("")}</div>
+    <p class="gd-why">If one of these keeps going, Storage Health says so, like it did for Docker this week.</p>
+  </div>`;
+  const hist = WRITERS.map(() => []), tot = WRITERS.map(() => 0);
+  let tick = 0;
+  const step = () => {
+    tick++;
+    WRITERS.forEach(([, , r], i) => {
+      const now = Math.max(0, r * (0.55 + 0.9 * Math.abs(Math.sin(tick * (0.37 + i * 0.21) + i)) * (i === 0 && tick % 9 < 3 ? 1.6 : 1)));
+      hist[i].push(now); if (hist[i].length > 24) hist[i].shift();
+      tot[i] += now / 2;
+      const max = Math.max(r * 2.2, ...hist[i]);
+      els.main.querySelectorAll(`[data-spark="${i}"] i`).forEach((b, k) => {
+        const v = hist[i][k - (24 - hist[i].length)];
+        b.style.height = v === undefined ? "0" : `${Math.max(4, v / max * 100)}%`;
+      });
+      els.main.querySelector(`[data-rate="${i}"]`).textContent = `${now >= 10 ? Math.round(now) : now.toFixed(1)} MB/s`;
+      els.main.querySelector(`[data-tot="${i}"]`).textContent = tot[i] >= 1000 ? `+${(tot[i] / 1000).toFixed(2)} GB` : `+${Math.round(tot[i])} MB`;
+    });
+  };
+  step();
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) liveTimer = setInterval(() => (document.hidden ? 0 : step()), 500);
+}
+
+function renderHistory() {
+  els.main.innerHTML = `
+  <div class="gd-page">
+    <p class="gd-title">Cleanup history</p>
+    <p class="gd-sub">Everything Grain moves goes to the Trash and is written down here, so any of it can be put back.</p>
+    ${st.log.length ? `<div class="gd-sys">${[...st.log].reverse().map((e) => `<div class="gd-drow"><span class="n">${esc(e.n)}<small>Moved to the Trash at ${e.t}</small></span><span class="v">${gb(e.v)}</span><button class="gd-link" data-undo="${e.id}">Put back</button></div>`).join("")}</div>`
+      : `<p class="gd-hint">nothing cleaned yet. try Junk files or Duplicates</p>`}
+  </div>`;
+}
+
 function renderToast() {
   const t = st.toast;
   els.toast.classList.toggle("on", !!t);
-  if (t) els.toast.innerHTML = `${esc(t.msg)} <button class="gd-link" data-undo="${t.id}">Undo</button>`;
+  if (t) els.toast.innerHTML = `${esc(t.msg)} <button class="gd-link" data-undo="${t.ids.join(",")}">Undo</button>`;
 }
 
 /* ---------- clicks ---------- */
 
 let toastTimer = 0;
-function toast(msg, id) {
-  st.toast = { msg, id };
+function toast(msg, ids) {
+  st.toast = { msg, ids };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { st.toast = null; renderToast(); }, 6000);
+}
+
+function trash(xs) {
+  const t = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  xs.forEach((x) => { st.gone.add(x.id); st.log.push({ id: x.id, n: x.n, v: x.v, t }); });
 }
 
 function onClick(e) {
@@ -360,11 +521,21 @@ function onClick(e) {
   else if (d.lens) { st.lens = d.lens; st.sel = st.group = null; }
   else if ("back" in d) { st.zoom = null; st.sel = st.group = null; }
   else if (d.trash) {
-    const x = L.find((l) => l.id === d.trash);
-    st.gone.add(x.id);
+    const x = find(d.trash);
+    trash([x]);
     if (st.sel === x.id) st.sel = null;
-    toast(`Moved ${x.n} to the Trash. ${gb(x.v)} freed.`, x.id);
-  } else if (d.undo) { st.gone.delete(d.undo); st.toast = null; }
+    const what = DUP.includes(x) ? `the extra copy of ${x.n.replace(/ \(.*\)$/, "").replace(/, exported twice$/, "")}` : x.n;
+    toast(`Moved ${what} to the Trash. ${gb(x.v)} freed.`, [x.id]);
+  } else if ("trashall" in d) {
+    const xs = JUNK.map(([id]) => L.find((l) => l.id === id)).filter((x) => CAN_TRASH.has(x.k) && !st.gone.has(x.id));
+    trash(xs);
+    toast(`Moved ${xs.length} items to the Trash. ${gb(sum(xs))} freed.`, xs.map((x) => x.id));
+  } else if (d.undo) {
+    const ids = d.undo.split(",");
+    ids.forEach((id) => st.gone.delete(id));
+    st.log = st.log.filter((e) => !ids.includes(e.id));
+    st.toast = null;
+  }
   else if (d.keep) st.kept.add(d.keep);
   else if (d.unkeep) st.kept.delete(d.unkeep);
   else if (d.pick || d.goto) {
@@ -372,7 +543,7 @@ function onClick(e) {
     st.view = "map"; st.lens = "Type"; st.group = null;
     st.zoom = L.filter((l) => l.type === x.type).length > 1 ? x.type : null;
     st.sel = st.gone.has(x.id) ? null : x.id;
-  } else if ("reset" in d) { st.gone.clear(); st.kept.clear(); st.toast = null; st.sel = null; }
+  } else if ("reset" in d) { st.gone.clear(); st.kept.clear(); st.log = []; st.toast = null; st.sel = st.group = null; }
   else if (t.classList.contains("gd-blk")) {
     const id = t.dataset.id, b = blocks().find((x) => x.id === id);
     if (!b) return;
