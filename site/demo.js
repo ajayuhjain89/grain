@@ -89,6 +89,27 @@ const CAN_TRASH = new Set(["safe", "comes"]);
 // inside a block, each item is coloured by what Grain says about it
 const KCOL = { safe: "#C9E4BF", comes: "#C6DAF1", review: "#F2DBB0", macos: "#DEDAD3", personal: "#E6DDF0", app: "#D6E4F3" };
 
+// How the next map change should move: a zoom grows the new blocks out of the one clicked, Back shrinks
+// them into the block they belong to, anything else fades the new blocks in where they land.
+let motion = null;
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+const rectOf = (e) => ({ x: e.offsetLeft, y: e.offsetTop, w: e.offsetWidth, h: e.offsetHeight });
+const place = (e, r, extra = "") => (e.style.cssText = `left:${r.x}px;top:${r.y}px;width:${Math.max(0, r.w)}px;height:${Math.max(0, r.h)}px;${extra}`);
+// a number that counts to its new value instead of jumping
+function count(el, to, fmt) {
+  const from = el.dataset.v === undefined ? to : +el.dataset.v;
+  el.dataset.v = to;
+  cancelAnimationFrame(+el.dataset.raf || 0);
+  if (from === to || calm()) { el.textContent = fmt(to); return; }
+  const t0 = performance.now(), D = 520;
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / D), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = fmt(from + (to - from) * e);
+    if (k < 1) el.dataset.raf = requestAnimationFrame(step);
+  };
+  el.dataset.raf = requestAnimationFrame(step);
+}
+
 const st = { view: "map", lens: "Type", zoom: null, sel: null, group: null, gone: new Set(), kept: new Set(), toast: null, log: [] };
 const gb = (v) => (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + " GB";
 // the groups as they are now: trashed ones gone, trashed duplicates taken off their group
@@ -169,6 +190,7 @@ function build() {
   root.innerHTML = `
   <div class="gd-win" role="application" aria-label="A working copy of Grain's window, on an example Mac">
     <aside class="gd-side">
+      <span class="gd-pill" aria-hidden="true"></span>
       <div class="gd-lights" aria-hidden="true"><i></i><i></i><i></i></div>
       <p class="gd-h">Storage</p>
       <button class="gd-disk" data-view="map"><span class="gd-ring" aria-hidden="true"></span><span><b>Macintosh HD</b><small data-free></small></span></button>
@@ -192,29 +214,69 @@ function build() {
   </div>`;
   els = { side: root.querySelector(".gd-side"), main: root.querySelector(".gd-main"), toast: root.querySelector(".gd-toast") };
   root.addEventListener("click", onClick);
-  new ResizeObserver(() => st.view === "map" && layoutMap()).observe(els.main);
+  new ResizeObserver(() => {
+    if (st.view === "map") layoutMap();
+    slide(root.querySelector(".gd-pill"), root.querySelector(`.gd-side [data-view="${st.view}"]`));
+    slide(root.querySelector(".gd-thumb"), root.querySelector(`[data-lens="${st.lens}"]`));
+  }).observe(els.main);
 }
 
 function render() {
   const free = freeGB();
-  root.querySelector("[data-free]").textContent = `${gb(free)} free of ${TOTAL} GB`;
+  count(root.querySelector("[data-free]"), free, (v) => `${gb(v)} free of ${TOTAL} GB`);
   root.querySelector(".gd-ring").style.setProperty("--used", ((TOTAL - free) / TOTAL * 100).toFixed(1));
   const sums = {
-    sug: gb(sum(live().filter((x) => x.k === "safe" && !st.kept.has(x.id)))),
-    dup: gb(sum(DUP.filter((u) => !st.gone.has(u.id)))),
-    jnk: gb(sum(live().filter((x) => JUNK.some(([id]) => id === x.id)))),
-    sys: gb(sum(live().filter((x) => x.type === "System Data"))),
-    hst: st.log.length ? String(st.log.length) : "",
+    sug: sum(live().filter((x) => x.k === "safe" && !st.kept.has(x.id))),
+    dup: sum(DUP.filter((u) => !st.gone.has(u.id))),
+    jnk: sum(live().filter((x) => JUNK.some(([id]) => id === x.id))),
+    sys: sum(live().filter((x) => x.type === "System Data")),
   };
-  root.querySelectorAll("[data-sum]").forEach((e) => (e.textContent = sums[e.dataset.sum]));
+  root.querySelectorAll("[data-sum]").forEach((e) => {
+    if (e.dataset.sum === "hst") e.textContent = st.log.length ? String(st.log.length) : "";
+    else count(e, sums[e.dataset.sum], gb);
+  });
   const m = monthsLeft();
   root.querySelector("[data-full]").textContent = m > 24 ? "Not filling up soon" : `Full in about ${Math.max(1, Math.round(m))} months`;
   root.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === st.view));
   root.querySelector("[data-reset]").hidden = !st.gone.size && !st.kept.size;
   root.querySelector(".gd-win").dataset.view = st.view;
   stopLive();
+  const was = els.main.dataset.view;
+  els.main.dataset.view = st.view;
+  const keep = was === st.view && els.main.querySelector(".gd-page") ? els.main.querySelector(".gd-page").scrollTop : 0;
   ({ map: renderMap, sug: renderSug, dup: renderDup, jnk: renderJunk, mac: renderMac, sys: renderSys, hlt: renderHealth, grw: renderGrowth, act: renderLive, hst: renderHistory })[st.view]();
+  if (keep && els.main.querySelector(".gd-page")) els.main.querySelector(".gd-page").scrollTop = keep;
+  // a row that just went to the Trash, or came back, glows for a moment instead of just swapping
+  if (st.flash && !calm()) st.flash.forEach((id) => {
+    els.main.querySelectorAll(`[data-undo="${id}"], [data-trash="${id}"]`).forEach((b) => {
+      const row = b.closest(".gd-drow, .gd-card, .gd-srow");
+      if (row) row.classList.add("gd-flash");
+    });
+  });
+  st.flash = null;
+  // a new screen fades up into place, like the app's sidebar switching
+  if (was !== st.view && !calm()) {
+    const c = els.main.firstElementChild;
+    if (c) { c.classList.remove("gd-enter"); c.offsetWidth; c.classList.add("gd-enter"); }
+  }
+  slide(root.querySelector(".gd-pill"), root.querySelector(`.gd-side [data-view="${st.view}"]`));
   renderToast();
+}
+
+// the highlight behind the current sidebar item (and the lens control's thumb) slides between options
+function slide(pill, on) {
+  if (!pill || !on) return;
+  const horiz = getComputedStyle(pill.parentElement).flexDirection === "row";
+  pill.style.transform = horiz ? `translateX(${on.offsetLeft}px)` : `translateY(${on.offsetTop}px)`;
+  pill.style.width = on.offsetWidth + "px";
+  pill.style.height = on.offsetHeight + "px";
+  if (horiz) pill.style.top = on.offsetTop + "px"; else pill.style.left = on.offsetLeft + "px";
+  // in the phone's scrolling tab row, bring the current tab into view
+  const bar = pill.parentElement;
+  if (horiz && bar.scrollWidth > bar.clientWidth && (on.offsetLeft < bar.scrollLeft || on.offsetLeft + on.offsetWidth > bar.scrollLeft + bar.clientWidth)) {
+    bar.scrollTo({ left: Math.max(0, on.offsetLeft - 24), behavior: calm() ? "auto" : "smooth" });
+  }
+  if (!pill.dataset.on) { pill.offsetWidth; pill.dataset.on = "1"; }
 }
 
 function renderMap() {
@@ -225,7 +287,7 @@ function renderMap() {
       <div class="gd-bar">
         <button class="gd-back" data-back aria-label="Back to the whole disk">‹</button>
         <p class="gd-title"></p>
-        <div class="gd-seg" role="radiogroup" aria-label="Lens">${["Type", "App", "Age"].map((l) => `<button role="radio" data-lens="${l}">${l}</button>`).join("")}</div>
+        <div class="gd-seg" role="radiogroup" aria-label="Lens"><span class="gd-thumb" aria-hidden="true"></span>${["Type", "App", "Age"].map((l) => `<button role="radio" data-lens="${l}">${l}</button>`).join("")}</div>
       </div>
       <p class="gd-sub"></p>
       <div class="gd-body"><div class="gd-map"></div><div class="gd-insp"></div></div>
@@ -238,6 +300,7 @@ function renderMap() {
     b.setAttribute("aria-checked", b.dataset.lens === st.lens);
     b.disabled = !!st.zoom;
   });
+  slide(m.querySelector(".gd-thumb"), m.querySelector(`[data-lens="${st.lens}"]`));
   m.querySelector(".gd-sub").innerHTML = st.zoom
     ? `${gb(live().filter((x) => x.type === st.zoom).reduce((a, x) => a + x.v, 0))} in ${esc(st.zoom)} · <button data-back class="gd-link">whole disk</button>` +
       `<span class="gd-key">${[...new Set(live().filter((x) => x.type === st.zoom).map((x) => x.k))].map((k) => `<i style="background:${KCOL[k]}"></i>${TAG[k][0]}`).join("")}</span>`
@@ -256,40 +319,67 @@ function layoutMap() {
   const fw = st.zoom ? 0 : Math.max(46, Math.round(W * free / TOTAL));
   const placed = squarify(bs, 0, 0, W - fw - (fw ? 6 : 0), H);
   if (fw) placed.push({ id: "free", n: "Free", v: free, x: W - fw, y: 0, w: fw, h: H, free: true });
-  const seen = new Set();
+  const seen = new Set(), g = 3, mv = calm() ? null : motion;
+  motion = null;
+  const inset = (b) => ({ x: b.x + g, y: b.y + g, w: b.w - 2 * g, h: b.h - 2 * g });
+  const full = { x: 0, y: 0, w: W, h: H };
   let probe = map.querySelector(".gd-probe");
   if (!probe) { probe = document.createElement("div"); map.appendChild(probe); }
+  const backTo = mv && mv.kind === "back" ? placed.find((b) => b.id === "Type:" + mv.type) : null;
+  let n = 0;
   placed.forEach((b) => {
     seen.add(b.id);
-    let e = map.querySelector(`[data-id="${CSS.escape(b.id)}"]`);
+    const bg = b.c ? `background:${b.c}` : "";
+    let delay = "";
+    let e = map.querySelector(`.gd-blk[data-id="${CSS.escape(b.id)}"]:not(.gd-out)`);
     if (!e) {
       e = document.createElement(b.free ? "div" : "button");
       e.className = b.free ? "gd-blk gd-free" : "gd-blk";
       e.dataset.id = b.id;
-      e.style.cssText = `left:${b.x + b.w / 2}px;top:${b.y + b.h / 2}px;width:0;height:0;opacity:0`;
       map.appendChild(e);
-      e.offsetWidth; // start the grow from the centre
+      // where it starts: inside the block that was clicked, the whole map (the block Back returns to),
+      // or its own spot, faded and a touch small
+      if (mv && mv.kind === "drill") place(e, mv.from, `${bg};opacity:.4`);
+      else if (backTo && b === backTo) place(e, full, bg);
+      else if (mv || map.dataset.ready) {
+        delay = `;transition-delay:${Math.min(n++ * 18, 220)}ms`;
+        place(e, inset(b), `${bg};opacity:0;transform:scale(.94)`);
+      } else place(e, inset(b), bg);
+      e.offsetWidth; // commit the start, so the move below animates
     }
-    const g = 3;
-    e.style.cssText = `left:${b.x + g}px;top:${b.y + g}px;width:${Math.max(0, b.w - 2 * g)}px;height:${Math.max(0, b.h - 2 * g)}px;${b.c ? `background:${b.c}` : ""}`;
+    place(e, inset(b), bg + delay);
     const big = b.w > 150 && b.h > 90, name = b.w > 70 && b.h > 42, size = b.w > 52 && b.h > 26;
     e.classList.toggle("big", big);
     e.classList.toggle("sel", (b.leaf && st.sel === b.leaf.id) || (!!b.group && st.group === b.group));
     // the labels are fitted on an invisible copy at the block's final size (the block itself may still be
     // growing): a slim block takes smaller type, then drops whatever still doesn't fit
-    probe.className = e.className.replace(/\btight\b/, "") + " gd-probe";
+    probe.className = e.className.replace(/\b(tight|sel)\b/g, "") + " gd-probe";
     probe.style.cssText = `width:${Math.max(0, b.w - 2 * g)}px;height:${Math.max(0, b.h - 2 * g)}px`;
     probe.innerHTML = (name ? `<span class="n">${esc(b.n)}</span>` : "") + (size ? `<span class="v">${gb(b.v)}</span>` : "") + (b.free && name ? `<span class="f">available</span>` : "");
     const over = () => probe.scrollWidth > probe.clientWidth + 1 || probe.scrollHeight > probe.clientHeight + 1;
     if (probe.firstChild && over()) probe.classList.add("tight");
     [".f", ".n", ".v"].forEach((q) => { const c = probe.querySelector(q); if (c && over()) c.remove(); });
     e.classList.toggle("tight", probe.classList.contains("tight"));
-    e.innerHTML = probe.innerHTML;
+    if (e.innerHTML !== probe.innerHTML) e.innerHTML = probe.innerHTML;
     if (!b.free) e.setAttribute("aria-label", `${b.n}, ${gb(b.v)}${b.drill ? ", open" : ""}`);
   });
-  map.querySelectorAll(".gd-blk").forEach((e) => {
-    if (!seen.has(e.dataset.id)) e.remove();
+  // blocks that are leaving: the clicked one swells to fill the map as its insides arrive, Back's ones
+  // shrink into the block they belong to, a trashed one folds away where it was
+  map.querySelectorAll(".gd-blk:not(.gd-out)").forEach((e) => {
+    if (seen.has(e.dataset.id)) return;
+    if (calm()) { e.remove(); return; }
+    const r = rectOf(e), bg = e.style.background ? `background:${e.style.background}` : "";
+    e.classList.add("gd-out");
+    e.removeAttribute("data-id");
+    e.tabIndex = -1;
+    let to = { x: r.x + r.w / 2, y: r.y + r.h / 2, w: 0, h: 0 };
+    if (mv && mv.kind === "drill") to = mv.el === e ? full : r;
+    else if (backTo) to = inset(backTo);
+    else if (mv && mv.kind === "lens") to = { x: r.x + r.w * .03, y: r.y + r.h * .03, w: r.w * .94, h: r.h * .94 };
+    place(e, to, `${bg};opacity:0`);
+    setTimeout(() => e.remove(), 480);
   });
+  map.dataset.ready = "1";
   probe.className = "gd-probe";
   probe.innerHTML = "";
 }
@@ -316,6 +406,11 @@ function leafCard(x, compact) {
 
 function renderInsp() {
   const ins = els.main.querySelector(".gd-insp");
+  const key = [st.sel, st.group, st.zoom, st.lens].join("|");
+  if (ins.dataset.key !== key && ins.dataset.key !== undefined && !calm()) {
+    ins.classList.remove("gd-enter"); ins.offsetWidth; ins.classList.add("gd-enter");
+  }
+  ins.dataset.key = key;
   const x = L.find((l) => l.id === st.sel);
   if (x && !st.gone.has(x.id)) { ins.innerHTML = leafCard(x); return; }
   if (st.group && !st.zoom) {
@@ -509,6 +604,7 @@ function toast(msg, ids) {
 }
 
 function trash(xs) {
+  st.flash = xs.map((x) => x.id);
   const t = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   xs.forEach((x) => { st.gone.add(x.id); st.log.push({ id: x.id, n: x.n, v: x.v, t }); });
 }
@@ -518,8 +614,8 @@ function onClick(e) {
   if (!t || !root.contains(t)) return;
   const d = t.dataset;
   if (d.view) { st.view = d.view; if (d.view === "map") { st.zoom = null; st.sel = st.group = null; } }
-  else if (d.lens) { st.lens = d.lens; st.sel = st.group = null; }
-  else if ("back" in d) { st.zoom = null; st.sel = st.group = null; }
+  else if (d.lens) { if (d.lens !== st.lens) motion = { kind: "lens" }; st.lens = d.lens; st.sel = st.group = null; }
+  else if ("back" in d) { if (st.zoom) motion = { kind: "back", type: st.zoom }; st.zoom = null; st.sel = st.group = null; }
   else if (d.trash) {
     const x = find(d.trash);
     trash([x]);
@@ -532,6 +628,7 @@ function onClick(e) {
     toast(`Moved ${xs.length} items to the Trash. ${gb(sum(xs))} freed.`, xs.map((x) => x.id));
   } else if (d.undo) {
     const ids = d.undo.split(",");
+    st.flash = ids;
     ids.forEach((id) => st.gone.delete(id));
     st.log = st.log.filter((e) => !ids.includes(e.id));
     st.toast = null;
@@ -547,7 +644,7 @@ function onClick(e) {
   else if (t.classList.contains("gd-blk")) {
     const id = t.dataset.id, b = blocks().find((x) => x.id === id);
     if (!b) return;
-    if (b.drill) { st.zoom = b.group; st.sel = st.group = null; }
+    if (b.drill) { motion = { kind: "drill", from: rectOf(t), el: t }; st.zoom = b.group; st.sel = st.group = null; }
     else { st.sel = b.leaf ? b.leaf.id : null; st.group = b.leaf ? null : b.group; }
   } else return;
   render();
