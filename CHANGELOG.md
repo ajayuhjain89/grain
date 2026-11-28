@@ -1,10 +1,16 @@
 # Changelog
 
-Notable changes to Grain are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions will follow [Semantic Versioning](https://semver.org/) once releases start.
+Notable changes to Grain are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.1] - 2026-11-28
 
-Grain hasn't had a release yet. This is what the `main` branch can do today.
+### Changed
+- Grain has an app icon: the site's ring mark on a sheet of paper. Before, macOS showed a blank placeholder.
+- The disk image opens on the site's paper, with an arrow showing where to drag Grain.
+
+## [0.2.0] - 2026-11-28
+
+The first public release.
 
 ### The disk map
 - A whole-disk scan (about 25 s for 2.3 million files), saved as a snapshot so later launches open instantly.
@@ -31,4 +37,5 @@ Grain hasn't had a release yet. This is what the `main` branch can do today.
 ### Command line
 - `grain` commands: `scan`, `accounting`, `categories`, `large`, `junk`, `dupes`, `suggestions`, `history`, `health`, `activity` and `bench`, each with `--json`.
 
-[Unreleased]: https://github.com/ajayuhjain89/grain/commits/main
+[0.2.1]: https://github.com/ajayuhjain89/grain/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/ajayuhjain89/grain/releases/tag/v0.2.0
