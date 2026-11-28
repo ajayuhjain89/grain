@@ -10,7 +10,7 @@ REPO="https://github.com/ajayuhjain89/grain"
 API_REPO="https://api.github.com/repos/ajayuhjain89/grain"
 API_LATEST="https://api.github.com/repos/ajayuhjain89/grain/releases/latest"
 INDEX="site/index.html"
-# The one link off GitHub: the Buy Me a Coffee page that pays for notarization. A plain link, never fetched.
+# The one link off GitHub: the Buy Me a Coffee page that pays for notarization, linked only from /support. A plain link, never fetched.
 BMC="https://buymeacoffee.com/ayushjjainn"
 CSS="site/styles.css"
 
@@ -68,6 +68,13 @@ for f in "$CSS" "$INDEX"; do
     grep -oE 'url\([^)]*\)' "$f" | sed -E "s/^url\(['\"]?//; s/['\"]?\)$//")
 done
 
+# 3a. Buy Me a Coffee is linked from the Support page only; everywhere else links to /support.
+for page in "${PAGES[@]}"; do
+  [ "$page" = site/support.html ] && continue
+  grep -qF "$BMC" "$page" && fail "$page links to Buy Me a Coffee directly (link to /support instead)"
+done
+grep -qF "href=\"$BMC\"" site/support.html 2>/dev/null || fail "site/support.html has no Buy Me a Coffee link"
+
 # 3b. No other remote URLs in the page or stylesheet (the SVG namespace is not a request).
 #     The site's own address is the one exception: og:url and the share image need absolute URLs.
 #     Only crawlers fetch them, never the page.
@@ -75,7 +82,7 @@ SITE="https://grain-eight-jet.vercel.app"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
-    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/feedback|"$SITE"/licence|"$SITE"/404) ;;
+    "$SITE"/|"$SITE"/img/og.jpg|"$SITE"/security|"$SITE"/how-it-works|"$SITE"/changelog|"$SITE"/contributing|"$SITE"/install|"$SITE"/feedback|"$SITE"/licence|"$SITE"/support|"$SITE"/404) ;;
     "$REPO"|"$REPO"/*|"$REPO"#*|"$REPO".git|"$BMC") ;;
     *) fail "remote URL $url" ;;
   esac
@@ -116,14 +123,31 @@ for js in ${api_js[@]+"${api_js[@]}"}; do
   grep -q 'process.env.GITHUB_FEEDBACK_TOKEN' "$js" || fail "$js: the token must come from GITHUB_FEEDBACK_TOKEN"
 done
 
-# 5. Size: site/ minus fonts and images stays under 300 KB, and each image
-#    in site/img/ (screenshots, the Open Graph image) is under 300 KB itself.
-#    The serverless functions (api/) and tests (test/) are never sent to a browser, so they don't count.
-bytes=$(find site -type f ! -path 'site/fonts/*' ! -path 'site/img/*' ! -path 'site/api/*' ! -path 'site/test/*' -print0 | xargs -0 cat | wc -c | tr -d ' ')
-kb=$(( (bytes + 1023) / 1024 ))
-if [ "$kb" -ge 300 ]; then
-  fail "site/ is ${kb} KB without fonts and images (limit 300)"
-fi
+# 5. Size: each page, with the stylesheet and every script it loads (and what those import),
+#    stays under 300 KB, fonts and images aside. That's what a visitor downloads; the
+#    serverless functions (api/) and tests (test/) never reach a browser. Each image in
+#    site/img/ (screenshots, the Open Graph image) is under 300 KB itself.
+page_deps() { # $1 = page; prints the local CSS and JS files it pulls in, following imports
+  local queue seen f dep
+  queue=$(grep -oE '(src|href)="/[^"]+\.(css|js|mjs)"' "$1" | sed -E 's/^(src|href)="\//site\//; s/"$//')
+  seen=""
+  while [ -n "$queue" ]; do
+    f=$(printf '%s\n' "$queue" | head -1); queue=$(printf '%s\n' "$queue" | tail -n +2)
+    case " $seen " in *" $f "*) continue ;; esac
+    [ -f "$f" ] || continue
+    seen="$seen $f"; echo "$f"
+    case "$f" in *.js|*.mjs)
+      for dep in $(grep -oE "(from|import\() *[\"'][./][^\"']+[\"']" "$f" | grep -oE "[\"'][^\"']+[\"']" | tr -d "\"'"); do
+        queue=$(printf '%s\n%s' "$queue" "$(dirname "$f")/${dep#./}")
+      done ;;
+    esac
+  done
+}
+for page in "${PAGES[@]}"; do
+  bytes=$(cat "$page" $(page_deps "$page") | wc -c | tr -d ' ')
+  kb=$(( (bytes + 1023) / 1024 ))
+  [ "$kb" -lt 300 ] || fail "$page is ${kb} KB with its CSS and scripts (limit 300)"
+done
 while IFS= read -r -d '' img; do
   ib=$(wc -c < "$img" | tr -d ' ')
   if [ "$ib" -ge 307200 ]; then

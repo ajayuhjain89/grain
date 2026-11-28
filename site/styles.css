@@ -888,3 +888,13 @@ details p a.ul{color:var(--ink);border-bottom:1.5px solid #C7853F}
 .fbrand p a{border-bottom:1.5px solid #C7853F}
 @media (max-width:1099px){.lic-card{margin-left:0}}
 @media (max-width:699px){.an-11{margin-left:24%;max-width:74%}.doc .lic-text code{font-size:12px}}
+/* Support */
+.sup-list{width:min(100%,430px)}
+.sup-list .cl{align-items:flex-start}
+.sup-list .cl i{margin-top:3px}
+.sup-list .cl span{flex:1}
+.sup-list .cl b{flex:none;font:400 22px/1.1 var(--pen);color:#8A5A2B;font-weight:400}
+.an-12{margin:22px 0 0 auto;width:fit-content;max-width:90%;white-space:normal;text-align:right;transform:rotate(-2deg)}
+.sup-small{margin-top:26px;font:400 16px/1.5 var(--text);color:var(--faint)}
+@media (max-width:1099px){.sup-list{margin-left:0}.an-12{margin-left:0;text-align:left}}
+@media (max-width:699px){.an-12{max-width:86%}}
