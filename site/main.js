@@ -1,6 +1,7 @@
 // Grain website: scroll position on load, the settling-grains hero, the hand-drawn boxes,
 // the release-aware download buttons, and the star count.
 import { releaseState, formatStars } from "./release.mjs";
+import { startDemo } from "./demo.js";
 
 /* ---------- the grains ---------- */
 
@@ -16,7 +17,7 @@ const BL = [
   [.53, .8543, .13, .1457, "Other", "9 GB", "#B7AF9F"],
   [.66, .4333, .1295, .3173, "Music", "14 GB", "#A88FB0"],
   [.66, .7506, .1295, .2494, "Caches", "11 GB", "#C7A46E"],
-  [.7895, 0, .2105, 1, "free", "104 GB free", ""],
+  [.7895, 0, .2105, 1, "free", "104 GB", ""],
 ];
 const LAB_W = 70, LAB_H = 44; // a block shows its label only at this size or larger
 // The play, in ms on one clock: the pencil draws the blocks (0 to 600), grains pour in block by
@@ -187,10 +188,15 @@ function run(animate) {
     d.className = "lab";
     d.style.left = r.x + 6 + "px";
     d.style.top = r.y + 5 + "px";
-    d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#686256">${r.s}</b>`;
+    d.innerHTML = r.c ? `${r.n}<b>${r.s}</b>` : `<b style="color:#686256">${r.s}</b><span class="fr">free</span>`;
     labs.appendChild(d);
+    // on a narrow screen a block can be too slim for its label: try the small type, then the size alone
+    const fits = () => d.offsetWidth <= r.w - 8;
+    if (!fits()) d.classList.add("tight");
+    if (!fits() && r.c) d.innerHTML = `<b>${r.s}</b>`;
+    if (!fits()) { d.remove(); return; }
     const m = r.s.match(/^(\d+)(.*)$/);
-    labels.push({ el: d, b: d.lastElementChild, v: +m[1], unit: m[2], txt: r.s, a: r.c ? r.la + (r.lb - r.la) * .4 : 1650, op: -1 });
+    labels.push({ el: d, b: d.querySelector("b"), v: +m[1], unit: m[2], txt: r.s, a: r.c ? r.la + (r.lb - r.la) * .4 : 1650, op: -1 });
   });
 
   // pen note 1: under System Data, arrow pointing up into it
@@ -313,8 +319,8 @@ function run(animate) {
 function startGrains() {
   const sh = $("sheet");
   if (!sh) return;
-  // the pen note's width depends on its font
-  if (document.fonts) document.fonts.ready.then(() => placeNotes && placeNotes());
+  // the pen note's width depends on its font, and so does whether each label fits its block
+  if (document.fonts) document.fonts.ready.then(() => { if (!animating) run(false); else if (placeNotes) placeNotes(); });
   // Decided once, at load: play only if a good part (40%) of the map is on screen now, so it never plays
   // to a sliver below the fold. Scrolling never starts it later.
   const r = sh.getBoundingClientRect();
@@ -463,7 +469,17 @@ function applyRelease(s) {
     setCopy(el.querySelector("[data-dl-note]"), s.released);
   });
   const pen = $("dl-pen");
-  if (pen) pen.textContent = s.note;
+  if (pen) {
+    // on a phone the middle of the note goes, so it fits on two lines
+    const cut = ". macOS asks you to confirm once", at = s.note.indexOf(cut);
+    if (at < 0) pen.textContent = s.note;
+    else {
+      const wide = document.createElement("span");
+      wide.className = "wide";
+      wide.textContent = cut;
+      pen.replaceChildren(s.note.slice(0, at), wide, s.note.slice(at + cut.length));
+    }
+  }
   setCopy($("get-intro"), s.released);
   document.querySelectorAll("[data-when-label]").forEach((el) => (el.hidden = s.released));
 }
@@ -479,13 +495,16 @@ async function loadRelease() {
   applyRelease(state);
 }
 
+const SHOW_STARS_FROM = 25;
 async function loadStars() {
   const repo = await getJSON((signal) => fetch("https://api.github.com/repos/ajayuhjain89/grain", { signal }));
-  const txt = formatStars(repo && repo.stargazers_count);
-  if (!txt) return;
+  const n = repo && repo.stargazers_count;
+  const txt = formatStars(n);
+  // a count this small reads as "abandoned" rather than "new": it stays hidden until it says something
+  if (!txt || n < SHOW_STARS_FROM) return;
   // data-stars="{n} ..." writes the count into that text; an empty data-stars gets "· 1,204 stars"
   document.querySelectorAll("[data-stars]").forEach((el) => {
-    el.textContent = el.dataset.stars ? el.dataset.stars.replace("{n}", txt).replace(/^1 stars/, "1 star") : "· " + txt + (repo.stargazers_count === 1 ? " star" : " stars");
+    el.textContent = el.dataset.stars ? el.dataset.stars.replace("{n}", txt).replace(/^1 stars/, "1 star") : "· " + txt + " stars";
     el.hidden = false;
   });
 }
@@ -514,7 +533,7 @@ function photoViewer() {
 }
 
 // each part starts on its own, so one failing never stops the rest
-[fixScroll, photoViewer, sketchBoxes, startGrains, loadRelease, loadStars].forEach((f) => {
+[fixScroll, photoViewer, sketchBoxes, startGrains, startDemo, loadRelease, loadStars].forEach((f) => {
   try {
     const p = f();
     if (p && p.catch) p.catch(() => {});
