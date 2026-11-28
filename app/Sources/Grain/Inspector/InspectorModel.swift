@@ -190,6 +190,17 @@ final class InspectorModel {
     @ObservationIgnored private var wanted: DetailKey?
     @ObservationIgnored private var queue: [DetailKey] = []
     @ObservationIgnored private var failed: Set<DetailKey> = []
+    /// Details a live change made old: still shown, fetched again only when
+    /// they are on screen (the window-open follow-up to finding F5).
+    @ObservationIgnored private(set) var stale: Set<DetailKey> = []
+    /// The panel is on screen (not hidden by the user or empty). While it
+    /// isn't, nothing is fetched; showing it fetches what it shows.
+    @ObservationIgnored var panelShown = true {
+        didSet {
+            guard panelShown, !oldValue else { return }
+            refetchShown()
+        }
+    }
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var pumpTask: Task<Void, Never>?
 
@@ -291,7 +302,13 @@ final class InspectorModel {
                              hasChildren: true, fixedPath: nil)
             return DetailHeader(block: b, capacity: 0, path: Self.path(path.dropLast().map(\.name)))
         }
-        guard new?.key != level?.key || new?.view != level?.view else { return }
+        guard new?.key != level?.key || new?.view != level?.view else {
+            // The same level laid out again (a live change): its header's
+            // size, and its detail if that is old and on screen.
+            if new != level { level = new }
+            if locked == nil && hovered == nil { request(new?.detailKey, urgent: true) }
+            return
+        }
         level = new
         hovered = nil
         locked = nil
@@ -308,10 +325,27 @@ final class InspectorModel {
         pump()
     }
 
+    /// A live change in place (the same generation): every detail is kept
+    /// and shown until it is fetched again, which happens only for the one
+    /// on screen, when the panel is. Nothing else is fetched ahead again.
+    func liveChanged() {
+        stale.formUnion(details.keys)
+        queue.removeAll()
+        failed.removeAll()
+        refetchShown()
+    }
+
+    /// Fetch the detail on screen if it is missing or old.
+    private func refetchShown() {
+        guard let shown = locked ?? hovered ?? level else { return }
+        request(shown.detailKey, urgent: true)
+    }
+
     /// A new index: every cached detail, hover, lock and level is stale.
     func reset() {
         generation += 1
         details.removeAll()
+        stale.removeAll()
         failed.removeAll()
         queue.removeAll()
         wanted = nil
@@ -343,7 +377,7 @@ final class InspectorModel {
     }
 
     private func request(_ key: DetailKey?, urgent: Bool) {
-        guard let key, details[key] == nil, !failed.contains(key) else { return }
+        guard let key, needs(key), !failed.contains(key) else { return }
         if urgent {
             wanted = key
         } else if !queue.contains(key) {
@@ -364,8 +398,12 @@ final class InspectorModel {
                     case let .node(node): try await self.engine.inspectNode(node: node)
                     }
                     guard gen == self.generation else { continue }
-                    if self.details.count >= Self.cachedDetails { self.details.removeAll(keepingCapacity: true) }
+                    if self.details.count >= Self.cachedDetails {
+                        self.details.removeAll(keepingCapacity: true)
+                        self.stale.removeAll()
+                    }
                     self.details[key] = detail
+                    self.stale.remove(key)
                 } catch {
                     guard gen == self.generation else { continue }
                     self.failed.insert(key)
@@ -377,14 +415,21 @@ final class InspectorModel {
     }
 
     private func next() -> DetailKey? {
+        // Hidden: nothing is fetched (showing the panel asks again).
+        guard panelShown else { return nil }
         if let w = wanted {
             wanted = nil
-            if details[w] == nil { return w }
+            if needs(w) { return w }
         }
         while !queue.isEmpty {
             let k = queue.removeFirst()
             if details[k] == nil && !failed.contains(k) { return k }
         }
         return nil
+    }
+
+    /// Missing, or made old by a live change.
+    private func needs(_ key: DetailKey) -> Bool {
+        details[key] == nil || stale.contains(key)
     }
 }

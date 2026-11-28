@@ -72,6 +72,13 @@ final class AppModel {
     /// item: Suggestions and Junk files read the engine again (the index
     /// didn't change, so the map doesn't).
     private(set) var rulesVersion = 0
+    /// What Suggestions, Junk files and Duplicates follow: bumped with
+    /// `contentVersion` by a scan, a trash, a Put back, a command run or a
+    /// compaction, but by live changes at most once per `liveReclaimEvery`
+    /// (they rebuild from the whole index; final review 1).
+    private(set) var reclaimVersion = 0
+    /// The least time between two live bumps of `reclaimVersion`.
+    static let liveReclaimEvery: Duration = .seconds(120)
     /// The `contentVersion` a Put back made, if any: the list may select
     /// the put-back item again by its name and place.
     private(set) var putBackVersion: Int?
@@ -80,9 +87,47 @@ final class AppModel {
     private(set) var flyRequest: NodeRef?
     /// The app's toasts (design §32).
     let toasts: ToastCenter
+    /// Notifications and the one-time offer (spec §5.8).
+    private(set) var notifications: NotificationService!
     /// Move to Trash and Put back; made with the engine.
     private(set) var trash: TrashService?
     @ObservationIgnored private let mover: any FileMover
+    /// Live updates (milestone 4); made once an index is loaded, when
+    /// `enableLive` was called (never under a fixture, the UI audit, a smoke
+    /// or perf launch: `LiveController.allowed`).
+    private(set) var live: LiveController?
+    @ObservationIgnored private var liveConfig: LiveConfig?
+    /// The engine's content version of the last applied batch, in the
+    /// current generation (reset whenever a new index is installed).
+    @ObservationIgnored private var liveContentVersion: UInt64?
+    /// The pending live bump of `reclaimVersion`, if any.
+    @ObservationIgnored private var liveReclaimTask: Task<Void, Never>?
+    /// The wait before a live bump of `reclaimVersion` (tests wake it).
+    @ObservationIgnored private let reclaimSleeper: any Sleeper
+    /// Whether the last bump of `contentVersion` was a live change shown
+    /// (the map then keeps the inspector's details, refetching only the
+    /// one on screen), not a scan, trash or command.
+    private(set) var lastChangeLive = false
+    /// Live changes the screen doesn't show yet: nobody can see the window,
+    /// or one was shown less than `liveShowEvery` ago.
+    @ObservationIgnored private(set) var liveBehind = false
+    /// The wait after a live change is shown, before the next one is.
+    @ObservationIgnored private var liveShowTask: Task<Void, Never>?
+    /// The wait between two shown live changes (tests wake it).
+    @ObservationIgnored private let showSleeper: any Sleeper
+    /// The least time between two live bumps of `contentVersion` while
+    /// someone looks: each one re-lays out the map and refetches the
+    /// inspector's detail (the window-open follow-up to on-screen finding
+    /// F5; Live activity reads the engine every 1.5 s on its own).
+    static let liveShowEvery: Duration = .seconds(5)
+    @ObservationIgnored private var timeZoneObserver: (any NSObjectProtocol)?
+
+    /// When Grain was last open before this visit: what "Since you last
+    /// opened Grain" compares from. Set at launch (the last close or quit)
+    /// and when the window comes back after more than 12 h; cleared when
+    /// the card is dismissed.
+    private(set) var sinceReference: Date?
+    @ObservationIgnored private var terminateObserver: (any NSObjectProtocol)?
 
     @ObservationIgnored private var scanTask: ScanTask?
     @ObservationIgnored private var accessPoll: Task<Void, Never>?
@@ -91,20 +136,54 @@ final class AppModel {
     init(launchArgs: LaunchArgs = .current, engine: (any EngineAPI)? = nil,
          probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
          settings: SettingsStore = SettingsStore(), mover: any FileMover = SystemFileMover(),
-         toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper()) {
+         toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper(),
+         notificationCenter: (any NotificationCenterAPI)? = nil, reclaimSleeper: any Sleeper = TaskSleeper(),
+         showSleeper: any Sleeper = TaskSleeper()) {
         self.sleeper = sleeper
+        self.reclaimSleeper = reclaimSleeper
+        self.showSleeper = showSleeper
         self.launchArgs = launchArgs
         self.engine = engine
         self.mover = mover
         self.toasts = toasts
         self.probe = probe
         self.settings = settings
+        sinceReference = settings.lastOpenedAt
         self.accessPollInterval = accessPollInterval
         dataDir = launchArgs.dataDir ?? URL.applicationSupportDirectory.appending(
             path: "Grain", directoryHint: .isDirectory)
         if let engine { makeTrashService(engine) }
+        let center: any NotificationCenterAPI = notificationCenter
+            ?? (SystemNotificationCenter.isAvailable(launchArgs) ? SystemNotificationCenter()
+                : UnavailableNotificationCenter())
+        notifications = NotificationService(
+            center: center, settings: settings, engine: { [weak self] in self?.engine },
+            scanning: { [weak self] in
+                if case .scanning = self?.phase { return true }
+                return false
+            },
+            caughtUp: { [weak self] in
+                guard let self else { return false }
+                return hasIndex && liveState != .catchingUp
+            }, sleeper: sleeper)
+        settings.onOverTimeSettings = { [weak self] _ in
+            Task { await self?.pushOverTimeSettings() }
+        }
         settings.onDupesMinBytes = { [weak self] _ in
             Task { await self?.pushDupesMinSize() }
+        }
+        settings.onKeepUpToDate = { [weak self] _ in
+            Task { await self?.live?.settingChanged() }
+        }
+        // The engine's day boundaries follow this Mac's time zone (final
+        // review 8); the live tick also sends it again when the offset moves
+        // (daylight saving).
+        timeZoneObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.pushOverTimeSettings() }
+            }
         }
         if launchArgs.perfReport != nil {
             Signposts.shared.onLaunch = { [weak self] in
@@ -227,7 +306,7 @@ final class AppModel {
         if let engine, let fresh = try? await engine.disk() {
             disk = fresh
         }
-        contentVersion += 1
+        contentChanged()
         if case .putBack = change { putBackVersion = contentVersion }
     }
 
@@ -247,7 +326,7 @@ final class AppModel {
             }
         }
         if let fresh = try? await engine.disk() { disk = fresh }
-        contentVersion += 1
+        contentChanged()
     }
 
     /// The rules or the kept items changed (Settings › Cleanup).
@@ -261,7 +340,31 @@ final class AppModel {
     /// the index fetches again.
     func categoriesChanged() async {
         if let engine, let fresh = try? await engine.disk() { disk = fresh }
+        contentChanged()
+    }
+
+    /// The index changed (not by a live batch): everything that shows it,
+    /// Suggestions included, reads it again now. A pending live bump of
+    /// Suggestions is covered by this one.
+    private func contentChanged() {
+        lastChangeLive = false
         contentVersion += 1
+        reclaimVersion += 1
+        liveReclaimTask?.cancel()
+        liveReclaimTask = nil
+        // Everything reads again now: live changes waiting are in it.
+        liveShowTask?.cancel()
+        liveShowTask = nil
+        liveBehind = false
+    }
+
+    /// A new index was installed (a snapshot, a scan, a compaction): every
+    /// ref and view id of the old one is stale, so everything reads again,
+    /// and the engine's content versions start again.
+    private func indexInstalled() {
+        indexVersion += 1
+        liveContentVersion = nil
+        contentChanged()
     }
 
     /// Send Settings › Scanning's "Check duplicates for files over" to the
@@ -272,6 +375,22 @@ final class AppModel {
             try await engine.setDupesMinSize(bytes: settings.dupesMinBytes)
         } catch {
             report("couldn't set the duplicates minimum size", error)
+        }
+    }
+
+    /// Send Settings › Notifications' alert, low-space, Storage Health and
+    /// notification settings to the engine, with this Mac's time zone: once
+    /// the engine is made, on every change and when the time zone changes
+    /// (the live controller also sends them at start and when the offset
+    /// moves); a refusal is only logged.
+    func pushOverTimeSettings() async {
+        guard let engine else { return }
+        // A time zone change is only seen after the cached one is reset.
+        NSTimeZone.resetSystemTimeZone()
+        do {
+            try await engine.setOverTimeSettings(s: settings.overTimeSettings())
+        } catch {
+            report("couldn't set the alert settings", error)
         }
     }
 
@@ -310,6 +429,194 @@ final class AppModel {
         return "Last scanned \(ScanAge.ago(seconds: age))"
     }
 
+    // MARK: - live updates
+
+    /// The live state: `.paused` while no stream runs (before an index, or
+    /// with live updates not enabled).
+    var liveState: LiveState { live?.state ?? .paused }
+
+    /// The sidebar's live status line.
+    var liveStatusLine: String { Self.statusLine(liveState) }
+
+    nonisolated static func statusLine(_ state: LiveState) -> String {
+        switch state {
+        case .watching: "Watching"
+        case .catchingUp: "Catching up…"
+        case .paused: "Paused"
+        case .needsRescan: "Needs a rescan"
+        }
+    }
+
+    /// Watch the disk for changes with `config`, from the next loaded index
+    /// on (at once when one is loaded).
+    func enableLive(_ config: LiveConfig) async {
+        liveConfig = config
+        await startLive()
+    }
+
+    /// An index is loaded: start the live controller, or tell it a new index
+    /// was installed.
+    private func startLive() async {
+        guard let config = liveConfig, let engine, hasIndex else { return }
+        if let live {
+            await live.indexChanged()
+            return
+        }
+        let made = LiveController(engine: engine, config: config, keepUpToDate: { [weak self] in
+            self?.settings.keepUpToDate ?? false
+        }, overTimeSettings: { [weak self] in
+            self?.settings.overTimeSettings() ?? .defaults(tzOffsetSecs: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT()))
+        })
+        made.onSummary = { [weak self] summary in self?.liveApplied(summary) }
+        made.setIdle(!viewing)
+        if !viewing { try? await engine.setViewing(false) }
+        live = made
+        await made.start()
+    }
+
+    /// A batch was applied: when the content moved, the disk's numbers
+    /// again and everything that shows the index fetches again.
+    private func liveApplied(_ summary: ChangeSummary) {
+        guard summary.contentVersion != liveContentVersion else { return }
+        liveContentVersion = summary.contentVersion
+        // Suggestions follow at their own pace, unless nobody can see the
+        // window (they follow once someone can).
+        if !(windowOpen && !seen) { scheduleLiveReclaim() }
+        showLive()
+        Task {
+            if let engine, let fresh = try? await engine.disk() { disk = fresh }
+        }
+    }
+
+    /// A live change to show. With no window open it is shown at once
+    /// (only the menu bar's models read, at their own rate limits, and
+    /// batches come once a minute). With a window open nobody can see, it
+    /// waits until someone can (`setSeen`). Else at once, then at most once
+    /// per `liveShowEvery`: what comes in meanwhile is shown together.
+    private func showLive() {
+        if windowOpen && !seen {
+            liveBehind = true
+            return
+        }
+        guard windowOpen else {
+            bumpLive()
+            return
+        }
+        guard liveShowTask == nil else {
+            liveBehind = true
+            return
+        }
+        bumpLive()
+        let sleeper = showSleeper
+        liveShowTask = Task { [weak self] in
+            while true {
+                do { try await sleeper.sleep(for: Self.liveShowEvery) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.liveBehind, self.viewing else {
+                    self.liveShowTask = nil
+                    return
+                }
+                self.bumpLive()
+            }
+        }
+    }
+
+    private func bumpLive() {
+        liveBehind = false
+        lastChangeLive = true
+        contentVersion += 1
+    }
+
+    /// Suggestions follow live changes `liveReclaimEvery` after the first
+    /// one not yet shown: one reload for every change in that time.
+    private func scheduleLiveReclaim() {
+        guard liveReclaimTask == nil else { return }
+        let sleeper = reclaimSleeper
+        liveReclaimTask = Task { [weak self] in
+            do { try await sleeper.sleep(for: Self.liveReclaimEvery) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.liveReclaimTask = nil
+            self.reclaimVersion += 1
+        }
+    }
+
+    // MARK: - menu bar and quit (spec §5.7)
+
+    /// Whether a window is open (the main window or Settings), as
+    /// `Lifecycle` counts them. With none, live batches come less often and
+    /// the engine skips the work only a window reads (on-screen finding F5).
+    private(set) var windowOpen = true
+    /// Whether someone can see the main window (`ViewingObserver`: shown,
+    /// not covered, the screen awake and unlocked).
+    @ObservationIgnored private(set) var seen = true
+    /// Someone can see a window: live batches every 1.5 s and live changes
+    /// shown; else a batch a minute, and the screen catches up once
+    /// someone can see it again.
+    var viewing: Bool { windowOpen && seen }
+
+    /// The app's windows changed: tell the live controller and the engine.
+    func windowsOpen(_ open: Bool) async {
+        guard open != windowOpen else { return }
+        let was = viewing
+        windowOpen = open
+        await viewingChanged(from: was)
+    }
+
+    /// Whether someone can see the main window changed (`ViewingObserver`).
+    func setSeen(_ seen: Bool) async {
+        guard seen != self.seen else { return }
+        let was = viewing
+        self.seen = seen
+        await viewingChanged(from: was)
+    }
+
+    /// Tell the live controller and the engine; someone seeing the window
+    /// again gets what waited at once: the engine warms the map's caches
+    /// first, then the screen reads again.
+    private func viewingChanged(from was: Bool) async {
+        let now = viewing
+        guard now != was else { return }
+        if !now {
+            live?.setIdle(true)
+            liveShowTask?.cancel()
+            liveShowTask = nil
+        }
+        if hasIndex, let engine { try? await engine.setViewing(now) }
+        // Not seen again while the engine was told: that call's own turn.
+        guard now, viewing else { return }
+        live?.setIdle(false)
+        if liveBehind && liveShowTask == nil {
+            scheduleLiveReclaim()
+            showLive()
+        }
+    }
+
+    /// No window is open any more (Grain stays in the menu bar): the engine
+    /// compacts its index if it is idle and enough was removed.
+    func compactIfIdle() async {
+        guard hasIndex, let engine else { return }
+        do {
+            // A new generation: every model that outlived the window reads
+            // again, and the relevance pass runs for it (final review 4).
+            if try await engine.compactIfIdle() {
+                if let fresh = try? await engine.disk() { disk = fresh }
+                flyRequest = nil
+                indexInstalled()
+            }
+        } catch {
+            report("couldn't compact the index", error)
+        }
+    }
+
+    /// The app is quitting: save the snapshot, take the Quit sample and
+    /// flush the history's write buckets, in that order.
+    func prepareToQuit() async {
+        guard hasIndex, let engine else { return }
+        do { try await engine.saveNow() } catch { report("couldn't save on quit", error) }
+        do { try await engine.recordSample(reason: .quit) } catch { report("couldn't take the quit sample", error) }
+        do { try await engine.flushHistory() } catch { report("couldn't flush the history", error) }
+    }
+
     // MARK: - launch
 
     /// Load the snapshot: with one, the map is ready at once; without one,
@@ -322,6 +629,10 @@ final class AppModel {
             startAccessPolling()
             return
         }
+        // The time zone before anything takes a sample or reads Storage
+        // Health: the first scan's sample counts the local day (final
+        // review 8).
+        await pushOverTimeSettings()
         // Not awaited: the snapshot load doesn't wait on it (the engine
         // also keeps the size itself; this only lines it up with Settings).
         Task { await pushDupesMinSize() }
@@ -329,9 +640,9 @@ final class AppModel {
             if let info = try await engine.loadSnapshot() {
                 disk = info.disk
                 lastScanned = Date(timeIntervalSinceNow: -Double(info.ageSecs))
-                indexVersion += 1
-                contentVersion += 1
+                indexInstalled()
                 phase = .ready
+                await startLive()
             } else {
                 phase = .onboarding
             }
@@ -441,10 +752,10 @@ final class AppModel {
         skipped = summary.skipped
         accessMissing = summary.skipped > 0 && !probe.hasFullDiskAccess()
         lastScanned = Date()
-        indexVersion += 1
-        contentVersion += 1
+        indexInstalled()
         scanError = nil
         phase = .ready
+        Task { await startLive() }
     }
 
     /// The scan ended without an index: back to what was there before.
@@ -514,11 +825,41 @@ final class AppModel {
     }
     #endif
 
+    // MARK: - since you last opened Grain
+
+    /// How long the window has to have been away to count as a new visit.
+    static let reopenGap: TimeInterval = 12 * 3600
+
+    /// The window opened at `now`: after more than 12 h away, the visit
+    /// compares from when it closed (a launch already does).
+    func noteWindowOpened(now: Date) {
+        guard sinceReference == nil, let last = settings.lastOpenedAt,
+              now.timeIntervalSince(last) > Self.reopenGap else { return }
+        sinceReference = last
+    }
+
+    /// The window closed or the app is quitting: this is when Grain was
+    /// last open.
+    func recordLastOpened(_ now: Date = Date()) {
+        settings.lastOpenedAt = now
+    }
+
+    /// The card was dismissed: this visit has nothing more to compare.
+    func finishSinceReference() {
+        sinceReference = nil
+    }
+
     // MARK: - smoke test
 
     /// The first window appeared: under `-GrainSmoke YES`, write the smoke
     /// marker and quit.
-    func windowAppeared() {
+    func windowAppeared(now: Date = Date()) {
+        noteWindowOpened(now: now)
+        if terminateObserver == nil {
+            terminateObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.recordLastOpened() } }
+        }
         guard launchArgs.smoke, !smokeDone else { return }
         smokeDone = true
         do {

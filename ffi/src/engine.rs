@@ -4,13 +4,19 @@
 //! State is `RwLock<Option<Arc<Loaded>>>`. A scan or a snapshot load builds a
 //! whole new [`Loaded`] and swaps it in with the next generation number, so a
 //! call that is running keeps the `Arc` of the generation it started with.
-//! Inside a generation, the index changes only through trash and folder
-//! refreshes (Task 20), under [`Loaded::content`]'s write lock; each such
-//! change bumps [`Content::version`].
+//! Inside a generation, the index changes only through trash, folder
+//! refreshes (Task 20) and live updates (`crate::live`), under
+//! [`Loaded::content`]'s write lock; each such change bumps
+//! [`Content::version`].
 //!
-//! Lock order: the state lock is held only to clone the `Arc`; then a
-//! generation's `content` lock; then its small mutexes (views, caches).
-//! Nothing takes `content` twice on one thread.
+//! Lock order: the live apply lock (`crate::live`) first; then
+//! `during_scan`; the state lock is held only to clone the `Arc` (or to
+//! install); then a generation's `content` lock; then its small mutexes
+//! (views, caches), and the over-time mutexes (`crate::over_time`), which
+//! never take a content lock themselves. Nothing takes `content` twice on
+//! one thread. Idle
+//! compaction installs a generation while holding the old one's content
+//! read lock: nothing takes a content lock while holding the state lock.
 
 #![deny(unsafe_code)]
 
@@ -79,6 +85,11 @@ pub(crate) struct Shared {
     pub(crate) dupes: crate::dupes::DupesShared,
     /// Your category rules (see `crate::categories`).
     pub(crate) rules: crate::categories::RulesShared,
+    /// Live updates: their state, timers and clock (see `crate::live`).
+    pub(crate) live: crate::live::LiveShared,
+    /// History, activity, Storage Health and notifications (see
+    /// `crate::over_time`).
+    pub(crate) over_time: crate::over_time::OverTimeShared,
 }
 
 /// [`EngineConfig`] with paths.
@@ -375,6 +386,11 @@ pub(crate) struct Content {
     pub(crate) source: Source,
     /// Bumped by every change to `index` within the generation.
     pub(crate) version: u64,
+    /// The latest FSEvents id applied to `index`: the scan's or snapshot's
+    /// own ([`Source::fsevents_id`]) until a live update moves it. Saved
+    /// with the snapshot; the stream starts after it. Atomic, so a live
+    /// batch that changed nothing moves it under the read lock.
+    pub(crate) applied_event_id: AtomicU64,
     /// The clock for ages, fixed when the content was built, so cached
     /// projections and lists stay consistent.
     pub(crate) now: i64,
@@ -393,6 +409,7 @@ impl Content {
         let derived = Derived::build(&index);
         let disk = DiskTotals::from_accounting(&accounting, &index);
         let info = disk_info(&index, &derived, &disk, &accounting, name);
+        let applied_event_id = AtomicU64::new(source.fsevents_id);
         Content {
             index: Arc::new(index),
             derived,
@@ -400,6 +417,7 @@ impl Content {
             accounting,
             source,
             version: 0,
+            applied_event_id,
             now: now_secs(),
             info,
             trashed: HashMap::new(),
@@ -409,6 +427,16 @@ impl Content {
 }
 
 impl Content {
+    /// [`Content::applied_event_id`].
+    pub(crate) fn applied_id(&self) -> u64 {
+        self.applied_event_id.load(Ordering::SeqCst)
+    }
+
+    /// Move [`Content::applied_event_id`] up to `id` (never back).
+    pub(crate) fn advance_applied(&self, id: u64) {
+        self.applied_event_id.fetch_max(id, Ordering::SeqCst);
+    }
+
     /// The index for changing in place (a trash, a refresh), under the
     /// content's write lock.
     pub(crate) fn index_mut(&mut self) -> &mut Index {
@@ -656,7 +684,7 @@ impl Shared {
     /// The snapshot file, given the container (for the Data volume's uuid).
     /// `None` when there is none to use: fixture mode without a data dir, or
     /// no Data volume or home.
-    fn snapshot_path(&self, container: Option<&Container>) -> Option<PathBuf> {
+    pub(crate) fn snapshot_path(&self, container: Option<&Container>) -> Option<PathBuf> {
         let c = &self.config;
         if c.fixture() {
             return c
@@ -740,6 +768,16 @@ impl Shared {
         let nodes = loaded.index.len() as u64;
         let content = Content::new(loaded.index, acc, source, name);
         let disk = content.info.clone();
+        self.live.clear_rescan();
+        // Saved while it needed a rescan: it still does (final review 2).
+        if let Ok(reason) = std::fs::read_to_string(crate::trash::rescan_marker(&path)) {
+            let reason = reason.trim();
+            self.live.needs_rescan(if reason.is_empty() {
+                "Changes were missed while Grain was running"
+            } else {
+                reason
+            });
+        }
         let installed = self.install(content);
         crate::search::start_build(self, &installed);
         crate::reclaim::prefetch(self, &installed);
@@ -851,6 +889,8 @@ impl Engine {
                     .unwrap_or_else(|| PathBuf::from("/nonexistent-grain-support")),
             );
             let rules = crate::categories::RulesShared::new(&config.support_dir());
+            let live = crate::live::LiveShared::new();
+            let saver = Arc::new(crate::trash::Debounce::with_clock(live.dyn_clock()));
             let engine = Arc::new(Engine {
                 shared: Arc::new(Shared {
                     config,
@@ -860,7 +900,7 @@ impl Engine {
                     home: classify::home_from_env(),
                     scan: Mutex::new(None),
                     during_scan: Mutex::new(None),
-                    saver: Arc::default(),
+                    saver,
                     #[cfg(feature = "test-hooks")]
                     hold_scan: AtomicBool::new(false),
                     #[cfg(feature = "test-hooks")]
@@ -868,6 +908,8 @@ impl Engine {
                     reclaim,
                     dupes,
                     rules,
+                    live,
+                    over_time: crate::over_time::OverTimeShared::new(),
                 }),
             });
             let _ = engine

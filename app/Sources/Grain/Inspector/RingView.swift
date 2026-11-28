@@ -41,6 +41,8 @@ enum Ring {
         /// Drawn in this safety level's chart colour instead of a category's
         /// (the reclaim screens' safe vs review donut).
         var safety: GrainSafety?
+        /// Drawn in exactly this colour (Live activity's owner colours).
+        var colour: RGBA? = nil
     }
 
     /// One arc, in fractions of the circle measured clockwise from the top.
@@ -49,6 +51,7 @@ enum Ring {
         var category: GrainCategory?
         var tone: Int
         var safety: GrainSafety? = nil
+        var colour: RGBA? = nil
         var start: Double
         /// Its share of the total, less the gap.
         var length: Double
@@ -72,8 +75,8 @@ enum Ring {
         for s in largestFirst(shares) {
             let share = Double(s.bytes) / Double(total)
             let length = max(0, share - gap)
-            out.append(Arc(key: s.key, category: s.category, tone: s.tone, safety: s.safety, start: start,
-                           length: length, filled: length * min(max(fraction(s), 0), 1)))
+            out.append(Arc(key: s.key, category: s.category, tone: s.tone, safety: s.safety, colour: s.colour,
+                           start: start, length: length, filled: length * min(max(fraction(s), 0), 1)))
             start += share
         }
         return out
@@ -98,6 +101,8 @@ enum Ring {
         var category: GrainCategory?
         var tone = 0
         var safety: GrainSafety?
+        /// Its swatch in exactly this colour.
+        var colour: RGBA? = nil
         /// "N more": the smaller arcs folded together, a `line2` swatch.
         var isRest = false
 
@@ -135,7 +140,8 @@ struct RingView<Centre: View>: View {
             ForEach(arcs) { arc in
                 Circle()
                     .trim(from: arc.start, to: arc.start + arc.filled)
-                    .stroke(Color(nsColor: Ring.fill(arc.category, tone: arc.tone, theme: theme, safety: arc.safety).nsColor),
+                    .stroke(Color(nsColor: (arc.colour
+                        ?? Ring.fill(arc.category, tone: arc.tone, theme: theme, safety: arc.safety)).nsColor),
                             style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .butt))
                     .rotationEffect(.degrees(-90))
                     .frame(width: diameter, height: diameter)
@@ -249,7 +255,8 @@ struct DonutChart: View {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             InspectorSwatch(colour: item.isRest ? Tokens.rgba(.line2, theme: theme)
-                                : Ring.fill(item.category, tone: item.tone, theme: theme, safety: item.safety))
+                                : item.colour ?? Ring.fill(item.category, tone: item.tone, theme: theme,
+                                                           safety: item.safety))
                                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
                             Text(item.name).auditText(allowsTruncation: true)
                                 .font(.system(size: 12))

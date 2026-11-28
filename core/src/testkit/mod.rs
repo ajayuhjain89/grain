@@ -21,7 +21,7 @@ mod virtual_tree;
 #[cfg(any(test, feature = "testkit"))]
 pub use fixture::Fixture;
 #[cfg(any(test, feature = "testkit"))]
-pub use index::generated_index;
+pub use index::{generated_index, generated_index_at};
 pub use tree::generate_tree;
 #[cfg(any(test, feature = "testkit"))]
 pub use virtual_tree::{VirtualTree, VIRTUAL_HOME};

@@ -51,6 +51,21 @@ pub fn snapshot_file(c: &Container) -> Result<PathBuf> {
     snapshot_file_in(c, classify::home_from_env().as_deref())
 }
 
+/// Where the history store of container `c` lives:
+/// [`app_support_dir`]`/history-<container uuid>.v1.log`, the uuid being the
+/// Data volume's, made safe for a file name like [`snapshot_file`]'s.
+///
+/// `Err(NotFound("Data volume"))` when `c` has no Data volume.
+pub fn history_store_file(c: &Container) -> Result<PathBuf> {
+    let name = snapshot_name(c)?;
+    let uuid = name.strip_suffix(".bin").unwrap_or(&name);
+    let file = format!("history-{uuid}.v1.log");
+    if let Some(dir) = support_override() {
+        return Ok(dir.join(file));
+    }
+    Ok(app_support_dir()?.join(file))
+}
+
 /// Where the action log lives: [`app_support_dir`]`/history.jsonl`.
 pub fn history_file() -> Result<PathBuf> {
     if let Some(dir) = support_override() {

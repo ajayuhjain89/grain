@@ -33,9 +33,9 @@ extension WindowRenderTests {
                 extensions: [OtherExt(ext: "blend", bytes: 4 * Self.gb)])
         }
 
-        @Test func categoriesIsTheFifthTab() {
-            #expect(SettingsTab.allCases == [.general, .scanning, .appearance, .cleanup, .categories])
-            #expect(SettingsTab.allCases.firstIndex(of: .categories) == 4)
+        @Test func categoriesIsTheSixthTab() {
+            #expect(SettingsTab.allCases == [.general, .scanning, .appearance, .cleanup, .notifications, .categories])
+            #expect(SettingsTab.allCases.firstIndex(of: .categories) == 5)
             #expect(SettingsTab.categories.title == "Categories")
             #expect(SettingsTab.categories.symbol == "square.grid.2x2")
         }

@@ -81,6 +81,10 @@ final class SearchModel {
         self.within = within
         withinName = within == nil ? nil : name
         isOpen = true
+        // Live changes since the name index was built: its rebuild starts
+        // now, while the query is typed.
+        let engine = engine
+        Task { try? await engine.prepareSearch() }
         if query.isEmpty {
             run()
         } else {

@@ -17,6 +17,12 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
     case macOS
     /// Your Mac › System Data.
     case systemData
+    /// Over time › Storage Health (spec §5.11: before Cleanup history).
+    case health
+    /// Over time › Growth.
+    case growth
+    /// Over time › Live activity.
+    case liveActivity
     /// Over time › Cleanup history.
     case history
 
@@ -29,6 +35,9 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
         case .junk: "junk"
         case .macOS: "macos"
         case .systemData: "systemData"
+        case .health: "health"
+        case .growth: "growth"
+        case .liveActivity: "liveActivity"
         case .history: "history"
         }
     }
@@ -48,6 +57,9 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
         case .junk: "Junk files"
         case .macOS: "macOS"
         case .systemData: "System Data"
+        case .health: "Storage Health"
+        case .growth: "Growth"
+        case .liveActivity: "Live activity"
         case .history: "Cleanup history"
         }
     }
@@ -61,6 +73,9 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
         case .junk: "arrow.3.trianglepath"
         case .macOS: "apple.logo"
         case .systemData: "cpu"
+        case .health: "heart.text.square"
+        case .growth: "chart.line.uptrend.xyaxis"
+        case .liveActivity: "waveform.path.ecg"
         case .history: "clock.arrow.circlepath"
         }
     }
@@ -74,7 +89,7 @@ struct SidebarSection: Equatable, Sendable {
 
 /// What the main window's detail shows.
 enum DetailScreen: Hashable, Sendable {
-    case map, history, suggestions, duplicates, junk, macOS, systemData
+    case map, history, suggestions, duplicates, junk, macOS, systemData, health, growth, liveActivity
 }
 
 /// What the sidebar shows, derived from the app model, plus its selection.
@@ -89,19 +104,37 @@ final class SidebarModel {
     @ObservationIgnored let reclaim: ReclaimModel
     /// Duplicates: its sidebar spinner and its screen.
     @ObservationIgnored let dupes: DuplicatesModel
+    /// Storage Health: its amber count, the forecast card and its screen.
+    @ObservationIgnored let health: HealthModel
+    /// Growth: its screen, the since-you-last-opened card and the inspector.
+    @ObservationIgnored let growth: GrowthModel
+    /// Live activity: its screen and inspector.
+    @ObservationIgnored let activity: ActivityModel
     /// Smart suggestions' background passes (ruling F42): made here beside
     /// `reclaim`, started only by the app (`GrainApp`), never by tests.
     @ObservationIgnored let relevance: RelevanceScheduler
     @ObservationIgnored private let now: () -> Date
 
-    init(app: AppModel, reclaim: ReclaimModel? = nil, dupes: DuplicatesModel? = nil,
-         now: @escaping () -> Date = Date.init) {
+    init(app: AppModel, reclaim: ReclaimModel? = nil, dupes: DuplicatesModel? = nil, health: HealthModel? = nil,
+         growth: GrowthModel? = nil, activity: ActivityModel? = nil, now: @escaping () -> Date = Date.init) {
         self.app = app
+        let health = health ?? HealthModel(app: app)
+        self.health = health
+        let growth = growth ?? GrowthModel(app: app)
+        self.growth = growth
+        let activity = activity ?? ActivityModel(app: app)
+        self.activity = activity
         let reclaim = reclaim ?? ReclaimModel(app: app)
         self.reclaim = reclaim
         self.dupes = dupes ?? DuplicatesModel(app: app, reclaim: reclaim)
         relevance = RelevanceScheduler(app: app, reclaim: reclaim)
         self.now = now
+        // A finding's action opens Suggestions, Junk files or the map.
+        health.select = { [weak self] item in self?.selection = item }
+        // A "What grew" row flies to its folder in the map.
+        growth.select = { [weak self] item in self?.selection = item }
+        // A growing folder or an alert flies to its folder in the map.
+        activity.select = { [weak self] item in self?.selection = item }
     }
 
     /// The sections, in the mockup's order: Storage, Free up space, Your
@@ -110,7 +143,7 @@ final class SidebarModel {
         SidebarSection(title: "Storage", items: [.disk]),
         SidebarSection(title: "Free up space", items: [.suggestions, .duplicates, .junk]),
         SidebarSection(title: "Your Mac", items: [.macOS, .systemData]),
-        SidebarSection(title: "Over time", items: [.history]),
+        SidebarSection(title: "Over time", items: [.health, .growth, .liveActivity, .history]),
     ]
 
     /// The screen the selection shows.
@@ -122,6 +155,9 @@ final class SidebarModel {
         case .junk: .junk
         case .macOS: .macOS
         case .systemData: .systemData
+        case .health: .health
+        case .growth: .growth
+        case .liveActivity: .liveActivity
         case .history: .history
         }
     }
@@ -143,9 +179,49 @@ final class SidebarModel {
         case .junk: bytes = reclaim.page?.junkTicked.reclaimable
         case .macOS: bytes = app.disk.map(\.macos)
         case .systemData: bytes = reclaim.systemData?.total ?? app.disk.map(\.systemData)
-        case .disk, .history: bytes = nil
+        case .disk, .history, .health, .growth, .liveActivity: bytes = nil
         }
         return bytes.map { ByteFormat.string($0, binary: app.settings.binary) }
+    }
+
+    /// A row's small amber count: Storage Health's unusual findings, only
+    /// when there are some (spec §5.11).
+    func badge(for item: SidebarItem) -> Int? {
+        guard item == .health else { return nil }
+        let n = health.unusualCount
+        return n > 0 ? n : nil
+    }
+
+    /// The forecast card above the footer: the forecast and, before it
+    /// has two weeks to go on, when recording started. `nil` until Storage
+    /// Health has been read.
+    var forecastCard: (title: String, detail: String?)? {
+        guard let info = health.info else { return nil }
+        let young = info.forecast.text.hasPrefix("Forecast after")
+        return (info.forecast.text, young ? info.recordingSince.map { "Grain started recording on \($0)" } : nil)
+    }
+
+    /// The forecast card opens Storage Health.
+    func openForecast() {
+        selection = .health
+    }
+
+    /// A live state shown in place of the app's (the UI audit and the
+    /// renders show "Needs a rescan" with no stream).
+    var liveStateOverride: LiveState?
+
+    /// What live updates are doing now.
+    var liveState: LiveState { liveStateOverride ?? app.liveState }
+
+    /// The live status line under the disk card ("Watching").
+    var liveLine: String { AppModel.statusLine(liveState) }
+
+    /// The copy under "Needs a rescan".
+    static let rescanPromptText = "Changes while Grain was closed couldn't be read. Scan again for an exact picture."
+
+    /// The "Scan again" offer, only while live updates need a rescan.
+    var rescanPrompt: String? {
+        if case .needsRescan = liveState { Self.rescanPromptText } else { nil }
     }
 
     /// The snapshot is still loading: the disk card says so and the rows'
@@ -165,7 +241,7 @@ final class SidebarModel {
         case .duplicates:
             return !isChecking(item) && (isLoading || (app.hasIndex && reclaim.suggestionsState == .loading))
         case .macOS, .systemData: return isLoading
-        case .disk, .history: return false
+        case .disk, .history, .health, .growth, .liveActivity: return false
         }
     }
 

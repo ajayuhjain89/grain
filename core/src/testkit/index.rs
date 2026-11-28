@@ -12,7 +12,21 @@ use std::path::Path;
 /// round-robin over all 17 and 26, so every scope reaches every folder (the
 /// worst case for a projection's frontier). Deterministic.
 pub fn generated_index(nodes: usize) -> Index {
-    let mut b = IndexBuilder::new(Path::new("/System/Volumes/Data"));
+    generate(Path::new("/System/Volumes/Data"), nodes, None)
+}
+
+/// [`generated_index`] below `root`, plus an empty folder `live` as the
+/// root's first child: a real folder at `root/live` can then be synced by
+/// live updates while the rest of the tree exists only in memory.
+pub fn generated_index_at(root: &Path, nodes: usize) -> Index {
+    generate(root, nodes, Some(b"live"))
+}
+
+fn generate(root: &Path, nodes: usize, extra_dir: Option<&[u8]>) -> Index {
+    let mut b = IndexBuilder::new(root);
+    if let Some(name) = extra_dir {
+        b.add(b.root(), &entry(name, ObjType::Dir, 0, 1_700_000_000), 0);
+    }
     let mut state: u64 = 42;
     let mut next = || {
         state = state
@@ -40,7 +54,19 @@ pub fn generated_index(nodes: usize) -> Index {
             count += 1;
         }
     }
+    // A real root keeps its device and inode, as a scan's would, so a load
+    // reads the same device again and live updates read it as one volume.
+    let real = extra_dir.and_then(|_| std::fs::metadata(root).ok());
+    if let Some(m) = &real {
+        use std::os::unix::fs::MetadataExt;
+        b.set_root_dev(m.dev() as i32);
+    }
     let mut index = b.finish();
+    if let Some(m) = &real {
+        use std::os::unix::fs::MetadataExt;
+        let r = index.root();
+        index.node_mut(r).inode = m.ino();
+    }
     let ids: Vec<NodeId> = index.ids().collect();
     for (k, id) in ids.into_iter().enumerate() {
         let node = index.node_mut(id);

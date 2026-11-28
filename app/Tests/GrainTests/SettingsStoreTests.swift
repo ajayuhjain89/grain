@@ -10,7 +10,7 @@ private func freshDefaults() -> UserDefaults {
 }
 
 /// A login item that can be told to fail.
-private final class FakeLoginItem: LoginItem {
+private final class FakeLoginItem: LoginItemService {
     struct Refused: LocalizedError {
         var errorDescription: String? { "The operation couldn't be completed." }
     }

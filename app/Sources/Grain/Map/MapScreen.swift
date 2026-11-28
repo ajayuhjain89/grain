@@ -96,6 +96,7 @@ struct MapArea: View {
             }
             .animation(Motion.reduceMotion ? Motion.reduced : .spring(duration: 0.3), value: showsPanel)
         }
+        .onChange(of: showsPanel, initial: true) { _, shown in inspector?.panelShown = shown }
         .overlay {
             if let search, search.isOpen {
                 SearchPalette(model: search, binary: map?.binary ?? false, fly: fly, reveal: revealHit)
@@ -394,15 +395,19 @@ struct MapArea: View {
         await FlyTo.run(to: node, on: map)
     }
 
-    /// A trash or a Put back changed the index: the map re-lays out the
-    /// same level in place, and the inspector's details are fetched again
-    /// (the list and gallery reload through their keys).
+    /// A trash, a Put back or a shown live change changed the index: the
+    /// map re-lays out the same level in place, and the inspector's details
+    /// are fetched again (after a live change only the one on screen; the
+    /// list and gallery reload through their keys).
     private func indexChangedInPlace() {
         guard let map, model.hasIndex else { return }
         map.disk = shownDisk
         inspector?.disk = shownDisk
+        // A live change keeps the inspector's details (shown until the one
+        // on screen is fetched again); a trash or Put back starts over.
+        let live = model.lastChangeLive
         Task {
-            inspector?.reset()
+            if live { inspector?.liveChanged() } else { inspector?.reset() }
             await map.indexChanged()
         }
     }

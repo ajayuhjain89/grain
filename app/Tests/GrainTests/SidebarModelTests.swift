@@ -100,9 +100,11 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
 
 @Test @MainActor func sidebarHasFreeUpSpaceAndYourMacSections() {
     #expect(SidebarModel.sections.map(\.title) == ["Storage", "Free up space", "Your Mac", "Over time"])
-    #expect(SidebarModel.sections.map(\.items) == [[.disk], [.suggestions, .duplicates, .junk], [.macOS, .systemData], [.history]])
+    #expect(SidebarModel.sections.map(\.items) == [[.disk], [.suggestions, .duplicates, .junk], [.macOS, .systemData],
+                                                         [.health, .growth, .liveActivity, .history]])
     #expect(SidebarModel.sections.flatMap(\.items).dropFirst().map(\.title)
-        == ["Suggestions", "Duplicates", "Junk files", "macOS", "System Data", "Cleanup history"])
+        == ["Suggestions", "Duplicates", "Junk files", "macOS", "System Data", "Storage Health", "Growth", "Live activity",
+               "Cleanup history"])
     // Every item is in exactly one section, and has its own place name.
     #expect(SidebarModel.sections.flatMap(\.items) == SidebarItem.allCases)
     #expect(Set(SidebarItem.allCases.map(\.place)).count == SidebarItem.allCases.count)
@@ -111,8 +113,8 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
 /// Smart suggestions are part of Suggestions (user, 2026-11-14): no "Files
 /// to review" item, and "Probably important to you" lives inside it.
 @Test @MainActor func sidebarHasNoNewItem() {
-    // Duplicates (stage 3c) is the only row added since.
-    #expect(SidebarItem.allCases.count == 7)
+    // Duplicates (stage 3c) and Over time's three (milestone 4) are the rows added since.
+    #expect(SidebarItem.allCases.count == 10)
     let titles = SidebarItem.allCases.map(\.title)
     #expect(!titles.contains("Files to review"))
     #expect(!titles.contains("Probably important to you"))
@@ -142,7 +144,8 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
     let sidebar = SidebarModel(app: model)
     let expected: [SidebarItem: DetailScreen] = [.disk: .map, .suggestions: .suggestions, .duplicates: .duplicates,
                                                  .junk: .junk, .macOS: .macOS, .systemData: .systemData,
-                                                 .history: .history]
+                                                 .history: .history, .health: .health, .growth: .growth,
+                                                 .liveActivity: .liveActivity]
     for item in SidebarItem.allCases {
         sidebar.selection = item
         #expect(sidebar.screen == expected[item])
@@ -188,6 +191,7 @@ private func scanningModel(estimate: DiskInfo) async -> AppModel {
         .suggestions: .screen(.suggestions), .duplicates: .screen(.duplicates), .junk: .screen(.junk),
         .macOS: .screen(.macOS),
         .systemData: .screen(.systemData), .history: .loading(.history), .disk: .loading(.map),
+        .health: .screen(.health), .growth: .screen(.growth), .liveActivity: .screen(.liveActivity),
     ]
     for (item, content) in expected {
         sidebar.selection = item

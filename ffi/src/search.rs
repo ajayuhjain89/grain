@@ -59,12 +59,15 @@ fn category_view(c: Category) -> View {
 }
 
 fn search(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     query: &str,
     limit: u32,
     within: Option<u64>,
 ) -> Result<SearchResults, FfiError> {
     let started = Instant::now();
+    // Live changes the name index doesn't have: start its rebuild; this
+    // search reads the one in place.
+    crate::live::catch_up_search(shared);
     with_cx(shared, |cx| {
         let q = parse_query(query);
         let mut hits = Vec::new();

@@ -857,6 +857,11 @@ impl Reclaim {
         )
     }
 
+    /// "You could free": Suggestions with Junk files' items (reclaimable).
+    pub(crate) fn total_reclaimable(&self) -> u64 {
+        self.totals.reclaimable
+    }
+
     /// The nodes and command bytes "You could free" is over.
     pub(crate) fn total_parts(&self) -> (Vec<NodeId>, u64) {
         (self.total_nodes.clone(), self.total_extra)

@@ -18,8 +18,8 @@ use crate::{
 use grain_core::classify::{self, Category};
 use grain_core::index::fsevents::current_fsevents_id;
 use grain_core::layout::{self as treemap, BlockKind, Item, LayoutOptions};
+use grain_core::safety;
 use grain_core::scan::{self, CancelToken, ProgressSink, ScanOptions, ScanProgress};
-use grain_core::{safety, store};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -273,20 +273,30 @@ fn run(shared: &Arc<Shared>, walk: Walk, listener: &dyn ScanListener, cancel: &C
     *lock(&shared.scan) = None;
     match outcome {
         Ok((loaded, summary)) => {
+            // Decided before the app hears of the end (a snapshot set later
+            // is not this scan's to save).
+            let saves = summary.snapshot_saved;
             notify(|| listener.on_finished(summary));
             // Only now: the name index on a thread of its own, and the
             // snapshot on this one.
             crate::search::start_build(shared, &loaded);
             crate::reclaim::prefetch(shared, &loaded);
             crate::dupes::start(shared, &loaded);
-            let content = read(&loaded.content);
-            if let Some(path) = &content.source.snapshot {
-                // A failed save only means the next launch scans again.
-                let _ = store::save_snapshot(&content.index, content.source.fsevents_id, path);
+            if saves {
+                save_after_scan(shared);
             }
+            // The day's sample, from the new index (last of the day wins).
+            crate::over_time::after_scan(shared);
         }
         Err(e) => notify(|| listener.on_failed(e)),
     }
+}
+
+/// The snapshot after a scan, through the one save path (it clears a stale
+/// `.rescan` marker too). A failed save only means the next launch scans
+/// again.
+pub(crate) fn save_after_scan(shared: &Shared) {
+    let _ = crate::trash::save_current(shared);
 }
 
 /// The scan animation's map: one block per category with bytes and the

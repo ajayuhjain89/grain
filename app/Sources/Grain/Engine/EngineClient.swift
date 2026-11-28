@@ -23,6 +23,12 @@ import Foundation
 ///   Suggestions, except the trash's `planDuplicates` and
 ///   `verifyDuplicate` (`interactive`). `previewRule` lets only the latest
 ///   call answer.
+/// - `live` (utility): the FSEvents batches, the live state, saves, history
+///   samples and flushes, the frontmost app (milestone 4), so a sample's
+///   `diskutil` read never holds up the map.
+/// - `overTime`: Growth, Live activity, Storage Health and notifications'
+///   reads, so a 1.5 s activity refresh never waits behind a live apply or
+///   Suggestions.
 final class EngineClient: EngineAPI {
     /// The engine (the UniFFI `Engine`, or a fake in tests). Its methods
     /// are thread-safe; it is only reached through the queues below and
@@ -33,6 +39,8 @@ final class EngineClient: EngineAPI {
     private let refreshQueue = DispatchQueue(label: "dev.grain.engine.refresh", qos: .utility)
     private let reclaimQueue = DispatchQueue(label: "dev.grain.engine.reclaim", qos: .userInitiated)
     private let relevanceQueue = DispatchQueue(label: "dev.grain.engine.relevance", qos: .utility)
+    private let liveQueue = DispatchQueue(label: "dev.grain.engine.live", qos: .utility)
+    private let overTimeQueue = DispatchQueue(label: "dev.grain.engine.overtime", qos: .userInitiated)
 
     /// How many `previewRule` calls were made; a call answers only while it
     /// is still the latest.
@@ -137,6 +145,10 @@ final class EngineClient: EngineAPI {
 
     func search(query: String, limit: UInt32, within: UInt64?) async throws -> SearchResults {
         try await run(on: searchQueue) { try $0.search(query: query, limit: limit, within: within) }
+    }
+
+    func prepareSearch() async throws {
+        try await run(on: searchQueue) { $0.prepareSearch() }
     }
 
     func planTrash(nodes: [NodeRef]) async throws -> TrashPlan {
@@ -374,5 +386,96 @@ final class EngineClient: EngineAPI {
 
     func otherReport() async throws -> OtherReportRec {
         try await reclaim { try $0.otherReport() }
+    }
+    // MARK: - live
+
+    private func live<T>(_ body: @escaping @Sendable (any EngineProtocol) throws -> T) async throws -> T {
+        try await run(on: liveQueue, body)
+    }
+
+    func applyChanges(events: [FsChangeRecord], lastEventId: UInt64) async throws -> ChangeSummary {
+        try await live { try $0.applyChanges(events: events, lastEventId: lastEventId) }
+    }
+
+    func liveStartId() async throws -> UInt64 {
+        try await live { $0.liveStartId() }
+    }
+
+    func setLiveState(state: LiveState) async throws {
+        try await live { $0.setLiveState(state: state) }
+    }
+
+    func liveState() async throws -> LiveState {
+        try await live { $0.liveState() }
+    }
+
+    func setViewing(_ viewing: Bool) async throws {
+        try await live { $0.setViewing(viewing: viewing) }
+    }
+
+    func compactIfIdle() async throws -> Bool {
+        try await live { try $0.compactIfIdle() }
+    }
+
+    func saveNow() async throws {
+        try await live { try $0.saveNow() }
+    }
+
+    func recordSample(reason: SampleReason) async throws {
+        try await live { try $0.recordSample(reason: reason) }
+    }
+
+    func flushHistory() async throws {
+        try await live { $0.flushHistory() }
+    }
+
+    func historyNotice() async throws -> String? {
+        try await live { $0.historyNotice() }
+    }
+
+    func setFrontmost(frontmost: String?, withWindows: [String]) async throws {
+        try await live { $0.setFrontmost(frontmost: frontmost, withWindows: withWindows) }
+    }
+
+    func setOverTimeSettings(s: OverTimeSettings) async throws {
+        try await live { $0.setOverTimeSettings(s: s) }
+    }
+
+    // MARK: - over time
+
+    private func overTime<T>(_ body: @escaping @Sendable (any EngineProtocol) throws -> T) async throws -> T {
+        try await run(on: overTimeQueue, body)
+    }
+
+    func growth(range: GrowthRange, by: GrowthBy) async throws -> Growth {
+        try await overTime { try $0.growth(range: range, by: by) }
+    }
+
+    func sinceLastOpen(lastOpen: Int64) async throws -> SinceLastOpen? {
+        try await overTime { $0.sinceLastOpen(lastOpen: lastOpen) }
+    }
+
+    func liveActivity(by: ActivityBy, range: ActivityRange) async throws -> Activity {
+        try await overTime { try $0.liveActivity(by: by, range: range) }
+    }
+
+    func recentAlerts() async throws -> [AlertInfo] {
+        try await overTime { $0.recentAlerts() }
+    }
+
+    func health() async throws -> HealthInfo {
+        try await overTime { try $0.health() }
+    }
+
+    func dismissFinding(id: String) async throws {
+        try await overTime { $0.dismissFinding(id: id) }
+    }
+
+    func restoreFinding(id: String) async throws {
+        try await overTime { $0.restoreFinding(id: id) }
+    }
+
+    func pendingNotifications(now: Int64, scanning: Bool) async throws -> [NotificationRequest] {
+        try await overTime { $0.pendingNotifications(now: now, scanning: scanning) }
     }
 }

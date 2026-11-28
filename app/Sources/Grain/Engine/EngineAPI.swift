@@ -49,6 +49,9 @@ protocol EngineAPI: Sendable {
     func memoryReport() async throws -> MemoryReport
     /// Search names (and categories) for `query`.
     func search(query: String, limit: UInt32, within: UInt64?) async throws -> SearchResults
+    /// The search field opened: a name index behind live changes starts its
+    /// rebuild now (the one in place answers meanwhile).
+    func prepareSearch() async throws
     /// What trashing `nodes` would do.
     func planTrash(nodes: [NodeRef]) async throws -> TrashPlan
     /// Check `node` on disk right before it is trashed.
@@ -178,4 +181,45 @@ protocol EngineAPI: Sendable {
     func previewRule(rule: CategoryRuleRec) async throws -> RulePreviewRec
     /// "What's still in Other".
     func otherReport() async throws -> OtherReportRec
+    // MARK: - live (milestone 4)
+
+    /// Apply a batch of FSEvents records to the index in place (the same
+    /// generation). `NotFound` before anything is loaded.
+    func applyChanges(events: [FsChangeRecord], lastEventId: UInt64) async throws -> ChangeSummary
+    /// The event id the stream starts from (`sinceWhen`): the snapshot's or
+    /// the scan's, or the last one applied; 0 before anything is loaded.
+    func liveStartId() async throws -> UInt64
+    /// What the app's stream is doing; a NeedsRescan stays until a scan.
+    func setLiveState(state: LiveState) async throws
+    /// The live state as the engine has it.
+    func liveState() async throws -> LiveState
+    /// Whether a window shows the index: with none open, live changes don't
+    /// warm the lens cache or rebuild the name index (the next window does).
+    func setViewing(_ viewing: Bool) async throws
+    /// Drop removed nodes as a new generation (only with no window open).
+    func compactIfIdle() async throws -> Bool
+    /// Save the snapshot now with the latest applied event id.
+    func saveNow() async throws
+    /// Take a history sample (scan end, daily, quit, launch).
+    func recordSample(reason: SampleReason) async throws
+    /// Write the activity's buckets to the history file.
+    func flushHistory() async throws
+    /// "Grain couldn't read its history and started recording again." once,
+    /// when the history file couldn't be read; else `nil`.
+    func historyNotice() async throws -> String?
+    /// The frontmost app and the apps with windows (bundle ids).
+    func setFrontmost(frontmost: String?, withWindows: [String]) async throws
+    /// Alerts, Storage Health and notification settings.
+    func setOverTimeSettings(s: OverTimeSettings) async throws
+
+    // MARK: - over time (milestone 4)
+
+    func growth(range: GrowthRange, by: GrowthBy) async throws -> Growth
+    func sinceLastOpen(lastOpen: Int64) async throws -> SinceLastOpen?
+    func liveActivity(by: ActivityBy, range: ActivityRange) async throws -> Activity
+    func recentAlerts() async throws -> [AlertInfo]
+    func health() async throws -> HealthInfo
+    func dismissFinding(id: String) async throws
+    func restoreFinding(id: String) async throws
+    func pendingNotifications(now: Int64, scanning: Bool) async throws -> [NotificationRequest]
 }

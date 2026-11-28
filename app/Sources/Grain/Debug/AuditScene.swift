@@ -39,6 +39,9 @@ enum AuditInspectorKind: String, CaseIterable, Sendable {
     case category, group, owner, ageBucket, folder, file, protectedFile, managed, more, macOSVolume, unattributed,
          vmLeaf, longNames
     case history, historyItem
+    case health
+    case growth
+    case activity
 }
 
 enum AuditSettingsTab: String, CaseIterable, Sendable {
@@ -77,6 +80,14 @@ enum AuditSurface: Hashable, Sendable {
     case yourMac(AuditYourMac)
     /// A screen while the snapshot loads (follow-ups, 2026-11-14).
     case launching(AuditLaunching)
+    /// Over time › Storage Health.
+    case health(AuditHealth)
+    /// Over time › Growth.
+    case growth(AuditGrowth)
+    /// Over time › Live activity.
+    case activity(AuditActivity)
+    /// The menu bar popover (320 pt).
+    case menuBar(AuditMenuBar)
 }
 
 /// The screens audited while the snapshot loads: the map's and history's
@@ -136,6 +147,9 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         surfaces += AuditDuplicates.allCases.map(AuditSurface.duplicates)
         surfaces += AuditYourMac.allCases.map(AuditSurface.yourMac)
         surfaces += AuditLaunching.allCases.map(AuditSurface.launching)
+        surfaces += AuditHealth.allCases.map(AuditSurface.health)
+        surfaces += AuditGrowth.allCases.map(AuditSurface.growth)
+        surfaces += AuditActivity.allCases.map(AuditSurface.activity)
         var out: [AuditState] = []
         for s in surfaces {
             for size in windowSizes { out.append(AuditState(surface: s, width: size.width, height: size.height)) }
@@ -147,6 +161,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         }
         out.append(AuditState(surface: .filterPopover, width: 360))
         out += AuditSettingsTab.allCases.map { AuditState(surface: .settings($0), width: 520) }
+        out += AuditMenuBar.allCases.map { AuditState(surface: .menuBar($0), width: AuditMenuBar.size.width) }
         return out
     }()
 
@@ -177,6 +192,10 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case let .duplicates(kind): return "\(kind.rawValue)\(w)"
         case let .yourMac(kind): return "\(kind.rawValue)\(w)"
         case let .launching(kind): return "launching-\(kind.rawValue)\(w)"
+        case let .health(kind): return "health-\(kind.rawValue)\(w)"
+        case let .growth(kind): return "growth-\(kind.rawValue)\(w)"
+        case let .activity(kind): return "activity-\(kind.rawValue)\(w)"
+        case let .menuBar(kind): return "menubar-\(kind.rawValue)"
         }
     }
 
@@ -189,6 +208,7 @@ struct AuditState: Hashable, Sendable, CustomStringConvertible {
         case .inspector: CGSize(width: InspectorPlacement(windowWidth: width).width, height: height)
         case .filterPopover: CGSize(width: 360, height: 420)
         case .settings: CGSize(width: 520, height: 380)
+        case .menuBar: AuditMenuBar.size
         default: CGSize(width: width, height: height)
         }
     }
@@ -242,6 +262,9 @@ final class AuditScene {
     private var scan: ScanAnimationModel?
     private var synthetic: DetailLayout?
     private var history: HistoryModel?
+    private var healthInspector: HealthModel?
+    private var growthInspector: GrowthModel?
+    private var activityInspector: ActivityModel?
 
     /// A scene over `app`, once its fixture scan has finished.
     static func make(app: AppModel, onboardingData: URL) async throws -> AuditScene {
@@ -371,6 +394,28 @@ final class AuditScene {
                     EmptyView()
                 }
             })
+        case let .health(kind):
+            let health = kind.model(app)
+            let sidebar = SidebarModel(app: app, health: health)
+            sidebar.selection = .health
+            sidebar.liveStateOverride = kind.live
+            return AnyView(AuditWindow(sidebar: sidebar) { HealthScreen(app: self.app, model: health, windowWidth: width) })
+        case let .growth(kind):
+            let growth = kind.model(app)
+            let sidebar = SidebarModel(app: app, growth: growth)
+            sidebar.selection = .growth
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                GrowthScreen(app: self.app, model: growth, health: sidebar.health, windowWidth: width)
+            })
+        case let .activity(kind):
+            let activity = kind.model(app)
+            let sidebar = SidebarModel(app: app, activity: activity)
+            sidebar.selection = .liveActivity
+            return AnyView(AuditWindow(sidebar: sidebar) {
+                ActivityScreen(app: self.app, model: activity, windowWidth: width, refreshes: false)
+            })
+        case let .menuBar(kind):
+            return AnyView(AuditMenuBar.view(kind.model(app)))
         case let .yourMac(kind):
             let reclaim = ReclaimModel(app: app)
             if kind != .systemDataLoading { AuditReclaim.seedYourMac(reclaim) }
@@ -396,6 +441,12 @@ final class AuditScene {
             }
         } else if let history {
             HistoryInspector(model: history)
+        } else if let activityInspector {
+            ActivityInspector(model: activityInspector, binary: false)
+        } else if let growthInspector {
+            GrowthInspector(model: growthInspector, forecast: nil, binary: false)
+        } else if let healthInspector {
+            HealthInspector(model: healthInspector, disk: disk)
         } else if let inspector {
             InspectorView(inspector: inspector, scan: nil)
         }
@@ -412,6 +463,9 @@ final class AuditScene {
         scan = nil
         synthetic = nil
         history = nil
+        healthInspector = nil
+        growthInspector = nil
+        activityInspector = nil
         AuditHooks.shared.reset()
         if case let .inspector(kind) = state.surface { try await makeInspector(kind) }
     }
@@ -441,6 +495,9 @@ final class AuditScene {
             sidebar.selection = .systemData
         case .yourMac(.macOS):
             sidebar.selection = .macOS
+        case .health, .growth, .activity:
+            // Its own sidebar (the count and the forecast card follow its model).
+            break
         default:
             break
         }
@@ -477,6 +534,19 @@ final class AuditScene {
             let opens = map.blocks.filter(\.kind.opens)
             guard n < opens.count else { throw Missing(description: "root block \(n) of \(opens.count)") }
             return opens[n]
+        }
+        // Fewer blocks open at this width than `rootBlocks` (small ones fold
+        // into "N more" when labels don't fit): that state doesn't exist
+        // here, so it is skipped rather than ending the whole sweep.
+        switch surface {
+        case let .inside(n), let .below(n), let .hovered(n):
+            let count = map.blocks.filter(\.kind.opens).count
+            if n >= count {
+                FileHandle.standardError.write(Data("audit: skipped root block \(n) of \(count)\n".utf8))
+                return
+            }
+        default:
+            break
         }
         switch surface {
         case let .mapRoot(lens, mode):
@@ -612,6 +682,15 @@ final class AuditScene {
             return
         case .longNames:
             synthetic = Self.realDiskDetail()
+            return
+        case .health:
+            healthInspector = AuditHealth.unusual.model(app)
+            return
+        case .growth:
+            growthInspector = AuditGrowth.month.model(app)
+            return
+        case .activity:
+            activityInspector = AuditActivity.busy.model(app)
             return
         case .history, .historyItem:
             let h = Self.historyModel()

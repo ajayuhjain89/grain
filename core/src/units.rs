@@ -4,6 +4,11 @@ const KB: u64 = 1_000;
 const MB: u64 = 1_000_000;
 const GB: u64 = 1_000_000_000;
 
+/// [`fmt_bytes`] without a trailing ".0" ("6 GB", not "6.0 GB"), for sentences.
+pub fn fmt_bytes_plain(bytes: u64) -> String {
+    fmt_bytes(bytes).replace(".0 GB", " GB")
+}
+
 /// Formats a byte count the way Finder does.
 ///
 /// - 10 GB and above: whole gigabytes (`217 GB`).

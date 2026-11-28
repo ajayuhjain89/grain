@@ -405,3 +405,149 @@ fn dupes_rejects_other_min_sizes() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("1mb, 10mb, 100mb"), "{err}");
 }
+
+// ---- history, health and activity ------------------------------------------
+
+mod history_cmds {
+    use super::*;
+    use grain_core::history::{DailySample, HistoryStore};
+    use std::sync::Arc;
+
+    const GB: u64 = 1_000_000_000;
+    const DAY: i64 = 86_400;
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+
+    fn sample(day: u32, docker: u64, freed: u64) -> DailySample {
+        DailySample {
+            day,
+            taken_at: i64::from(day) * DAY + 43_200,
+            used: 100 * GB + docker,
+            free: 300 * GB,
+            purgeable: 0,
+            freed_by_grain: freed,
+            reclaimable: 0,
+            categories: vec![],
+            owners: vec![("Docker".to_string(), docker)],
+            folders: Vec::<(Arc<str>, u64)>::new(),
+        }
+    }
+
+    /// A data dir holding a store: 1 GB a week for 6 weeks, then +15 GB in
+    /// the last week for Docker.
+    fn jump_store() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history-ABCD.v1.log");
+        let (mut store, _) = HistoryStore::open(&file);
+        let today = (now() / DAY) as u32;
+        let first = today - 47;
+        for i in 0..=47u32 {
+            let docker = if i <= 40 {
+                10 * GB + u64::from(i) * GB / 7
+            } else {
+                10 * GB + 40 * GB / 7 + 15 * GB * u64::from(i - 40) / 7
+            };
+            let freed = if i == 47 { 2 * GB } else { 0 };
+            store
+                .append_sample(sample(first + i, docker, freed))
+                .unwrap();
+        }
+        store.flush().unwrap();
+        dir
+    }
+
+    fn run(args: &[&str], dir: &Path) -> (Output, String) {
+        let mut a: Vec<&str> = args.to_vec();
+        a.push("--data-dir");
+        a.push(dir.to_str().unwrap());
+        let out = grain(&a);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out, text)
+    }
+
+    #[test]
+    fn history_prints_days_from_a_fixture_store() {
+        let dir = jump_store();
+        let (_, text) = run(&["history", "--days", "3"], dir.path());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        let last = lines[2];
+        assert!(last.contains("used 131 GB"), "{text}");
+        assert!(last.contains("free 300 GB"), "{text}");
+        assert!(last.contains("freed 2.0 GB"), "{text}");
+        assert!(last.contains("top grower Docker"), "{text}");
+        assert!(lines[0] < last, "oldest first: {text}");
+    }
+
+    #[test]
+    fn health_prints_the_jump_with_evidence() {
+        let dir = jump_store();
+        let (_, text) = run(&["health"], dir.path());
+        assert!(text.starts_with("1 thing looks unusual\n"), "{text}");
+        assert!(text.contains("Docker grew 15 GB since"), "{text}");
+        assert!(
+            text.contains("It usually grows about 1 GB a week."),
+            "{text}"
+        );
+        assert!(text.contains("Usually: 1 GB a week"), "{text}");
+        assert!(
+            text.contains("Full in about") || text.contains("Not filling up"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn activity_prints_last_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history-ABCD.v1.log");
+        let (mut store, _) = HistoryStore::open(&file);
+        let at = now() - 300;
+        let b = |folder: &str, grew: i64| grain_core::history::Bucket {
+            start: at.div_euclid(60) * 60,
+            folder: folder.into(),
+            owner: None,
+            grew,
+            background: false,
+        };
+        let old = grain_core::history::Bucket {
+            start: (at - 3 * 3600).div_euclid(60) * 60,
+            ..b("~/Old", 9 * GB as i64)
+        };
+        store
+            .append_buckets(&[
+                b("~/Downloads", 2 * GB as i64),
+                b("~/Caches", 500_000_000),
+                old,
+            ])
+            .unwrap();
+        store.flush().unwrap();
+        let (_, text) = run(&["activity"], dir.path());
+        assert!(text.contains("~/Downloads"), "{text}");
+        assert!(text.contains("2.0 GB"), "{text}");
+        assert!(text.contains("~/Caches"), "{text}");
+        assert!(!text.contains("~/Old"), "{text}");
+        assert!(
+            text.find("~/Downloads").unwrap() < text.find("~/Caches").unwrap(),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn missing_store_says_recording_hasnt_started() {
+        let dir = tempfile::tempdir().unwrap();
+        for cmd in ["history", "health", "activity"] {
+            let (_, text) = run(&[cmd], dir.path());
+            assert_eq!(text, "Grain hasn't recorded any history yet.\n", "{cmd}");
+        }
+    }
+}

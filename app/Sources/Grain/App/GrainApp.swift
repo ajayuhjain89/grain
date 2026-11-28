@@ -2,42 +2,83 @@ import SwiftUI
 
 @main
 struct GrainApp: App {
-    @State private var model = AppModel()
-    /// Applies Settings › Appearance › Theme to the app.
-    @State private var appearance = AppearanceStore()
+    /// The app's lifecycle and models: they outlive the window (spec §5.7).
+    /// It also applies Settings › Appearance › Theme (`NSApp.appearance`).
+    @NSApplicationDelegateAdaptor(Lifecycle.self) private var lifecycle
 
     var body: some Scene {
-        WindowGroup {
-            MainWindow(model: model)
-                // The theme applies at once, everywhere (`NSApp.appearance`);
-                // views that resolve colours by theme follow `colorScheme`.
-                .onChange(of: model.settings.theme, initial: true) { _, theme in appearance.theme = theme }
-                .onChange(of: model.settings.animations, initial: true) { _, a in Motion.preference = a }
+        let model = lifecycle.app
+        // One main window: Open Grain, Clean and Review bring it back (or to
+        // the front) after it was closed.
+        Window("Grain", id: MainWindow.sceneID) {
+            MainWindow(model: model, sidebar: lifecycle.sidebar, lifecycle: lifecycle)
         }
         .defaultSize(width: 1280, height: 800)
         .windowStyle(.hiddenTitleBar)
+        // A launch at login (`--login`) starts in the menu bar alone.
+        .defaultLaunchBehavior(lifecycle.hidesFirstWindow ? .suppressed : .presented)
         .commands { AppCommands(router: model.commands) }
 
         Settings {
             SettingsView(settings: model.settings, toasts: model.toasts, app: model)
         }
+
+        MenuBarExtra(isInserted: Bindable(model.settings).showInMenuBar) {
+            MenuBarContent(model: lifecycle.menu)
+        } label: {
+            MenuBarLabel(menu: lifecycle.menu)
+        }
+        .menuBarExtraStyle(.window)
     }
 }
 
 /// The main window: the sidebar and the detail (filled by later tasks).
 struct MainWindow: View {
+    /// The main window's scene (`openWindow(id:)`).
+    static let sceneID = "main"
+
     let model: AppModel
     @State private var sidebar: SidebarModel
+    /// The app's lifecycle (`nil` in tests): it loads the snapshot once and
+    /// is told which window is the main one.
+    private let lifecycle: Lifecycle?
     /// The window's width: the inspector's breakpoints (design §3).
     @State private var width: CGFloat = 1280
 
-    init(model: AppModel) {
+    init(model: AppModel, sidebar: SidebarModel? = nil, lifecycle: Lifecycle? = nil) {
         self.model = model
+        self.lifecycle = lifecycle
+        _sidebar = State(initialValue: sidebar ?? Self.initialSidebar(model))
+    }
+
+    /// The sidebar's models, at Settings › General › Open at's place.
+    static func initialSidebar(_ model: AppModel) -> SidebarModel {
         let sidebar = SidebarModel(app: model)
         if model.settings.openAt == .lastPlace, let place = SidebarItem(place: model.settings.lastPlace) {
             sidebar.selection = place
         }
-        _sidebar = State(initialValue: sidebar)
+        return sidebar
+    }
+
+    /// Start the models that follow the index, live updates, then load the
+    /// snapshot (once per app: `Lifecycle.boot`).
+    static func boot(_ model: AppModel, _ sidebar: SidebarModel) async {
+        // Suggestions and the rest follow every index from the first.
+        sidebar.reclaim.start()
+        sidebar.dupes.start()
+        // Storage Health: the sidebar's count and forecast card follow it.
+        sidebar.health.start()
+        sidebar.growth.start()
+        // Smart suggestions' passes, after each snapshot load or scan;
+        // never over a fixture, in the UI audit, a smoke or perf launch.
+        if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
+        // Live updates from the next loaded index on; same gate.
+        if LiveController.allowed(model.launchArgs) {
+            await model.enableLive(.system())
+            // Reads what the user decided and delivers; never asks.
+            model.notifications.start()
+        }
+        await model.launch()
     }
 
     var body: some View {
@@ -65,14 +106,11 @@ struct MainWindow: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: sidebar.selection) { _, item in model.settings.lastPlace = item.place }
         .onAppear { model.windowAppeared() }
+        // The window closed: when Grain was last open.
+        .onDisappear { model.recordLastOpened() }
+        .background(HostWindowReader { [lifecycle] window in lifecycle?.attach(window) })
         .task {
-            // Suggestions and the rest follow every index from the first.
-            sidebar.reclaim.start()
-            sidebar.dupes.start()
-            // Smart suggestions' passes, after each snapshot load or scan;
-            // never over a fixture, in the UI audit, a smoke or perf launch.
-            if RelevanceScheduler.allowed(model.launchArgs) { sidebar.relevance.start() }
-            await model.launch()
+            if let lifecycle { await lifecycle.boot() } else { await Self.boot(model, sidebar) }
             #if DEBUG
             if let report = model.launchArgs.uiAudit { await AuditSweep.run(app: model, report: report) }
             #endif
@@ -112,6 +150,25 @@ struct MainWindow: View {
             })
         case .macOS:
             MacOSScreen(reclaim: sidebar.reclaim, windowWidth: width) { sidebar.selection = .systemData }
+        case .health:
+            HealthScreen(app: model, model: sidebar.health, windowWidth: width)
+        case .growth:
+            GrowthScreen(app: model, model: sidebar.growth, health: sidebar.health, windowWidth: width)
+        case .liveActivity:
+            ActivityScreen(app: model, model: sidebar.activity, windowWidth: width)
         }
+    }
+}
+
+/// The menu bar icon, which is always there: it gives the menu bar model
+/// the scene's `openWindow`, so a notification's click can open the main
+/// window before the popover has ever been shown.
+private struct MenuBarLabel: View {
+    let menu: MenuBarModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        MenuBarIcon(fill: menu.fill, amber: menu.amber)
+            .onAppear { menu.openMain = { [openWindow] in openWindow(id: MainWindow.sceneID) } }
     }
 }

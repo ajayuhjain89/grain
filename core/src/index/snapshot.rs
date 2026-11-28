@@ -12,6 +12,8 @@
 //! anything corrupt, truncated, from another version or structurally invalid
 //! is an error (`Io` with `InvalidData`), never a panic.
 
+#[cfg(test)]
+use super::Node;
 use super::{BuiltinView, BundleInfo, Index, NodeId};
 use crate::classify::RULES_VERSION;
 use crate::error::io_error;
@@ -244,11 +246,22 @@ fn write_file(
     {
         // bincode makes many tiny writes; batch them before zstd sees them.
         let mut body = BufWriter::with_capacity(1 << 20, &mut enc);
+        // Removed nodes are left out: the file holds only live ones, renumbered.
+        // `None` when nothing was removed (the common case), so no remap vector.
+        let remap = index.has_removed().then(|| index.live_remap());
+        let bundles = match &remap {
+            Some(r) => index
+                .bundles()
+                .filter(|(id, _)| r[id.index()] != u32::MAX)
+                .map(|(id, b)| (r[id.index()], b))
+                .collect(),
+            None => index.bundles().map(|(id, b)| (id.0, b)).collect(),
+        };
         let payload = PayloadRef {
             fsevents_id,
             rules_version,
-            index: BuiltinView(index),
-            bundles: index.bundles().map(|(id, b)| (id.0, b)).collect(),
+            index: BuiltinView(index, remap.as_deref()),
+            bundles,
         };
         bincode::serialize_into(&mut body, &payload).map_err(|e| match *e {
             bincode::ErrorKind::Io(e) => e,
@@ -505,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_keeps_detached_nodes_out_of_the_tree() {
+    fn round_trip_drops_detached_nodes() {
         // A snapshot saved after a trash (the app's debounced save).
         let mut f = Fixture::new();
         f.file("a/x.bin", 10_000)
@@ -527,8 +540,22 @@ mod tests {
         save(&idx, 1, &path).unwrap();
         let back = load_with_meta(&path).unwrap().index;
         assert!(back.validate().is_ok());
-        assert_eq!(debug_nodes(&back), debug_nodes(&idx));
-        assert!(!back.is_live(x) && !back.is_live(b));
+        // Removed nodes are not saved: the file holds the compacted index.
+        let (compact, _) = idx.compacted();
+        let live_names = |i: &Index| -> Vec<String> {
+            i.ids()
+                // The file keeps the name handles; compacted() renumbers them.
+                .map(|n| {
+                    let node = Node {
+                        name: 0,
+                        ..i.node(n).clone()
+                    };
+                    format!("{node:?} {:?}", i.name(n))
+                })
+                .collect()
+        };
+        assert_eq!(live_names(&back), live_names(&compact));
+        assert!(back.ids().all(|n| back.is_live(n)));
         assert_eq!(
             back.node(back.root()).allocated,
             idx.node(idx.root()).allocated
@@ -857,5 +884,44 @@ mod tests {
         // Untouched index still loads.
         save(&base, 1, &path).unwrap();
         assert!(load(&path).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod live_only_tests {
+    use super::*;
+    use crate::scan::{scan, CancelToken, NoProgress, ScanOptions};
+    use crate::testkit::Fixture;
+
+    #[test]
+    fn save_skips_removed_nodes_and_loads_equal_totals() {
+        let mut f = Fixture::new();
+        f.file("a/x.bin", 9000)
+            .file("a/y.bin", 100)
+            .file("b/z.bin", 300);
+        let mut ix = scan(
+            &ScanOptions::new(f.root()),
+            &NoProgress,
+            &CancelToken::new(),
+        )
+        .unwrap()
+        .index;
+        let a = ix.find(&ix.root_path().join("a")).unwrap();
+        ix.detach(a).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.grns");
+        save(&ix, 7, &path).unwrap();
+        let loaded = load_with_meta(&path).unwrap();
+        let got = loaded.index;
+        assert_eq!(loaded.fsevents_id, 7);
+        assert!(got.ids().all(|i| got.is_live(i)));
+        assert_eq!(got.len(), ix.ids().filter(|&i| ix.is_live(i)).count());
+        let (r, l) = (ix.node(ix.root()), got.node(got.root()));
+        assert_eq!(
+            (r.allocated, r.logical, r.private),
+            (l.allocated, l.logical, l.private)
+        );
+        assert!(got.find(&got.root_path().join("a")).is_none());
+        assert!(got.find(&got.root_path().join("b/z.bin")).is_some());
     }
 }

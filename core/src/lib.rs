@@ -3,14 +3,18 @@
 
 pub mod accounting;
 pub mod actions;
+pub mod activity;
 pub mod classify;
 pub mod dupes;
 pub mod error;
 pub mod explain;
+pub mod health;
+pub mod history;
 pub mod index;
 pub mod junk;
 pub mod layout;
 pub mod lens;
+pub mod live;
 pub mod overrides;
 pub mod qos;
 pub mod relevance;

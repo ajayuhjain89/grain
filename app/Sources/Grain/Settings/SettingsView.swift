@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The Settings window's tabs.
 enum SettingsTab: String, Hashable, Sendable, CaseIterable {
-    case general, scanning, appearance, cleanup, categories
+    case general, scanning, appearance, cleanup, notifications, categories
 
     /// The tab's name.
     var title: String {
@@ -12,6 +12,7 @@ enum SettingsTab: String, Hashable, Sendable, CaseIterable {
         case .scanning: "Scanning"
         case .appearance: "Appearance"
         case .cleanup: "Cleanup"
+        case .notifications: "Notifications"
         case .categories: "Categories"
         }
     }
@@ -23,22 +24,25 @@ enum SettingsTab: String, Hashable, Sendable, CaseIterable {
         case .scanning: "dot.radiowaves.left.and.right"
         case .appearance: "paintpalette"
         case .cleanup: "sparkles"
+        case .notifications: "bell.badge"
         case .categories: "square.grid.2x2"
         }
     }
 }
 
 /// The Settings window (design §19): General, Scanning, Appearance,
-/// Cleanup and Categories (stage 3c).
+/// Cleanup, Notifications and Categories (stage 3c, milestone 4).
 struct SettingsView: View {
     @Bindable var settings: SettingsStore
     let toasts: ToastCenter
     @State private var cleanup: CleanupSettingsModel
     @State private var categories: CategoriesSettingsModel
+    private let notifications: NotificationService
 
     init(settings: SettingsStore, toasts: ToastCenter, app: AppModel) {
         self.settings = settings
         self.toasts = toasts
+        notifications = app.notifications
         _cleanup = State(initialValue: CleanupSettingsModel(app: app))
         _categories = State(initialValue: CategoriesSettingsModel(app: app))
     }
@@ -61,6 +65,9 @@ struct SettingsView: View {
             CleanupSettings(model: cleanup)
                 .tabItem { label(.cleanup) }
                 .tag(SettingsTab.cleanup)
+            NotificationsSettings(settings: settings, service: notifications)
+                .tabItem { label(.notifications) }
+                .tag(SettingsTab.notifications)
             CategoriesSettings(model: categories)
                 .tabItem { label(.categories) }
                 .tag(SettingsTab.categories)
@@ -68,6 +75,9 @@ struct SettingsView: View {
         .frame(width: 520)
         .toasts(toasts, host: .settings)
         .onAppear { settings.refreshLaunchAtLogin() }
+        // What the user decided in System Settings, read when this opens
+        // (it never asks).
+        .task { await notifications.refresh() }
     }
 }
 
@@ -77,6 +87,12 @@ struct GeneralSettings: View {
     var body: some View {
         SettingsPage {
             SettingsGroup {
+                SettingsRow("Show in menu bar", detail: "Closing the window keeps Grain running there") {
+                    Toggle("", isOn: $settings.showInMenuBar)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                SettingsDivider()
                 SettingsRow("Launch at login", error: settings.launchAtLoginError) {
                     Toggle("", isOn: Binding(get: { settings.launchAtLogin },
                                              set: { settings.setLaunchAtLogin($0) }))
@@ -121,6 +137,13 @@ struct ScanningSettings: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .disabled(true)
+                }
+                SettingsDivider()
+                SettingsRow("Keep up to date in the background",
+                            detail: "Follows changes while Grain runs") {
+                    Toggle("", isOn: $settings.keepUpToDate)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                 }
                 SettingsDivider()
                 SettingsRow("Include purgeable space", detail: "Shows space macOS can free on its own") {
@@ -283,7 +306,7 @@ struct SettingsGroup<Content: View>: View {
 
 /// The title in 13 pt, an optional description (or error) in 11 pt
 /// `ink3`, the control on the right.
-private struct SettingsRow<Control: View>: View {
+struct SettingsRow<Control: View>: View {
     let title: String
     var detail: String?
     var error: String?
