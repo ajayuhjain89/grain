@@ -160,7 +160,7 @@ final class RelevanceScheduler {
     /// the UI audit, a smoke launch or a perf report (they would read the
     /// real home, or perturb what is measured).
     nonisolated static func allowed(_ args: LaunchArgs) -> Bool {
-        args.fixture == nil && args.uiAudit == nil && !args.smoke && args.perfReport == nil
+        args.fixture == nil && args.uiAudit == nil && !args.smoke && args.perfReport == nil && !args.demo
     }
 
     /// Follow every index generation from now on, and the power and scan

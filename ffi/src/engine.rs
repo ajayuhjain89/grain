@@ -97,11 +97,14 @@ pub(crate) struct Shared {
 pub(crate) struct Config {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) fixture_root: Option<PathBuf>,
+    /// Demo mode (see `crate::demo`): fixture mode's rules (no snapshot
+    /// saved, no `diskutil`), over the made-up disk.
+    pub(crate) demo: bool,
 }
 
 impl Config {
     pub(crate) fn fixture(&self) -> bool {
-        self.fixture_root.is_some()
+        self.fixture_root.is_some() || self.demo
     }
 
     /// Grain's folder: the data dir, else
@@ -686,6 +689,9 @@ impl Shared {
     /// no Data volume or home.
     pub(crate) fn snapshot_path(&self, container: Option<&Container>) -> Option<PathBuf> {
         let c = &self.config;
+        if c.demo {
+            return None;
+        }
         if c.fixture() {
             return c
                 .data_dir
@@ -710,6 +716,9 @@ impl Shared {
     /// half of it free). Purgeable space and local snapshots only outside
     /// fixture mode.
     pub(crate) fn accounting(&self, index: &Index, container: Option<Container>) -> Accounting {
+        if self.config.demo {
+            return crate::demo::accounting(index);
+        }
         let fixture = self.config.fixture();
         let c = match container {
             Some(c) => c,
@@ -740,6 +749,9 @@ impl Shared {
     }
 
     fn load_snapshot(self: &Arc<Self>) -> Result<Option<LoadInfo>, FfiError> {
+        if self.config.demo {
+            return Ok(Some(self.load_demo()));
+        }
         let container = (!self.config.fixture()).then(|| self.read_container());
         let Some(path) = self.snapshot_path(container.as_ref()) else {
             return Ok(None);
@@ -791,6 +803,34 @@ impl Shared {
         }))
     }
 
+    /// Demo mode's "snapshot": the made-up disk, built now. No duplicate
+    /// check reads its paths.
+    fn load_demo(self: &Arc<Self>) -> LoadInfo {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let index = crate::demo::index(now);
+        let acc = crate::demo::accounting(&index);
+        let source = Source {
+            fsevents_id: 0,
+            excluded: Vec::new(),
+            snapshot: None,
+        };
+        let nodes = index.len() as u64;
+        let content = Content::new(index, acc, source, DEFAULT_DISK_NAME.into());
+        let disk = content.info.clone();
+        self.live.clear_rescan();
+        let installed = self.install(content);
+        crate::search::start_build(self, &installed);
+        crate::reclaim::prefetch(self, &installed);
+        LoadInfo {
+            generation: installed.generation,
+            nodes,
+            age_secs: crate::demo::DEMO_AGE_SECS,
+            disk,
+        }
+    }
+
     fn disk(&self) -> Result<DiskInfo, FfiError> {
         if let Some(loaded) = self.loaded() {
             return Ok(read(&loaded.content).info.clone());
@@ -798,6 +838,19 @@ impl Shared {
         // Nothing scanned yet: the container's numbers over an empty index,
         // so everything used is unattributed. In fixture mode the synthetic
         // container needs the fixture's size: a quick walk.
+        if self.config.demo {
+            let empty = IndexBuilder::new(Path::new("/System/Volumes/Data")).finish();
+            let acc = crate::demo::accounting(&empty);
+            let disk = DiskTotals::from_accounting(&acc, &empty);
+            let derived = Derived::build(&empty);
+            return Ok(disk_info(
+                &empty,
+                &derived,
+                &disk,
+                &acc,
+                DEFAULT_DISK_NAME.into(),
+            ));
+        }
         let (root, container) = match &self.config.fixture_root {
             Some(root) => {
                 let walked = scan::scan(&ScanOptions::new(root), &NoProgress, &CancelToken::new())?;
@@ -866,7 +919,14 @@ impl Engine {
     #[uniffi::constructor]
     pub fn new(config: EngineConfig) -> Result<Arc<Engine>, FfiError> {
         guard_ffi(move || {
-            let config_tool_path = config.tool_path;
+            let demo = config.demo;
+            // Demo mode's rules find no tools: nothing runs `docker` on
+            // this Mac for a made-up disk.
+            let config_tool_path = if demo {
+                Some("/nonexistent-grain-demo-tools".to_string())
+            } else {
+                config.tool_path
+            };
             let fixture_root = config.fixture_root.map(PathBuf::from);
             if let Some(root) = &fixture_root {
                 if !root.is_dir() {
@@ -878,6 +938,7 @@ impl Engine {
             let config = Config {
                 data_dir: config.data_dir.map(PathBuf::from),
                 fixture_root,
+                demo,
             };
             let reclaim = crate::reclaim::ReclaimShared::new(
                 &config.support_dir(),
@@ -897,7 +958,11 @@ impl Engine {
                     state: RwLock::new(None),
                     generation: AtomicU64::new(0),
                     next_view: AtomicU64::new(FIRST_VIEW),
-                    home: classify::home_from_env(),
+                    home: if demo {
+                        Some(crate::demo::DEMO_HOME.to_string())
+                    } else {
+                        classify::home_from_env()
+                    },
                     scan: Mutex::new(None),
                     during_scan: Mutex::new(None),
                     saver,

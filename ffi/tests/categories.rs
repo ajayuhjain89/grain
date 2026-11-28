@@ -68,6 +68,7 @@ fn start(f: &Fixture, data: &Path) -> Arc<Engine> {
         data_dir: Some(data.to_string_lossy().into_owned()),
         fixture_root: Some(f.root().to_string_lossy().into_owned()),
         tool_path: Some(tools.to_string_lossy().into_owned()),
+        demo: false,
     })
     .unwrap();
     engine

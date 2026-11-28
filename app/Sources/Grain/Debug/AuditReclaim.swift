@@ -105,7 +105,7 @@ enum AuditDuplicates: String, CaseIterable, Sendable {
 enum AuditReclaim {
     static let gb: UInt64 = 1_000_000_000
 
-    private static func row(_ id: String, _ title: String, _ reason: String, _ claim: String, _ source: String,
+    static func row(_ id: String, _ title: String, _ reason: String, _ claim: String, _ source: String,
                             _ safety: SafetyLevel, _ confidence: ConfidenceLevel, _ reclaimable: Double,
                             onDisk: Double? = nil, items: UInt32 = 3, couldntTell: Bool = false) -> SuggestionRow {
         SuggestionRow(id: id, title: title, reason: reason,
@@ -224,7 +224,7 @@ enum AuditReclaim {
                                  leftOut: s.leftOutLine)
     }
 
-    private static func item(_ path: String, node: UInt32?, command: String? = nil, _ reclaimable: Double,
+    static func item(_ path: String, node: UInt32?, command: String? = nil, _ reclaimable: Double,
                              daysAgo: Int64?, owner: (String, String)? = nil, needsAdmin: Bool = false,
                              ticked: Bool = true, canKeep: Bool = true) -> DetailItem {
         let now = Int64(Date().timeIntervalSince1970)
@@ -327,7 +327,7 @@ enum AuditReclaim {
 
     // MARK: - Junk files
 
-    private static func junkRule(_ id: String, _ title: String, _ explanation: String, stays: String?,
+    static func junkRule(_ id: String, _ title: String, _ explanation: String, stays: String?,
                                  action: ActionRec = .trash, allOrNothing: Bool = false,
                                  _ items: [DetailItem]) -> JunkRule {
         let usable = items.filter { !$0.needsAdmin }
@@ -565,13 +565,13 @@ enum AuditReclaim {
 // MARK: - Duplicates and Settings › Categories (stage 3c)
 
 extension AuditReclaim {
-    private static func dupeCopy(_ id: UInt32, _ path: String, keeps: Bool = false, ticked: Bool? = nil,
+    static func dupeCopy(_ id: UInt32, _ path: String, keeps: Bool = false, ticked: Bool? = nil,
                                  daysAgo: Double) -> DupeCopy {
         DupeCopy(node: NodeRef(generation: 1, id: id), path: path, keeps: keeps, ticked: ticked ?? !keeps,
                  canRemove: !keeps, modified: Int64(Date().timeIntervalSince1970 - daysAgo * 86_400))
     }
 
-    private static func dupeGroup(_ key: String, _ kind: DupeKindRec, _ name: String, _ each: Double,
+    static func dupeGroup(_ key: String, _ kind: DupeKindRec, _ name: String, _ each: Double,
                                   _ category: GrainCategory, personal: PersonalRec = .clear,
                                   _ copies: [DupeCopy]) -> DupeGroupRow {
         let bytes = UInt64(each * Double(gb))

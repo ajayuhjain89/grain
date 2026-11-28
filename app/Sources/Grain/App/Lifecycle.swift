@@ -157,6 +157,9 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
             booting = Task { await MainWindow.boot(app, sidebar) }
         }
         await booting?.value
+        #if DEBUG
+        if app.launchArgs.demo, let disk = app.disk { DemoDisk.seed(menu: menu, disk: disk) }
+        #endif
     }
 
     /// The main window appeared in `window`.

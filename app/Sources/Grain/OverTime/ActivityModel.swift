@@ -82,6 +82,8 @@ final class ActivityModel {
     /// Read the activity and the alerts once. An answer a newer read
     /// overtook is dropped.
     func load() async {
+        // The demo disk's screens are seeded (`DemoDisk`): nothing reads over them.
+        if app.launchArgs.demo { return }
         guard let engine = app.engine else { return }
         loads += 1
         let mine = loads

@@ -149,7 +149,7 @@ final class LiveController {
     /// Whether the app may watch the disk at all: never over a fixture, in
     /// the UI audit, a smoke launch or a perf report.
     nonisolated static func allowed(_ args: LaunchArgs) -> Bool {
-        args.fixture == nil && args.uiAudit == nil && !args.smoke && args.perfReport == nil
+        args.fixture == nil && args.uiAudit == nil && !args.smoke && args.perfReport == nil && !args.demo
     }
 
     /// Start: the default over-time settings with this Mac's time zone, the

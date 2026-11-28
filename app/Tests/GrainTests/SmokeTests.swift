@@ -13,7 +13,7 @@ import GrainFFI
     let domain: [String: Any] = [
         "GrainDataDir": "/tmp/grain-data", "GrainSmoke": "YES", "GrainFixture": "/tmp/fixture",
         "GrainUIAudit": "/tmp/audit", "GrainPerfReport": "/tmp/perf.json", "GrainTheme": "dark",
-        "GrainReduceMotion": "YES",
+        "GrainReduceMotion": "YES", "GrainDemo": "YES",
     ]
     let debug = LaunchArgs(domain, release: false)
     #expect(debug.dataDir?.path == "/tmp/grain-data")
@@ -23,6 +23,7 @@ import GrainFFI
     #expect(debug.perfReport?.path == "/tmp/perf.json")
     #expect(debug.theme == .dark)
     #expect(debug.reduceMotion)
+    #expect(debug.demo)
 
     let release = LaunchArgs(domain, release: true)
     var expected = LaunchArgs([:], release: true).with(dataDir: debug.dataDir, smoke: true)
@@ -30,6 +31,17 @@ import GrainFFI
     // reads the shipped bundle's launch time (Task 42).
     expected.perfReport = debug.perfReport
     #expect(release == expected)
+    #expect(!release.demo)
+}
+
+@Test func demoWithoutADataDirUsesAFreshTemporaryFolder() {
+    let demo = LaunchArgs(["GrainDemo": "YES"], release: false)
+    #expect(demo.demo)
+    #expect(demo.dataDir?.path.hasPrefix(FileManager.default.temporaryDirectory.path) == true)
+    // Release ignores the key: the real data folder, no demo.
+    let release = LaunchArgs(["GrainDemo": "YES"], release: true)
+    #expect(!release.demo && release.dataDir == nil)
+    #expect(!LiveController.allowed(demo) && !RelevanceScheduler.allowed(demo))
 }
 
 @Test func p95IsTheNearestRankOfTheSortedRuns() {

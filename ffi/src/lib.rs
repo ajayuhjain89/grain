@@ -16,6 +16,7 @@ uniffi::setup_scaffolding!();
 
 mod categories;
 mod checked;
+mod demo;
 mod dupes;
 mod engine;
 mod live;

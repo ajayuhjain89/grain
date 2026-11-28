@@ -103,6 +103,8 @@ final class GrowthModel {
     /// for this visit. A read that a newer one overtook drops its answer. A
     /// range with no history yet gives way to the longest one that has some.
     func load() async {
+        // The demo disk's screens are seeded (`DemoDisk`): nothing reads over them.
+        if app.launchArgs.demo { return }
         guard let engine = app.engine else { return }
         loads += 1
         let mine = loads

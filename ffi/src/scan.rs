@@ -166,6 +166,9 @@ fn start_scan(
     req: ScanRequest,
     listener: Arc<dyn ScanListener>,
 ) -> Result<Arc<ScanTask>, FfiError> {
+    if shared.config.demo {
+        return Err(FfiError::other("demo mode doesn't scan"));
+    }
     let mut running = lock(&shared.scan);
     if running.is_some() {
         return Err(FfiError::other("a scan is already running"));
