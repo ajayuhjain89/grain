@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grain - your Mac's disk, explained</title>
+<meta name="description" content="Grain is a free, open-source Mac app that opens up &quot;System Data&quot; and tells you what's really on your disk. It only ever moves things to the Trash.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Grain - your Mac's disk, explained">
+<meta property="og:description" content="Grain is a free, open-source Mac app that opens up &quot;System Data&quot; and tells you what's really on your disk. It only ever moves things to the Trash.">
+<meta property="og:image" content="/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A hand-drawn map of a Mac's disk, with System Data as the biggest block.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Grain - your Mac's disk, explained">
+<meta name="twitter:description" content="Grain is a free, open-source Mac app that opens up &quot;System Data&quot; and tells you what's really on your disk. It only ever moves things to the Trash.">
+<meta name="twitter:image" content="/img/og.png">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- displacement filter: makes clean SVG strokes wobble like pencil -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
+
+  <header>
+    <a class="word" href="#">Grain<span>.</span></a>
+    <nav aria-label="Main"><a href="#inside">How it works</a><a href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="#download" data-download>Download</a></nav>
+  </header>
+
+  <main>
+    <section>
+      <h1>Your Mac's disk, <span class="u">explained.<svg viewBox="0 0 300 30" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path d="M3 18 C 60 9, 140 7, 220 12 S 290 16, 297 11" fill="none" stroke="#C7853F" stroke-width="9" stroke-linecap="round" opacity=".55" filter="url(#wob)"></path><path d="M14 24 C 90 17, 170 16, 262 21" fill="none" stroke="#C7853F" stroke-width="4" stroke-linecap="round" opacity=".4" filter="url(#wob)"></path></svg></span></h1>
+      <p class="lede">System Settings calls 108 GB of your Mac <q>System Data</q> and leaves it at that. Grain opens it up, tells you what each thing is, and only ever moves things to the Trash, <em>so you can always put them back.</em></p>
+      <div class="get">
+        <a class="btn" href="https://github.com/ajayuhjain89/grain" data-download><b data-dl-label>Get notified at launch</b><small data-dl-note data-released="for macOS 15 and up, Apple Silicon or Intel">for macOS 15 and up, Apple Silicon or Intel</small></a>
+        <div class="alt">or <a href="https://github.com/ajayuhjain89/grain">star it on GitHub</a> <span data-stars hidden></span></div>
+      </div>
+      <div class="scrib">
+        <svg width="34" height="26" viewBox="0 0 34 26" fill="none" stroke="#8A5A2B" stroke-width="1.8" stroke-linecap="round" filter="url(#wob)" aria-hidden="true" focusable="false"><path d="M30 22 C 22 20, 12 14, 6 5"></path><path d="M3 13 L6 4 L14 8"></path></svg>
+        <a id="dl-pen" href="#download">first release is on its way. watch the repo to hear about it</a>
+      </div>
+    </section>
+
+    <section class="art" aria-label="An example Mac">
+      <div class="sheet" id="sheet" role="img" aria-label="A hand-drawn map of an example Mac's 494 GB disk. System Data is the biggest block at 108 GB, then Photos 64 GB, Apps 60 GB, Developer 45 GB, Videos 31 GB, macOS 26 GB, Documents 22 GB, Music 14 GB, Caches 11 GB and Other 9 GB, with 104 GB free.">
+        <canvas id="cv"></canvas>
+        <svg class="sk" id="sk" preserveAspectRatio="none" aria-hidden="true" focusable="false"></svg>
+        <div id="labs"></div>
+        <div class="pen" id="pen1"></div>
+        <div class="pen" id="pen2"></div>
+      </div>
+      <p class="cap">an example Mac</p>
+    </section>
+  </main>
+
+<!-- 1. THE PROBLEM -->
+<section class="sec s1">
+  <h2 class="big">Your Mac is full. System Settings shrugs.</h2>
+  <div class="settings">
+    <div class="hd">Macintosh HD <span>390 GB of 494 GB used</span></div>
+    <div class="sbar">
+      <i style="width:12.15%;background:#7690B3"></i><i style="width:12.96%;background:#7FA391"></i><i style="width:4.45%;background:#8DA77A"></i><i style="width:9.11%;background:#B07C86"></i><i style="width:6.28%;background:#C08C6A"></i>
+      <i style="width:2.83%;background:#A88FB0"></i><i style="width:2.23%;background:#C7A46E"></i><i style="width:1.82%;background:#B7AF9F"></i><i style="width:5.26%;background:#A39E92"></i><i style="width:21.86%;background:#C9C1B1"></i><i style="width:21.05%;background:#F1EBDF"></i>
+    </div>
+    <div class="skey"><span style="--c:#7690B3">Applications</span><span style="--c:#7FA391">Photos</span><span style="--c:#8DA77A">Documents</span><span style="--c:#B07C86">Developer</span><span style="--c:#C08C6A">Videos</span><span style="--c:#A88FB0">Music</span><span style="--c:#C7A46E">Caches</span><span style="--c:#B7AF9F">Other</span><span style="--c:#A39E92">macOS</span><span style="--c:#C9C1B1">System Data</span></div>
+  </div>
+  <div class="ask">
+    <svg width="60" height="48" viewBox="0 0 60 48" fill="none" stroke="#8A5A2B" stroke-width="2" stroke-linecap="round" filter="url(#wob)" aria-hidden="true" focusable="false"><path d="M8 44 C 20 30, 36 20, 52 6"></path><path d="M40 6 L53 5 L51 18"></path></svg>
+    <span class="pen-s">108 GB of ... what, exactly?</span>
+  </div>
+</section>
+
+<!-- 2. WHAT GRAIN SHOWS -->
+<section class="sec s2" id="inside">
+  <div class="stick">
+    <div class="eyebrow">Inside "System Data"</div>
+    <h2 class="big">Every piece, named and explained.</h2>
+    <p class="prose" style="margin-top:24px">Grain walks the whole disk in about 25 seconds and tells you what each thing is, which app it belongs to, and <b>what happens if you remove it</b>. Nothing is marked safe just because it's old.</p>
+  </div>
+  <div class="guide">
+    <div class="item"><h3>Xcode build data</h3><span class="sz">27 GB</span><p>DerivedData and old archives. Xcode rebuilds what it needs the next time you build, so this is safe to clear.</p><div><span class="tag safe">Safe to clean</span></div>
+      <span class="margin-note" style="right:96px;top:-6px;transform:rotate(-3deg);width:auto">the easy win</span></div>
+    <div class="item"><h3>Docker's virtual disk</h3><span class="sz">21 GB</span><p>Every container image and volume lives in one big file. Old images you no longer run can be cleared from inside Docker.</p><div><span class="tag rev">Review first</span></div></div>
+    <div class="item"><h3>Time Machine snapshots</h3><span class="sz">14 GB</span><p>Local copies macOS keeps between backups. They count as "used" but macOS removes them on its own when space runs low.</p><div><span class="tag keep">macOS handles this</span></div></div>
+    <div class="item"><h3>iOS simulators</h3><span class="sz">9.4 GB</span><p>Three simulator runtimes for iOS versions you haven't opened in a year.</p><div><span class="tag safe">Safe to clean</span></div></div>
+    <div class="item"><h3>Slack's cache</h3><span class="sz">2.6 GB</span><p>Comes back as you use Slack. Grain notices when a cache keeps returning and tells you, so you don't clean it every week.</p><div><span class="tag rev">Comes back</span></div></div>
+  </div>
+</section>
+
+<!-- 3. THE PROMISE -->
+<section class="sec s3">
+  <div class="letter">
+    <h2>Grain never deletes anything.</h2>
+    <p>When you clean something up, Grain moves it to the Trash, the same way Finder does. So <b>Put Back</b> works, and nothing is really gone until you empty the Trash yourself.</p>
+    <p>Every cleanup is written down in a history you can undo. Your documents, photos and anything personal are never ticked for you.</p>
+    <p>And Grain never talks to the internet. No account, no tracking, no update checks. What it learns about your disk stays on your Mac.</p>
+    <div class="sig">- Grain</div>
+    <svg class="trash" viewBox="0 0 140 150" fill="none" stroke="#3B362F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" filter="url(#wob)" role="img" aria-label="A sketched bin, with an arrow coming back out of it labelled put back">
+      <path d="M28 40 L112 40 L104 140 L36 140 Z" fill="#E7DFCF"></path><path d="M20 40 L120 40"></path><path d="M56 28 L84 28 L86 40 L54 40 Z"></path>
+      <path d="M52 58 L56 124"></path><path d="M70 58 L70 124"></path><path d="M88 58 L84 124"></path>
+      <path d="M118 18 C 100 2, 70 4, 60 20" stroke="#8A5A2B"></path><path d="M68 10 L60 21 L73 25" stroke="#8A5A2B"></path>
+      <text x="74" y="0" font-family="Nanum Pen Script" font-size="22" fill="#8A5A2B" stroke="none">put back</text>
+    </svg>
+  </div>
+</section>
+
+<!-- 4. OVER TIME -->
+<section class="sec s4">
+  <div class="card">
+    <p class="ct">Docker grew much faster than usual</p>
+    <p>Docker grew 15 GB since Tuesday. It usually grows about 1 GB a week.</p>
+    <div class="bars" aria-hidden="true">
+      <i style="height:9%"></i><i style="height:12%"></i><i style="height:8%"></i><i style="height:11%"></i><i style="height:10%"></i><i style="height:7%"></i>
+      <i style="height:13%"></i><i style="height:9%"></i><i style="height:11%"></i><i style="height:10%"></i><i style="height:12%"></i><i class="hi" style="height:94%"></i>
+      <div class="usual" style="bottom:10%"><span>a usual week</span></div>
+    </div>
+    <div class="axis"><span>September</span><span>this week</span></div>
+  </div>
+  <div>
+    <div class="eyebrow">While it runs</div>
+    <h2 class="big">It notices when something's off.</h2>
+    <p class="prose" style="margin-top:24px">Grain watches the disk quietly, learns how it usually grows, and tells you when something jumps: a runaway cache, a build folder piling up, an app writing in the background.</p>
+    <div class="mb"><span class="gauge"></span><p>It lives in your menu bar using about <b>1.8% of your CPU</b>, with an amber dot when something needs a look.</p></div>
+  </div>
+</section>
+
+<!-- 5. MEASURED -->
+<section class="sec s5">
+  <div class="eyebrow">Measured on an M1 Mac with 8 GB of memory</div>
+  <h2 class="big" style="max-width:16ch">Fast enough to forget it's there.</h2>
+  <span class="pen-s">yes, the 8 GB one</span>
+  <div class="nb">
+    <div><b>24 s</b><span>to map 2.3 million files, 190 GB</span></div>
+    <div><b>36 ms</b><span>to take in a burst of changes across 1,000 folders</span></div>
+    <div><b>1.8%</b><span>average CPU in the menu bar, 0% most of the time</span></div>
+    <div><b>0</b><span>network connections, ever</span></div>
+  </div>
+  <p class="small">Medians from Grain's own test suite and from the app on a real disk. The scan uses about 280 MB of memory at its peak. How these were measured is written up in the repository, numbers that didn't flatter us included.</p>
+</section>
+
+<!-- 6. GET IT -->
+<section class="sec s6" id="download">
+  <div>
+    <div class="eyebrow">Free, MIT licensed</div>
+    <h2 class="big">Getting Grain.</h2>
+    <p class="prose" id="get-intro" style="margin-top:24px" data-released="Grain isn't signed by Apple yet (that costs $99 a year, and it's coming). Until then, macOS asks you to confirm once. It takes two clicks.">The first release is on its way. To hear about it, open the repo and choose Watch › Custom › Releases. Until then, you can build it yourself.</p>
+    <div class="get"><a class="btn" href="https://github.com/ajayuhjain89/grain" data-download><b data-dl-label>Get notified at launch</b><small data-dl-note data-released=".dmg, for macOS 15 and up">watch the repo on GitHub</small></a><div class="alt">or <a href="https://github.com/ajayuhjain89/grain#build-and-run">build it yourself</a></div></div>
+  </div>
+  <div class="steps">
+    <div class="eyebrow when" data-when-label>When it's out</div>
+    <div class="step" data-when-released><div><h3>Open the .dmg and drag Grain to Applications</h3><p>Like any other Mac app.</p></div></div>
+    <div class="step" data-when-released><div><h3>Open it once, then allow it</h3><p>macOS says it can't check the app. Open <b>System Settings › Privacy &amp; Security</b>, scroll down, and click <b>Open Anyway</b>. You only do this once.</p></div></div>
+    <div class="step" data-when-released><div><h3>Give it Full Disk Access</h3><p>So it can see the whole disk, including Mail and Messages. Grain shows you where, and starts scanning by itself.</p></div></div>
+    <div class="step"><div><h3>Or install it from the terminal</h3><p><code>git clone https://github.com/ajayuhjain89/grain</code> then <code>make app</code>. No Xcode needed.</p></div></div>
+  </div>
+</section>
+
+<!-- 7. QUESTIONS -->
+<section class="sec s7">
+  <h2 class="big">Fair questions.</h2>
+  <div>
+    <details open><summary>Is it safe to let Grain clean things?</summary><p>It only moves things to the Trash, so Put Back works, and every cleanup can be undone from its history. Personal files are never selected for you, and protected places like your Photos library are refused.</p></details>
+    <details><summary>Why does it want Full Disk Access?</summary><p>Without it, macOS hides folders like Mail, Messages and parts of your Library, and the totals wouldn't add up. With it, Grain still sends nothing anywhere.</p></details>
+    <details><summary>Why don't its numbers match System Settings exactly?</summary><p>They're close, and where they differ Grain shows why: purgeable space, local snapshots, files shared between APFS clones. It never hides a difference.</p></details>
+    <details><summary>Why not the Mac App Store?</summary><p>App Store apps can't see the whole disk, which is the whole point. Grain comes as a download from GitHub instead.</p></details>
+    <details><summary>Intel Macs?</summary><p>Yes. Apple Silicon and Intel, on macOS 15 or later.</p></details>
+  </div>
+</section>
+
+<!-- 8. END -->
+<section class="end">
+  <h2 class="big">Find out what's really on your Mac.</h2>
+  <div class="get" style="margin-top:38px"><a class="btn" href="https://github.com/ajayuhjain89/grain" data-download><b data-dl-label>Get notified at launch</b><small data-dl-note data-released="free, for macOS 15 and up">free, for macOS 15 and up</small></a><div class="alt">or <a href="https://github.com/ajayuhjain89/grain">star it on GitHub</a> <span data-stars hidden></span></div></div>
+  <div class="pen-s">it takes about 25 seconds</div>
+</section>
+<footer class="f"><span>Grain is free and open source under the MIT licence.</span><nav aria-label="Project"><a href="https://github.com/ajayuhjain89/grain">GitHub</a><a href="https://github.com/ajayuhjain89/grain/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/ajayuhjain89/grain/blob/main/SECURITY.md">Security</a><a href="https://github.com/ajayuhjain89/grain/blob/main/CONTRIBUTING.md">Contributing</a></nav></footer>
+</body>
+</html>
