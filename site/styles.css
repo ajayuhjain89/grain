@@ -126,11 +126,6 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 .bars .usual{position:absolute;left:0;right:0;border-top:1.4px dashed #3B362F;opacity:.6}
 .bars .usual span{position:absolute;left:4px;top:-34px;font:400 21px var(--pen);color:#5D564B}
 .axis{display:flex;justify-content:space-between;font:500 12.5px var(--display);color:var(--faint);margin-top:7px}
-.mb{margin-top:34px;display:flex;align-items:center;gap:16px}
-.mb .gauge{flex:none;width:30px;height:30px;border-radius:50%;border:2px solid #3B362F;position:relative}
-.mb .gauge::after{content:"";position:absolute;right:-4px;top:-4px;width:9px;height:9px;border-radius:50%;background:#D49352;border:1.5px solid #F1EBDF}
-.mb p{font:400 17px/1.45 var(--text);color:var(--soft);max-width:36ch}
-.mb p b{font-weight:500;color:var(--ink)}
 
 /* 5. measured: a lab notebook page */
 .s5 .nb{margin-top:6vh;display:grid;grid-template-columns:repeat(4,1fr);border-top:1.6px solid var(--ink)}
@@ -152,7 +147,7 @@ h1 .u svg{position:absolute;left:-2%;bottom:-.14em;width:104%;height:.32em;overf
 .step h3{font:700 20px var(--display);letter-spacing:-.025em}
 .step p{font:400 17.5px/1.5 var(--text);color:var(--soft);margin-top:4px}
 .step p b{font-weight:500;color:var(--ink)}
-.step code{font:500 14.5px "SF Mono",Menlo,monospace;background:#E7DFCF;padding:1px 6px;border-radius:3px;color:var(--ink);overflow-wrap:anywhere}
+.step code{font:500 14.5px ui-monospace,"SF Mono",Menlo,monospace;background:#E7DFCF;padding:1px 6px;border-radius:3px;color:var(--ink);overflow-wrap:anywhere}
 .s6 .get{margin-top:34px}
 
 /* 7. questions */
@@ -170,9 +165,103 @@ details p{font:400 17.5px/1.55 var(--text);color:var(--soft);margin-top:10px;max
 .end .big{font-size:clamp(52px,6vw,96px);max-width:14ch;margin:0 auto}
 .end .get{justify-content:center}
 .end .pen-s{margin-top:28px}
-footer.f{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:baseline;padding:4vh 0 5vh;border-top:1px solid #CFC5B3;margin:0 5.2vw;
-  font:400 15px var(--text);color:var(--faint)}
-footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--soft)}
+
+
+/* A. three ways to look: three small maps, not quite in a row */
+.sl .big{max-width:13ch}
+.lenses{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:4vw;margin-top:7vh;align-items:start}
+.lenses figure:nth-child(2){margin-top:48px}
+.lenses figure:nth-child(3){margin-top:16px}
+.mini{display:block;width:100%;height:auto;overflow:visible}
+.mini .ml{font:600 11.5px var(--display);letter-spacing:-.01em;fill:#2B2722;stroke:none}
+.mini .ms{font:500 15px var(--text);fill:#2B2722;stroke:none}
+.lenses figcaption{margin-top:16px;font:400 17px/1.5 var(--text);color:var(--soft);max-width:30ch}
+.lenses figcaption b{display:block;font:700 19px var(--display);letter-spacing:-.025em;color:var(--ink);margin-bottom:4px}
+.lens-note{display:inline-block;margin:6vh 0 0 36%;transform:rotate(-2deg)}
+.lens-note .key{font:500 .7em -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:0}
+
+/* B. suggestions: a sketched detail card, a little crooked */
+.sg{display:grid;grid-template-columns:46fr 54fr;column-gap:7vw;align-items:center}
+.sug-wrap{transform:rotate(-.8deg)}
+.sug{border-radius:10px;padding:28px 30px 26px}
+.sug .st{font:700 21px var(--display);letter-spacing:-.025em}
+.sug dl{margin-top:16px;border-top:1px solid #CFC5B3}
+.sug dl div{display:grid;grid-template-columns:128px 1fr;column-gap:12px;padding:10px 0;border-bottom:1px solid #DDD3C2}
+.sug dt{font:600 13.5px/1.6 var(--display);letter-spacing:-.005em;color:var(--faint)}
+.sug dd{font:400 17px/1.45 var(--text);color:var(--ink)}
+.sug .sure dd{color:#4E7A47;font-weight:500}
+.sug-note{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin:-38px 0 0;height:38px;font-size:24px;transform:rotate(-2deg)}
+.sug-note svg{flex:none}
+.acts{display:flex;align-items:center;gap:22px;margin-top:22px}
+.fbtn{font:700 15px var(--display);letter-spacing:-.01em;background:var(--ink);color:var(--paper);padding:10px 16px 9px;border-radius:5px}
+.fkeep{font:500 15px var(--display);border-bottom:1.5px solid var(--ink)}
+.sg-text .prose{margin-top:24px;max-width:38ch}
+
+/* C. the real app: screenshots taped in like photos */
+.ss .big{max-width:14ch}
+.ss-sub{font:400 italic 16px/1.5 var(--text);color:var(--faint);margin-top:18px;max-width:52ch}
+.photos{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:3.4vw;row-gap:8vh;margin-top:8vh;align-items:start}
+.ph{position:relative;background:#FBF8F2;padding:10px 10px 0;box-shadow:5px 6px 0 rgba(59,54,47,.10)}
+.ph img{display:block;width:100%;height:auto;background:#E7DFCF}
+.ph figcaption{font:400 24px/1 var(--pen);color:#8A5A2B;padding:12px 4px 14px}
+.ph::before{content:"";position:absolute;left:50%;top:-13px;width:92px;height:26px;margin-left:-46px;background:rgba(214,196,160,.65);transform:rotate(-3deg)}
+.ph:nth-child(1){transform:rotate(-1.5deg)}
+.ph:nth-child(2){transform:rotate(1deg);margin-top:40px}
+.ph:nth-child(2)::before{left:30%;transform:rotate(4deg)}
+.ph:nth-child(3){transform:rotate(-.5deg);margin-top:12px}
+.ph:nth-child(3)::before{left:68%;transform:rotate(-6deg)}
+
+/* D. menu bar: a drawn strip with the popover hanging from it */
+.sm{display:grid;grid-template-columns:52fr 48fr;column-gap:6vw;align-items:start}
+.mbar{grid-column:1/-1;position:relative;display:flex;justify-content:space-between;align-items:center;padding:6px 4px 9px;font:500 14px var(--display);letter-spacing:-.01em;color:var(--soft)}
+.mbar .rule{position:absolute;left:0;bottom:0}
+.mb-l b{font-weight:700;color:var(--ink);margin-right:10px}
+.mb-r{display:flex;align-items:center;gap:14px;margin-left:auto}
+.mb-r .gauge{overflow:visible}
+.sm-text{margin-top:9vh}
+.sm-text .prose{margin-top:24px;max-width:36ch}
+.pop{justify-self:end;width:min(340px,100%);margin:14px 56px 0 0;border-radius:12px;padding:20px 22px 18px}
+.pf{font:400 17px var(--text);color:var(--soft)}
+.pf b{font:800 34px var(--display);letter-spacing:-.04em;color:var(--ink);margin-right:4px}
+.pbar{display:block;height:9px;border:1.2px solid #3B362F;border-radius:4px;margin:10px 0 14px;overflow:hidden}
+.pbar i{display:block;height:100%;width:85%;background:#B5A78D}
+.prow{font:400 15.5px/1.4 var(--text);color:var(--soft);padding:8px 0;border-top:1px solid #DDD3C2}
+.prow b{font-weight:500;color:var(--ink)}
+.prow.warn{color:#9A6A2E;font-weight:500}
+.pop ul{list-style:none;border-top:1px solid #DDD3C2;padding-top:6px}
+.pop li{display:flex;justify-content:space-between;gap:12px;font:500 14.5px/1.3 var(--display);letter-spacing:-.01em;padding:5px 0}
+.pop li span{font:500 15px var(--text);color:var(--soft);white-space:nowrap}
+.popen{margin-top:8px;padding-top:10px;border-top:1px solid #DDD3C2;font:700 14.5px var(--display);letter-spacing:-.01em}
+
+/* E. command line: a sketched terminal */
+.sc-head{display:grid;grid-template-columns:44fr 56fr;column-gap:6vw;align-items:end}
+.sc-head .prose{max-width:40ch}
+.prose code{font:500 .8em ui-monospace,"SF Mono",Menlo,monospace;background:#E7DFCF;padding:1px 5px;border-radius:3px;color:var(--ink);white-space:nowrap}
+.term{margin:7vh 0 0 auto;width:min(760px,100%);border-radius:10px;padding:14px 28px 26px;transform:rotate(.4deg)}
+.term .lights{display:block;margin:0 0 14px -6px}
+.term pre{font:400 15px/1.6 ui-monospace,"SF Mono",Menlo,monospace;color:#2B2722;white-space:pre-wrap;overflow-wrap:anywhere}
+.term .pr{color:#8A5A2B}
+
+/* F. open source: one big line */
+.so{text-align:center;padding-top:20vh}
+.so .big{font-size:clamp(52px,6.4vw,104px);max-width:12ch;margin:0 auto}
+.so .prose{margin:30px auto 0;max-width:40ch}
+.so-links{margin-top:30px;display:flex;justify-content:center;flex-wrap:wrap;gap:12px 30px;font:500 17px var(--display);letter-spacing:-.01em}
+.so-links a{border-bottom:1.5px solid var(--ink)}
+
+/* footer */
+.foot{position:relative;padding:0 5.2vw 8vh;margin-top:2vh}
+.rule{display:block;width:100%;height:8px;overflow:visible;fill:none;stroke:#3B362F;stroke-linecap:round}
+.rule path{vector-effect:non-scaling-stroke}
+.fgrid{display:grid;grid-template-columns:42fr 17fr 17fr 24fr;column-gap:3vw;padding-top:7vh;align-items:start}
+.fbrand .word{font-size:46px}
+.fbrand .word span{font-size:52px}
+.fbrand p{font:400 17px/1.55 var(--text);color:var(--soft);margin-top:14px}
+.fcol{display:flex;flex-direction:column;align-items:flex-start;gap:9px;font:500 15.5px var(--display);letter-spacing:-.01em}
+.fcol h2{font:600 13.5px var(--display);letter-spacing:-.005em;color:var(--faint);margin-bottom:6px}
+.fcol a{border-bottom:1.5px solid transparent}
+.fcol a:hover{border-color:currentColor}
+.fnote{align-self:end;justify-self:end;text-align:right;max-width:19ch;font-size:25px;transform:rotate(-3deg)}
 
 /* reduced motion: the settled map, drawn at once */
 @media (prefers-reduced-motion:reduce){
@@ -193,6 +282,20 @@ footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--so
   .s3{grid-template-columns:minmax(0,1fr)}
   .letter{grid-column:1;padding-bottom:120px}
   .trash{right:24px;bottom:20px;width:100px}
+  .lenses{grid-template-columns:minmax(0,1fr);row-gap:7vh}
+  .lenses figure{max-width:460px;margin-top:0 !important}
+  .lenses figure:nth-child(2){justify-self:end}
+  .lens-note{margin-left:0}
+  .sg,.sm,.sc-head{grid-template-columns:minmax(0,1fr);row-gap:5vh}
+  .sug-wrap{max-width:560px}
+  .sm-text{margin-top:5vh}
+  .pop{margin-right:24px}
+  .photos{grid-template-columns:minmax(0,1fr);max-width:620px}
+  .ph:nth-child(n){margin-top:0}
+  .ph:nth-child(2){justify-self:end;width:92%}
+  .fgrid{grid-template-columns:1fr 1fr;row-gap:6vh}
+  .fbrand,.fnote{grid-column:1/-1}
+  .fnote{justify-self:start;text-align:left}
 }
 /* under 700 px: the pen notes in the hero and the margin note hide */
 @media (max-width:699px){
@@ -217,6 +320,15 @@ footer.f nav{display:flex;gap:24px;font:500 14.5px var(--display);color:var(--so
   .nb div:nth-child(2n+1){padding-left:0}
   .nb b{font-size:clamp(30px,9vw,40px)}
   .nb span{font-size:16px}
-  footer.f{flex-direction:column;gap:14px}
-  footer.f nav{flex-wrap:wrap;gap:10px 20px}
+  .sug{padding:22px 18px 20px}
+  .sug dl div{grid-template-columns:minmax(0,1fr);row-gap:2px}
+  .sug-note{margin:10px 0 0;height:auto;justify-content:flex-start}
+  .sug-note svg{transform:rotate(30deg)}
+  .mb-l{display:none}
+  .pop{justify-self:stretch;width:auto;margin-right:0}
+  .term{padding:12px 16px 20px}
+  .term pre{font-size:13px}
+  .so .big{font-size:clamp(42px,11.5vw,52px)}
+  .ph:nth-child(2){width:100%}
+  .fbrand .word{font-size:38px}
 }
