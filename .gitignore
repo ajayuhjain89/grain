@@ -9,3 +9,5 @@
 .superpowers/
 .vercel
 .env*
+# Local handoff notes between Claude sessions
+/docs/next-session-prompt.md
