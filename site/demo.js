@@ -349,7 +349,7 @@ function layoutMap() {
     }
     place(e, inset(b), bg + delay);
     const big = b.w > 150 && b.h > 90, name = b.w > 70 && b.h > 42, size = b.w > 52 && b.h > 26;
-    e.classList.toggle("big", big);
+    e.classList.toggle("lg", big);
     e.classList.toggle("sel", (b.leaf && st.sel === b.leaf.id) || (!!b.group && st.group === b.group));
     // the labels are fitted on an invisible copy at the block's final size (the block itself may still be
     // growing): a slim block takes smaller type, then drops whatever still doesn't fit
