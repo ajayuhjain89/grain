@@ -1,0 +1,4 @@
+# Vercel serves only the website; everything else stays out of uploads
+/*
+!/site
+/site/test

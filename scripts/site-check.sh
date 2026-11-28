@@ -61,13 +61,13 @@ for f in "$CSS" "$INDEX"; do
 done
 
 # 3b. No other remote URLs in the page or stylesheet (the SVG namespace is not a request).
-#     The Open Graph image is the one exception: link previews need an absolute URL, and until the
-#     site has a domain it points at the file on GitHub. Only crawlers fetch it, never the page.
-OG_IMAGE="https://raw.githubusercontent.com/ajayuhjain89/grain/main/site/img/og.jpg"
+#     The site's own address is the one exception: og:url and the share image need absolute URLs.
+#     Only crawlers fetch them, never the page.
+SITE="https://grain-eight-jet.vercel.app"
 while IFS= read -r url; do
   case "$url" in
     http://www.w3.org/*) ;;
-    "$OG_IMAGE") ;;
+    "$SITE"/|"$SITE"/img/og.jpg) ;;
     "$REPO"|"$REPO"/*|"$REPO"#*) ;;
     *) fail "remote URL $url" ;;
   esac
