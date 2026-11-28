@@ -488,6 +488,7 @@ final class HeldScanEngine: EngineProtocol, @unchecked Sendable {
     func search(query: String, limit: UInt32, within: UInt64?) throws -> SearchResults {
         try real.search(query: query, limit: limit, within: within)
     }
+    func prepareSearch() { real.prepareSearch() }
     func verifyTarget(node: NodeRef) throws -> VerifiedTarget { try real.verifyTarget(node: node) }
     func suggestions() throws -> SuggestionsPage { try real.suggestions() }
     func suggestionDetail(id: String) throws -> SuggestionDetail { try real.suggestionDetail(id: id) }

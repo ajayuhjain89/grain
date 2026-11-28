@@ -104,6 +104,22 @@ final class AppModel {
     @ObservationIgnored private var liveReclaimTask: Task<Void, Never>?
     /// The wait before a live bump of `reclaimVersion` (tests wake it).
     @ObservationIgnored private let reclaimSleeper: any Sleeper
+    /// Whether the last bump of `contentVersion` was a live change shown
+    /// (the map then keeps the inspector's details, refetching only the
+    /// one on screen), not a scan, trash or command.
+    private(set) var lastChangeLive = false
+    /// Live changes the screen doesn't show yet: nobody can see the window,
+    /// or one was shown less than `liveShowEvery` ago.
+    @ObservationIgnored private(set) var liveBehind = false
+    /// The wait after a live change is shown, before the next one is.
+    @ObservationIgnored private var liveShowTask: Task<Void, Never>?
+    /// The wait between two shown live changes (tests wake it).
+    @ObservationIgnored private let showSleeper: any Sleeper
+    /// The least time between two live bumps of `contentVersion` while
+    /// someone looks: each one re-lays out the map and refetches the
+    /// inspector's detail (the window-open follow-up to on-screen finding
+    /// F5; Live activity reads the engine every 1.5 s on its own).
+    static let liveShowEvery: Duration = .seconds(5)
     @ObservationIgnored private var timeZoneObserver: (any NSObjectProtocol)?
 
     /// When Grain was last open before this visit: what "Since you last
@@ -121,9 +137,11 @@ final class AppModel {
          probe: any AccessProbe = FullDiskAccess(), accessPollInterval: Duration = .seconds(2),
          settings: SettingsStore = SettingsStore(), mover: any FileMover = SystemFileMover(),
          toasts: ToastCenter = ToastCenter(), sleeper: any Sleeper = TaskSleeper(),
-         notificationCenter: (any NotificationCenterAPI)? = nil, reclaimSleeper: any Sleeper = TaskSleeper()) {
+         notificationCenter: (any NotificationCenterAPI)? = nil, reclaimSleeper: any Sleeper = TaskSleeper(),
+         showSleeper: any Sleeper = TaskSleeper()) {
         self.sleeper = sleeper
         self.reclaimSleeper = reclaimSleeper
+        self.showSleeper = showSleeper
         self.launchArgs = launchArgs
         self.engine = engine
         self.mover = mover
@@ -329,10 +347,15 @@ final class AppModel {
     /// Suggestions included, reads it again now. A pending live bump of
     /// Suggestions is covered by this one.
     private func contentChanged() {
+        lastChangeLive = false
         contentVersion += 1
         reclaimVersion += 1
         liveReclaimTask?.cancel()
         liveReclaimTask = nil
+        // Everything reads again now: live changes waiting are in it.
+        liveShowTask?.cancel()
+        liveShowTask = nil
+        liveBehind = false
     }
 
     /// A new index was installed (a snapshot, a scan, a compaction): every
@@ -445,8 +468,8 @@ final class AppModel {
             self?.settings.overTimeSettings() ?? .defaults(tzOffsetSecs: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT()))
         })
         made.onSummary = { [weak self] summary in self?.liveApplied(summary) }
-        made.setIdle(!windowOpen)
-        if !windowOpen { try? await engine.setViewing(false) }
+        made.setIdle(!viewing)
+        if !viewing { try? await engine.setViewing(false) }
         live = made
         await made.start()
     }
@@ -456,11 +479,52 @@ final class AppModel {
     private func liveApplied(_ summary: ChangeSummary) {
         guard summary.contentVersion != liveContentVersion else { return }
         liveContentVersion = summary.contentVersion
-        contentVersion += 1
-        scheduleLiveReclaim()
+        // Suggestions follow at their own pace, unless nobody can see the
+        // window (they follow once someone can).
+        if !(windowOpen && !seen) { scheduleLiveReclaim() }
+        showLive()
         Task {
             if let engine, let fresh = try? await engine.disk() { disk = fresh }
         }
+    }
+
+    /// A live change to show. With no window open it is shown at once
+    /// (only the menu bar's models read, at their own rate limits, and
+    /// batches come once a minute). With a window open nobody can see, it
+    /// waits until someone can (`setSeen`). Else at once, then at most once
+    /// per `liveShowEvery`: what comes in meanwhile is shown together.
+    private func showLive() {
+        if windowOpen && !seen {
+            liveBehind = true
+            return
+        }
+        guard windowOpen else {
+            bumpLive()
+            return
+        }
+        guard liveShowTask == nil else {
+            liveBehind = true
+            return
+        }
+        bumpLive()
+        let sleeper = showSleeper
+        liveShowTask = Task { [weak self] in
+            while true {
+                do { try await sleeper.sleep(for: Self.liveShowEvery) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                guard self.liveBehind, self.viewing else {
+                    self.liveShowTask = nil
+                    return
+                }
+                self.bumpLive()
+            }
+        }
+    }
+
+    private func bumpLive() {
+        liveBehind = false
+        lastChangeLive = true
+        contentVersion += 1
     }
 
     /// Suggestions follow live changes `liveReclaimEvery` after the first
@@ -482,14 +546,49 @@ final class AppModel {
     /// `Lifecycle` counts them. With none, live batches come less often and
     /// the engine skips the work only a window reads (on-screen finding F5).
     private(set) var windowOpen = true
+    /// Whether someone can see the main window (`ViewingObserver`: shown,
+    /// not covered, the screen awake and unlocked).
+    @ObservationIgnored private(set) var seen = true
+    /// Someone can see a window: live batches every 1.5 s and live changes
+    /// shown; else a batch a minute, and the screen catches up once
+    /// someone can see it again.
+    var viewing: Bool { windowOpen && seen }
 
     /// The app's windows changed: tell the live controller and the engine.
     func windowsOpen(_ open: Bool) async {
         guard open != windowOpen else { return }
+        let was = viewing
         windowOpen = open
-        live?.setIdle(!open)
-        guard hasIndex, let engine else { return }
-        try? await engine.setViewing(open)
+        await viewingChanged(from: was)
+    }
+
+    /// Whether someone can see the main window changed (`ViewingObserver`).
+    func setSeen(_ seen: Bool) async {
+        guard seen != self.seen else { return }
+        let was = viewing
+        self.seen = seen
+        await viewingChanged(from: was)
+    }
+
+    /// Tell the live controller and the engine; someone seeing the window
+    /// again gets what waited at once: the engine warms the map's caches
+    /// first, then the screen reads again.
+    private func viewingChanged(from was: Bool) async {
+        let now = viewing
+        guard now != was else { return }
+        if !now {
+            live?.setIdle(true)
+            liveShowTask?.cancel()
+            liveShowTask = nil
+        }
+        if hasIndex, let engine { try? await engine.setViewing(now) }
+        // Not seen again while the engine was told: that call's own turn.
+        guard now, viewing else { return }
+        live?.setIdle(false)
+        if liveBehind && liveShowTask == nil {
+            scheduleLiveReclaim()
+            showLive()
+        }
     }
 
     /// No window is open any more (Grain stays in the menu bar): the engine

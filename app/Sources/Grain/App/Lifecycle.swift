@@ -57,6 +57,9 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     let app: AppModel
     let sidebar: SidebarModel
     let menu: MenuBarModel
+    /// Whether someone can see the main window: the app model (live
+    /// cadence, the engine's `setViewing`) follows it.
+    let viewing: ViewingObserver
     private let policy: any ActivationPolicyControl
     /// The Dock icon is hidden: no window is open and Grain stays in the
     /// menu bar.
@@ -83,9 +86,15 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
                   login: LoginLaunch.isLogin(arguments: CommandLine.arguments, event: nil))
     }
 
-    init(app: AppModel, policy: any ActivationPolicyControl, login: Bool = false) {
+    init(app: AppModel, policy: any ActivationPolicyControl, login: Bool = false,
+         viewing: ViewingObserver? = nil) {
         self.app = app
         self.policy = policy
+        let viewing = viewing ?? ViewingObserver()
+        self.viewing = viewing
+        viewing.onChange = { [weak app] seen in
+            Task { await app?.setSeen(seen) }
+        }
         let sidebar = MainWindow.initialSidebar(app)
         self.sidebar = sidebar
         menu = MenuBarModel(app: app, sidebar: sidebar)
@@ -154,6 +163,7 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     func attach(_ window: NSWindow) {
         guard mainWindow !== window else { return }
         mainWindow = window
+        viewing.watch(window)
         if hidesFirstWindow { hideFirstWindow(window) }
     }
 
@@ -169,6 +179,7 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     /// bar on: the Dock icon hides and the engine compacts once; one open:
     /// it shows again.
     func windowsChanged(open: Int) async {
+        viewing.setWindowOpen(open > 0)
         await app.windowsOpen(open > 0)
         if open > 0 {
             guard accessory else { return }

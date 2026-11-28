@@ -147,6 +147,10 @@ final class EngineClient: EngineAPI {
         try await run(on: searchQueue) { try $0.search(query: query, limit: limit, within: within) }
     }
 
+    func prepareSearch() async throws {
+        try await run(on: searchQueue) { $0.prepareSearch() }
+    }
+
     func planTrash(nodes: [NodeRef]) async throws -> TrashPlan {
         try await call { try $0.planTrash(nodes: nodes) }
     }

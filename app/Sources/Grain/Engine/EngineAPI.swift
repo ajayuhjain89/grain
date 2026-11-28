@@ -49,6 +49,9 @@ protocol EngineAPI: Sendable {
     func memoryReport() async throws -> MemoryReport
     /// Search names (and categories) for `query`.
     func search(query: String, limit: UInt32, within: UInt64?) async throws -> SearchResults
+    /// The search field opened: a name index behind live changes starts its
+    /// rebuild now (the one in place answers meanwhile).
+    func prepareSearch() async throws
     /// What trashing `nodes` would do.
     func planTrash(nodes: [NodeRef]) async throws -> TrashPlan
     /// Check `node` on disk right before it is trashed.

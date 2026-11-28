@@ -7,8 +7,8 @@
 
 use grain_core::testkit::Fixture;
 use grain_ffi::{
-    ChildrenRequest, Engine, EngineConfig, FfiError, FilterSpec, FsChangeRecord, LiveState,
-    ScanListener, ScanProgressInfo, ScanRequest, ScanSummary, SortBy,
+    ChildrenRequest, Engine, EngineConfig, FfiError, FilterSpec, FsChangeRecord, LayoutRequest,
+    Lens, LiveState, ScanListener, ScanProgressInfo, ScanRequest, ScanSummary, SortBy,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -315,12 +315,11 @@ fn a_burst_gives_one_stamp_per_window() {
         "nothing before the windows end"
     );
     engine.debug_advance_clock(10 * 60_000).unwrap();
-    wait_until("one save and one search build", || {
-        live_counts(&engine) == (1, 1)
-    });
+    wait_until("one save", || live_counts(&engine).0 == 1);
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(live_counts(&engine), (1, 1));
-    // The rebuilt name index has the new files.
+    // The name index waits for a search, even with the window open.
+    assert_eq!(live_counts(&engine), (1, 0));
+    // A search starts one rebuild, which has the new files.
     wait_until("search finds the burst", || {
         engine
             .search("burst19".into(), 5, None)
@@ -329,6 +328,7 @@ fn a_burst_gives_one_stamp_per_window() {
             .iter()
             .any(|h| h.name == "burst19.pdf")
     });
+    assert_eq!(live_counts(&engine), (1, 1));
 }
 
 #[test]
@@ -759,6 +759,115 @@ fn idle_batches_cost_little_cpu() {
     );
 }
 
+/// What the map screen reads after the app shows a live change: the Type
+/// root's layout and the inspector's level detail, then (`prefetch`) the
+/// details of the largest blocks.
+fn screen_reads(engine: &Engine, prefetch: usize) {
+    let view = engine.root_view(Lens::Type).unwrap();
+    let blocks = engine
+        .layout(LayoutRequest {
+            view,
+            w: 1040.0,
+            h: 680.0,
+            show_free: true,
+            filter: FilterSpec::default(),
+        })
+        .unwrap();
+    engine.inspect(view).unwrap();
+    let mut levels: Vec<_> = blocks.iter().filter(|b| b.view != 0).collect();
+    levels.sort_by_key(|b| std::cmp::Reverse(b.bytes));
+    for b in levels.into_iter().take(prefetch) {
+        let _ = engine.inspect(b.view);
+    }
+}
+
+/// The window-open follow-up to F5: on this Mac the window open with
+/// nobody looking (or the map in front, nobody searching) cost about 60 %
+/// of a core, because every 1.5 s batch warmed every lens, rebuilt the name
+/// index at most every 30 s, and the app re-read the map and 13 inspector
+/// details. Now a batch warms nothing, the name index waits for a search,
+/// and the app shows live changes at most every 5 s (the level's detail
+/// only). A minute of batches on 2.66M nodes, viewing, with the map's reads
+/// every 4th batch; `GRAIN_PERF_OLD_APP=1` reads as the app did before
+/// (every batch, 12 prefetched details), for the before number.
+#[test]
+#[ignore = "perf: run optimized with `make perf`"]
+fn viewing_batches_cost_little_cpu() {
+    const BATCHES: u64 = 40;
+    let old_app = std::env::var_os("GRAIN_PERF_OLD_APP").is_some();
+    let (read_every, prefetch) = if old_app { (1, 12) } else { (4, 0) };
+    let data = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = tree.path().join("fixture");
+    std::fs::create_dir_all(root.join("live")).unwrap();
+    let index = grain_core::testkit::generated_index_at(&root, 2_660_000);
+    grain_core::index::snapshot::save(&index, 1, &fixture_snapshot(data.path())).unwrap();
+    drop(index);
+    let engine = Engine::new(EngineConfig {
+        data_dir: Some(data.path().to_string_lossy().into_owned()),
+        fixture_root: Some(root.to_string_lossy().into_owned()),
+        ..Default::default()
+    })
+    .unwrap();
+    engine.debug_manual_clock().unwrap();
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    wait_for_search(&engine);
+    // The window is open and seen (the default).
+    let _ = engine.debug_wait_dupes();
+    screen_reads(&engine, prefetch);
+    std::thread::sleep(Duration::from_millis(500));
+    let live = root.join("live");
+    let cpu0 = cpu_ms();
+    let started = Instant::now();
+    let mut apply_ms = 0.0;
+    let mut read_ms = 0.0;
+    for i in 0..BATCHES {
+        write_file(&live.join(format!("f{i}.log")), 4_096);
+        let t = Instant::now();
+        let s = engine
+            .apply_changes(vec![change(&live, 0, 10 + i)], 10 + i)
+            .unwrap();
+        apply_ms += t.elapsed().as_secs_f64() * 1e3;
+        assert!(s.grew > 0, "{s:?}");
+        if i % read_every == 0 {
+            let t = Instant::now();
+            screen_reads(&engine, prefetch);
+            read_ms += t.elapsed().as_secs_f64() * 1e3;
+        }
+        engine.debug_advance_clock(1_500).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Whatever the batches scheduled (a name-index rebuild 30 s on, before)
+    // runs within the minute they stand for.
+    engine.debug_advance_clock(60_000).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let cpu = cpu_ms() - cpu0;
+    let c = engine.debug_live_counts().unwrap();
+    let (builds, warms) = (c[1], c[2]);
+    println!(
+        "perf viewing live ({}): {BATCHES} batches on 2.66M nodes (a minute of them): apply \
+         calls {apply_ms:.0} ms ({:.1} ms each), screen reads {read_ms:.0} ms, process CPU \
+         {cpu:.0} ms per minute ({:.1} % of a core; {:.1} s wall), {builds} name-index builds, \
+         {warms} lens warms",
+        if old_app {
+            "app reads as before"
+        } else {
+            "app reads every 6 s"
+        },
+        apply_ms / BATCHES as f64,
+        cpu / 600.0,
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!((builds, warms), (0, 0), "batches rebuilt or warmed");
+    if !old_app {
+        // Budget: under 10 % of a core for the minute.
+        assert!(
+            cpu < 6_000.0,
+            "viewing CPU {cpu:.0} ms for a minute of batches"
+        );
+    }
+}
+
 #[test]
 fn idle_applies_skip_search_and_warm_until_a_window_opens() {
     // On-screen finding F5: with no window open, live changes neither
@@ -792,8 +901,9 @@ fn idle_applies_skip_search_and_warm_until_a_window_opens() {
             .iter()
             .any(|h| h.name == "idle9.pdf")
     });
-    // Another change, then a window opens: the cache is warmed at once and
-    // the name index rebuilt after the usual wait.
+    assert_eq!(counts()[1], 1, "the search's build");
+    // Another change, then someone sees the window: the cache is warmed at
+    // once; the name index (there, only behind) waits for a search.
     write_file(&docs.join("later.pdf"), 1_000);
     engine
         .apply_changes(vec![change(&docs, 0, 30)], 30)
@@ -802,11 +912,76 @@ fn idle_applies_skip_search_and_warm_until_a_window_opens() {
     engine.set_viewing(true);
     assert_eq!(counts()[2], 1, "the window's warm");
     engine.debug_advance_clock(60_000).unwrap();
-    wait_until("the window's search build", || counts()[1] == 1);
-    // While it stays open, changes warm and rebuild as before.
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(counts()[1], 1, "rebuilt with nobody searching");
+    // While it is seen, changes neither warm nor rebuild either: the map's
+    // own reads build what it shows.
     write_file(&docs.join("open.pdf"), 1_000);
     engine
         .apply_changes(vec![change(&docs, 0, 31)], 31)
         .unwrap();
-    assert_eq!(counts()[2], 2);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(counts()[1..], [1, 1]);
+    // The search field opens: the rebuild starts then.
+    engine.prepare_search();
+    assert_eq!(counts()[1], 2);
+    wait_until("search finds the seen file", || {
+        engine
+            .search("open".into(), 5, None)
+            .unwrap()
+            .hits
+            .iter()
+            .any(|h| h.name == "open.pdf")
+    });
+}
+
+/// The window-open follow-up to F5: with someone looking, live batches
+/// still don't rebuild the name index. A search after them starts one
+/// rebuild (the old index answers meanwhile) and finds the new file;
+/// searches typed within 10 s of it wait for one more rebuild then.
+#[test]
+fn a_search_after_stale_batches_finds_a_new_file() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let engine = engine_for(&f, data.path());
+    engine.debug_manual_clock().unwrap();
+    scan(&engine);
+    wait_for_search(&engine);
+    let counts = || engine.debug_live_counts().unwrap();
+    let docs = f.root().join("Docs");
+    let finds = |name: &str| {
+        engine
+            .search(name.split('.').next().unwrap().into(), 5, None)
+            .unwrap()
+            .hits
+            .iter()
+            .any(|h| h.name == name)
+    };
+    for i in 0..10u64 {
+        write_file(&docs.join(format!("seen{i}.pdf")), 1_000);
+        engine
+            .apply_changes(vec![change(&docs, 0, 10 + i)], 10 + i)
+            .unwrap();
+        engine.debug_advance_clock(1_500).unwrap();
+    }
+    engine.debug_advance_clock(5 * 60_000).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(counts()[1..], [0, 0], "rebuilt or warmed per batch");
+    wait_until("a search finds the new file", || finds("seen9.pdf"));
+    assert_eq!(counts()[1], 1);
+    // Typing on: another change, searched within 10 s of that build. The
+    // index in place still answers (seen9 is there); the new file waits.
+    write_file(&docs.join("typed.pdf"), 1_000);
+    engine
+        .apply_changes(vec![change(&docs, 0, 30)], 30)
+        .unwrap();
+    assert!(finds("seen9.pdf"));
+    assert!(!finds("typed.pdf"));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(counts()[1], 1, "rebuilt within 10 s of the last");
+    // 10 s on, the waiting rebuild runs and the search finds it.
+    engine.debug_advance_clock(10_000).unwrap();
+    wait_until("the delayed rebuild", || counts()[1] == 2);
+    wait_until("a search finds the typed file", || finds("typed.pdf"));
+    assert_eq!(counts()[1], 2);
 }

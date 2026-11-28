@@ -65,13 +65,9 @@ fn search(
     within: Option<u64>,
 ) -> Result<SearchResults, FfiError> {
     let started = Instant::now();
-    // Live changes the name index doesn't have, with no rebuild due (no
-    // window was open): build it now; this search reads the one in place.
-    if shared.live.take_search_stale() {
-        if let Some(loaded) = shared.loaded() {
-            start_build(shared, &loaded);
-        }
-    }
+    // Live changes the name index doesn't have: start its rebuild; this
+    // search reads the one in place.
+    crate::live::catch_up_search(shared);
     with_cx(shared, |cx| {
         let q = parse_query(query);
         let mut hits = Vec::new();

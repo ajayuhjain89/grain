@@ -73,6 +73,9 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         var flushes = 0
         var overTimeSettings: [OverTimeSettings] = []
         var viewing: [Bool] = []
+        /// `prepareSearch` calls (not in `calls`: the palette's opening
+        /// isn't part of what the search tests script).
+        var prepareSearches = 0
     }
     private var _live = LiveLog()
     var live: LiveLog { lock.withLock { _live } }
@@ -214,6 +217,8 @@ final class FakeEngine: EngineProtocol, @unchecked Sendable {
         guard let rootViewHandler else { throw unscripted() }
         return try rootViewHandler(lens)
     }
+
+    func prepareSearch() { lock.withLock { _live.prepareSearches += 1 } }
 
     func search(query: String, limit: UInt32, within: UInt64?) throws -> SearchResults {
         record()

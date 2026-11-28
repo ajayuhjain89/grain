@@ -537,3 +537,49 @@ private var unattributed: (header: DetailHeader, detail: Detail) {
         #expect(host.fittingSize.width <= width + 0.5, "\(width): \(host.fittingSize)")
     }
 }
+
+/// The window-open follow-up to F5: a live change keeps every detail on
+/// screen and fetches again only the one shown, only while the panel is.
+@Test @MainActor func aLiveChangeRefetchesOnlyTheShownDetail() async {
+    let fake = FakeEngine()
+    var bytes: UInt64 = 151_000_000_000
+    fake.inspectHandler = { view in detail(view: view, bytes: bytes) }
+    let inspector = InspectorModel(engine: EngineClient(engine: fake))
+    inspector.disk = disk()
+    let b = blocks()
+    let inspects = { fake.calls.filter { $0.method == "inspect" }.count }
+    inspector.prefetch([b.videos, b.photos])
+    await inspector.idle()
+    #expect(inspects() == 2)
+    inspector.hover(b.videos)
+    // A live change: Videos (shown) is fetched again; Photos isn't, and
+    // keeps its old detail.
+    bytes = 152_000_000_000
+    inspector.liveChanged()
+    await inspector.idle()
+    #expect(inspects() == 3)
+    #expect(inspector.details[.view(100)]?.bytes == 152_000_000_000)
+    #expect(inspector.details[.view(102)] != nil)
+    #expect(inspector.stale == [.view(102)])
+    // The map lays the level out again and prefetches: nothing old is.
+    inspector.prefetch([b.videos, b.photos])
+    await inspector.idle()
+    #expect(inspects() == 3)
+    // Hidden panel: a live change fetches nothing until it shows again.
+    inspector.panelShown = false
+    inspector.liveChanged()
+    await inspector.idle()
+    #expect(inspects() == 3)
+    guard case .detail(_, _?) = inspector.content else {
+        Issue.record("the old detail stays shown")
+        return
+    }
+    inspector.panelShown = true
+    await inspector.idle()
+    #expect(inspects() == 4)
+    // Hovering Photos (old) fetches it then.
+    inspector.hover(b.photos)
+    await inspector.idle()
+    #expect(inspects() == 5)
+    #expect(inspector.stale.isEmpty)
+}

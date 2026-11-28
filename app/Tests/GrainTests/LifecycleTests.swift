@@ -35,7 +35,10 @@ private func rig(showInMenuBar: Bool = true, scanned: Bool = true, login: Bool =
                            files: 1)))
     }
     let policy = FakePolicy()
-    return Rig(fake: fake, app: app, policy: policy, lifecycle: Lifecycle(app: app, policy: policy, login: login))
+    return Rig(fake: fake, app: app, policy: policy, lifecycle: Lifecycle(
+        app: app, policy: policy, login: login,
+        viewing: ViewingObserver(workspace: NotificationCenter(), distributed: NotificationCenter(),
+                                 local: NotificationCenter())))
 }
 
 private func count(_ fake: FakeEngine, _ method: String) -> Int {

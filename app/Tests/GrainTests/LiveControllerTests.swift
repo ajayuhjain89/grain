@@ -119,6 +119,8 @@ private struct Harness {
     let settings = SettingsStore.scratch()
     /// The wait before Suggestions follow live changes.
     let reclaimSleeper = ManualSleeper()
+    /// The wait between two shown live changes.
+    let showSleeper = ManualSleeper()
     let app: AppModel
 
     init(startId: UInt64 = 4_242, now: Date = Harness.noon()) async {
@@ -127,7 +129,7 @@ private struct Harness {
         fake.loadSnapshotHandler = { LoadInfo(generation: 1, nodes: 10, ageSecs: 60, disk: disk()) }
         fake.diskHandler = { disk() }
         app = AppModel(launchArgs: plainLaunch, engine: EngineClient(engine: fake), settings: settings,
-                       sleeper: ManualSleeper(), reclaimSleeper: reclaimSleeper)
+                       sleeper: ManualSleeper(), reclaimSleeper: reclaimSleeper, showSleeper: showSleeper)
         await app.enableLive(LiveConfig(source: source, clock: clock, sampler: sampler, center: center, root: root,
                                         calendar: .current))
         await app.launch()
@@ -491,4 +493,66 @@ private func scanned() -> ScanSummary {
     await h.app.windowsOpen(false)
     #expect(h.app.liveState == .catchingUp)
     #expect(h.app.live?.gap == LiveController.batchGap)
+}
+
+@Test @MainActor func aWindowNobodyCanSeeWaitsAndCatchesUpOnce() async {
+    // The window-open follow-up to F5: open, but covered or the screen
+    // locked, is treated as closed; seen again, what waited shows once.
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    h.source.send([root], flags: 0x10, firstId: 4_300)
+    #expect(await waitUntil { h.app.liveState == .watching })
+    await h.app.setSeen(false)
+    #expect(!h.app.viewing && h.app.windowOpen)
+    #expect(h.fake.live.viewing == [false])
+    #expect(h.app.live?.gap == LiveController.idleBatchGap)
+    let content = h.app.contentVersion
+    h.fake.applyChangesHandler = { _, last in
+        ChangeSummary(contentVersion: last, appliedEventId: last, grew: 4_096, state: .watching)
+    }
+    h.clock.advance(by: LiveController.idleBatchGap)
+    let applied = h.batches
+    h.source.send(["/Users/me/a"], firstId: 10_000)
+    #expect(await waitUntil { h.batches == applied + 1 })
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(h.app.contentVersion == content, "shown to nobody")
+    #expect(h.app.liveBehind)
+    // Seen again: the engine is told (it warms the map's caches), then the
+    // screen reads once.
+    await h.app.setSeen(true)
+    #expect(h.fake.live.viewing == [false, true])
+    #expect(h.app.contentVersion == content + 1)
+    #expect(h.app.lastChangeLive)
+    #expect(h.app.live?.gap == LiveController.batchGap)
+}
+
+@Test @MainActor func liveChangesAreShownAtMostEvery5SecondsWhileSeen() async {
+    let h = await Harness()
+    #expect(await waitUntil { h.source.running })
+    h.fake.applyChangesHandler = { _, last in
+        ChangeSummary(contentVersion: last, appliedEventId: last, grew: 4_096, state: .watching)
+    }
+    let content = h.app.contentVersion
+    h.source.send(["/Users/me/a"], firstId: 5_000)
+    #expect(await waitUntil { h.app.contentVersion == content + 1 }, "the first change shows at once")
+    #expect(await h.showSleeper.untilSleeping() == AppModel.liveShowEvery)
+    // Two more batches within the 5 s: applied, not shown yet.
+    for id in [5_001, 5_002] as [UInt64] {
+        h.clock.advance(by: LiveController.batchGap)
+        h.source.send(["/Users/me/b"], firstId: id)
+        #expect(await waitUntil { h.app.live?.lastAppliedId == id })
+    }
+    #expect(h.app.contentVersion == content + 1)
+    // 5 s on: both shown together, and the wait starts again.
+    h.showSleeper.wake()
+    #expect(await waitUntil { h.app.contentVersion == content + 2 })
+    #expect(await h.showSleeper.untilSleeping() != nil)
+    // Nothing came in meanwhile: the wait ends; the next change shows at once.
+    h.showSleeper.wake()
+    #expect(await waitUntil { h.showSleeper.pending == 0 })
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(h.app.contentVersion == content + 2)
+    h.clock.advance(by: LiveController.batchGap)
+    h.source.send(["/Users/me/c"], firstId: 5_003)
+    #expect(await waitUntil { h.app.contentVersion == content + 3 })
 }

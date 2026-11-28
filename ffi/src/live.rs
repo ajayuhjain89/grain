@@ -10,11 +10,14 @@
 //!
 //! - the snapshot is saved at most every [`LIVE_SAVE_EVERY`] (with the
 //!   latest applied event id), see [`crate::trash::schedule_live_save`];
-//! - the name index is rebuilt at most once per [`SEARCH_EVERY`] while a
-//!   window shows the index ([`Engine::set_viewing`]); with none open it is
-//!   only marked stale and rebuilt when a window opens or a search asks;
-//! - the lens cache is warmed again only while a window shows the index
-//!   (with none open, the next window warms it);
+//! - the name index is only marked stale: it is rebuilt when a search asks
+//!   or the search field opens ([`Engine::prepare_search`]), at most once
+//!   per [`SEARCH_GAP`], and the one in place answers meanwhile; a window
+//!   that someone can see again builds it only when there is none;
+//! - the lens cache is only marked cold: the app's next layout or
+//!   inspector read builds what is on screen, on demand; when someone can
+//!   see a window again ([`Engine::set_viewing`]) it is warmed once
+//!   (on-screen finding F5, and its window-open follow-up);
 //! - growth goes to Live activity and alerts, except for changes replayed
 //!   from the stream's history (CatchingUp, before its HistoryDone record):
 //!   those happened while Grain wasn't watching, so they update the index
@@ -52,8 +55,8 @@ use std::time::{Duration, Instant};
 
 /// The most often the snapshot is saved while changes come in.
 pub(crate) const LIVE_SAVE_EVERY: Duration = Duration::from_secs(10 * 60);
-/// The most often the name index is rebuilt while changes come in.
-const SEARCH_EVERY: Duration = Duration::from_secs(30);
+/// The most often a stale name index is rebuilt while someone searches.
+const SEARCH_GAP: Duration = Duration::from_secs(10);
 /// How long without changes before the duplicate check runs again.
 const DUPES_QUIET: Duration = Duration::from_secs(120);
 /// Compaction is worth it once removed nodes are this share (1 / n) of the
@@ -147,11 +150,15 @@ pub(crate) struct LiveShared {
     /// (tests).
     pub(crate) saves: AtomicU64,
     search_builds: AtomicU64,
-    /// A window shows the index (the app says so; true until it does).
+    /// Someone can see a window that shows the index (the app says so;
+    /// true until it does).
     viewing: AtomicBool,
     /// Live changes the name index doesn't have yet, with no rebuild
-    /// scheduled (no window was open).
+    /// started (a search or the search field starts it).
     search_stale: AtomicBool,
+    /// When the last catch-up build of the name index started (engine
+    /// clock): the next one waits until [`SEARCH_GAP`] after it.
+    last_search_build: Mutex<Option<Instant>>,
     /// The lens cache was cleared by a live change and not warmed again.
     cold: AtomicBool,
     /// Lens warms after live changes (tests).
@@ -181,6 +188,7 @@ impl LiveShared {
             search_builds: AtomicU64::new(0),
             viewing: AtomicBool::new(true),
             search_stale: AtomicBool::new(false),
+            last_search_build: Mutex::new(None),
             cold: AtomicBool::new(false),
             warms: AtomicU64::new(0),
             #[cfg(feature = "test-hooks")]
@@ -236,7 +244,7 @@ impl LiveShared {
 
     /// The name index is behind and nothing rebuilds it: take that (a
     /// search or a window then starts the build).
-    pub(crate) fn take_search_stale(&self) -> bool {
+    fn take_search_stale(&self) -> bool {
         self.search_stale.swap(false, Ordering::SeqCst)
     }
 
@@ -471,16 +479,12 @@ fn apply_part(
     };
     let save = content.source.snapshot.is_some();
     drop(content);
-    // The lens cache and the name index only matter to a window: with
-    // none open they wait for one (on-screen finding F5).
-    if live.viewing() {
-        crate::trash::rewarm(shared, loaded);
-        live.warms.fetch_add(1, Ordering::SeqCst);
-        schedule_search(shared);
-    } else {
-        live.cold.store(true, Ordering::SeqCst);
-        live.search_stale.store(true, Ordering::SeqCst);
-    }
+    // The lens cache and the name index wait until something reads them:
+    // the app's next layout builds the lens on screen, a search (or the
+    // search field) the name index. Rebuilding them per batch cost a core
+    // with the window open and nobody looking (on-screen finding F5).
+    live.cold.store(true, Ordering::SeqCst);
+    live.search_stale.store(true, Ordering::SeqCst);
     if record {
         crate::over_time::record_growth(shared, now_secs(), &growth, grew);
     }
@@ -491,30 +495,46 @@ fn apply_part(
     Ok(out)
 }
 
-/// Rebuild the name index [`SEARCH_EVERY`] after the first change not yet
-/// in it (later changes don't push it back).
-fn schedule_search(shared: &Arc<Shared>) {
-    let worker = Arc::clone(shared);
-    shared
-        .live
-        .searcher
-        .poke_within("grain-live-search", SEARCH_EVERY, move || {
-            // The window closed meanwhile: a search or the next window
-            // builds it.
-            if !worker.live.viewing() {
-                worker.live.search_stale.store(true, Ordering::SeqCst);
-                return;
-            }
-            if let Some(loaded) = worker.loaded() {
-                worker.live.search_builds.fetch_add(1, Ordering::SeqCst);
-                crate::search::start_build(&worker, &loaded);
-            }
+/// The name index is behind live changes: build it now, or (a catch-up
+/// build started less than [`SEARCH_GAP`] ago, someone is typing) once
+/// that much has passed. The one in place answers meanwhile. Called by a
+/// search and by [`Engine::prepare_search`]; nothing to do when it isn't
+/// behind.
+pub(crate) fn catch_up_search(shared: &Arc<Shared>) {
+    let live = &shared.live;
+    if !live.take_search_stale() {
+        return;
+    }
+    let Some(loaded) = shared.loaded() else {
+        return;
+    };
+    let now = live.clock.now();
+    let wait = {
+        let mut last = lock(&live.last_search_build);
+        let wait = last.map_or(Duration::ZERO, |at| {
+            SEARCH_GAP.saturating_sub(now.saturating_duration_since(at))
         });
+        if wait.is_zero() {
+            *last = Some(now);
+        }
+        wait
+    };
+    if wait.is_zero() {
+        live.search_builds.fetch_add(1, Ordering::SeqCst);
+        crate::search::start_build(shared, &loaded);
+        return;
+    }
+    // Still behind until the delayed build takes it.
+    live.search_stale.store(true, Ordering::SeqCst);
+    let worker = Arc::clone(shared);
+    live.searcher
+        .poke_within("grain-live-search", wait, move || catch_up_search(&worker));
 }
 
-/// A window shows the index now (or no longer does). Opening one warms
-/// the lens cache a live change cleared, and rebuilds a stale name index:
-/// at once when there is none, else after [`SEARCH_EVERY`].
+/// Someone can see a window now (or no longer can). Seeing one again
+/// warms the lens cache a live change cleared (once: the screen is fresh
+/// at once), and builds the name index only if there is none; a stale one
+/// waits for a search.
 fn set_viewing(shared: &Arc<Shared>, viewing: bool) {
     let live = &shared.live;
     let was = live.viewing.swap(viewing, Ordering::SeqCst);
@@ -528,13 +548,8 @@ fn set_viewing(shared: &Arc<Shared>, viewing: bool) {
         crate::trash::rewarm(shared, &loaded);
         live.warms.fetch_add(1, Ordering::SeqCst);
     }
-    if live.take_search_stale() {
-        if read(&loaded.search).is_none() {
-            live.search_builds.fetch_add(1, Ordering::SeqCst);
-            crate::search::start_build(shared, &loaded);
-        } else {
-            schedule_search(shared);
-        }
+    if read(&loaded.search).is_none() {
+        catch_up_search(shared);
     }
 }
 
@@ -646,12 +661,23 @@ impl Engine {
         }));
     }
 
-    /// Whether a window shows the index (true until the app says). With
-    /// none open, live changes don't warm the lens cache or rebuild the
-    /// name index; the next window (or search) does.
+    /// Whether someone can see a window that shows the index (true until
+    /// the app says): open, not hidden or covered, the screen awake and
+    /// unlocked. Live changes never warm the lens cache or rebuild the
+    /// name index; turning this on warms the cache once.
     pub fn set_viewing(&self, viewing: bool) {
         let _ = guard_ffi(AssertUnwindSafe(|| {
             set_viewing(&self.shared, viewing);
+            Ok(())
+        }));
+    }
+
+    /// The search field opened: a name index behind live changes starts
+    /// its rebuild now (at most once per 10 s), so the search finds them.
+    /// The one in place answers meanwhile.
+    pub fn prepare_search(&self) {
+        let _ = guard_ffi(AssertUnwindSafe(|| {
+            catch_up_search(&self.shared);
             Ok(())
         }));
     }
