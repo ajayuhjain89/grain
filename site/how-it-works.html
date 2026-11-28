@@ -21,6 +21,10 @@
 <script type="module" src="/main.js"></script>
 </head>
 <body class="inner">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
   <header>
     <a class="word" href="/">Grain<span>.</span></a>
     <nav aria-label="Main"><a href="/how-it-works" aria-current="page">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
@@ -28,9 +32,39 @@
 
   <main>
   <section class="doc-head">
+    <div class="dh-text">
     <div class="eyebrow">How it works</div>
     <h1>From "System Data" to every byte, named.</h1>
     <p class="lede">A fast engine written in Rust reads your disk, and a native Mac app explains what it found. Here's what happens from the moment you open Grain, and why you can trust each step.</p>
+    </div>
+    <div class="doc-art art-how" aria-hidden="true">
+      <div class="how-row">
+        <div class="how-disk" data-sketch="61" data-r="12"><span></span><span></span><span></span><span></span><span></span><em>your disk</em></div>
+        <svg class="art-arrow" width="54" height="30" viewBox="0 0 54 30" style="" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M2 18 C 18 14, 34 14, 50 18"/><path d="M42 11 L51 18 L42 25"/></svg>
+        <svg class="how-map" viewBox="0 0 220 170" focusable="false">
+          <g filter="url(#wash)" opacity=".85">
+            <rect x="4" y="4" width="92" height="98" rx="4" fill="#B5A78D"/><rect x="100" y="4" width="64" height="60" rx="4" fill="#7FA391"/>
+            <rect x="168" y="4" width="48" height="60" rx="4" fill="#7690B3"/><rect x="100" y="68" width="56" height="54" rx="4" fill="#B07C86"/>
+            <rect x="160" y="68" width="56" height="54" rx="4" fill="#C08C6A"/><rect x="4" y="106" width="92" height="60" rx="4" fill="#8DA77A"/>
+            <rect x="100" y="126" width="116" height="40" rx="4" fill="#C7A46E"/>
+          </g>
+          <g fill="none" stroke="#3B362F" stroke-width="1.2" opacity=".8" filter="url(#wob)">
+            <rect x="4" y="4" width="92" height="98" rx="4"/><rect x="100" y="4" width="64" height="60" rx="4"/><rect x="168" y="4" width="48" height="60" rx="4"/>
+            <rect x="100" y="68" width="56" height="54" rx="4"/><rect x="160" y="68" width="56" height="54" rx="4"/><rect x="4" y="106" width="92" height="60" rx="4"/>
+            <rect x="100" y="126" width="116" height="40" rx="4"/>
+          </g>
+          <text x="12" y="22" class="hm">System Data</text><text x="12" y="38" class="hs">108 GB</text>
+        </svg>
+      </div>
+      <p class="art-note an-2">every byte, named and explained</p>
+      <div class="how-row r2">
+        <p class="art-note an-3">and only ever to the Trash</p>
+        <svg class="art-arrow" width="50" height="36" viewBox="0 0 50 36" style="" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M2 6 C 18 8, 32 16, 44 30"/><path d="M34 31 L45 31 L44 20"/></svg>
+        <svg class="how-bin" viewBox="0 0 70 80" fill="none" stroke="#3B362F" stroke-width="1.5" stroke-linecap="round" filter="url(#wob)" focusable="false">
+          <path d="M8 16 H62"/><path d="M26 16 V9 H44 V16"/><path d="M13 16 L18 74 H52 L57 16"/><path d="M27 28 V64 M35 28 V64 M43 28 V64"/>
+        </svg>
+      </div>
+    </div>
   </section>
 
   <div class="doc">

@@ -21,6 +21,10 @@
 <script type="module" src="/main.js"></script>
 </head>
 <body class="inner">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
   <header>
     <a class="word" href="/">Grain<span>.</span></a>
     <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
@@ -28,9 +32,24 @@
 
   <main>
   <section class="doc-head">
+    <div class="dh-text">
     <div class="eyebrow">Contributing</div>
     <h1>Help make Grain better.</h1>
     <p class="lede">Grain looks after people's disks, so it touches their files. The bar is high for anything that removes data, and gentle for everything else. A clearer sentence or a safer rule helps as much as code.</p>
+    </div>
+    <div class="doc-art art-con" aria-hidden="true">
+      <div class="rule-card" data-sketch="81" data-r="10">
+        <p class="rc-file">rules/package-managers.toml</p>
+<pre>[[rule]]
+id = "pkg.pnpm"
+title = "pnpm package store"
+safety = <u>"review"</u>
+consequence = "Projects installed with pnpm
+  need pnpm install again before they run."
+comes_back = "automatically"</pre>
+      </div>
+      <p class="art-note an-5"><svg class="art-arrow" width="48" height="38" viewBox="0 0 48 38" style="left:-44px;top:-6px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M40 4 C 30 10, 20 18, 10 32"/><path d="M8 21 L9 33 L20 30"/></svg>when in doubt, a rule says review</p>
+    </div>
   </section>
 
   <div class="doc">

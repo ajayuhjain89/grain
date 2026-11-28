@@ -21,6 +21,10 @@
 <script type="module" src="/main.js"></script>
 </head>
 <body class="inner">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
   <header>
     <a class="word" href="/">Grain<span>.</span></a>
     <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
@@ -28,9 +32,16 @@
 
   <main>
   <section class="doc-head">
+    <div class="dh-text">
     <div class="eyebrow">What's new</div>
     <h1>Every release, in plain words.</h1>
     <p class="lede">What changed in each version of Grain. Grain never checks for updates by itself, since it never goes online, so this page and <a href="https://github.com/ajayuhjain89/grain/releases" style="border-bottom:1.5px solid #C7853F;color:var(--ink)">GitHub's releases</a> are where to look.</p>
+    </div>
+    <div class="doc-art art-new" aria-hidden="true">
+      <div class="rel-note n1" data-sketch="71" data-r="6"><span class="tape"></span><b>0.2.1</b><p>an icon of its own, and a nicer installer</p></div>
+      <div class="rel-note n2" data-sketch="72" data-r="6"><span class="tape"></span><b>0.2.0</b><p>the first release: the map, suggestions, health and more</p></div>
+      <p class="art-note an-4">next: notarized by Apple</p>
+    </div>
   </section>
 
   <div class="doc">

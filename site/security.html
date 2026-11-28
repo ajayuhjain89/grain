@@ -21,6 +21,10 @@
 <script type="module" src="/main.js"></script>
 </head>
 <body class="inner">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="7" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2"></feDisplacementMap></filter>
+    <filter id="wash" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".018 .05" numOctaves="3" seed="3" result="n"></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="8" result="d"></feDisplacementMap><feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="11" result="m"></feTurbulence><feColorMatrix in="m" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 .35" result="ma"></feColorMatrix><feComposite in="d" in2="ma" operator="in"></feComposite></filter>
+  </svg>
   <header>
     <a class="word" href="/">Grain<span>.</span></a>
     <nav aria-label="Main"><a href="/how-it-works">How it works</a><a href="/security" aria-current="page">Security</a><a class="opt" href="/#try">Try it</a><a class="opt" href="https://github.com/ajayuhjain89/grain">GitHub</a><a class="dl" href="/#download" data-download>Download</a></nav>
@@ -28,9 +32,23 @@
 
   <main>
   <section class="doc-head">
+    <div class="dh-text">
     <div class="eyebrow">Security and privacy</div>
     <h1>What Grain can see, and what it does with it.</h1>
     <p class="lede">Grain asks for <b>Full Disk Access</b>, which lets it see every file on your Mac. That's a lot of trust to ask for. This page says exactly what Grain does with it, and links each claim to the code that does it, so you don't have to take our word for it.</p>
+    </div>
+    <div class="doc-art art-sec" aria-hidden="true">
+      <div class="fda" data-sketch="51" data-r="14">
+        <p class="fda-path">Privacy &amp; Security › <b>Full Disk Access</b></p>
+        <p class="fda-sub">Allow the apps below to see everything on your Mac.</p>
+        <div class="fda-row on"><img src="/img/grain-icon.png" alt="" width="34" height="34"><b>Grain</b><span class="tog"></span></div>
+        <div class="fda-row"><i></i><b>Terminal</b><span class="tog"></span></div>
+        <div class="fda-row"><i></i><b>Backup app</b><span class="tog"></span></div>
+        <p class="fda-minus">+ &nbsp;&minus;</p>
+      </div>
+      <p class="art-note an-1"><svg class="art-arrow" width="50" height="36" viewBox="0 0 50 36" style="left:-6px;top:-34px" fill="none" stroke="#8A5A2B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" filter="url(#wob)"><path d="M4 30 C 18 26, 32 18, 44 6"/><path d="M34 6 L45 5 L44 16"/></svg>you can switch it off here, any time</p>
+      <div class="art-tag" data-sketch="52" data-r="8"><b>reads</b> names &amp; sizes<br><b>sends</b> nothing, ever</div>
+    </div>
     <div class="facts">
       <div class="fact" data-sketch="21" data-r="12"><b>No network</b><span>Grain never connects to the internet. Not even to check for updates.</span></div>
       <div class="fact" data-sketch="22" data-r="12"><b>Trash only</b><span>It never deletes a file. Put Back always works.</span></div>
