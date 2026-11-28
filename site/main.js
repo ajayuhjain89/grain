@@ -330,7 +330,31 @@ async function loadStars() {
   });
 }
 
+function photoViewer() {
+  const dlg = document.querySelector("dialog.viewer");
+  if (!dlg || typeof dlg.showModal !== "function") return;
+  const big = dlg.querySelector("img");
+  let opener = null;
+  document.querySelectorAll(".ph-open").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const img = btn.querySelector("img");
+      opener = btn;
+      big.src = img.currentSrc || img.src;
+      big.alt = img.alt;
+      dlg.showModal();
+    });
+  });
+  // a click on the backdrop lands on the dialog itself, not on its image or button
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg) dlg.close();
+  });
+  dlg.addEventListener("close", () => {
+    if (opener) opener.focus();
+  });
+}
+
 fixScroll();
+photoViewer();
 sketchBoxes();
 startGrains();
 loadRelease();
