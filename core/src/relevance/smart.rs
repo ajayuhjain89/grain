@@ -41,6 +41,7 @@ use super::baseline::{
     MIN_REOPENED,
 };
 use super::features::{FeatureStore, FileFeatures, FileKey, SensitiveCategory};
+use super::floor::is_installer_name;
 use super::kind::{has_default_name, kind_of, KindGroup, Scope};
 use super::learn::{score, Learning};
 use super::sensitive::{judge, Sensitivity};
@@ -146,21 +147,11 @@ pub fn claimed_by(findings: &[Finding], rules: &RuleSet, overrides: &Overrides) 
         .collect()
 }
 
-fn extension(name: &str) -> Option<String> {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => Some(ext.to_ascii_lowercase()),
-        _ => None,
-    }
-}
-
 /// The smart group a candidate belongs to, if any.
 pub fn group_of(scope: &Scope, f: &FileFeatures, c: &Candidate) -> Option<SmartGroup> {
     let in_downloads = scope.in_download_dir(&f.path);
     let kind = c.group.kind;
-    if kind == KindGroup::Installers
-        && in_downloads
-        && matches!(extension(&f.name).as_deref(), Some("dmg" | "pkg"))
-    {
+    if kind == KindGroup::Installers && in_downloads && is_installer_name(&f.name) {
         return Some(SmartGroup::InstallersUsed);
     }
     match kind {

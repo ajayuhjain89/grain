@@ -7,6 +7,7 @@
 
 pub mod baseline;
 pub mod features;
+pub mod floor;
 pub mod ids;
 pub mod kind;
 pub mod learn;
