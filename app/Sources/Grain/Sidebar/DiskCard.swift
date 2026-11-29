@@ -39,6 +39,9 @@ struct DiskCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .onHover { hovered = $0 }
         .onTapGesture { model.selection = .disk }
+        // Where "Watching" went (the sidebar line shows only when something
+        // needs you).
+        .help(model.liveState == .watching ? "Grain is watching for changes" : "")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }

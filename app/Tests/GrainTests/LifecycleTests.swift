@@ -103,7 +103,7 @@ private func count(_ fake: FakeEngine, _ method: String) -> Int {
         let r = rig()
         await r.lifecycle.quit()
         let live = r.fake.calls.map(\.method).filter { ["saveNow", "recordSample", "flushHistory"].contains($0) }
-        #expect(live == ["saveNow", "recordSample", "flushHistory"])
+        #expect(live == ["recordSample", "flushHistory", "saveNow"], "the quick steps first; the save last, the one a short quit cuts")
         #expect(r.fake.live.samples == [.quit])
         #expect(r.fake.live.saves == 1 && r.fake.live.flushes == 1)
         // Nothing loaded: nothing to save.

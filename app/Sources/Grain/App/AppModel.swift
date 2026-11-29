@@ -612,9 +612,12 @@ final class AppModel {
     /// flush the history's write buckets, in that order.
     func prepareToQuit() async {
         guard hasIndex, let engine else { return }
-        do { try await engine.saveNow() } catch { report("couldn't save on quit", error) }
+        // The quick and lasting first (the day's sample, the history); the
+        // snapshot last: if the quit's time runs out it is the one cut short,
+        // and the next launch catches up from the previous one.
         do { try await engine.recordSample(reason: .quit) } catch { report("couldn't take the quit sample", error) }
         do { try await engine.flushHistory() } catch { report("couldn't flush the history", error) }
+        do { try await engine.saveNow() } catch { report("couldn't save on quit", error) }
     }
 
     // MARK: - launch

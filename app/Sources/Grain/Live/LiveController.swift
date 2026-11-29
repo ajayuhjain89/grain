@@ -51,12 +51,16 @@ struct LiveConfig {
     /// The folder the stream watches: the scanned volume's root.
     var root: String
     var calendar: Calendar
+    /// Stretch the gap after an expensive apply (`costFactor`), measured in
+    /// real time. Off in tests, whose fake clock and engine say nothing about
+    /// what an apply costs.
+    var adaptiveGap = false
 
     /// The real stream on the Data volume, `NSWorkspace`'s notifications.
     static func system() -> LiveConfig {
         LiveConfig(source: FSEventWatcher(), clock: SystemLiveClock(), sampler: FrontmostSampler(),
                    center: NSWorkspace.shared.notificationCenter, root: LiveController.volumeRoot,
-                   calendar: .autoupdatingCurrent)
+                   calendar: .autoupdatingCurrent, adaptiveGap: true)
     }
 }
 
@@ -125,7 +129,7 @@ final class LiveController {
     @ObservationIgnored private var pendingLastId: UInt64 = 0
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var lastApply: Date?
-    /// How long the last apply took, on the controller's clock.
+    /// How long the last apply took (real time; 0 unless `adaptiveGap`).
     @ObservationIgnored private(set) var lastApplyCost: TimeInterval = 0
     /// No window is open (`setIdle`): batches wait `idleBatchGap`.
     @ObservationIgnored private(set) var idle = false
@@ -313,14 +317,17 @@ final class LiveController {
         lastApply = config.clock.now
         let g = generation
         Task {
-            let started = config.clock.now
+            let started = ContinuousClock.now
             do {
                 let summary = try await engine.applyChanges(events: events, lastEventId: last)
                 applied(summary, current: g == generation)
             } catch {
                 FileHandle.standardError.write(Data("Grain: couldn't apply changes: \(error)\n".utf8))
             }
-            lastApplyCost = max(0, config.clock.now.timeIntervalSince(started))
+            if config.adaptiveGap {
+                let took = ContinuousClock.now - started
+                lastApplyCost = Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
+            }
             applying = false
             scheduleApply()
         }
