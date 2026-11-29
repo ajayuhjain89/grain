@@ -376,7 +376,12 @@ mod smart {
                 home: VIRTUAL_HOME,
                 now: NOW,
             });
-            annotate(&mut suggestions, &out);
+            let multipliers: HashMap<GroupKey, f64> = out
+                .groups
+                .values()
+                .map(|g| (g.clone(), learning.multiplier(g)))
+                .collect();
+            annotate(&mut suggestions, &out, &multipliers);
             drop(store_dir);
             Outcome {
                 index,
@@ -979,7 +984,11 @@ mod smart {
                 )
             })
             .collect();
-        let mut big = spec("Downloads/movie.mkv", from_disk(200, Some(91)), metadata_read());
+        let mut big = spec(
+            "Downloads/movie.mkv",
+            from_disk(200, Some(91)),
+            metadata_read(),
+        );
         big.bytes = 100_000_000;
         specs.push(big);
         let w = World::new(specs);
@@ -1035,6 +1044,73 @@ mod smart {
             assert!(!got.contains(&o.node(rel)), "{rel} must not be suggested");
         }
         assert!(o.protected().contains(&o.node(id)));
+    }
+
+    fn ai_group() -> GroupKey {
+        GroupKey {
+            kind: KindGroup::AiImages,
+            folder: full("Downloads"),
+        }
+    }
+
+    #[test]
+    fn keep_stretches_the_floor() {
+        let mut specs = ai_recorded();
+        let a = "Downloads/ChatGPT Image a.png";
+        let b = "Downloads/ChatGPT Image b.png";
+        specs.push(ai_img(a, from_disk(80, None)));
+        specs.push(ai_img(b, from_disk(130, None)));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        let o = w.run(&learning, &w.overrides());
+        assert_eq!(o.row("smart.ai_images").unwrap().items.len(), 2);
+        // One Keep: 0.8, the floor becomes 75 days.
+        learning.record(&ai_group(), Decision::Keep);
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.ai_images").unwrap();
+        assert_eq!(row.items.len(), 2);
+        assert!(row.reason.contains("in 75 days."), "{}", row.reason);
+        // Three Keeps: 0.512, 117 days.
+        learning.record(&ai_group(), Decision::Keep);
+        learning.record(&ai_group(), Decision::Keep);
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.ai_images").unwrap();
+        assert_eq!(row_nodes(row), HashSet::from([o.node(b)]));
+        assert!(row.reason.contains("in 117 days."), "{}", row.reason);
+    }
+
+    #[test]
+    fn trash_never_shortens_the_floor() {
+        let mut specs = ai_recorded();
+        let young = "Downloads/ChatGPT Image y.png";
+        let old = "Downloads/ChatGPT Image o.png";
+        specs.push(ai_img(young, from_disk(50, None)));
+        specs.push(ai_img(old, from_disk(61, None)));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        for _ in 0..3 {
+            learning.record(&ai_group(), Decision::Trash);
+        }
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.ai_images").unwrap();
+        assert_eq!(row_nodes(row), HashSet::from([o.node(old)]));
+        assert!(row.reason.contains("in 60 days."), "{}", row.reason);
+    }
+
+    #[test]
+    fn hidden_beats_stretch() {
+        let mut specs = ai_recorded();
+        specs.push(ai_img(
+            "Downloads/ChatGPT Image z.png",
+            from_disk(300, None),
+        ));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        for _ in 0..4 {
+            learning.record(&ai_group(), Decision::Keep);
+        }
+        let o = w.run(&learning, &w.overrides());
+        assert!(o.row("smart.ai_images").is_none());
     }
 
     #[test]

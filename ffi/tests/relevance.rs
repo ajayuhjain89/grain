@@ -998,3 +998,60 @@ fn a_page_built_on_an_out_of_date_layer_says_a_newer_one_is_coming() {
     let after = assert_row_matches_detail(&w, SMART_SHOTS);
     assert_eq!(after.item_count, before.item_count + 1);
 }
+
+/// An AI image in `~/Downloads` (design 2026-11-29, fixed-rule floor).
+fn ai(rel: &str, usage: UsageRec) -> Spec {
+    Spec {
+        rel: rel.into(),
+        usage,
+        meta: MetaRec {
+            content_type: "public.png".into(),
+            ..MetaRec::default()
+        },
+        content: Some(clean_image()),
+    }
+}
+
+/// Never opened, arrived `added` days ago, read by the fallback.
+fn arrived(added: i64) -> UsageRec {
+    UsageRec {
+        date_added: Some(days_ago(added)),
+        fallback: true,
+        ..UsageRec::default()
+    }
+}
+
+#[test]
+fn cached_floor_items_drop_after_keep() {
+    const SMART_AI: &str = "smart.ai_images";
+    // Five opened recently: the kind records use, no window is learned.
+    let mut specs: Vec<Spec> = (0..5)
+        .map(|i| {
+            ai(
+                &format!("Downloads/ChatGPT Image r{i}.png"),
+                from_disk(20, 10),
+            )
+        })
+        .collect();
+    for i in 0..3 {
+        specs.push(ai(
+            &format!("Downloads/ChatGPT Image k{i}.png"),
+            arrived(80),
+        ));
+    }
+    specs.push(ai("Downloads/ChatGPT Image mid.png", arrived(100)));
+    specs.push(ai("Downloads/ChatGPT Image old.png", arrived(130)));
+    let w = World::new(&specs, &[]);
+    w.ingest(&specs);
+    let e = &w.engine;
+    let items = w.items(SMART_AI);
+    assert_eq!(items.len(), 5, "{items:?}");
+    // Three Keeps on its group: the floor stretches from 60 to 117 days.
+    for it in items.iter().filter(|i| i.name.contains(" k")) {
+        e.keep(it.key.clone()).unwrap();
+    }
+    let names: Vec<String> = w.items(SMART_AI).into_iter().map(|i| i.name).collect();
+    assert_eq!(names, ["ChatGPT Image old.png"]);
+    let row = w.row(SMART_AI).unwrap();
+    assert!(row.reason.contains("in 117 days."), "{}", row.reason);
+}

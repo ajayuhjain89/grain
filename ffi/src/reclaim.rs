@@ -504,9 +504,12 @@ fn build(
     // in the background.
     let smart = crate::relevance::smart_for_build(shared, loaded, content, &base);
     let stale = smart.key.version != content.version;
-    let smart_findings = {
+    let (smart_findings, multipliers) = {
         let learning = lock(&r.relevance.learning);
-        smart.findings(index, stale, &learning)
+        (
+            smart.findings(index, stale, &learning),
+            smart.multipliers(&learning),
+        )
     };
     let state = lock(&r.overrides);
     let cx = junk::Context {
@@ -550,7 +553,7 @@ fn build(
         home: &base.home,
         now: content.now,
     });
-    grain_core::relevance::smart::annotate(&mut suggestions, &smart.out);
+    grain_core::relevance::smart::annotate(&mut suggestions, &smart.out, &multipliers);
     let epoch = state.epoch;
     let protected_count = smart.protected_count(index, &state.overrides);
     drop(state);
