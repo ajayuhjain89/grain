@@ -482,17 +482,14 @@ pub fn candidates(
         let w = b.window(&group);
         // No learned window: a throwaway kind waits a fixed floor instead
         // of twice the 180-day default (design 2026-11-29).
-        let floor = if w.fallback {
-            floor_for(
-                kind,
-                &f.name,
-                f.key.size,
-                scope.in_download_dir(&f.path),
-                c.last_use.is_none(),
-            )
-        } else {
-            None
-        };
+        let throwaway = floor_for(
+            kind,
+            &f.name,
+            f.key.size,
+            scope.in_download_dir(&f.path),
+            c.last_use.is_none(),
+        );
+        let floor = if w.fallback { throwaway } else { None };
         // An installer's job is done once used, and its reason never claims
         // an open Grain didn't see: no proof that its kind records use.
         let needs_record = !(floor.is_some() && kind == KindGroup::Installers);
@@ -529,9 +526,11 @@ pub fn candidates(
             None => {
                 // Never opened: only with proof from its own kind and
                 // folder (its group). That proof keeps it Medium on the
-                // 180-day window too (user decision D1, 2026-11-14). A
-                // floor's reason says only what Grain saw, so it needs none.
-                if floor.is_none() && b.used_after(&group, added) < PROOF {
+                // 180-day window too (user decision D1, 2026-11-14).
+                // A throwaway kind needs none on a learned window either:
+                // with Spotlight off, later opens are too rare to prove it
+                // (ruling, M5 part 1 Task 6); `recorded` still holds.
+                if throwaway.is_none() && b.used_after(&group, added) < PROOF {
                     continue;
                 }
                 (now - added, true, Confidence::Medium)
@@ -798,6 +797,21 @@ mod tests {
     }
 
     #[test]
+    fn floor_kind_needs_no_proof_on_a_learned_window() {
+        // A learned 18-day window (past 36 days) from 20 reopened
+        // screenshots, all opened long before `never` arrived: no proof for
+        // it, yet a screenshot is a throwaway kind (ruling, Task 6).
+        let mut files: Vec<FileFeatures> = history(20, |i| i as i64 + 1);
+        let never = disk_shot("Documents/Screenshot n.png", 100, None);
+        files.push(never.clone());
+        let (b, c) = run(&files);
+        assert!(!b.window(&docs()).fallback);
+        let hit = find(&c, &never).expect("a never-opened screenshot past 36 days");
+        assert_eq!(hit.floor, None);
+        assert!(hit.never_opened);
+    }
+
+    #[test]
     fn often_opened_never_floor() {
         let mut files = recorded(ai);
         let mut f = disk("Downloads/ChatGPT Image often.png", 400, Some(200), 1000);
@@ -870,15 +884,19 @@ mod tests {
     fn never_opened_needs_five_later_opens_in_group() {
         // 20 files with history, added 400 days ago, last used 390 days ago.
         // The never-opened file arrived 380 days ago: none of them is later.
-        let base = history(20, |_| 10);
-        let never = shot("Documents/Screenshot n.png", 380, &[]);
+        let base: Vec<FileFeatures> = history(20, |_| 10).into_iter().map(pdf).collect();
+        let never = pdf(shot("Documents/Screenshot n.png", 380, &[]));
         for later in [4usize, 5] {
             let mut files = base.clone();
             files.push(never.clone());
             // Files opened after the never-opened one arrived (once, 100
             // days ago, after being added 200 days ago).
             for i in 0..later {
-                files.push(shot(&format!("Documents/Screenshot l{i}.png"), 105, &[100]));
+                files.push(pdf(shot(
+                    &format!("Documents/Screenshot l{i}.png"),
+                    105,
+                    &[100],
+                )));
             }
             let (_, c) = run(&files);
             let hit = find(&c, &never);
@@ -893,10 +911,14 @@ mod tests {
         }
         // Proof in another folder doesn't count.
         let mut files = base.clone();
-        let elsewhere = shot("Desktop/Screenshot n.png", 380, &[]);
+        let elsewhere = pdf(shot("Desktop/Screenshot n.png", 380, &[]));
         files.push(elsewhere.clone());
         for i in 0..5 {
-            files.push(shot(&format!("Documents/Screenshot l{i}.png"), 200, &[100]));
+            files.push(pdf(shot(
+                &format!("Documents/Screenshot l{i}.png"),
+                200,
+                &[100],
+            )));
         }
         let (_, c) = run(&files);
         assert!(find(&c, &elsewhere).is_none());
@@ -989,14 +1011,14 @@ mod tests {
 
     #[test]
     fn no_usage_signals_is_never_a_candidate() {
-        let mut files = history(20, |_| 5);
+        let mut files: Vec<FileFeatures> = history(20, |_| 5).into_iter().map(pdf).collect();
         // No usage at all, however old.
-        let mut bare = shot("Documents/Screenshot bare.png", 3000, &[]);
+        let mut bare = pdf(shot("Documents/Screenshot bare.png", 3000, &[]));
         bare.usage = Usage::default();
         // A date added only, no proof of recording (history used long ago).
-        let added_only = shot("Documents/Screenshot a.png", 100, &[]);
+        let added_only = pdf(shot("Documents/Screenshot a.png", 100, &[]));
         // Opened (a count) but Spotlight gave no date: unknown, not unused.
-        let mut counted = shot("Documents/Screenshot c.png", 3000, &[]);
+        let mut counted = pdf(shot("Documents/Screenshot c.png", 3000, &[]));
         counted.usage.use_count = Some(1);
         files.extend([bare.clone(), added_only.clone(), counted.clone()]);
         let (_, c) = run(&files);
@@ -1006,7 +1028,11 @@ mod tests {
         // Even with proof of recording, a missing date added is no
         // candidate, and a count without dates isn't "never opened".
         for i in 0..6 {
-            files.push(shot(&format!("Documents/Screenshot l{i}.png"), 30, &[20]));
+            files.push(pdf(shot(
+                &format!("Documents/Screenshot l{i}.png"),
+                30,
+                &[20],
+            )));
         }
         let (_, c) = run(&files);
         assert!(find(&c, &bare).is_none());
@@ -1193,17 +1219,21 @@ mod tests {
 
     #[test]
     fn fallback_never_opened_still_needs_its_proof() {
-        let base: Vec<FileFeatures> = history(20, |_| 10).into_iter().map(from_disk).collect();
-        let never = from_disk(shot("Documents/Screenshot n.png", 380, &[]));
+        let base: Vec<FileFeatures> = history(20, |_| 10)
+            .into_iter()
+            .map(pdf)
+            .map(from_disk)
+            .collect();
+        let never = from_disk(pdf(shot("Documents/Screenshot n.png", 380, &[])));
         for later in [4usize, 5] {
             let mut files = base.clone();
             files.push(never.clone());
             for i in 0..later {
-                files.push(from_disk(shot(
+                files.push(from_disk(pdf(shot(
                     &format!("Documents/Screenshot l{i}.png"),
                     105,
                     &[100],
-                )));
+                ))));
             }
             let (_, c) = run(&files);
             match find(&c, &never) {
@@ -1217,24 +1247,24 @@ mod tests {
         }
         // Neither date: unknown, never a candidate, however much proof.
         let mut files = base.clone();
-        let mut bare = from_disk(shot("Documents/Screenshot bare.png", 3000, &[]));
+        let mut bare = from_disk(pdf(shot("Documents/Screenshot bare.png", 3000, &[])));
         bare.usage.date_added = None;
         files.push(bare.clone());
         for i in 0..6 {
-            files.push(from_disk(shot(
+            files.push(from_disk(pdf(shot(
                 &format!("Documents/Screenshot l{i}.png"),
                 30,
                 &[20],
-            )));
+            ))));
         }
         let (_, c) = run(&files);
         assert!(find(&c, &bare).is_none());
         // Impossible dates spoil a fallback file too.
-        let mut before = from_disk(shot("Documents/Screenshot b.png", 100, &[]));
+        let mut before = from_disk(pdf(shot("Documents/Screenshot b.png", 100, &[])));
         before.usage.last_used = Some(NOW - days(300));
-        let mut placeholder = from_disk(shot("Documents/Screenshot p.png", 400, &[]));
+        let mut placeholder = from_disk(pdf(shot("Documents/Screenshot p.png", 400, &[])));
         placeholder.usage.last_used = Some(315_532_800);
-        let mut future = from_disk(shot("Documents/Screenshot f.png", 400, &[]));
+        let mut future = from_disk(pdf(shot("Documents/Screenshot f.png", 400, &[])));
         future.usage.last_used = Some(NOW + days(3));
         files.extend([before.clone(), placeholder.clone(), future.clone()]);
         let (_, c) = run(&files);
@@ -1261,9 +1291,13 @@ mod tests {
                 f.usage.fallback = fallback;
                 f
             };
-            let base: Vec<FileFeatures> = history(20, |_| 10).into_iter().map(disk).collect();
+            let base: Vec<FileFeatures> =
+                history(20, |_| 10).into_iter().map(pdf).map(disk).collect();
             // Stamped 30 s after it arrived 380 days ago, never opened since.
-            let arrived = disk(stamped(shot("Documents/Screenshot n.png", 380, &[]), 30));
+            let arrived = disk(stamped(
+                pdf(shot("Documents/Screenshot n.png", 380, &[])),
+                30,
+            ));
             // Without proof it is no candidate: the stamp is no open, so the
             // never-opened rule applies.
             let mut files = base.clone();
@@ -1276,20 +1310,20 @@ mod tests {
             // Stamps on other files are no proof either.
             for i in 0..6 {
                 files.push(disk(stamped(
-                    shot(&format!("Documents/Screenshot s{i}.png"), 105, &[]),
+                    pdf(shot(&format!("Documents/Screenshot s{i}.png"), 105, &[])),
                     -60,
                 )));
             }
             let (b, c) = run(&files);
             assert!(find(&c, &arrived).is_none(), "stamps prove nothing");
-            assert_eq!(b.window(&docs()).days, 10, "stamps shape no window");
+            assert_eq!(b.window(&pdfs()).days, 10, "stamps shape no window");
             // With 5 real opens after it arrived, it is a never-opened file.
             for i in 0..5 {
-                files.push(disk(shot(
+                files.push(disk(pdf(shot(
                     &format!("Documents/Screenshot l{i}.png"),
                     105,
                     &[100],
-                )));
+                ))));
             }
             let (_, c) = run(&files);
             let hit = find(&c, &arrived).expect("proof makes it a candidate");
@@ -1298,11 +1332,14 @@ mod tests {
             assert_eq!(hit.idle, days(380), "idle counts from arrival");
             assert_eq!(
                 hit.reason,
-                "You usually stop opening screenshots after 10 days. This one arrived 1 year ago, not opened since."
+                "You usually stop opening documents after 10 days. This one arrived 1 year ago, not opened since."
             );
             assert!(!hit.reason.contains("You last opened"));
             // 121 s after arrival is an open.
-            let opened = disk(stamped(shot("Documents/Screenshot o.png", 380, &[]), 121));
+            let opened = disk(stamped(
+                pdf(shot("Documents/Screenshot o.png", 380, &[])),
+                121,
+            ));
             files.push(opened.clone());
             let (_, c) = run(&files);
             let hit = find(&c, &opened).expect("an open at 121 s");
