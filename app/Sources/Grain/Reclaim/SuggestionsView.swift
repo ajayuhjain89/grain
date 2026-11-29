@@ -249,7 +249,7 @@ struct SuggestionsList: View {
                 }
             }
             .scrollTargetLayout()
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(Motion.Rows.animation, value: Self.signature(reclaim))
@@ -468,10 +468,10 @@ struct SuggestionGroups {
     }
 
     /// The card's note beside its title.
-    static func note(_ safety: SafetyLevel) -> String {
+    static func note(_ safety: SafetyLevel) -> String? {
         switch safety {
         case .safe: "Nothing breaks"
-        case .review: "You decide what goes"
+        case .review: nil // "Review first" already says you decide
         }
     }
 

@@ -4,8 +4,8 @@ import SwiftUI
 
 /// A finding's evidence chart (mockup `evDocker`, `evSlack`), 220 × 74 pt:
 /// weekly bars in a neutral colour with this week amber against a dashed
-/// "Usual week" line, or a daily line with a soft fill and a green dot on
-/// each day Grain cleaned; the first and last labels underneath.
+/// "Usual week" line, or a daily line with a soft fill and a dashed rule
+/// on each day Grain cleaned; the first and last labels underneath.
 struct FindingChartView: View {
     let chart: FindingChart
     /// What it shows, for VoiceOver ("Weekly growth, last 12 weeks").
@@ -49,37 +49,57 @@ struct FindingChartView: View {
     /// The line's colour (mockup `--c4`).
     private var lineColour: Color { Color(nsColor: ActivityStyle.rgba(3, theme: theme).nsColor) }
 
+    @ViewBuilder private var baselineText: some View {
+        if let label = chart.baselineLabel {
+            Text(label).auditText()
+                .font(.system(size: 10))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    /// Whether the usual-week line is drawn: only when it is at least a
+    /// fifth of the plot's height, clear of the minimum bar.
+    nonisolated static func showsRule(_ chart: FindingChart) -> Bool {
+        guard let baseline = chart.baseline else { return false }
+        return Double(baseline) >= domain(chart).upperBound * 0.2
+    }
+
     /// The y range: from 0 (or the lowest bar) to a little over the highest
     /// bar or the baseline.
     static func domain(_ chart: FindingChart) -> ClosedRange<Double> {
         let values = chart.points.map { Double($0.bytes) } + (chart.baseline.map { [Double($0)] } ?? [])
         let low = min(0, values.min() ?? 0)
         let high = max(values.max() ?? 1, 1)
-        return low...(high + (high - low) * 0.08)
+        // A line with a labelled cleanup keeps the top fifth for the label.
+        let room = chart.kind == .dailyLine && chart.points.contains { $0.marker != nil } ? 0.28 : 0.08
+        return low...(high + (high - low) * room)
     }
 
     private var bars: some View {
         let points = Array(chart.points.enumerated())
         return Chart {
             ForEach(points, id: \.offset) { i, p in
-                BarMark(x: .value("Week", i), y: .value("Bytes", Double(p.bytes)), width: 13)
+                // Never thinner than 8% of the plot, so a usual week reads as a bar
+                // and not as part of the dashed line.
+                BarMark(x: .value("Week", i), yStart: .value("Base", 0),
+                        yEnd: .value("Bytes", max(Double(p.bytes), Self.domain(chart).upperBound * 0.08)), width: 13)
                     .foregroundStyle(p.highlight ? HealthStyle.amber(scheme) : neutral)
                     .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
             }
-            if let baseline = chart.baseline {
+            // The usual-week line only where it stands clear of the bars; when
+            // the usual week is a sliver of this one, the short bars already
+            // show it and the label sits in the empty space above them.
+            if let baseline = chart.baseline, Self.showsRule(chart) {
                 RuleMark(y: .value("Usual week", Double(baseline)))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(Tokens.ink3)
-                    .annotation(position: .top, alignment: .leading, spacing: 2) {
-                        if let label = chart.baselineLabel {
-                            Text(label).auditText()
-                                .font(.system(size: 10))
-                                .foregroundStyle(Tokens.ink3)
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                    }
+                    .annotation(position: .top, alignment: .leading, spacing: 2) { baselineText }
             }
+        }
+        .overlay(alignment: .topLeading) {
+            if !Self.showsRule(chart) { baselineText.padding(.top, 2) }
         }
         .chartXScale(domain: -0.6...(Double(max(chart.points.count, 1)) - 0.4))
         .chartYScale(domain: Self.domain(chart))
@@ -101,14 +121,11 @@ struct FindingChartView: View {
                     .lineStyle(StrokeStyle(lineWidth: 1.8, lineJoin: .round))
                     .interpolationMethod(.linear)
             }
-            ForEach(points.filter { $0.element.marker != nil }, id: \.offset) { i, p in
-                PointMark(x: .value("Day", i), y: .value("Bytes", Double(p.bytes)))
-                    .symbol {
-                        Circle()
-                            .fill(SafetyTint.color(.safe, scheme))
-                            .overlay(Circle().strokeBorder(ReclaimStyle.well, lineWidth: 1.5))
-                            .frame(width: 9, height: 9)
-                    }
+            // A cleanup: a thin dashed rule on its day, like a note on a printout.
+            ForEach(points.filter { $0.element.marker != nil }, id: \.offset) { i, _ in
+                RuleMark(x: .value("Day", i))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
             }
         }
         .chartXScale(domain: 0...Double(max(chart.points.count - 1, 1)))
@@ -117,7 +134,7 @@ struct FindingChartView: View {
         .chartYAxis(.hidden)
         .chartLegend(.hidden)
         .chartOverlay { proxy in
-            // Each marker's label just right of its dot (mockup: "Cleaned").
+            // Each cleanup's label at the top, beside its rule.
             GeometryReader { geo in
                 let frame = proxy.plotFrame.map { geo[$0] } ?? .zero
                 ForEach(points.filter { $0.element.marker != nil }, id: \.offset) { i, p in
@@ -127,12 +144,19 @@ struct FindingChartView: View {
                             .foregroundStyle(Tokens.ink3)
                             .lineLimit(1)
                             .fixedSize()
-                            .position(x: frame.minX + at.x + 8 + Self.labelHalfWidth(p.marker ?? ""),
-                                      y: frame.minY + min(at.y, frame.height - 8) - 2)
+                            .position(x: frame.minX + Self.labelX(rule: at.x, width: frame.width,
+                                                                  half: Self.labelHalfWidth(p.marker ?? "")),
+                                      y: frame.minY + 6)
                     }
                 }
             }
         }
+    }
+
+    /// The label's centre: just right of its rule, or left of it when the
+    /// rule is near the right edge.
+    nonisolated static func labelX(rule: CGFloat, width: CGFloat, half: CGFloat) -> CGFloat {
+        rule + 4 + half * 2 <= width ? rule + 4 + half : rule - 4 - half
     }
 
     /// Half a 10 pt label's width, roughly, to set it beside its dot.

@@ -585,7 +585,7 @@ extension WindowRenderTests {
             }
             let f = DetailFooter(state: d)
             #expect(!f.actionEnabled)
-            #expect(f.freesLine == "Frees Zero KB")
+            #expect(f.freesLine == "Frees nothing")
             #expect(f.tickedLine == "0 of 3 ticked")
             // The action does nothing: no plan, no sheet, nothing moved.
             await r.model.act()
@@ -595,7 +595,7 @@ extension WindowRenderTests {
             #expect(r.mover.calls.isEmpty)
             let (strings, _) = await shownStrings(detailView(r), size: CGSize(width: 1052, height: 700),
                                                   name: "suggestion-detail-nothing")
-            #expect(strings.contains("Frees Zero KB"))
+            #expect(strings.contains("Frees nothing"))
         }
 
         @Test func backReturnsToTheListAtTheSameScroll() async {
@@ -787,7 +787,7 @@ extension WindowRenderTests {
             #expect(strings.contains("Nothing breaks"))
             #expect(strings.contains("Comes back if you need it"))
             #expect(strings.contains("Gone for good"))
-            #expect(strings.contains("Run…"), "a command rule runs, it isn't trashed")
+            #expect(strings.contains("Run command…"), "a command rule runs, it isn't trashed")
             // Over the engine's junk (no "Gone for good" rule), two tiers.
             let rig = ReclaimRig()
             await rig.reclaim.reload()
@@ -960,7 +960,7 @@ extension WindowRenderTests {
             r.app.trash?.answer(false)
             await run.value
             #expect(r.mover.calls.isEmpty)
-            // A command rule's "Run…" asks for the command sheet, every item.
+            // A command rule's "Run command…" asks for the command sheet, every item.
             let docker = model.rules.first { $0.id == "docker.unused_images" }!
             model.run(docker)
             #expect(model.commandRequest?.items == ["postgres:15", "node:18-bullseye", "grain-dev"])
@@ -1039,7 +1039,7 @@ extension WindowRenderTests {
             let (strings, _) = await shownStrings(SystemDataScreen(reclaim: r.reclaim, windowWidth: 1280),
                                                   size: CGSize(width: 1280, height: 900), name: "system-data-managed")
             // Once, on the group, not on every row.
-            #expect(strings.contains(SystemGroup.shrinksOnItsOwn.note))
+            #expect(strings.contains(SystemGroup.shrinksOnItsOwn.title))
             #expect(!strings.contains("macOS frees this"))
             #expect(strings.contains("Swap"))
             // Only beside the managed item, and never a "you could free".

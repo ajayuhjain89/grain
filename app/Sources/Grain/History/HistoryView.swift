@@ -136,7 +136,7 @@ struct HistoryPage: View {
                     .padding(.bottom, 28)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }

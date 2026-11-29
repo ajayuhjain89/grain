@@ -23,7 +23,7 @@ enum SettingsTab: String, Hashable, Sendable, CaseIterable {
         case .general: "gearshape"
         case .scanning: "dot.radiowaves.left.and.right"
         case .appearance: "paintpalette"
-        case .cleanup: "sparkles"
+        case .cleanup: "trash"
         case .notifications: "bell.badge"
         case .categories: "square.grid.2x2"
         }

@@ -1,3 +1,4 @@
+import AppKit
 import Charts
 import SwiftUI
 @preconcurrency import GrainFFI
@@ -69,7 +70,7 @@ struct GrowthPage: View {
                         .padding(.vertical, 6)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -85,15 +86,16 @@ struct GrowthPage: View {
             shares: [HeroShare(bytes: used, colour: Tokens.accent)], total: capacity,
             label: "Used on \(disk?.name ?? "Macintosh HD")", headline: ByteFormat.string(used, binary: binary),
             key: {
-                if model.notEnoughHistory {
-                    KeyChip(dot: AnyShapeStyle(HealthStyle.amber(scheme)), title: "Since the last scan",
-                            value: GrowthModel.signed(growth.change, binary: binary))
-                } else {
-                    KeyChip(dot: AnyShapeStyle(HealthStyle.amber(scheme)), title: growth.change < 0 ? "Shrank" : "Grew",
-                            value: GrowthModel.changeLine(growth, range: model.range, binary: binary))
-                    if freed > 0 {
-                        KeyChip(dot: AnyShapeStyle(SafetyTint.color(.safe, scheme)), title: "Freed with Grain",
-                                value: ByteFormat.string(freed, binary: binary))
+                // Plain figures, like Storage Health's (option A).
+                HStack(alignment: .top, spacing: 28) {
+                    if model.notEnoughHistory {
+                        HeroFact(value: GrowthModel.signed(growth.change, binary: binary), label: "since the last scan")
+                    } else {
+                        HeroFact(value: GrowthModel.signed(growth.change, binary: binary),
+                                 label: (growth.change < 0 ? "shrank" : "grew") + " in " + GrowthModel.span(model.range))
+                        if freed > 0 {
+                            HeroFact(value: ByteFormat.string(freed, binary: binary), label: "freed with Grain")
+                        }
                     }
                 }
             },
@@ -249,11 +251,16 @@ struct SinceCard: View {
     let dismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            SymbolTile(symbol: "chart.line.uptrend.xyaxis", fill: AnyShapeStyle(Tokens.accentFill), size: 20)
+        // A quiet line (2026-11-29), like Storage Health's notification offer:
+        // it was a blue banner that outweighed the page it introduces.
+        HStack(spacing: 8) {
+            Image(systemName: "chart.line.uptrend.xyaxis")
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
+                .accessibilityHidden(true)
             Text(line).auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button(action: dismiss) {
@@ -267,8 +274,7 @@ struct SinceCard: View {
             .accessibilityLabel("Dismiss")
             .help("Dismiss")
         }
-        .padding(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 12))
-        .background(Tokens.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 2)
         .accessibilityElement(children: .contain)
     }
 }
@@ -408,12 +414,32 @@ struct GrowthRowView: View {
             }
         case .folder:
             OwnerIconView(bundleId: row.bundleId, path: row.path) {
-                SymbolTile(symbol: "folder.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 32)
+                SymbolTile(symbol: "folder.fill", fill: AnyShapeStyle(Tokens.accent), size: 32)
             }
         case .app:
+            // An owner without an app of its own ("Caches", "You", "Other
+            // apps") gets a quiet symbol for what it is, not a blank app tile.
             OwnerIconView(bundleId: row.bundleId, path: row.path) {
-                SymbolTile(symbol: "app.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 32)
+                if row.key.contains(".") {
+                    // An app that isn't installed here: macOS's own generic app icon.
+                    Image(nsImage: NSWorkspace.shared.icon(for: .applicationBundle))
+                        .resizable().frame(width: 32, height: 32).accessibilityHidden(true)
+                } else {
+                    SymbolTile(symbol: Self.ownerSymbol(row.name), fill: AnyShapeStyle(Tokens.ink3), size: 32)
+                }
             }
+        }
+    }
+
+    /// The symbol for an owner with no app icon of its own.
+    nonisolated static func ownerSymbol(_ name: String) -> String {
+        switch name {
+        case "You": "person.fill"
+        case "Caches": "archivebox.fill"
+        case "Your projects": "hammer.fill"
+        case "Developer tools": "wrench.and.screwdriver.fill"
+        case "Everything else", "Other apps": "square.grid.2x2.fill"
+        default: "folder.fill"
         }
     }
 
@@ -491,7 +517,8 @@ struct GrowthChart: View {
                 RuleMark(y: .value("Capacity", cap))
                     .foregroundStyle(Tokens.ink3)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .annotation(position: .top, alignment: .leading, spacing: 2) {
+                    // Under the line, inside the plot: the plot clips what lies outside it.
+                    .annotation(position: .bottom, alignment: .leading, spacing: 3) {
                         Text("Capacity, \(ByteFormat.string(capacity, binary: binary))").auditText()
                             .font(.system(size: 10))
                             .foregroundStyle(Tokens.ink3)
@@ -522,12 +549,15 @@ struct GrowthChart: View {
             }
         }
         .chartYScale(domain: domain)
+        // A day outside the range (another disk, a resized volume) stays
+        // inside the plot instead of drawing over the page.
+        .chartPlotStyle { $0.clipped() }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
                 AxisGridLine().foregroundStyle(Tokens.line)
                 AxisValueLabel {
                     if let v = value.as(Double.self) {
-                        Text("\(Int(v.rounded()))").font(.system(size: 10)).foregroundStyle(Tokens.ink3)
+                        Text("\(Int(v.rounded())) GB").font(.system(size: 10)).foregroundStyle(Tokens.ink3)
                     }
                 }
             }

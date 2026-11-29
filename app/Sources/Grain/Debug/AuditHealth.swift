@@ -120,8 +120,7 @@ enum AuditHealth: String, CaseIterable, Sendable {
                 chart: dockerChart, bundleId: "com.docker.docker"),
             FindingInfo(
                 id: "c1", kind: .cacheComesBack, title: "Slack's cache keeps coming back",
-                explanation: "Grain cleaned 2.6 GB on 14 November, and it was back to 2.2 GB within 9 days. Slack "
-                    + "makes it again as you use it.",
+                explanation: "Its app recreates it as you use it, so cleaning it again won't last.",
                 evidence: [
                     FindingEvidence(label: "Cleaned", value: "2.6 GB", source: .cleanupHistory,
                                     window: "14 November"),

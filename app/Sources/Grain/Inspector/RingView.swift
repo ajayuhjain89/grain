@@ -235,49 +235,129 @@ struct DonutChart: View {
         Geometry.regular.style.frame + Geometry.regular.spacing + legendMinWidth <= width ? .regular : .compact
     }
 
+    // The inspector's breakdown (design 2026-11-29, option A): the total and
+    // what it is, one thin bar, and a plain legend of name and size. One ring
+    // per page is the page's own; a second ring here read as a dashboard.
     var body: some View {
         let theme: ThemeID = colorScheme == .dark ? .dark : .light
-        ViewThatFits(in: .horizontal) {
-            chart(.regular, legendMinWidth: Self.legendMinWidth, theme: theme)
-            chart(.compact, legendMinWidth: 0, theme: theme)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(value).auditText()
+                    .font(.system(size: 20, weight: .semibold))
+                    .monospacedDigit()
+                    .tracking(-0.4)
+                    .foregroundStyle(Tokens.ink)
+                    .fixedSize()
+                Text(caption).auditText(allowsTruncation: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+            }
+            PanelBar(parts: legend.map { (colour(of: $0, theme), $0.bytes) })
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+            ForEach(legend) { item in
+                PanelLegendRow(colour: colour(of: item, theme), name: item.name,
+                               value: ByteFormat.string(item.bytes, binary: binary))
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
     }
 
-    private func chart(_ geometry: Geometry, legendMinWidth: CGFloat, theme: ThemeID) -> some View {
-        HStack(alignment: .center, spacing: geometry.spacing) {
-            RingView(arcs: arcs, style: geometry.style, theme: theme, accessibilityLabel: accessibilityLabel) {
-                RingCentre(value: value, caption: caption, size: 22)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(legend) { item in
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            InspectorSwatch(colour: item.isRest ? Tokens.rgba(.line2, theme: theme)
-                                : item.colour ?? Ring.fill(item.category, tone: item.tone, theme: theme,
-                                                           safety: item.safety))
-                                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
-                            Text(item.name).auditText(allowsTruncation: true)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Tokens.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .help(item.name)
-                        }
-                        Text(ByteFormat.string(item.bytes, binary: binary)).auditText()
-                            .font(.system(size: 14, weight: .semibold))
-                            .monospacedDigit()
-                            .tracking(-0.28)
-                            .foregroundStyle(Tokens.ink)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.leading, 14)
-                    }
+    private func colour(of item: Ring.LegendItem, _ theme: ThemeID) -> RGBA {
+        item.isRest ? Tokens.rgba(.line2, theme: theme)
+            : item.colour ?? Ring.fill(item.category, tone: item.tone, theme: theme, safety: item.safety)
+    }
+}
+
+/// A thin bar split into parts by size, each in its colour, with hairline
+/// gaps between them.
+struct PanelBar: View {
+    let parts: [(RGBA, UInt64)]
+    var height: CGFloat = 8
+
+    var body: some View {
+        GeometryReader { geo in
+            let shown = parts.filter { $0.1 > 0 }
+            let total = Double(shown.reduce(UInt64(0)) { $0.saturatingAdd($1.1) })
+            let gaps = CGFloat(max(shown.count - 1, 0)) * 2
+            HStack(spacing: 2) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, part in
+                    Rectangle()
+                        .fill(Color(nsColor: part.0.nsColor))
+                        .frame(width: total > 0
+                            ? max(2, (geo.size.width - gaps) * CGFloat(Double(part.1) / total)) : 0)
                 }
             }
-            .frame(minWidth: legendMinWidth, maxWidth: Self.legendMaxWidth, alignment: .leading)
-            .accessibilityHidden(true)
+            .frame(width: geo.size.width, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: height / 2, style: .continuous))
         }
+        .frame(height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A legend row: a small square swatch, the name, and its size on the right.
+struct PanelLegendRow: View {
+    let colour: RGBA
+    let name: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Color(nsColor: colour.nsColor))
+                .frame(width: 8, height: 8)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
+            Text(name).auditText(allowsTruncation: true)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Tokens.ink2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(name)
+            Spacer(minLength: 8)
+            Text(value).auditText()
+                .font(.system(size: 12.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Tokens.ink)
+                .fixedSize()
+        }
+        .padding(.vertical, 3.5)
+    }
+}
+
+/// A plain fact row of the inspector: the label in `ink2`, the value in
+/// medium weight (amber when it flags something), a hairline above every
+/// row but the first of its group. The detail, if any, shows on hover.
+struct PanelRow: View {
+    let title: String
+    let value: String
+    var flagged = false
+    var detail: String? = nil
+    var first = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title).auditText(allowsTruncation: true)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Tokens.ink2)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(value == "Zero KB" ? "None" : value).auditText()
+                .font(.system(size: 12.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(flagged ? HealthStyle.amber(scheme) : Tokens.ink)
+                .fixedSize()
+        }
+        .padding(.vertical, 7)
+        .overlay(alignment: .top) {
+            if !first { Rectangle().fill(Tokens.line).frame(height: 0.5) }
+        }
+        .help(detail ?? "")
+        .accessibilityElement(children: .combine)
     }
 }

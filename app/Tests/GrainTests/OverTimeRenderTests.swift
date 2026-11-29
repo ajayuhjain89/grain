@@ -63,13 +63,13 @@ extension WindowRenderTests {
                 #expect(strings.contains("+3.1 GB"), "the build-artifact check shows its figure")
                 #expect(strings.contains("15% free"))
                 // The engine's checks, word for word.
-                #expect(strings.contains("Every app and top folder grew about as usual"))
-                #expect(strings.contains("Checked against 4 cleanups"))
+                // The checks are the inspector's rows; their detail is each row's tooltip.
+                #expect(strings.contains("Caches that keep coming back"))
                 #expect(strings.contains("Free space falling") && strings.contains("\u{2212}4.2 GB a week"))
                 #expect(strings.contains("Nothing unusual"))
                 // The hero's chips: free space and the usual weekly growth.
-                #expect(strings.contains("Free") && strings.contains("72 GB"))
-                #expect(strings.contains("Growing") && strings.contains("4.2 GB a week"))
+                #expect(strings.contains("free") && strings.contains("72 GB"))
+                #expect(strings.contains("usual growth") && strings.contains("4.2 GB a week"))
                 #expect(strings.contains("Recently resolved"))
                 #expect(strings.contains("Downloads jumped 12 GB"))
                 // The inspector, the sidebar's rows and no amber count.
@@ -91,8 +91,9 @@ extension WindowRenderTests {
                 #expect(strings.contains("Review in Suggestions"))
                 #expect(strings.contains("Show in map"))
                 #expect(strings.contains("Dismiss"))
-                // A finding made without a baseline says so; the other doesn't.
-                #expect(strings.contains("No baseline yet"))
+                // A cache is measured against its cleanup, so it doesn't claim
+                // a missing baseline.
+                #expect(!strings.contains("No baseline yet"))
                 #expect(strings.contains("From recorded daily sizes, 12 weeks"))
                 #expect(strings.contains("Dismissed"))
                 #expect(strings.contains("Dismissed on Wednesday"))
@@ -105,10 +106,10 @@ extension WindowRenderTests {
                 #expect(strings.contains("Size, last 21 days"))
                 #expect(strings.contains("Cleaned"))
                 #expect(strings.contains("5 Nov") && strings.contains("Today"))
-                #expect(strings.contains("Growing") && strings.contains("4.2 GB a week"))
+                #expect(strings.contains("usual growth") && strings.contains("4.2 GB a week"))
                 #expect(strings.contains("Free space falling faster than usual"))
                 #expect(strings.contains("Recently resolved"))
-                #expect(!strings.contains("What Grain checks"))
+                #expect(strings.contains("What Grain checks"), "in the inspector, beside the findings")
                 // The sidebar's amber count.
                 #expect(strings.contains("2"))
                 #expect(rep.drawnSamples(pointWidth: 1280) > 500)
@@ -122,7 +123,7 @@ extension WindowRenderTests {
                 #expect(strings.contains("Grain started recording on 25 Nov"), "the forecast card says when it began")
                 #expect(strings.contains("Grain will chart your disk as it records it."))
                 #expect(strings.contains("Storage is behaving normally"))
-                #expect(strings.contains("No baseline yet, so Grain uses fixed limits"))
+                #expect(strings.contains("What Grain checks"))
                 #expect(!strings.contains("Growing"), "no weekly growth before 2 weeks")
                 #expect(!strings.contains("Dismissed"))
                 #expect(!strings.contains("Recently resolved"))
@@ -181,7 +182,7 @@ extension WindowRenderTests {
                 let (strings, rep) = await renderGrowth(.month, theme, name: "growth-\(theme)")
                 #expect(strings.contains("Since Wednesday: +6.4 GB, mostly Docker (+5.8 GB)"), "\(theme)")
                 #expect(strings.contains("Used on Macintosh HD"))
-                #expect(strings.contains("+26 GB in 30 days"))
+                #expect(strings.contains("+26 GB") && strings.contains("grew in 30 days"))
                 #expect(strings.contains("Freed with Grain"))
                 #expect(strings.contains("Used space") && strings.contains("One point a day"))
                 for title in ["Week", "Month", "3 months", "Year"] { #expect(strings.contains(title), "\(title)") }
@@ -192,7 +193,7 @@ extension WindowRenderTests {
                 #expect(strings.contains("+19 GB") && strings.contains("\u{2212}1.4 GB"))
                 // The inspector.
                 #expect(strings.contains("Growth by category") && strings.contains("Biggest grower"))
-                #expect(strings.contains("Recording since"))
+                #expect(strings.contains("Recording"))
                 #expect(strings.contains("Daily samples") && strings.contains("86"))
                 #expect(rep.drawnSamples(pointWidth: 1280) > 500)
             }
@@ -251,8 +252,8 @@ extension WindowRenderTests {
             for theme in ThemeID.allCases {
                 let (strings, rep) = await renderActivity(.busy, theme, name: "activity-\(theme)")
                 #expect(strings.contains("Grew in the last 10 minutes"), "\(theme)")
-                #expect(strings.contains("Today") && strings.contains("+9.4 GB"))
-                #expect(strings.contains("Watching") && strings.contains("Macintosh HD"))
+                #expect(strings.contains("today") && strings.contains("+9.4 GB"))
+                #expect(strings.contains("watching") && strings.contains("Macintosh HD"))
                 #expect(strings.contains("By app") && strings.contains("By folder"))
                 #expect(strings.contains("Growing now") && strings.contains("Updates every 1.5 seconds"))
                 #expect(strings.contains("Docker") && strings.contains("growing fast") && strings.contains("Background"))

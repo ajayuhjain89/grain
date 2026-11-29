@@ -59,7 +59,7 @@ struct OnboardingView: View {
     /// Full Disk Access: a lock tile, why it's needed and the button.
     private var accessCard: some View {
         HStack(alignment: .center, spacing: 14) {
-            SymbolTile(symbol: "lock.shield.fill", fill: AnyShapeStyle(Color(nsColor: .systemIndigo).gradient), size: 36)
+            SymbolTile(symbol: "lock.shield.fill", fill: AnyShapeStyle(Color(nsColor: .systemIndigo)), size: 36)
             VStack(alignment: .leading, spacing: 3) {
                 Text(Self.accessTitle).auditText()
                     .font(.system(size: 13, weight: .semibold))
@@ -108,7 +108,6 @@ private struct PreviewRing: View {
                 .foregroundStyle(Tokens.ink3)
         }
         .frame(width: 150, height: 150)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.1), radius: 10, y: 6)
         .accessibilityHidden(true)
     }
 }

@@ -68,7 +68,7 @@ enum SidebarItem: CaseIterable, Hashable, Sendable {
     var symbol: String {
         switch self {
         case .disk: "laptopcomputer"
-        case .suggestions: "sparkles"
+        case .suggestions: "lightbulb"
         case .duplicates: "doc.on.doc"
         case .junk: "arrow.3.trianglepath"
         case .macOS: "apple.logo"
@@ -181,7 +181,8 @@ final class SidebarModel {
         case .systemData: bytes = reclaim.systemData?.total ?? app.disk.map(\.systemData)
         case .disk, .history, .health, .growth, .liveActivity: bytes = nil
         }
-        return bytes.map { ByteFormat.string($0, binary: app.settings.binary) }
+        // Nothing there shows nothing: "Zero KB" beside a row is noise.
+        return bytes.map { $0 == 0 ? "" : ByteFormat.string($0, binary: app.settings.binary) }
     }
 
     /// A row's small amber count: Storage Health's unusual findings, only

@@ -124,7 +124,7 @@ struct MacOSList: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }

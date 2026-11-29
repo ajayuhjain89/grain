@@ -83,6 +83,13 @@ struct JunkInspector: View {
                         InspectorFact(title: "Needs an administrator", note: "Comes with the admin helper",
                                       value: admin == 1 ? "1 rule" : "\(admin) rules")
                     }
+                    let picked = shares.filter(\.selected).sorted { $0.bytes > $1.bytes }
+                    if !picked.isEmpty {
+                        InspectorHeading("Largest selected")
+                        ForEach(Array(picked.prefix(5).enumerated()), id: \.offset) { i, share in
+                            PanelRow(title: share.title, value: format(share.bytes), first: i == 0)
+                        }
+                    }
                     Text("After you move them").auditText()
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Tokens.ink)

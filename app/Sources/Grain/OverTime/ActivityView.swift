@@ -72,7 +72,7 @@ struct ActivityPage: View {
                         .padding(.vertical, 6)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -90,12 +90,10 @@ struct ActivityPage: View {
             shares: shares, total: sum == 0 ? 1 : nil, label: "Grew in the last 10 minutes",
             headline: sum == 0 ? "0 KB" : ByteFormat.string(sum, binary: binary),
             key: {
-                KeyChip(dot: AnyShapeStyle(ActivityStyle.colour(0, scheme)), title: "Today",
-                        value: GrowthModel.signed(activity.todayTotal, binary: binary))
-                if activity.liveOff {
-                    KeyChip(dot: AnyShapeStyle(Tokens.ink3), title: "Not watching", value: diskName)
-                } else {
-                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(.safe, scheme)), title: "Watching", value: diskName)
+                // Plain figures, like Storage Health's (option A).
+                HStack(alignment: .top, spacing: 28) {
+                    HeroFact(value: GrowthModel.signed(activity.todayTotal, binary: binary), label: "today")
+                    HeroFact(value: diskName, label: activity.liveOff ? "not watching" : "watching")
                 }
             },
             side: {
@@ -203,7 +201,7 @@ struct ActivityRowView: View {
     var body: some View {
         let content = HStack(spacing: 12) {
             OwnerIconView(bundleId: row.bundleId, path: row.path) {
-                SymbolTile(symbol: by == .app ? "app.fill" : "folder.fill", fill: AnyShapeStyle(colour.gradient),
+                SymbolTile(symbol: by == .app ? "app.fill" : "folder.fill", fill: AnyShapeStyle(colour),
                            size: 32)
             }
             VStack(alignment: .leading, spacing: 2) {

@@ -98,7 +98,7 @@ struct ProtectedListView: View {
                 }
             }
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 40, trailing: 44))
-            .frame(maxWidth: 860 + 88, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth + 88, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(Motion.Rows.animation, value: state.items.map(\.key))
         }
@@ -129,7 +129,7 @@ struct ProtectedListView: View {
     /// A shield, the title and what this list is.
     private var header: some View {
         HStack(alignment: .center, spacing: 16) {
-            SymbolTile(symbol: "lock.shield.fill", fill: AnyShapeStyle(Color(nsColor: .systemIndigo).gradient), size: 48)
+            SymbolTile(symbol: "lock.shield.fill", fill: AnyShapeStyle(Color(nsColor: .systemIndigo)), size: 48)
             VStack(alignment: .leading, spacing: 4) {
                 Text(ProtectedText.title).auditText()
                     .font(.system(size: 22, weight: .semibold))
@@ -211,8 +211,7 @@ struct NotSensitiveSheet: View {
 
     private var card: some View {
         VStack(spacing: 0) {
-            SymbolTile(symbol: "lock.open.fill", fill: AnyShapeStyle(Color(nsColor: .systemIndigo).gradient), size: 52)
-                .shadow(color: Color(nsColor: .systemIndigo).opacity(0.35), radius: 8, y: 4)
+            SymbolTile(symbol: "lock.open.fill", fill: AnyShapeStyle(Color(nsColor: .systemIndigo)), size: 52)
                 .padding(.bottom, 14)
             Text(ProtectedText.askTitle(item.name)).auditText()
                 .font(.system(size: 17, weight: .semibold))

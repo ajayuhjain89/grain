@@ -71,7 +71,7 @@ struct SuggestionRowText: Equatable {
         if has("downloads") || has("installers") { return "arrow.down.circle" }
         if has("caches") || has("devtools") || has("packages") { return "archivebox" }
         if has("logs") { return "doc.text" }
-        return "sparkles"
+        return "doc"
     }
 }
 

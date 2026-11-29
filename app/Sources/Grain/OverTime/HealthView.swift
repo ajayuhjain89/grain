@@ -51,7 +51,7 @@ struct HealthPage<Slot: View>: View {
                 hero.padding(.bottom, 28)
                 if let info = model.info { sections(info) }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -81,39 +81,18 @@ struct HealthPage<Slot: View>: View {
 
     private var heroText: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                if let info = model.info {
-                    if info.unusual.isEmpty {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(SafetyTint.gradient(.safe, scheme), in: Circle())
-                            .accessibilityHidden(true)
-                    } else {
-                        Circle().fill(HealthStyle.amber(scheme)).frame(width: 10, height: 10)
-                            .accessibilityHidden(true)
-                    }
-                }
-                Text(statusText).auditText()
-                    .font(.system(size: 26, weight: .semibold))
-                    .tracking(-0.5)
-                    .foregroundStyle(model.info == nil ? Tokens.ink3 : Tokens.ink)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .accessibilityAddTraits(.isHeader)
-            }
-            if let info = model.info {
-                Text(info.forecast.text).auditText()
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Tokens.ink)
-                    .padding(.top, 6)
-            }
+            Text(statusText).auditText()
+                .font(.system(size: 26, weight: .semibold))
+                .tracking(-0.5)
+                .foregroundStyle(model.info == nil ? Tokens.ink3 : Tokens.ink)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityAddTraits(.isHeader)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { key }
-                VStack(alignment: .leading, spacing: 6) { key }
+                HStack(alignment: .top, spacing: 28) { key }
+                VStack(alignment: .leading, spacing: 8) { key }
             }
-            .padding(.top, 10)
+            .padding(.top, 12)
         }
         .padding(.vertical, 6)
     }
@@ -123,14 +102,18 @@ struct HealthPage<Slot: View>: View {
     }
 
     @ViewBuilder private var key: some View {
+        if let info = model.info {
+            if info.forecast.days != nil {
+                HeroFact(value: info.forecast.text, label: "forecast")
+            } else if let since = info.recordingSince {
+                HeroFact(value: since, label: "recording since")
+            }
+        }
         if let disk {
-            KeyChip(dot: AnyShapeStyle(Tokens.accent), title: "Free",
-                    value: ByteFormat.string(disk.free, binary: binary))
+            HeroFact(value: ByteFormat.string(disk.free, binary: binary), label: "free")
         }
         if let chip = HealthModel.weeklyChip(model.info?.weeklyGrowth, binary: binary) {
-            KeyChip(dot: AnyShapeStyle(Tokens.ink3), title: chip.title, value: chip.value)
-        } else if let since = model.info?.recordingSince {
-            KeyChip(dot: AnyShapeStyle(Tokens.line2), title: "Recording since", value: since)
+            HeroFact(value: chip.value, label: chip.title == "Growing" ? "usual growth" : "shrinking")
         }
     }
 
@@ -161,21 +144,12 @@ struct HealthPage<Slot: View>: View {
         if !info.unusual.isEmpty {
             GroupHeader(title: "Look into these", note: "Newest first", size: nil)
             findings(info.unusual).padding(.bottom, 28)
-            if !info.other.isEmpty {
-                GroupHeader(title: "Also worth knowing", note: nil, size: nil)
-                findings(info.other).padding(.bottom, 28)
-            }
-        } else {
-            GroupHeader(title: "What Grain checks", note: "Last 30 days", size: nil)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(info.checks.enumerated()), id: \.element.title) { i, check in
-                    if i > 0 { CardDivider() }
-                    CheckRow(check: check)
-                }
-            }
-            .well()
-            .padding(.bottom, 28)
         }
+        if !info.other.isEmpty {
+            GroupHeader(title: info.unusual.isEmpty ? "Worth knowing" : "Also worth knowing", note: nil, size: nil)
+            findings(info.other).padding(.bottom, 28)
+        }
+        // "What Grain checks" is the inspector's (option A), whatever the page shows.
         if !info.dismissed.isEmpty {
             GroupHeader(title: "Dismissed", note: "Shown again if it gets worse", size: nil)
             VStack(alignment: .leading, spacing: 0) {
@@ -238,39 +212,6 @@ private struct StatusTile: View {
     }
 }
 
-/// A check of "What Grain checks": a tile, the check and what it found.
-private struct CheckRow: View {
-    let check: HealthCheck
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack(spacing: 12) {
-            StatusTile(symbol: check.flagged ? HealthStyle.symbol(check.kind) : "checkmark",
-                       fill: AnyShapeStyle(SafetyTint.gradient(check.flagged ? .review : .safe, scheme)))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(check.title).auditText(allowsTruncation: true)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Tokens.ink)
-                    .lineLimit(1)
-                Text(check.detail).auditText(allowsTruncation: true)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(check.result).auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink)
-                .fixedSize()
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 16)
-        .frame(minHeight: 46)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// A dismissed finding and its Restore button.
 private struct DismissedRow: View {
     let finding: FindingInfo
@@ -278,7 +219,7 @@ private struct DismissedRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            StatusTile(symbol: "eye.slash", fill: AnyShapeStyle(Color(white: 0.6).gradient))
+            StatusTile(symbol: "eye.slash", fill: AnyShapeStyle(Color(white: 0.6)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(finding.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
@@ -306,7 +247,7 @@ private struct ResolvedRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            StatusTile(symbol: "checkmark", fill: AnyShapeStyle(Color(white: 0.6).gradient))
+            StatusTile(symbol: "checkmark", fill: AnyShapeStyle(Color(white: 0.6)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(finding.title).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
@@ -361,8 +302,15 @@ struct FindingCard: View {
                     SizeText(text: amount, size: 15)
                 }
             }
-            if !finding.evidence.isEmpty || finding.chart != nil {
+            if finding.chart != nil || !HealthModel.shownEvidence(finding).isEmpty {
                 evidenceBox.padding(.top, 12).padding(.leading, 44)
+            } else if let source = HealthModel.sourceLine(finding) {
+                // Nothing left to box: where the figure comes from, as a caption.
+                Text(source).auditText()
+                    .font(.system(size: 11))
+                    .foregroundStyle(Tokens.ink3)
+                    .padding(.top, 6)
+                    .padding(.leading, 44)
             }
             HStack(spacing: 8) {
                 if let title = HealthModel.actionTitle(finding.action) {
@@ -386,14 +334,24 @@ struct FindingCard: View {
     /// The chart (mockup `.ev`, left) beside the evidence rows; the chart
     /// over them when the card is narrow.
     private var evidenceBox: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 18) {
-                chartColumn
-                evidence
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                chartColumn
-                evidence
+        Group {
+            if HealthModel.shownEvidence(finding).isEmpty {
+                // Nothing beside the chart: its source goes under it.
+                VStack(alignment: .leading, spacing: 8) {
+                    chartColumn
+                    evidence
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 18) {
+                        chartColumn
+                        evidence
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        chartColumn
+                        evidence
+                    }
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -418,7 +376,7 @@ struct FindingCard: View {
 
     private var evidence: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(finding.evidence.enumerated()), id: \.offset) { _, e in
+            ForEach(Array(HealthModel.shownEvidence(finding).enumerated()), id: \.offset) { _, e in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(e.label).auditText()
@@ -453,7 +411,7 @@ struct FindingCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, HealthModel.shownEvidence(finding).isEmpty ? 0 : 6)
         }
         .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
     }

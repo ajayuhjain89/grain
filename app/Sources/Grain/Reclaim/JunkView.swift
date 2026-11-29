@@ -448,7 +448,7 @@ struct JunkList: View {
                         .padding(.horizontal, 16)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(Motion.Rows.animation,
@@ -563,7 +563,7 @@ struct JunkRuleRow: View {
                     .contentShape(Rectangle())
                     .onTapGesture { model.toggleExpanded(rule) }
                 if rule.isCommand {
-                    Button { model.run(rule) } label: { Text("Run…").auditText() }
+                    Button { model.run(rule) } label: { Text("Run command…").auditText() }
                         .controlSize(.small)
                         .disabled(!model.canRun(rule))
                         .help("Shows the exact command first")

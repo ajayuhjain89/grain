@@ -45,9 +45,9 @@ struct GrowthInspector: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             let shrank = GrowthModel.shrank(growth.rows)
-            InspectorFact(title: "Shrank", value: GrowthModel.signed(-Int64(clamping: shrank), binary: binary))
+            PanelRow(title: "Shrank", value: GrowthModel.signed(-Int64(clamping: shrank), binary: binary))
                 .padding(.top, 6)
-            InspectorFact(title: "Overall", value: GrowthModel.signed(growth.change, binary: binary))
+            PanelRow(title: "Overall", value: GrowthModel.signed(growth.change, binary: binary))
             if let top = GrowthModel.biggestGrower(growth.rows) {
                 InspectorHeading("Biggest grower")
                 VStack(alignment: .leading, spacing: 2) {
@@ -62,14 +62,20 @@ struct GrowthInspector: View {
                 }
             }
         }
+        if !young, let facts = GrowthModel.dayFacts(growth.points) {
+            InspectorHeading("Day by day")
+            PanelRow(title: "An average day", value: GrowthModel.signed(facts.perDay, binary: binary), first: true)
+            if let busiest = facts.busiest {
+                PanelRow(title: "Busiest, " + GrowthChart.dayName(busiest.day, "d MMM"),
+                         value: GrowthModel.signed(busiest.grew, binary: binary))
+            }
+            PanelRow(title: "Free then", value: ByteFormat.string(facts.freeThen, binary: binary))
+            PanelRow(title: "Free now", value: ByteFormat.string(facts.freeNow, binary: binary))
+        }
         if let since = growth.recordingSince {
-            InspectorHeading("Recording since")
-            Text(GrowthModel.recordingLine(since)).auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-            InspectorFact(title: "Daily samples", value: "\(growth.dailySamples)")
-                .padding(.top, 6)
+            InspectorHeading("Recording")
+            PanelRow(title: "Since", value: since, first: true)
+            PanelRow(title: "Daily samples", value: "\(growth.dailySamples)")
         }
     }
 

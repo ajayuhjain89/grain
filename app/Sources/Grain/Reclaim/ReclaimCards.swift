@@ -41,12 +41,11 @@ enum SafetyTint {
         Color(nsColor: base(safety, scheme))
     }
 
+    /// The tint as a fill: flat, the same colour edge to edge (a glossy
+    /// two-tone tile reads as decoration, not information).
     static func gradient(_ safety: GrainSafety, _ scheme: ColorScheme) -> LinearGradient {
-        let base = base(safety, scheme)
-        let light = base.blended(withFraction: scheme == .dark ? 0.22 : 0.28, of: .white) ?? base
-        let deep = base.blended(withFraction: 0.12, of: .black) ?? base
-        return LinearGradient(colors: [Color(nsColor: light), Color(nsColor: deep)],
-                              startPoint: .topLeading, endPoint: .bottomTrailing)
+        let c = Color(nsColor: base(safety, scheme))
+        return LinearGradient(colors: [c, c], startPoint: .top, endPoint: .bottom)
     }
 
     private static func base(_ safety: GrainSafety, _ scheme: ColorScheme) -> NSColor {
@@ -89,12 +88,11 @@ struct HeroRing: View {
         }
         .frame(width: style.radius * 2, height: style.radius * 2)
         .frame(width: style.size, height: style.size)
-        .shadow(color: .black.opacity(scheme == .dark ? 0.25 : 0.10), radius: 7, y: 5)
         .accessibilityHidden(true)
     }
 
     private func fill(_ share: HeroShare) -> AnyShapeStyle {
-        if let colour = share.colour { return AnyShapeStyle(colour.gradient) }
+        if let colour = share.colour { return AnyShapeStyle(colour) }
         if let safety = share.safety { return AnyShapeStyle(SafetyTint.gradient(safety, scheme)) }
         let tones: [Double] = scheme == .dark ? [0.62, 0.48, 0.38, 0.30, 0.24] : [0.55, 0.68, 0.78, 0.85, 0.90]
         return AnyShapeStyle(Color(white: tones[min(share.grey, tones.count - 1)]))
@@ -141,7 +139,8 @@ struct SizeText: View {
 /// A pill of the hero's colour key: a dot in the group's colour, its name
 /// and its size.
 struct KeyChip: View {
-    var dot: AnyShapeStyle
+    /// The ring colour it names; `nil` when the chip names no part of a ring.
+    var dot: AnyShapeStyle?
     var title: String
     var value: String
     /// Jump to the group the pill names.
@@ -163,7 +162,9 @@ struct KeyChip: View {
 
     private var chip: some View {
         HStack(spacing: 6) {
-            Circle().fill(dot).frame(width: 8, height: 8).accessibilityHidden(true)
+            if let dot {
+                Circle().fill(dot).frame(width: 8, height: 8).accessibilityHidden(true)
+            }
             Text(title).auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
@@ -568,7 +569,6 @@ struct EmptyStateCard<Action: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             SymbolTile(symbol: symbol, fill: AnyShapeStyle(SafetyTint.gradient(.safe, scheme)), size: 52)
-                .shadow(color: SafetyTint.color(.safe, scheme).opacity(0.4), radius: 8, y: 4)
                 .padding(.bottom, 14)
             Text(title).auditText()
                 .font(.system(size: 15, weight: .semibold))
@@ -648,5 +648,38 @@ enum Thumbnails {
         let image = rep.nsImage
         cache[key] = image
         return image
+    }
+}
+
+/// How wide a page's content grows: wide enough to reach the inspector in
+/// the usual windows (a fixed 860 pt left an empty band beside it), narrow
+/// enough that rows stay readable on a big display.
+enum PageLayout {
+    static let maxWidth: CGFloat = 1120
+}
+
+/// A figure beside a page's ring: the value, and under it what it is in
+/// small `ink3` ("72 GB" over "free"). Plain text, no pill: the hero's
+/// facts read as a line of figures, not a row of badges.
+struct HeroFact: View {
+    let value: String
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).auditText()
+                .font(.system(size: 15, weight: .semibold))
+                .monospacedDigit()
+                .tracking(-0.2)
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(1)
+                .fixedSize()
+            Text(label).auditText()
+                .font(.system(size: 11.5))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .accessibilityElement(children: .combine)
     }
 }

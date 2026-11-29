@@ -22,25 +22,26 @@ struct HealthInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                // Option A (2026-11-29): growth as a bar, then the checks, then
+                // the recording; the forecast and free space are the page's.
                 Text("Where the growth went").auditText()
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Tokens.ink)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.bottom, 8)
                 growth
-                InspectorHeading("Forecast")
                 if let info = model.info {
-                    Text(info.forecast.text).auditText()
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Tokens.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 6)
-                    if let disk {
-                        InspectorFact(title: "Free now", note: "Not counting purgeable",
-                                      value: ByteFormat.string(disk.free, binary: binary))
+                    if !info.checks.isEmpty {
+                        InspectorHeading("What Grain checks")
+                        ForEach(Array(info.checks.enumerated()), id: \.element.title) { i, check in
+                            PanelRow(title: check.title, value: check.result, flagged: check.flagged,
+                                     detail: check.detail, first: i == 0)
+                        }
                     }
-                    if let since = info.recordingSince {
-                        InspectorFact(title: "Recording since", value: since)
+                    InspectorHeading("Recording")
+                    PanelRow(title: "Since", value: info.recordingSince ?? "today", first: true)
+                    if info.forecast.days == nil {
+                        PanelRow(title: "Forecast", value: "after 2 weeks")
                     }
                 } else {
                     Text(SidebarModel.loadingText).auditText()

@@ -102,8 +102,8 @@ struct DetailFooter: Equatable {
     /// "3 of 4 ticked"
     var tickedLine: String { "\(state.ticked.count) of \(state.detail.items.count) ticked" }
 
-    /// "Frees 11.6 GB"; "Frees Zero KB" with nothing ticked.
-    var freesLine: String { "Frees \(format(state.ticked.isEmpty ? 0 : state.frees.reclaimable))" }
+    /// "Frees 11.6 GB"; "Frees nothing" with nothing ticked.
+    var freesLine: String { state.ticked.isEmpty ? "Frees nothing" : "Frees \(format(state.frees.reclaimable))" }
 
     /// "500 MB needs an administrator", in `ink3`.
     var adminLine: String? {
@@ -164,19 +164,19 @@ struct SuggestionDetailView: View {
                     }
                 }
                 .padding(EdgeInsets(top: 16, leading: 44, bottom: 24, trailing: 44))
-                .frame(maxWidth: 860 + 88, alignment: .leading)
+                .frame(maxWidth: PageLayout.maxWidth + 88, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let open = DetailFooter(state: state, binary: binary).openLine {
                 OpenAppsBanner(text: open, apps: state.openApps)
-                    .frame(maxWidth: 860 + 32)
+                    .frame(maxWidth: PageLayout.maxWidth + 32)
                     .padding(.horizontal, 44)
                     .padding(.bottom, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             footer
-                .frame(maxWidth: 860, alignment: .leading)
+                .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
                 .padding(EdgeInsets(top: 12, leading: 60, bottom: 14, trailing: 60))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ReclaimStyle.page)
