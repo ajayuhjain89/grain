@@ -37,11 +37,11 @@
 //! `suggest::build`.
 
 use super::baseline::{
-    age_words, candidates, habit, times_opened, Baselines, Candidate, GroupKey, Window,
+    age_words, candidates, floor_line, habit, times_opened, Baselines, Candidate, GroupKey, Window,
     MIN_REOPENED,
 };
 use super::features::{FeatureStore, FileFeatures, FileKey, SensitiveCategory};
-use super::floor::is_installer_name;
+use super::floor::{is_installer_name, LARGE_DOWNLOAD};
 use super::kind::{has_default_name, kind_of, KindGroup, Scope};
 use super::learn::{score, Learning};
 use super::sensitive::{judge, Sensitivity};
@@ -103,6 +103,9 @@ pub struct ItemFacts {
     /// Seconds unused.
     pub idle: i64,
     pub never_opened: bool,
+    /// The fixed-rule floor in days that decided it, or `None` when a
+    /// learned window did (design 2026-11-29).
+    pub floor: Option<u32>,
 }
 
 /// What [`evaluate`] found.
@@ -160,7 +163,13 @@ pub fn group_of(scope: &Scope, f: &FileFeatures, c: &Candidate) -> Option<SmartG
         // Ruling F12: no frame of a screen recording is read.
         KindGroup::ScreenRecordings => None,
         KindGroup::Videos if c.idle >= VIDEO_IDLE_DAYS * DAY => Some(SmartGroup::VideosUnwatched),
-        _ if in_downloads && c.never_opened => Some(SmartGroup::DownloadsUnopened),
+        // A large download opened before joins the row on a floor only
+        // (design 2026-11-29); its own reason says when it was opened.
+        _ if in_downloads
+            && (c.never_opened || (c.floor.is_some() && f.key.size >= LARGE_DOWNLOAD)) =>
+        {
+            Some(SmartGroup::DownloadsUnopened)
+        }
         _ => None,
     }
 }
@@ -262,8 +271,17 @@ fn evidence(
     now: i64,
 ) -> Vec<Evidence> {
     let w = b.window(&c.group);
+    // A floor can be stretched by learning, so its line quotes no number.
+    let claim = if c.floor.is_some() {
+        format!(
+            "Grain hasn't learned how long you keep {}, so it uses a fixed wait.",
+            c.group.kind.plural()
+        )
+    } else {
+        habit(c.group.kind, w)
+    };
     let mut ev = vec![Evidence {
-        claim: habit(c.group.kind, w),
+        claim,
         source: if c.fallback { LAST_OPENED } else { "Spotlight" }.to_string(),
         reliable: true,
         observed_at: (!c.never_opened).then_some(now - c.idle),
@@ -375,6 +393,7 @@ pub fn evaluate(i: &SmartInput) -> SmartOutput {
                         window: i.baselines.window(&c.group),
                         idle: c.idle,
                         never_opened: c.never_opened,
+                        floor: c.floor,
                     },
                 );
                 out.scores.insert(node, s);
@@ -486,6 +505,21 @@ pub fn group_reason(rule: Option<SmartGroup>, facts: &[&ItemFacts]) -> Option<St
         .iter()
         .all(|f| f.group.kind == first.group.kind && f.window == first.window);
     let one_folder = facts.iter().all(|f| f.group.folder == first.group.folder);
+    if let Some(days) = first.floor.filter(|_| {
+        facts
+            .iter()
+            .all(|f| f.floor == first.floor && f.group.kind == first.group.kind)
+    }) {
+        let tail = match (n, all_never) {
+            (1, true) => format!("This one hasn't been seen opened since it arrived {newest} ago."),
+            (_, true) => format!(
+                "These {n} haven't been seen opened since they arrived, the newest {newest} ago."
+            ),
+            (1, false) => "This one hasn't been seen opened in that time.".to_string(),
+            (_, false) => format!("These {n} haven't been seen opened in that time."),
+        };
+        return Some(format!("{} {tail}", floor_line(first.group.kind, days)));
+    }
     let tail = match (n, all_never) {
         (1, true) => format!("This one hasn't been opened since it arrived {newest} ago."),
         (_, true) => {
@@ -585,6 +619,7 @@ mod tests {
             },
             idle: idle_days * DAY,
             never_opened: never,
+            floor: None,
         }
     }
 
