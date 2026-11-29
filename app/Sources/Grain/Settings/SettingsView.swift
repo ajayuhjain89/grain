@@ -23,7 +23,7 @@ enum SettingsTab: String, Hashable, Sendable, CaseIterable {
         case .general: "gearshape"
         case .scanning: "dot.radiowaves.left.and.right"
         case .appearance: "paintpalette"
-        case .cleanup: "sparkles"
+        case .cleanup: "trash"
         case .notifications: "bell.badge"
         case .categories: "square.grid.2x2"
         }
@@ -94,10 +94,20 @@ struct GeneralSettings: View {
                 }
                 SettingsDivider()
                 SettingsRow("Launch at login", error: settings.launchAtLoginError) {
-                    Toggle("", isOn: Binding(get: { settings.launchAtLogin },
-                                             set: { settings.setLaunchAtLogin($0) }))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+                    HStack(spacing: 10) {
+                        if settings.launchAtLoginError != nil {
+                            Button("Open Login Items") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                        Toggle("", isOn: Binding(get: { settings.launchAtLogin },
+                                                 set: { settings.setLaunchAtLogin($0) }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
                 }
                 SettingsDivider()
                 SettingsRow("Size units") {

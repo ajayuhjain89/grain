@@ -1,4 +1,5 @@
 import SwiftUI
+@preconcurrency import GrainFFI
 
 /// The forecast card above the sidebar's footer (mockup `.fc`; spec §5.6):
 /// "Full in about 4 months" over a quiet line, linking to Storage Health.
@@ -9,7 +10,25 @@ struct ForecastCard: View {
     @State private var hovered = false
 
     var body: some View {
-        if let card = model.forecastCard {
+        if let card = model.forecastCard, card.detail != nil {
+            // No forecast yet: one quiet line, not a card on every page that
+            // repeats Storage Health (2026-11-29).
+            Button { model.openForecast() } label: {
+                Text(card.title).auditText()
+                    .font(.system(size: 11))
+                    .foregroundStyle(hovered ? Tokens.ink2 : Tokens.ink3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .help(card.detail.map { "\($0). Opens Storage Health" } ?? "Opens Storage Health")
+            .accessibilityLabel("Forecast: \(card.title)")
+            .accessibilityHint("Opens Storage Health")
+        } else if let card = model.forecastCard {
             Button { model.openForecast() } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(card.title).auditText()
@@ -51,17 +70,21 @@ struct LiveStatusLine: View {
 
     private var scanning: Bool { if case .scanning = model.app.phase { true } else { false } }
 
+    /// All is well: nothing to say. "Watching" with a green dot was a light
+    /// that was always on (2026-11-29); it lives in the disk row's tooltip.
+    static func shows(_ state: LiveState) -> Bool { state != .watching }
+
     var body: some View {
+        if Self.shows(model.liveState) { line }
+    }
+
+    private var line: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                Circle().fill(dot).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(model.liveLine).auditText()
-                    .font(.system(size: 11))
-                    .foregroundStyle(Tokens.ink3)
-                    .lineLimit(1)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Live updates: \(model.liveLine)")
+            Text(model.liveLine).auditText()
+                .font(.system(size: 11))
+                .foregroundStyle(model.rescanPrompt != nil ? HealthStyle.amber(scheme) : Tokens.ink3)
+                .lineLimit(1)
+                .accessibilityLabel("Live updates: \(model.liveLine)")
             if let text = model.rescanPrompt {
                 Text(text).auditText()
                     .font(.system(size: 11))
@@ -85,13 +108,4 @@ struct LiveStatusLine: View {
     }
 
     @Environment(\.colorScheme) private var scheme
-
-    private var dot: Color {
-        switch model.liveState {
-        case .watching: SafetyTint.color(.safe, scheme)
-        case .catchingUp: Tokens.accent
-        case .paused: Tokens.line2
-        case .needsRescan: HealthStyle.amber(scheme)
-        }
-    }
 }

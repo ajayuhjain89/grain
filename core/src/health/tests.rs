@@ -245,6 +245,50 @@ fn cache_comes_back_over_half_within_14_days() {
 }
 
 #[test]
+fn cache_ignores_containers_and_small_amounts() {
+    // 15 MB cleared from a 40 GB folder that then grew 2 GB: the folder's
+    // own growth, not the cleared part coming back.
+    let f = "~/Library";
+    let s: Vec<DailySample> = (0..=10u32)
+        .map(|d| {
+            let v = if d <= 5 {
+                40 * GB
+            } else {
+                40 * GB + 2 * GB * u64::from(d - 5) / 5
+            };
+            sample(d, 100 * GB, 300 * GB, &[], &[(f, v)])
+        })
+        .collect();
+    let mut i = input(s);
+    i.cleanups.push(Cleanup {
+        folder: f.into(),
+        bytes: 15_000_000,
+        at: 5 * DAY + 100,
+    });
+    assert!(kind(&run(&i), FindingKind::CacheComesBack).is_empty());
+
+    // 61 KB cleared, 193 KB back: real, but too small to mention.
+    let f = "~/Library/Caches/pip";
+    let s: Vec<DailySample> = (0..=10u32)
+        .map(|d| {
+            let v = match d {
+                0..=4 => 61_000,
+                5 => 0,
+                _ => 193_000 * u64::from(d - 5) / 5,
+            };
+            sample(d, 100 * GB, 300 * GB, &[], &[(f, v)])
+        })
+        .collect();
+    let mut i = input(s);
+    i.cleanups.push(Cleanup {
+        folder: f.into(),
+        bytes: 61_000,
+        at: 5 * DAY + 100,
+    });
+    assert!(kind(&run(&i), FindingKind::CacheComesBack).is_empty());
+}
+
+#[test]
 fn build_artifacts_over_10_gb_in_30_days() {
     let mk = |grew: u64| {
         let mut i = input(docker_series(40, |_| GB));

@@ -35,13 +35,13 @@ extension SystemGroup {
         }
     }
 
-    /// The card header's 2–4 word note; `subtitle` is its tooltip.
-    var note: String {
+    /// The card header's 2–4 word note, only where it adds to the title
+    /// (2026-11-29: "Administrator only" beside "Needs an administrator" said
+    /// it twice); `subtitle` is its tooltip.
+    var note: String? {
         switch self {
-        case .shrinksOnItsOwn: "macOS frees these"
         case .safeToClear: "Rebuilt when needed"
-        case .worthReviewing: "Yours to decide"
-        case .needsAdmin: "Administrator only"
+        case .shrinksOnItsOwn, .worthReviewing, .needsAdmin: nil
         }
     }
 
@@ -293,7 +293,8 @@ struct SystemDataScreen: View {
 
     private func panel(_ placement: InspectorPlacement) -> some View {
         InspectorPanel(placement: placement, surface: ReclaimStyle.page) {
-            SystemDataInspector(page: reclaim.systemData, binary: app.settings.binary)
+            SystemDataInspector(page: reclaim.systemData, binary: app.settings.binary,
+                                settingsFigure: app.disk?.systemData)
         }
     }
 }
@@ -342,7 +343,7 @@ struct SystemDataList: View {
                         .transition(.opacity)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(Motion.Rows.animation, value: model.page == nil)
@@ -368,12 +369,9 @@ struct SystemDataList: View {
 
     private func card(_ group: SystemGroup, _ items: [SystemDataItem]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            // The rows carry the icons; the heading is words, like every other list.
             GroupHeader(title: group.title, note: group.note,
-                          size: format(items.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) })) {
-                SymbolTile(symbol: group.symbol, fill: AnyShapeStyle(SafetyTint.gradient(group.safety, scheme)))
-            } trailing: {
-                EmptyView()
-            }
+                        size: format(items.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }))
             .help(group.subtitle)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.rowID) { i, item in
@@ -410,7 +408,17 @@ struct SystemItemRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            ItemIconView(path: item.path, name: item.name, size: 20)
+            if let symbol = Self.symbol(item.name) {
+                // What it is, in one quiet symbol: these are system parts and
+                // folders, and a blue Finder folder on every row said nothing.
+                Image(systemName: symbol)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Tokens.ink2)
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
+            } else {
+                ItemIconView(path: item.path, name: item.name, size: 20)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(item.name).auditText(allowsTruncation: true)
                     .font(.system(size: 13, weight: .medium))
@@ -440,6 +448,25 @@ struct SystemItemRow: View {
         .padding(.horizontal, 16)
     }
 
+    /// A symbol for a system item by its name; `nil` keeps its own icon
+    /// (an app's data, Docker).
+    nonisolated static func symbol(_ name: String) -> String? {
+        let n = name.lowercased()
+        let table: [(String, String)] = [
+            ("swap", "memorychip"), ("sleep image", "memorychip"), ("vm", "memorychip"),
+            ("intelligence", "cpu"), ("speech", "waveform"), ("ai models", "cpu"),
+            ("spotlight", "magnifyingglass"), ("cache", "archivebox"), ("log", "doc.text"),
+            ("diagnostic", "doc.text"), ("crash", "doc.text"), ("temporary", "clock.arrow.circlepath"),
+            ("package", "shippingbox"), ("toolchain", "hammer"), ("editors", "chevron.left.forwardslash.chevron.right"),
+            ("database", "cylinder.split.1x2"), ("snapshot", "camera"), ("update", "arrow.down.circle"),
+            ("recovery", "lifepreserver"), ("preboot", "power"), ("macos", "apple.logo"),
+            ("other accounts", "person.2"), ("settings", "gearshape"), ("app data", "gearshape"),
+            ("other", "questionmark.folder"),
+        ]
+        if n.contains("docker") { return nil }
+        return table.first { n.contains($0.0) }?.1
+    }
+
     @ViewBuilder private var action: some View {
         let spec = spec
         let button = Button {
@@ -457,6 +484,9 @@ struct SystemItemRow: View {
             }
         }
         .controlSize(.small)
+        // Only Move to Trash keeps a real button; looking (Details, Show in
+        // map) is a quiet text action.
+        .buttonStyle(QuietOrBordered(quiet: readOnly || item.action != .trash))
         .disabled(!spec.enabled || (!readOnly && item.action == .trash && trashing))
         .popover(isPresented: $detailsShown, arrowEdge: .trailing) {
             SystemDetailsPopover(item: item, readOnly: readOnly)
@@ -499,5 +529,31 @@ struct SystemDetailsPopover: View {
         }
         .padding(14)
         .frame(width: 280, alignment: .leading)
+    }
+}
+
+/// A row's action: bordered for one that changes something, a plain
+/// accent-coloured word for one that only looks.
+struct QuietOrBordered: PrimitiveButtonStyle {
+    let quiet: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if quiet {
+            QuietAction(configuration: configuration)
+        } else {
+            Button(configuration).buttonStyle(.bordered)
+        }
+    }
+}
+
+/// The quiet action itself: accent when it can be pressed, `ink3` when not.
+private struct QuietAction: View {
+    let configuration: PrimitiveButtonStyleConfiguration
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(configuration).buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(enabled ? Tokens.accentInk : Tokens.ink3)
     }
 }

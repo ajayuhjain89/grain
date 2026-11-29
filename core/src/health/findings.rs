@@ -17,6 +17,12 @@ const WEEKDAYS: [&str; 7] = [
     "Saturday",
 ];
 const MAX_JUMPS: usize = 5;
+/// Less than this back after a cleanup isn't worth a finding.
+const CACHE_MIN_BACK: u64 = 50_000_000;
+/// A folder still this many times bigger than what was cleared from it is a
+/// container (Library, Application Support), not the cache itself: its
+/// growth says nothing about the cleared part coming back.
+const CACHE_CONTAINER_RATIO: u64 = 20;
 
 /// Daily sizes per owner and folder ([`series`]).
 type Series = std::collections::HashMap<String, std::collections::BTreeMap<u32, u64>>;
@@ -276,7 +282,11 @@ fn caches(input: &HealthInput, now: i64, all: &Series) -> Vec<Finding> {
             continue;
         };
         let back = cur.saturating_sub(base);
-        if c.bytes == 0 || back * 2 <= c.bytes {
+        if c.bytes == 0
+            || back * 2 <= c.bytes
+            || back < CACHE_MIN_BACK
+            || base > c.bytes.saturating_mul(CACHE_CONTAINER_RATIO)
+        {
             continue;
         }
         let day = day_of(c.at, input.tz_offset_secs);
@@ -292,12 +302,8 @@ fn caches(input: &HealthInput, now: i64, all: &Series) -> Vec<Finding> {
             kind: FindingKind::CacheComesBack,
             key: folder.to_string(),
             title: format!("{} keeps coming back", name_of(input, folder)),
-            explanation: format!(
-                "Grain cleared {} on {}, and {} is already back. The app recreates it, so cleaning it again won't last.",
-                size(c.bytes),
-                weekday(day),
-                size(back)
-            ),
+            explanation: "Its app recreates it as you use it, so cleaning it again won't last."
+                .to_string(),
             evidence: vec![
                 evidence(
                     "Cleared",

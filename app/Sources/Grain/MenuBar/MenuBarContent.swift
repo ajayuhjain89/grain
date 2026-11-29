@@ -249,7 +249,7 @@ struct MenuBarContent: View {
             header
             PopoverDivider()
             if let line = model.grewLine {
-                PopoverRow(tile: Tokens.accent, symbol: "chart.line.uptrend.xyaxis", title: model.grewTitle,
+                PopoverRow(tile: Tokens.ink2, symbol: "chart.line.uptrend.xyaxis", title: model.grewTitle,
                            detail: line, chevron: true) { fromPopover { model.openGrowth() } }
             }
             if let title = model.healthTitle {
@@ -384,20 +384,17 @@ struct PopoverRing: View {
     }
 }
 
-/// A 20 pt rounded tile with a white symbol (mockup `.ic`).
+/// A row's symbol in a 20 pt slot, tinted, with no tile behind it
+/// (2026-11-29): coloured tiles sat above the suggestions' plain symbols.
 struct PopoverTile: View {
     let color: Color
     let symbol: String
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 6)
-            .fill(color.gradient)
+        Image(systemName: symbol)
+            .font(.system(size: 14))
+            .foregroundStyle(color)
             .frame(width: 20, height: 20)
-            .overlay {
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
             .accessibilityHidden(true)
     }
 }

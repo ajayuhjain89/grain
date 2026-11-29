@@ -80,13 +80,22 @@ struct HistoryPage: View {
 
     @Environment(\.colorScheme) private var scheme
 
-    /// A source's colour in the ring and its key.
-    static func colour(_ source: String) -> Color {
+    /// A source's colour in the ring and its key: the three cleanup pages
+    /// keep theirs; any other source (List, Disk map, Gallery) takes the next
+    /// unused one, so every part of the ring has a colour its key names (they
+    /// were all grey).
+    static func colour(_ source: String, among sources: [String] = []) -> Color {
         switch source {
-        case SuggestionsModel.source: Tokens.accent
-        case JunkModel.source: Color(nsColor: Palette.chartSafety(.safe, theme: .light).nsColor)
-        case DuplicatesModel.source: Color(nsColor: Palette.chartSafety(.review, theme: .light).nsColor)
-        default: Color(white: 0.6)
+        case SuggestionsModel.source: return Tokens.accent
+        case JunkModel.source: return Color(nsColor: Palette.chartSafety(.safe, theme: .light).nsColor)
+        case DuplicatesModel.source: return Color(nsColor: Palette.chartSafety(.review, theme: .light).nsColor)
+        default:
+            let spare: [GrainCategory] = [.archives, .photos, .audio, .projects]
+            let others = sources.filter {
+                ![SuggestionsModel.source, JunkModel.source, DuplicatesModel.source].contains($0)
+            }
+            guard let i = others.firstIndex(of: source) else { return Color(white: 0.6) }
+            return Color(nsColor: Palette.fill(spare[i % spare.count], tone: 0, theme: .light).nsColor)
         }
     }
 
@@ -96,15 +105,17 @@ struct HistoryPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 let sources = model.bySource
-                ReclaimHero(shares: sources.map { HeroShare(bytes: $0.1, colour: Self.colour($0.0)) },
+                let names = sources.map(\.0)
+                ReclaimHero(shares: sources.map { HeroShare(bytes: $0.1, colour: Self.colour($0.0, among: names)) },
                             label: Self.label, headline: ByteFormat.string(model.freedTotal, binary: binary)) {
                     ForEach(Array(sources.prefix(3).enumerated()), id: \.offset) { _, s in
-                        KeyChip(dot: AnyShapeStyle(Self.colour(s.0)), title: s.0,
+                        KeyChip(dot: AnyShapeStyle(Self.colour(s.0, among: names)), title: s.0,
                                 value: ByteFormat.string(s.1, binary: binary))
                     }
                     let back = model.entries.filter { $0.putBackAt != nil }.count
                     if back > 0 {
-                        KeyChip(dot: AnyShapeStyle(Tokens.line2), title: "Put back", value: back == 1 ? "1 item" : "\(back) items")
+                        // Not a part of the ring: no dot.
+                        KeyChip(dot: nil, title: "Put back", value: back == 1 ? "1 item" : "\(back) items")
                     }
                 }
                 .help(model.cleanups == 1 ? "1 cleanup" : "\(model.cleanups) cleanups")
@@ -136,7 +147,7 @@ struct HistoryPage: View {
                     .padding(.bottom, 28)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -267,6 +278,23 @@ struct HistoryInspector: View {
                 .foregroundStyle(Tokens.ink)
             InspectorHeading("By month")
             MonthColumns(months: model.byMonth)
+            // What the rows show one at a time (option A, 2026-11-29).
+            let trashes = model.entries.filter { $0.kind == .trash && $0.putBackAt == nil }
+            if !trashes.isEmpty {
+                let still = trashes.filter { model.canPutBack($0) }.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+                let gone = trashes.filter { model.isEmptied($0) }.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }
+                InspectorHeading("Where it is now")
+                PanelRow(title: "Still in the Trash", value: ByteFormat.string(still, binary: binary),
+                         detail: "Put back works until the Trash is emptied", first: true)
+                PanelRow(title: "Emptied for good", value: ByteFormat.string(gone, binary: binary))
+                if let biggest = trashes.max(by: { $0.reclaimable < $1.reclaimable }) {
+                    InspectorHeading("Largest cleanup")
+                    PanelRow(title: (biggest.originalPath as NSString).lastPathComponent,
+                             value: ByteFormat.string(biggest.reclaimable, binary: binary),
+                             detail: biggest.originalPath, first: true)
+                    PanelRow(title: "From", value: biggest.source)
+                }
+            }
             HowItWorks()
                 .padding(.top, 30)
         }
@@ -363,21 +391,11 @@ private struct SourceBars: View {
 
 /// The collapsed "How it works".
 private struct HowItWorks: View {
-    @State private var open = false
-
+    // The same quiet link as every other panel's "How it works".
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
-            Text("Grain only ever moves things to the Trash. While an item is still there, Put back returns it "
-                + "to exactly where it was.").auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
-        } label: {
-            Text("How it works").auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
-        }
+        InspectorAbout(title: "How it works",
+                       text: "Grain only ever moves things to the Trash. While an item is still there, Put back "
+                           + "returns it to exactly where it was.")
     }
 }
 

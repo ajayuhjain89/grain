@@ -22,25 +22,34 @@ struct HealthInspector: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Where the growth went").auditText()
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Tokens.ink)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.bottom, 8)
-                growth
-                InspectorHeading("Forecast")
-                if let info = model.info {
-                    Text(info.forecast.text).auditText()
-                        .font(.system(size: 15, weight: .semibold))
+                // Option A (2026-11-29): growth as a bar, then the checks, then
+                // the recording; the forecast and free space are the page's.
+                let grew = (model.info?.growthRing30d ?? []).contains { $0.bytes > 0 }
+                let scanned = disk.map { !Self.onDisk($0).isEmpty } ?? false
+                // Nothing recorded and nothing scanned: no section at all, rather
+                // than a sentence about what will come.
+                if grew || scanned || model.info == nil {
+                    Text(grew || model.info == nil ? "Where the growth went" : "What's on the disk").auditText()
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Tokens.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 6)
-                    if let disk {
-                        InspectorFact(title: "Free now", note: "Not counting purgeable",
-                                      value: ByteFormat.string(disk.free, binary: binary))
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 8)
+                    growth
+                }
+                if let info = model.info {
+                    // The checks are the page's while it is calm (it shows Grain's
+                    // work); beside findings they live here.
+                    if !info.checks.isEmpty, !info.unusual.isEmpty {
+                        InspectorHeading("What Grain checks")
+                        ForEach(Array(info.checks.enumerated()), id: \.element.title) { i, check in
+                            PanelRow(title: check.title, value: check.result, flagged: check.flagged,
+                                     detail: check.detail, first: i == 0)
+                        }
                     }
-                    if let since = info.recordingSince {
-                        InspectorFact(title: "Recording since", value: since)
+                    InspectorHeading("Recording")
+                    PanelRow(title: "Since", value: info.recordingSince ?? "today", first: true)
+                    if info.forecast.days == nil {
+                        PanelRow(title: "Forecast", value: "after 2 weeks")
                     }
                 } else {
                     Text(SidebarModel.loadingText).auditText()
@@ -88,15 +97,34 @@ struct HealthInspector: View {
         return GrainCategory(rawValue: n)
     }
 
+    /// The scan's categories, largest first, as legend items.
+    static func onDisk(_ disk: DiskInfo) -> [Ring.LegendItem] {
+        disk.categoryBytes.enumerated()
+            .compactMap { i, b -> Ring.LegendItem? in
+                guard b > 0, let c = GrainCategory(rawValue: UInt8(i + 1)) else { return nil }
+                return Ring.LegendItem(name: c.label, bytes: b, category: c)
+            }
+            .sorted { $0.bytes > $1.bytes }
+    }
+
     @ViewBuilder private var growth: some View {
         let slices = model.info?.growthRing30d ?? []
         let total = slices.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }
-        if total == 0 {
-            Text(model.info == nil ? SidebarModel.loadingText : "Grain will chart your disk as it records it.")
-                .auditText()
+        if total == 0, let disk, model.info != nil, !Self.onDisk(disk).isEmpty {
+            // No growth recorded yet: what the scan found on the disk instead of
+            // a sentence about what will come (2026-11-29).
+            let parts = Self.onDisk(disk)
+            let used = parts.reduce(UInt64(0)) { $0.saturatingAdd($1.bytes) }
+            DonutChart(arcs: [], value: ByteFormat.string(used, binary: binary), caption: "on the disk now",
+                       legend: Ring.legend(parts, limit: 5),
+                       accessibilityLabel: "On the disk now: "
+                           + parts.map { "\($0.name) \(ByteFormat.string($0.bytes, binary: binary))" }
+                           .joined(separator: ", "),
+                       binary: binary)
+        } else if total == 0 {
+            Text(model.info == nil ? SidebarModel.loadingText : "").auditText()
                 .font(.system(size: 12))
                 .foregroundStyle(Tokens.ink2)
-                .fixedSize(horizontal: false, vertical: true)
         } else {
             let (arcs, legend) = Self.arcs(slices)
             let value = ByteFormat.string(total, binary: binary)

@@ -51,12 +51,16 @@ struct LiveConfig {
     /// The folder the stream watches: the scanned volume's root.
     var root: String
     var calendar: Calendar
+    /// Stretch the gap after an expensive apply (`costFactor`), measured in
+    /// real time. Off in tests, whose fake clock and engine say nothing about
+    /// what an apply costs.
+    var adaptiveGap = false
 
     /// The real stream on the Data volume, `NSWorkspace`'s notifications.
     static func system() -> LiveConfig {
         LiveConfig(source: FSEventWatcher(), clock: SystemLiveClock(), sampler: FrontmostSampler(),
                    center: NSWorkspace.shared.notificationCenter, root: LiveController.volumeRoot,
-                   calendar: .autoupdatingCurrent)
+                   calendar: .autoupdatingCurrent, adaptiveGap: true)
     }
 }
 
@@ -91,11 +95,18 @@ final class LiveController {
     @ObservationIgnored var onSummary: (@MainActor (ChangeSummary) -> Void)?
 
     /// The least time between two `applyChanges` calls.
-    static let batchGap: TimeInterval = 1.5
+    nonisolated static let batchGap: TimeInterval = 1.5
     /// The least time between two while no window is open (menu bar only):
     /// nobody sees the 1.5 s refresh, and every apply recounts the disk
     /// (on-screen finding F5). A catch-up still applies at `batchGap`.
     static let idleBatchGap: TimeInterval = 60
+    /// Each apply recounts the whole disk, so the next one waits this many
+    /// times as long as the last one took: live updates stay under about a
+    /// tenth of one core however busy the disk is (a build writing
+    /// thousands of files kept Grain at 100 to 300% CPU).
+    nonisolated static let costFactor: TimeInterval = 9
+    /// The longest an apply's cost can stretch the gap.
+    nonisolated static let maxCostGap: TimeInterval = 30
     /// The minute tick.
     static let tickEvery: TimeInterval = 60
     /// What a whole-disk scan reads (`grain_core::scan::default_root`).
@@ -118,6 +129,8 @@ final class LiveController {
     @ObservationIgnored private var pendingLastId: UInt64 = 0
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var lastApply: Date?
+    /// How long the last apply took (real time; 0 unless `adaptiveGap`).
+    @ObservationIgnored private(set) var lastApplyCost: TimeInterval = 0
     /// No window is open (`setIdle`): batches wait `idleBatchGap`.
     @ObservationIgnored private(set) var idle = false
     @ObservationIgnored private var batchTimer: (any LiveTimer)?
@@ -268,7 +281,14 @@ final class LiveController {
     /// The least time between two applies now: `idleBatchGap` with no
     /// window open, except while catching up.
     var gap: TimeInterval {
-        idle && state != .catchingUp ? Self.idleBatchGap : Self.batchGap
+        if state == .catchingUp { return Self.batchGap }
+        if idle { return Self.idleBatchGap }
+        return Self.gap(afterCost: lastApplyCost)
+    }
+
+    /// `batchGap`, or longer after an expensive apply (`costFactor`).
+    nonisolated static func gap(afterCost cost: TimeInterval) -> TimeInterval {
+        max(batchGap, min(cost * costFactor, maxCostGap))
     }
 
     /// Apply now when the last apply was `gap` ago (or never), else once it
@@ -297,11 +317,16 @@ final class LiveController {
         lastApply = config.clock.now
         let g = generation
         Task {
+            let started = ContinuousClock.now
             do {
                 let summary = try await engine.applyChanges(events: events, lastEventId: last)
                 applied(summary, current: g == generation)
             } catch {
                 FileHandle.standardError.write(Data("Grain: couldn't apply changes: \(error)\n".utf8))
+            }
+            if config.adaptiveGap {
+                let took = ContinuousClock.now - started
+                lastApplyCost = Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
             }
             applying = false
             scheduleApply()

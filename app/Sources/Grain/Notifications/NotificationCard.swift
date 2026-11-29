@@ -10,29 +10,29 @@ struct NotificationCard: View {
     nonisolated static let turnOnTitle = "Turn on"
     nonisolated static let notNowTitle = "Not now"
 
+    // One quiet line (2026-11-29): a small bell in `ink3`, the offer, and
+    // two text buttons. It was a card with a blue tile that outweighed the page.
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "bell.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .background(Tokens.accent, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        HStack(spacing: 8) {
+            Image(systemName: "bell")
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink3)
                 .accessibilityHidden(true)
             Text(Self.title).auditText()
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Tokens.ink)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
-            Button { notNow() } label: { Text(Self.notNowTitle).auditText() }
-                .buttonStyle(.borderless)
-                .foregroundStyle(Tokens.ink3)
-                .controlSize(.small)
             Button { turnOn() } label: { Text(Self.turnOnTitle).auditText() }
-                .controlSize(.small)
+                .buttonStyle(.link)
+                .font(.system(size: 12.5, weight: .medium))
+            Text("·").foregroundStyle(Tokens.ink3).accessibilityHidden(true)
+            Button { notNow() } label: { Text(Self.notNowTitle).auditText() }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Tokens.ink3)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .well()
+        .padding(.horizontal, 2)
         .accessibilityElement(children: .contain)
     }
 }
@@ -44,7 +44,7 @@ struct NotificationCardSlot: View {
     var body: some View {
         if service.offersCard {
             NotificationCard(turnOn: { Task { await service.turnOn() } }, notNow: { service.notNow() })
-                .padding(.bottom, 26)
+                .padding(.bottom, 18)
         }
     }
 }

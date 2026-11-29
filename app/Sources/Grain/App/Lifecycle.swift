@@ -51,7 +51,7 @@ enum LoginLaunch {
 /// - **Show in menu bar off:** closing the last window quits, as before.
 /// - **Launch at login:** the first window doesn't show.
 /// - **Quit:** the snapshot is saved, the Quit sample taken and the history
-///   flushed before the app exits (at most `quitBudget`).
+///   flushed before the app exits, for at most `quitBudget`.
 @MainActor
 final class Lifecycle: NSObject, NSApplicationDelegate {
     let app: AppModel
@@ -72,13 +72,14 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
 
     private var booting: Task<Void, Never>?
     private var quitting = false
+    private var quitReplied = false
     private var observers: [any NSObjectProtocol] = []
     /// Applies Settings › Appearance › Theme to the app, whether or not a
     /// window is open (made at launch: it sets `NSApp.appearance`).
     private var appearance: AppearanceStore?
 
     /// The longest a quit waits for the save, the sample and the flush.
-    static let quitBudget: Duration = .seconds(5)
+    static let quitBudget: Duration = .milliseconds(1_500)
 
     /// The app's own (made by `NSApplicationDelegateAdaptor`).
     override convenience init() {
@@ -133,17 +134,29 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !quitting, LiveController.allowed(app.launchArgs), app.hasIndex else { return .terminateNow }
         quitting = true
+        // Gone at once: the sample, flush and save finish out of sight.
+        for window in sender.windows where window.isVisible { window.orderOut(nil) }
+        // Whichever comes first: the work done, or `quitBudget`. (A task group
+        // waited for the work anyway, so a big save held the quit for 8 s,
+        // and macOS ignored Quit in the menu bar meanwhile.) A save cut short
+        // leaves the previous snapshot: it is written to a temp file and
+        // renamed, and the next launch catches up from it.
         Task {
-            let work = Task { await self.quit() }
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await work.value }
-                group.addTask { try? await Task.sleep(for: Self.quitBudget) }
-                await group.next()
-                group.cancelAll()
-            }
-            sender.reply(toApplicationShouldTerminate: true)
+            await self.quit()
+            self.replyToQuit(sender)
+        }
+        Task {
+            try? await Task.sleep(for: Self.quitBudget)
+            self.replyToQuit(sender)
         }
         return .terminateLater
+    }
+
+    /// Lets the pending quit go ahead, once.
+    func replyToQuit(_ sender: NSApplication) {
+        guard !quitReplied else { return }
+        quitReplied = true
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     // MARK: - launch

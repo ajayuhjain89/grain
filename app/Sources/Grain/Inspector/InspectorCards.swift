@@ -23,58 +23,36 @@ struct AfterCleanupCard: View {
     var frees: UInt64 { min(freeing, used) }
     var freeAfter: UInt64 { free.saturatingAdd(frees) }
 
+    // Option A (2026-11-29): the disk as one bar (what stays, what this frees,
+    // what is free already) over plain rows; no second ring on the page.
     var body: some View {
-        let style = Self.style
+        let theme: ThemeID = scheme == .dark ? .dark : .light
         let stays = used - frees
-        let arcs = Ring.arcs([Ring.Share(key: 0, bytes: stays), Ring.Share(key: 1, bytes: frees)],
-                             total: max(capacity, 1), style: style)
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(title).auditText()
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Tokens.ink)
                 .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle().stroke(Tokens.line, lineWidth: style.lineWidth)
-                    ForEach(arcs) { arc in
-                        Circle()
-                            .trim(from: arc.start, to: arc.start + max(arc.length, 0.0005))
-                            .stroke(arc.key == 1 ? AnyShapeStyle(SafetyTint.gradient(.safe, scheme))
-                                        : AnyShapeStyle(Tokens.ink3.opacity(scheme == .dark ? 0.55 : 0.35)),
-                                    style: StrokeStyle(lineWidth: style.lineWidth, lineCap: .butt))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    VStack(spacing: 0) {
-                        Text(percent(freeAfter)).auditText()
-                            .font(.system(size: 15, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Tokens.ink)
-                        Text("free").auditText()
-                            .font(.system(size: 10))
-                            .foregroundStyle(Tokens.ink3)
-                    }
-                }
-                .frame(width: style.radius * 2, height: style.radius * 2)
-                .frame(width: style.size, height: style.size)
-                .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 8) {
-                    line(dot: AnyShapeStyle(Tokens.line2), title: "Free now", value: free)
-                    line(dot: AnyShapeStyle(SafetyTint.color(.safe, scheme)), title: "Freed", value: frees,
-                         prefix: "+")
-                    Rectangle().fill(Tokens.line).frame(height: 0.5)
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Free after").auditText()
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Tokens.ink)
-                            .fixedSize()
-                        Spacer(minLength: 6)
-                        SizeText(text: format(freeAfter), size: 15)
-                    }
-                }
+                .padding(.bottom, 8)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(format(freeAfter)).auditText()
+                    .font(.system(size: 20, weight: .semibold))
+                    .monospacedDigit()
+                    .tracking(-0.4)
+                    .foregroundStyle(Tokens.ink)
+                    .fixedSize()
+                Text("free, \(percent(freeAfter)) of the disk").auditText()
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
             }
-            .padding(12)
-            .background(Tokens.hover, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Tokens.line, lineWidth: 0.5))
+            PanelBar(parts: [({ var c = Tokens.rgba(.ink3, theme: theme); c.a = 0.45; return c }(), stays),
+                             (Palette.chartSafety(.safe, theme: theme), frees),
+                             (Tokens.rgba(.line2, theme: theme), free)])
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            PanelRow(title: "Free now", value: format(free), first: true)
+            PanelRow(title: "This frees", value: "+" + format(frees))
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title): \(format(free)) free now, \(format(freeAfter)) free after, of "
@@ -86,22 +64,6 @@ struct AfterCleanupCard: View {
     private func percent(_ b: UInt64) -> String {
         guard capacity > 0 else { return "0%" }
         return "\(Int((Double(b) / Double(capacity) * 100).rounded()))%"
-    }
-
-    private func line(dot: AnyShapeStyle, title: String, value: UInt64, prefix: String = "") -> some View {
-        HStack(spacing: 7) {
-            Circle().fill(dot).frame(width: 7, height: 7)
-            Text(title).auditText()
-                .font(.system(size: 12))
-                .foregroundStyle(Tokens.ink2)
-                .fixedSize()
-            Spacer(minLength: 6)
-            Text(prefix + format(value)).auditText()
-                .font(.system(size: 12, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Tokens.ink)
-                .fixedSize()
-        }
     }
 }
 

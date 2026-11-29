@@ -124,13 +124,9 @@ struct SidebarRow: View {
                     .controlSize(.mini)
                     .help(model.checkingText(for: item) ?? "")
                     .transition(.opacity)
-            } else if model.valuePending(for: item) {
-                // Where the value will be, until it is known.
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Tokens.hover)
-                    .frame(width: 34, height: 9)
-                    .transition(.opacity)
             }
+            // Nothing until the value is known; it fades in (a grey bar in its
+            // place read as a loading skeleton).
         }
         .animation(Motion.Launch.animation, value: model.value(for: item) == nil)
         .padding(.horizontal, 10)

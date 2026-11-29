@@ -135,10 +135,23 @@ final class HealthModel {
 
     var statusLine: String { Self.statusLine(unusual: unusualCount) }
 
+    /// The evidence rows a card shows: those the explanation doesn't
+    /// already say ("Docker grew 15 GB since Tuesday" makes a "15 GB" row
+    /// a repeat).
+    nonisolated static func shownEvidence(_ finding: FindingInfo) -> [FindingEvidence] {
+        let headline = amount(finding)
+        return finding.evidence.filter { e in
+            let value = e.value.hasPrefix("about ") ? String(e.value.dropFirst(6)) : e.value
+            // Not what the sentence says, and not the figure beside the title.
+            return !finding.explanation.contains(value) && e.value != headline
+        }
+    }
+
     /// "No baseline yet" for a finding made without one (spec §5.5: never
     /// claim a baseline that isn't there).
     nonisolated static func baselineNote(_ finding: FindingInfo) -> String? {
-        finding.hasBaseline ? nil : "No baseline yet"
+        // A cache coming back is measured against its cleanup, never a baseline.
+        finding.hasBaseline || finding.kind == .cacheComesBack ? nil : "No baseline yet"
     }
 
     /// Where a finding's numbers come from: "From recorded daily sizes and
@@ -163,7 +176,9 @@ final class HealthModel {
     /// The finding's headline figure ("15 GB"): its first evidence when it
     /// is one number and one unit.
     nonisolated static func amount(_ finding: FindingInfo) -> String? {
-        guard let value = finding.evidence.first?.value else { return nil }
+        // A cache coming back leads with what came back, not what was cleared.
+        let pick = finding.kind == .cacheComesBack ? finding.evidence.last : finding.evidence.first
+        guard let value = pick?.value else { return nil }
         let parts = value.split(separator: " ")
         guard parts.count == 2, parts[0].contains(where: \.isNumber) else { return nil }
         return value
@@ -178,10 +193,10 @@ final class HealthModel {
             let what = finding.kind == .freeSpaceFalling ? "Free space used" : "Weekly growth"
             return "\(what), last \(chart.points.count) weeks"
         case .dailyLine:
+            let days = "last \(chart.points.count) days"
             switch finding.kind {
-            case .cacheComesBack: return "Size, last 21 days"
-            case .lowSpace: return "Free space, last 30 days"
-            default: return "Size, last 30 days"
+            case .lowSpace: return "Free space, \(days)"
+            default: return "Size, \(days)"
             }
         }
     }

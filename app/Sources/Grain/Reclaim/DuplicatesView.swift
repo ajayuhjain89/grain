@@ -115,7 +115,7 @@ struct DuplicatesList: View {
                     PlaceholderRows(style: .suggestion, label: model.checkingLine ?? DuplicatesText.checking(0))
                 }
                 .padding(EdgeInsets(top: 16, leading: 44, bottom: 0, trailing: 44))
-                .frame(maxWidth: 860, alignment: .leading)
+                .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
                 .transition(.opacity)
                 Spacer(minLength: 0)
             case .empty, .failed:
@@ -176,7 +176,7 @@ struct DuplicatesList: View {
             }
         }
         .help(numbers.sharedHelp ?? "")
-        .frame(maxWidth: 860, alignment: .leading)
+        .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
         #if DEBUG
         .background {
             GeometryReader { geo in
@@ -299,7 +299,7 @@ struct DuplicatesList: View {
                     .foregroundStyle(Tokens.ink3)
             }
         }
-        .frame(maxWidth: 860)
+        .frame(maxWidth: PageLayout.maxWidth)
         .padding(EdgeInsets(top: 16, leading: 44, bottom: 0, trailing: 44))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }

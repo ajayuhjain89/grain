@@ -95,8 +95,7 @@ struct ConfirmSheet: View {
     private var card: some View {
         VStack(spacing: 0) {
             // The reclaim pages' tile language (design 2026-11-20).
-            SymbolTile(symbol: "trash.fill", fill: AnyShapeStyle(Tokens.accent.gradient), size: 52)
-                .shadow(color: Tokens.accent.opacity(0.35), radius: 8, y: 4)
+            SymbolTile(symbol: "trash.fill", fill: AnyShapeStyle(Tokens.accent), size: 52)
                 .padding(.bottom, 14)
             Text(confirmation.title).auditText()
                 .font(.system(size: 17, weight: .semibold))

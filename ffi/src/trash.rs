@@ -234,10 +234,18 @@ pub(crate) fn save_current(shared: &Shared) -> Result<bool, FfiError> {
         source,
     };
     let reason = shared.live.rescan_reason();
+    // Nothing changed since the last save: the snapshot on disk already holds
+    // this index. Batches that changed nothing are replayed at the next
+    // launch's catch-up instead. A rescan marker always saves.
+    let key = (loaded.generation, content.version);
+    if reason.is_none() && *lock(&shared.live.last_saved) == Some(key) {
+        return Ok(false);
+    }
     if let Some(reason) = &reason {
         write_marker(&marker, reason).map_err(io)?;
     }
     store::save_snapshot(&content.index, content.applied_id(), path)?;
+    *lock(&shared.live.last_saved) = Some(key);
     if reason.is_none() {
         match std::fs::remove_file(&marker) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e).into()),

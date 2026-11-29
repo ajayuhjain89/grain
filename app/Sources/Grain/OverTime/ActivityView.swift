@@ -72,7 +72,7 @@ struct ActivityPage: View {
                         .padding(.vertical, 6)
                 }
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -90,12 +90,10 @@ struct ActivityPage: View {
             shares: shares, total: sum == 0 ? 1 : nil, label: "Grew in the last 10 minutes",
             headline: sum == 0 ? "0 KB" : ByteFormat.string(sum, binary: binary),
             key: {
-                KeyChip(dot: AnyShapeStyle(ActivityStyle.colour(0, scheme)), title: "Today",
-                        value: GrowthModel.signed(activity.todayTotal, binary: binary))
-                if activity.liveOff {
-                    KeyChip(dot: AnyShapeStyle(Tokens.ink3), title: "Not watching", value: diskName)
-                } else {
-                    KeyChip(dot: AnyShapeStyle(SafetyTint.color(.safe, scheme)), title: "Watching", value: diskName)
+                // Plain figures, like Storage Health's (option A).
+                HStack(alignment: .top, spacing: 28) {
+                    HeroFact(value: GrowthModel.signed(activity.todayTotal, binary: binary), label: "today")
+                    HeroFact(value: diskName, label: activity.liveOff ? "not watching" : "watching")
                 }
             },
             side: {
@@ -203,7 +201,7 @@ struct ActivityRowView: View {
     var body: some View {
         let content = HStack(spacing: 12) {
             OwnerIconView(bundleId: row.bundleId, path: row.path) {
-                SymbolTile(symbol: by == .app ? "app.fill" : "folder.fill", fill: AnyShapeStyle(colour.gradient),
+                SymbolTile(symbol: by == .app ? "app.fill" : "folder.fill", fill: AnyShapeStyle(colour),
                            size: 32)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -483,21 +481,30 @@ struct ActivityTimeline: View {
     private var legend: some View {
         let pieces = Self.pieces(activity.timeline)
         let names = Self.names(pieces) { model.slot($0) }
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 220), spacing: 12, alignment: .leading)],
-                         alignment: .leading, spacing: 6) {
-            ForEach(names, id: \.self) { name in
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(model.colour(name, scheme))
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(name).auditText(allowsTruncation: true)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Tokens.ink3)
-                        .lineLimit(1)
-                }
+        // One line when it fits (a grid left "Everything else" alone on a
+        // second row); a grid only in a narrow window.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                ForEach(names, id: \.self) { legendItem($0).fixedSize() }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 220), spacing: 12, alignment: .leading)],
+                      alignment: .leading, spacing: 6) {
+                ForEach(names, id: \.self) { legendItem($0) }
             }
         }
         .padding(.leading, 4)
+    }
+
+    private func legendItem(_ name: String) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(model.colour(name, scheme))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(name).auditText(allowsTruncation: true)
+                .font(.system(size: 11))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+        }
     }
 
     private func summary(_ pieces: [Piece]) -> String {

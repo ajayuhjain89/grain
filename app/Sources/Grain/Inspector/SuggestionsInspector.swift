@@ -150,6 +150,7 @@ struct SuggestionsInspector: View {
                     }
                     .padding(.bottom, 28)
                 }
+                if !rows.isEmpty, !loading { confidence.padding(.bottom, 28) }
                 Text("Last cleanup").auditText()
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Tokens.ink)
@@ -198,6 +199,44 @@ struct SuggestionsInspector: View {
         }
     }
 
+    /// What the rows free by how sure Grain is: the part of the page the
+    /// rows' confidence words only show one at a time.
+    var byConfidence: [(name: String, bytes: UInt64, level: ConfidenceLevel)] {
+        let levels: [(String, ConfidenceLevel)] = [("Sure", .high), ("Fairly sure", .medium), ("Not sure", .low)]
+        return levels.map { name, level in
+            (name, rows.filter { $0.confidence == level }.reduce(UInt64(0)) { $0.saturatingAdd($1.reclaimable) }, level)
+        }.filter { $0.bytes > 0 }
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var confidence: some View {
+        let theme: ThemeID = colorScheme == .dark ? .dark : .light
+        func colour(_ level: ConfidenceLevel) -> RGBA {
+            switch level {
+            case .high: Palette.chartSafety(.safe, theme: theme)
+            case .medium: Palette.chartSafety(.review, theme: theme)
+            case .low: Tokens.rgba(.line2, theme: theme)
+            }
+        }
+        let parts = byConfidence
+        let items = rows.reduce(0) { $0 + Int($1.itemCount) }
+        return VStack(alignment: .leading, spacing: 0) {
+            Text("How sure Grain is").auditText()
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.bottom, 10)
+            PanelBar(parts: parts.map { (colour($0.level), $0.bytes) })
+                .padding(.bottom, 8)
+            ForEach(parts, id: \.name) { part in
+                PanelLegendRow(colour: colour(part.level), name: part.name, value: format(part.bytes))
+            }
+            PanelRow(title: "Suggestions", value: "\(rows.count)", first: false).padding(.top, 6)
+            PanelRow(title: "Items in them", value: items.formatted())
+        }
+    }
+
     private var winsDonut: some View {
         let w = wins
         let label = "Biggest wins: " + w.legend.map { "\($0.name) \(format($0.bytes))" }.joined(separator: ", ")
@@ -226,37 +265,56 @@ struct InspectorAbout: View {
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $open) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(text).auditText()
-                    .font(.system(size: 12))
-                    .foregroundStyle(Tokens.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let heading, !sections.isEmpty {
-                    Text(heading).auditText()
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Tokens.ink3)
-                        .padding(.top, 6)
-                        .accessibilityAddTraits(.isHeader)
+        // A quiet link at the panel's foot (2026-11-29): grey text and a small
+        // chevron that turns, not a bold heading competing with the facts.
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(Motion.reduceMotion ? Motion.reduced : .easeOut(duration: 0.18)) { open.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(title).auditText()
+                        .font(.system(size: 12))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
                 }
-                ForEach(sections, id: \.title) { section in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(section.title).auditText()
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Tokens.ink)
-                        Text(section.text).auditText()
-                            .font(.system(size: 12))
-                            .foregroundStyle(Tokens.ink2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                .foregroundStyle(Tokens.ink3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open { details }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text).auditText()
+                .font(.system(size: 12))
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let heading, !sections.isEmpty {
+                Text(heading).auditText()
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Tokens.ink3)
+                    .padding(.top, 6)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(sections, id: \.title) { section in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(section.title).auditText()
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Tokens.ink)
+                    Text(section.text).auditText()
+                        .font(.system(size: 12))
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.top, 6)
-        } label: {
-            Text(title).auditText()
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Tokens.ink)
         }
+        .padding(.top, 8)
     }
 }
 
@@ -291,9 +349,21 @@ struct LastCleanupCard: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        if last == nil {
+            // Nothing to show yet: a plain line, not an empty card.
+            Text("Nothing cleaned yet").auditText()
+                .font(.system(size: 12.5))
+                .foregroundStyle(Tokens.ink3)
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         HStack(spacing: 12) {
-            SymbolTile(symbol: last == nil ? "sparkles" : "checkmark",
-                       fill: AnyShapeStyle(SafetyTint.gradient(.safe, scheme)), size: 30)
+            if last != nil {
+                SymbolTile(symbol: "checkmark", fill: AnyShapeStyle(SafetyTint.gradient(.safe, scheme)), size: 30)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(last.map { "\(ByteFormat.string($0.bytes, binary: binary)) freed" } ?? "Nothing cleaned yet")
                     .auditText()
@@ -333,8 +403,9 @@ struct InspectorFact: View {
                 }
             }
             Spacer(minLength: 8)
-            Text(value).auditText()
-                .font(.system(size: 12, weight: .semibold))
+            // "Zero KB" reads as a measurement of nothing; "None" says it.
+            Text(value == "Zero KB" ? "None" : value).auditText()
+                .font(.system(size: 12, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(Tokens.ink)
                 .fixedSize()

@@ -158,7 +158,7 @@ struct HistoryPlaceholder: View {
                 PlaceholderRows(style: .system, label: Self.text)
                     .padding(.top, 32)
             }
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: PageLayout.maxWidth, alignment: .leading)
             .padding(EdgeInsets(top: 16, leading: 44, bottom: 56, trailing: 44))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if case .docked = placement {

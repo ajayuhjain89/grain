@@ -169,6 +169,10 @@ private struct Rig {
         FindingEvidence(label: "Grown back", value: "2.2 GB", source: .dailySizes, window: "9 days"),
     ])
     #expect(HealthModel.sourceLine(mixed) == "From Cleanup history and recorded daily sizes, 14 November")
+    // A cache is measured against its cleanup, so it never says "No baseline yet",
+    // and its headline is what came back.
+    #expect(HealthModel.baselineNote(mixed) == nil)
+    #expect(HealthModel.amount(mixed) == "2.2 GB")
     #expect(HealthModel.sourceLine(finding("d", evidence: [])) == nil)
 }
 
@@ -289,10 +293,10 @@ private func chart(_ kind: FindingChartKind, _ values: [Int64], marker at: Int? 
     #expect(HealthModel.chartCaption(f) == "Weekly growth, last 12 weeks")
     var c = finding("c1", kind: .cacheComesBack)
     c.chart = chart(.dailyLine, [2, 3, 0, 1], marker: 2)
-    #expect(HealthModel.chartCaption(c) == "Size, last 21 days")
+    #expect(HealthModel.chartCaption(c) == "Size, last 4 days", "the days it has, not the window's")
     var low = finding("l1", kind: .lowSpace)
     low.chart = chart(.dailyLine, [5, 4])
-    #expect(HealthModel.chartCaption(low) == "Free space, last 30 days")
+    #expect(HealthModel.chartCaption(low) == "Free space, last 2 days")
 }
 
 @Test @MainActor func chartsReadOutWhatTheyShow() {

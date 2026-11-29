@@ -311,7 +311,7 @@ extension WindowRenderTests {
                                                   name: "notification-card-\(theme)")
                 #expect(strings.contains("Get a heads-up when space runs low or something grows fast"), "\(theme)")
                 #expect(strings.contains("Turn on") && strings.contains("Not now"))
-                #expect(rep.drawnSamples(pointWidth: 860) > 200)
+                #expect(rep.drawnSamples(pointWidth: 860, step: 2) > 40, "a quiet line, not a card")
             }
         }
 

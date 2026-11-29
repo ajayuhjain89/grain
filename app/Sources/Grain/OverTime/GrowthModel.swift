@@ -242,6 +242,24 @@ final class GrowthModel {
     /// "Grain started recording on 26 Nov".
     nonisolated static func recordingLine(_ since: String) -> String { "Grain started recording on \(since)" }
 
+    /// Day-by-day facts over the range's points: the average change a
+    /// recorded day, the day that grew most (with its growth), and free
+    /// space at the first point and now. `nil` under two points.
+    nonisolated static func dayFacts(_ points: [GrowthPoint])
+        -> (perDay: Int64, busiest: (day: UInt32, grew: Int64)?, freeThen: UInt64, freeNow: UInt64)? {
+        guard let first = points.first, let last = points.last, points.count >= 2, last.day > first.day else {
+            return nil
+        }
+        let change = Int64(clamping: last.used) - Int64(clamping: first.used)
+        let perDay = change / Int64(last.day - first.day)
+        var busiest: (day: UInt32, grew: Int64)?
+        for (a, b) in zip(points, points.dropFirst()) where b.day == a.day + 1 {
+            let grew = Int64(clamping: b.used) - Int64(clamping: a.used)
+            if grew > 0, grew > (busiest?.grew ?? 0) { busiest = (b.day, grew) }
+        }
+        return (perDay, busiest, first.free, last.free)
+    }
+
     /// What was freed with Grain over the range.
     nonisolated static func freed(_ growth: Growth) -> UInt64 {
         growth.points.reduce(UInt64(0)) { $0.saturatingAdd($1.freedByGrain) }

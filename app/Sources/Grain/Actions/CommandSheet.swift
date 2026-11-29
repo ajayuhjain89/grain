@@ -177,8 +177,7 @@ struct CommandSheet: View {
         VStack(spacing: 0) {
             // The reclaim pages' tile language (design 2026-11-20): the
             // tile's colour says how it went.
-            SymbolTile(symbol: icon, fill: AnyShapeStyle(tint.gradient), size: 52)
-                .shadow(color: tint.opacity(0.35), radius: 8, y: 4)
+            SymbolTile(symbol: icon, fill: AnyShapeStyle(tint), size: 52)
                 .padding(.bottom, 14)
             Text(title).auditText()
                 .font(.system(size: 17, weight: .semibold))

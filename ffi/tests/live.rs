@@ -606,6 +606,33 @@ fn a_marker_that_cant_be_written_keeps_the_snapshot_from_advancing() {
 }
 
 #[test]
+fn a_save_of_unchanged_content_is_skipped() {
+    // Quitting rewrote the whole snapshot even when nothing had changed.
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    save_fixture_snapshot(&f, data.path(), 7);
+    let engine = engine_for(&f, data.path());
+    engine.load_snapshot().unwrap().expect("a snapshot");
+    engine.debug_save_here().unwrap();
+    let saves = |e: &Engine| e.debug_live_counts().unwrap()[0];
+    engine.save_now().unwrap();
+    let after_first = saves(&engine);
+    engine.save_now().unwrap();
+    assert_eq!(
+        saves(&engine),
+        after_first,
+        "nothing changed, nothing written"
+    );
+    let docs = f.root().join("Docs");
+    write_file(&docs.join("new.pdf"), 1_000);
+    engine
+        .apply_changes(vec![change(&docs, 0, 90)], 90)
+        .unwrap();
+    engine.save_now().unwrap();
+    assert_eq!(saves(&engine), after_first + 1, "a change is saved");
+}
+
+#[test]
 fn needs_rescan_survives_a_save_and_relaunch() {
     // Final review 2: later batches move the saved id past the skipped one.
     let f = fixture();

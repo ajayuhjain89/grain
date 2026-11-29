@@ -17,6 +17,15 @@ struct ActivityInspector: View {
         ("Background", "A folder is tagged Background when its app isn't the one you're using."),
     ]
 
+    nonisolated static func columnTotal(_ c: TimelineColumn) -> Int64 {
+        c.stacks.reduce(Int64(0)) { $0 &+ max($1.bytes, 0) }
+    }
+
+    /// "14:05" for a column's start (seconds since the epoch, local).
+    nonisolated static func clock(_ secs: Int64) -> String {
+        Date(timeIntervalSince1970: TimeInterval(secs)).formatted(date: .omitted, time: .shortened)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -27,10 +36,25 @@ struct ActivityInspector: View {
                     .padding(.bottom, 8)
                 if let activity = model.activity {
                     ring(activity)
-                    InspectorFact(title: "Total today", value: GrowthModel.signed(activity.todayTotal, binary: binary))
+                    PanelRow(title: "Total today", value: GrowthModel.signed(activity.todayTotal, binary: binary))
                         .padding(.top, 6)
                     let alerts = model.alertsToday()
-                    InspectorFact(title: "Alerts today", value: alerts == 0 ? "None" : "\(alerts)")
+                    PanelRow(title: "Alerts today", value: alerts == 0 ? "None" : "\(alerts)")
+                    // What the timeline and rows only show piece by piece.
+                    let writing = activity.rows.filter { $0.last10Min > 0 }
+                    InspectorHeading("Right now")
+                    PanelRow(title: "Writing in the last 10 minutes",
+                             value: writing.isEmpty ? "None" : "\(writing.count)", first: true)
+                    if let fastest = writing.max(by: { $0.ratePerMin < $1.ratePerMin }) {
+                        PanelRow(title: "Fastest, " + fastest.name, value: ActivityModel.rate(fastest.ratePerMin, binary: binary))
+                    }
+                    PanelRow(title: "In the background", value: "\(activity.rows.filter(\.background).count)",
+                             detail: "Apps writing while they aren't in front or have no window")
+                    if let peak = activity.timeline.max(by: { Self.columnTotal($0) < Self.columnTotal($1) }),
+                       Self.columnTotal(peak) > 0 {
+                        PanelRow(title: "Busiest minute, " + Self.clock(peak.start),
+                                 value: GrowthModel.signed(Self.columnTotal(peak), binary: binary))
+                    }
                 } else {
                     Text(SidebarModel.loadingText).auditText()
                         .font(.system(size: 12))

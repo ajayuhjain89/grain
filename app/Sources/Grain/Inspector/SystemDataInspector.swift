@@ -8,6 +8,8 @@ import SwiftUI
 struct SystemDataInspector: View {
     let page: SystemDataPage?
     var binary = false
+    /// What System Settings calls System Data (the accounting's figure).
+    var settingsFigure: UInt64? = nil
 
     static let why = "System Settings puts everything that isn’t a document, app or photo into one bucket, with no "
         + "way to look inside. Grain opens it and measures each item: hidden developer data, snapshots, caches, "
@@ -31,9 +33,31 @@ struct SystemDataInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if let page {
-                    // The groups are the page's hero ring and its rows the
-                    // biggest items; here, the whole disk (design 2026-11-20).
+                    // Option A (2026-11-29): how Grain's items add up to System
+                    // Settings' one number, and the largest of them across groups.
+                    Text("How it adds up").auditText()
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 4)
+                    let shows = (settingsFigure ?? 0) > 0
+                    if shows {
+                        PanelRow(title: "System Settings shows", value: format(settingsFigure ?? 0), first: true)
+                    }
+                    PanelRow(title: "Grain found, in \(page.items.count) items",
+                             value: format(page.total.saturatingSubtract(page.unattributed)),
+                             first: !shows)
+                    if page.unattributed > 0 {
+                        PanelRow(title: "Not tied to any file", value: format(page.unattributed),
+                                 detail: "Space the disk reports as used that no file accounts for, usually APFS metadata")
+                    }
+                    InspectorHeading("Largest items")
+                    ForEach(Array(page.items.sorted { $0.bytes > $1.bytes }.prefix(5).enumerated()),
+                            id: \.offset) { i, item in
+                        PanelRow(title: item.name, value: format(item.bytes), detail: item.explanation, first: i == 0)
+                    }
                     Text("Whole disk").auditText()
+                        .padding(.top, 28)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Tokens.ink)
                         .accessibilityAddTraits(.isHeader)
