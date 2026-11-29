@@ -898,3 +898,17 @@ details p a.ul{color:var(--ink);border-bottom:1.5px solid #C7853F}
 .sup-small{margin-top:26px;font:400 16px/1.5 var(--text);color:var(--faint)}
 @media (max-width:1099px){.sup-list{margin-left:0}.an-12{margin-left:0;text-align:left}}
 @media (max-width:699px){.an-12{max-width:86%}}
+/* Star on GitHub: a small pencil star in the header, and a sketched button in the open source section */
+.star-ic{width:15px;height:15px;flex:none;fill:#E0BE8C;stroke:#3B362F;stroke-width:1.6;stroke-linejoin:round}
+header nav .star-nav .star-ic{vertical-align:-2px;margin-right:5px;transform:rotate(-6deg)}
+.star-row{display:flex;align-items:center;flex-wrap:wrap;gap:14px 22px;margin-top:30px}
+.star-btn{display:inline-flex;align-items:center;gap:12px;border-radius:10px;padding:12px 20px 13px 16px;transform:rotate(-1deg);transition:transform .18s ease}
+.star-btn:hover{transform:rotate(-.3deg) translateY(-2px)}
+.star-btn:hover .star-ic{fill:#C7853F}
+.star-btn:focus-visible{outline:2px solid #8A5A2B;outline-offset:4px}
+.star-btn .star-ic{width:26px;height:26px;transform:rotate(-8deg);transition:fill .15s ease}
+.star-btn span{display:grid}
+.star-btn b{font:700 17px/1.15 var(--display);letter-spacing:-.02em;color:var(--ink)}
+.star-btn small{font:400 20px/1 var(--pen);color:#8A5A2B;margin-top:2px}
+.star-note{font-size:23px;transform:rotate(-2deg)}
+@media (prefers-reduced-motion:reduce){.star-btn,.star-btn .star-ic{transition:none}}
