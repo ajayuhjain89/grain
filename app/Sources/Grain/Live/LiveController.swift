@@ -91,11 +91,18 @@ final class LiveController {
     @ObservationIgnored var onSummary: (@MainActor (ChangeSummary) -> Void)?
 
     /// The least time between two `applyChanges` calls.
-    static let batchGap: TimeInterval = 1.5
+    nonisolated static let batchGap: TimeInterval = 1.5
     /// The least time between two while no window is open (menu bar only):
     /// nobody sees the 1.5 s refresh, and every apply recounts the disk
     /// (on-screen finding F5). A catch-up still applies at `batchGap`.
     static let idleBatchGap: TimeInterval = 60
+    /// Each apply recounts the whole disk, so the next one waits this many
+    /// times as long as the last one took: live updates stay under about a
+    /// tenth of one core however busy the disk is (a build writing
+    /// thousands of files kept Grain at 100 to 300% CPU).
+    nonisolated static let costFactor: TimeInterval = 9
+    /// The longest an apply's cost can stretch the gap.
+    nonisolated static let maxCostGap: TimeInterval = 30
     /// The minute tick.
     static let tickEvery: TimeInterval = 60
     /// What a whole-disk scan reads (`grain_core::scan::default_root`).
@@ -118,6 +125,8 @@ final class LiveController {
     @ObservationIgnored private var pendingLastId: UInt64 = 0
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var lastApply: Date?
+    /// How long the last apply took, on the controller's clock.
+    @ObservationIgnored private(set) var lastApplyCost: TimeInterval = 0
     /// No window is open (`setIdle`): batches wait `idleBatchGap`.
     @ObservationIgnored private(set) var idle = false
     @ObservationIgnored private var batchTimer: (any LiveTimer)?
@@ -268,7 +277,14 @@ final class LiveController {
     /// The least time between two applies now: `idleBatchGap` with no
     /// window open, except while catching up.
     var gap: TimeInterval {
-        idle && state != .catchingUp ? Self.idleBatchGap : Self.batchGap
+        if state == .catchingUp { return Self.batchGap }
+        if idle { return Self.idleBatchGap }
+        return Self.gap(afterCost: lastApplyCost)
+    }
+
+    /// `batchGap`, or longer after an expensive apply (`costFactor`).
+    nonisolated static func gap(afterCost cost: TimeInterval) -> TimeInterval {
+        max(batchGap, min(cost * costFactor, maxCostGap))
     }
 
     /// Apply now when the last apply was `gap` ago (or never), else once it
@@ -297,12 +313,14 @@ final class LiveController {
         lastApply = config.clock.now
         let g = generation
         Task {
+            let started = config.clock.now
             do {
                 let summary = try await engine.applyChanges(events: events, lastEventId: last)
                 applied(summary, current: g == generation)
             } catch {
                 FileHandle.standardError.write(Data("Grain: couldn't apply changes: \(error)\n".utf8))
             }
+            lastApplyCost = max(0, config.clock.now.timeIntervalSince(started))
             applying = false
             scheduleApply()
         }

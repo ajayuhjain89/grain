@@ -556,3 +556,10 @@ private func scanned() -> ScanSummary {
     h.source.send(["/Users/me/c"], firstId: 5_003)
     #expect(await waitUntil { h.app.contentVersion == content + 3 })
 }
+
+@Test func anExpensiveApplyStretchesTheGap() {
+    // A cheap apply keeps the 1.5 s gap; a 1 s apply waits 9 s; never past 30 s.
+    #expect(LiveController.gap(afterCost: 0.05) == LiveController.batchGap)
+    #expect(LiveController.gap(afterCost: 1) == 9)
+    #expect(LiveController.gap(afterCost: 10) == LiveController.maxCostGap)
+}

@@ -133,6 +133,10 @@ final class Lifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !quitting, LiveController.allowed(app.launchArgs), app.hasIndex else { return .terminateNow }
         quitting = true
+        // Gone at once: the save, sample and flush finish out of sight (they
+        // can take seconds on a big index), instead of a window that seems
+        // stuck.
+        for window in sender.windows where window.isVisible { window.orderOut(nil) }
         Task {
             let work = Task { await self.quit() }
             await withTaskGroup(of: Void.self) { group in

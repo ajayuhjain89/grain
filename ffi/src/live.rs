@@ -149,6 +149,10 @@ pub(crate) struct LiveShared {
     /// Snapshot saves done, and name-index builds started by live updates
     /// (tests).
     pub(crate) saves: AtomicU64,
+    /// The (generation, content version) the snapshot on disk was last
+    /// saved from: a save of the same content is skipped (a quit rewrote
+    /// the whole 100+ MB snapshot even when nothing had changed).
+    pub(crate) last_saved: std::sync::Mutex<Option<(u64, u64)>>,
     search_builds: AtomicU64,
     /// Someone can see a window that shows the index (the app says so;
     /// true until it does).
@@ -185,6 +189,7 @@ impl LiveShared {
             searcher: Arc::new(Debounce::with_clock(Arc::clone(&dyn_clock))),
             dupes_restart: Arc::new(Debounce::with_clock(dyn_clock)),
             saves: AtomicU64::new(0),
+            last_saved: std::sync::Mutex::new(None),
             search_builds: AtomicU64::new(0),
             viewing: AtomicBool::new(true),
             search_stale: AtomicBool::new(false),
