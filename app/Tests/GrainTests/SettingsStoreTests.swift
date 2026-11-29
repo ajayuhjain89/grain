@@ -142,11 +142,11 @@ private final class Requests: @unchecked Sendable {
     item.fails = true
     s.setLaunchAtLogin(false)
     #expect(s.launchAtLogin, "the switch shows what the system has")
-    #expect(s.launchAtLoginError == "Couldn't turn off launch at login: The operation couldn't be completed.")
+    #expect(s.launchAtLoginError == SettingsStore.loginItemError(on: false))
     item.enabled = false
     s.setLaunchAtLogin(true)
     #expect(!s.launchAtLogin)
-    #expect(s.launchAtLoginError == "Couldn't turn on launch at login: The operation couldn't be completed.")
+    #expect(s.launchAtLoginError == SettingsStore.loginItemError(on: true))
     item.fails = false
     s.setLaunchAtLogin(true)
     #expect(s.launchAtLoginError == nil)

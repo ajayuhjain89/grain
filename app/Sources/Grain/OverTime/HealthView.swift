@@ -149,7 +149,19 @@ struct HealthPage<Slot: View>: View {
             GroupHeader(title: info.unusual.isEmpty ? "Worth knowing" : "Also worth knowing", note: nil, size: nil)
             findings(info.other).padding(.bottom, 28)
         }
-        // "What Grain checks" is the inspector's (option A), whatever the page shows.
+        // A calm page shows Grain's work: each check and what it found. With
+        // findings on the page, the checks move to the inspector.
+        if info.unusual.isEmpty, !info.checks.isEmpty {
+            GroupHeader(title: "What Grain checked", note: "Last 30 days", size: nil)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(info.checks.enumerated()), id: \.element.title) { i, check in
+                    if i > 0 { CardDivider(leading: 16) }
+                    CheckResultRow(check: check)
+                }
+            }
+            .well()
+            .padding(.bottom, 28)
+        }
         if !info.dismissed.isEmpty {
             GroupHeader(title: "Dismissed", note: "Shown again if it gets worse", size: nil)
             VStack(alignment: .leading, spacing: 0) {
@@ -209,6 +221,38 @@ private struct StatusTile: View {
                     .foregroundStyle(.white)
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// A check and what it found: the check, the finding in a line under it,
+/// and the figure (amber when it flags something).
+private struct CheckResultRow: View {
+    let check: HealthCheck
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(check.title).auditText(allowsTruncation: true)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Text(check.detail).auditText(allowsTruncation: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .help(check.detail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(check.result).auditText()
+                .font(.system(size: 13, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(check.flagged ? HealthStyle.amber(scheme) : Tokens.ink)
+                .fixedSize()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -314,14 +358,16 @@ struct FindingCard: View {
             }
             HStack(spacing: 8) {
                 if let title = HealthModel.actionTitle(finding.action) {
+                    // Looking is a quiet text action, like System Data's rows.
                     Button(action: perform) { Text(title).auditText() }
-                        .controlSize(.small)
+                        .buttonStyle(QuietOrBordered(quiet: true))
                         .accessibilityLabel("\(title): \(finding.title)")
                 }
                 Spacer()
                 Button(action: dismiss) { Text("Dismiss").auditText() }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Tokens.ink3)
                     .accessibilityLabel("Dismiss: \(finding.title)")
             }
             .padding(.top, 12)

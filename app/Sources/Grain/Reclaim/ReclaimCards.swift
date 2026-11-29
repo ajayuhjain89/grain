@@ -539,16 +539,13 @@ struct ItemIconView: View {
                     .aspectRatio(contentMode: .fit)
                     .shadow(color: .black.opacity(0.12), radius: 1, y: 0.5)
             } else {
+                // No app icon to show: what it is as one quiet symbol, like
+                // System Data's rows (2026-11-29); a coloured tile per kind
+                // made every list a rainbow.
                 let kind = IconKind.of([name, id ?? "", path ?? ""].joined(separator: " "))
-                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                    .fill(kind.colour.gradient)
-                    .padding(size * 0.06)
-                    .overlay {
-                        Image(systemName: kind.symbol)
-                            .font(.system(size: size * 0.42, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+                Image(systemName: kind.symbol)
+                    .font(.system(size: size * 0.6))
+                    .foregroundStyle(Tokens.ink2)
             }
         }
         .frame(width: size, height: size)

@@ -57,7 +57,7 @@ extension WindowRenderTests {
                 let (strings, rep) = await render(.normal, theme, name: "health-normal-\(theme)")
                 #expect(strings.contains("Storage is behaving normally"), "\(theme)")
                 #expect(strings.contains("Full in about 4 months"))
-                #expect(strings.contains("What Grain checks"))
+                #expect(strings.contains("What Grain checked"))
                 #expect(strings.contains("Sudden jumps"))
                 #expect(strings.contains("Build artifacts"))
                 #expect(strings.contains("+3.1 GB"), "the build-artifact check shows its figure")
@@ -120,10 +120,12 @@ extension WindowRenderTests {
             for theme in ThemeID.allCases {
                 let (strings, rep) = await render(.noHistory, theme, name: "health-nohistory-\(theme)")
                 #expect(strings.contains("Forecast after 2 weeks of recording"), "\(theme)")
-                #expect(strings.contains("Grain started recording on 25 Nov"), "the forecast card says when it began")
-                #expect(strings.contains("Grain will chart your disk as it records it."))
+                // When recording began is beside the page's ring; the sidebar's
+                // line keeps it as its tooltip.
+                #expect(strings.contains("25 Nov") && strings.contains("recording since"))
+                #expect(!strings.contains("Grain will chart your disk as it records it."), "no filler sentence")
                 #expect(strings.contains("Storage is behaving normally"))
-                #expect(strings.contains("What Grain checks"))
+                #expect(strings.contains("What Grain checked"))
                 #expect(!strings.contains("Growing"), "no weekly growth before 2 weeks")
                 #expect(!strings.contains("Dismissed"))
                 #expect(!strings.contains("Recently resolved"))

@@ -298,13 +298,23 @@ final class SettingsStore {
         launchAtLogin = loginItem.isEnabled
     }
 
+    /// What Settings says when macOS refuses to change the login item.
+    nonisolated static func loginItemError(on: Bool) -> String {
+        on ? "macOS didn't allow it. You can add Grain in System Settings › Login Items."
+            : "macOS didn't allow it. You can remove Grain in System Settings › Login Items."
+    }
+
     /// Turn launch at login on or off; a failure is shown, never thrown.
     func setLaunchAtLogin(_ on: Bool) {
         do {
             if on { try loginItem.register() } else { try loginItem.unregister() }
             launchAtLoginError = nil
         } catch {
-            launchAtLoginError = "Couldn't turn \(on ? "on" : "off") launch at login: \(error.localizedDescription)"
+            // The system's own wording ("The operation couldn't be completed.")
+            // tells nobody anything; say what to do instead. The details go to
+            // the log.
+            FileHandle.standardError.write(Data("Grain: login item: \(error)\n".utf8))
+            launchAtLoginError = Self.loginItemError(on: on)
         }
         launchAtLogin = loginItem.isEnabled
     }

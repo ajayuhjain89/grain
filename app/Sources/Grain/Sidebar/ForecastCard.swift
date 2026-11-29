@@ -9,7 +9,25 @@ struct ForecastCard: View {
     @State private var hovered = false
 
     var body: some View {
-        if let card = model.forecastCard {
+        if let card = model.forecastCard, card.detail != nil {
+            // No forecast yet: one quiet line, not a card on every page that
+            // repeats Storage Health (2026-11-29).
+            Button { model.openForecast() } label: {
+                Text(card.title).auditText()
+                    .font(.system(size: 11))
+                    .foregroundStyle(hovered ? Tokens.ink2 : Tokens.ink3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .help(card.detail.map { "\($0). Opens Storage Health" } ?? "Opens Storage Health")
+            .accessibilityLabel("Forecast: \(card.title)")
+            .accessibilityHint("Opens Storage Health")
+        } else if let card = model.forecastCard {
             Button { model.openForecast() } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(card.title).auditText()

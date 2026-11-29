@@ -481,21 +481,30 @@ struct ActivityTimeline: View {
     private var legend: some View {
         let pieces = Self.pieces(activity.timeline)
         let names = Self.names(pieces) { model.slot($0) }
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 220), spacing: 12, alignment: .leading)],
-                         alignment: .leading, spacing: 6) {
-            ForEach(names, id: \.self) { name in
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2).fill(model.colour(name, scheme))
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(name).auditText(allowsTruncation: true)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Tokens.ink3)
-                        .lineLimit(1)
-                }
+        // One line when it fits (a grid left "Everything else" alone on a
+        // second row); a grid only in a narrow window.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                ForEach(names, id: \.self) { legendItem($0).fixedSize() }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110, maximum: 220), spacing: 12, alignment: .leading)],
+                      alignment: .leading, spacing: 6) {
+                ForEach(names, id: \.self) { legendItem($0) }
             }
         }
         .padding(.leading, 4)
+    }
+
+    private func legendItem(_ name: String) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(model.colour(name, scheme))
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            Text(name).auditText(allowsTruncation: true)
+                .font(.system(size: 11))
+                .foregroundStyle(Tokens.ink3)
+                .lineLimit(1)
+        }
     }
 
     private func summary(_ pieces: [Piece]) -> String {
