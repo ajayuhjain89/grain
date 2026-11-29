@@ -875,12 +875,18 @@ mod smart {
             // No download source: Unknown, never suggested (ruling F9).
             spec("Downloads/Mine.dmg", opened(420, &[400]), None),
         ];
-        // Four opened installers don't show the kind records use (user
-        // decision D1: 5 real opens); none is suggested.
+        // Fixed-rule floor (design 2026-11-29): an installer in Downloads
+        // waits 30 days with no proof that its kind records use, so four
+        // installers are enough. Fresh.pkg was opened 10 days ago: too soon.
         let w = World::new(specs.clone());
         let o = w.run(&w.learning(), &w.overrides());
-        assert!(o.row("smart.installers_used").is_none());
-        // A fifth, used recently (too young to suggest), does.
+        let row = o.row("smart.installers_used").expect("an installers row");
+        assert_eq!(row.items.len(), 1);
+        assert_eq!(
+            row.items[0].target,
+            ItemTarget::Node(o.node("Downloads/Tool.dmg"))
+        );
+        // A fifth, used recently (too young to suggest), changes nothing.
         let mut specs = specs;
         specs.push(dl("Downloads/Other.pkg", opened(30, &[20])));
         let w = World::new(specs);
