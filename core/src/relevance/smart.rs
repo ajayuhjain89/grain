@@ -516,20 +516,44 @@ pub fn group_reason(rule: Option<SmartGroup>, facts: &[&ItemFacts]) -> Option<St
         .iter()
         .all(|f| f.group.kind == first.group.kind && f.window == first.window);
     let one_folder = facts.iter().all(|f| f.group.folder == first.group.folder);
-    if let Some(days) = first.floor.filter(|_| {
-        facts
+    // Any floor item: say only what Grain saw (final review I1). One kind on
+    // one floor quotes it; anything mixed quotes no wait.
+    if facts.iter().any(|f| f.floor.is_some()) {
+        let same = facts
             .iter()
-            .all(|f| f.floor == first.floor && f.group.kind == first.group.kind)
-    }) {
-        let tail = match (n, all_never) {
-            (1, true) => format!("This one hasn't been seen opened since it arrived {newest} ago."),
-            (_, true) => format!(
+            .all(|f| f.floor == first.floor && f.group.kind == first.group.kind);
+        let one_kind = facts.iter().all(|f| f.group.kind == first.group.kind);
+        let (lead, quoted) = match first.floor.filter(|_| same) {
+            Some(days) => (floor_line(first.group.kind, days), true),
+            None => {
+                let what = if one_kind {
+                    first.group.kind.plural().to_string()
+                } else if rule == Some(SmartGroup::DownloadsUnopened) {
+                    "downloads".to_string()
+                } else {
+                    "files".to_string()
+                };
+                (
+                    format!("Grain suggests {what} it hasn't seen opened in a while."),
+                    false,
+                )
+            }
+        };
+        let tail = match (n, all_never, quoted) {
+            (1, true, _) => {
+                format!("This one hasn't been seen opened since it arrived {newest} ago.")
+            }
+            (_, true, _) => format!(
                 "These {n} haven't been seen opened since they arrived, the newest {newest} ago."
             ),
-            (1, false) => "This one hasn't been seen opened in that time.".to_string(),
-            (_, false) => format!("These {n} haven't been seen opened in that time."),
+            (1, false, true) => "This one hasn't been seen opened in that time.".to_string(),
+            (_, false, true) => format!("These {n} haven't been seen opened in that time."),
+            (1, false, false) => format!("This one hasn't been seen opened in {newest}."),
+            (_, false, false) => {
+                format!("These {n} haven't been seen opened in at least {newest}.")
+            }
         };
-        return Some(format!("{} {tail}", floor_line(first.group.kind, days)));
+        return Some(format!("{lead} {tail}"));
     }
     let tail = match (n, all_never) {
         (1, true) => format!("This one hasn't been opened since it arrived {newest} ago."),

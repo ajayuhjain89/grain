@@ -1114,6 +1114,77 @@ mod smart {
     }
 
     #[test]
+    fn mixed_kind_floor_row_says_only_what_grain_saw() {
+        // A PDF and a JPG in Downloads, both never opened, both on the
+        // 90-day floor: no habit, no "180 days" (final review I1).
+        let mut specs = Vec::new();
+        for i in 0..5 {
+            specs.push(spec(
+                &format!("Downloads/r{i}.pdf"),
+                from_disk(20, Some(10)),
+                text("hi"),
+            ));
+            specs.push(spec(
+                &format!("Downloads/r{i}.jpg"),
+                from_disk(20, Some(10)),
+                clean_image(),
+            ));
+        }
+        specs.push(spec("Downloads/old.pdf", from_disk(120, None), text("hi")));
+        specs.push(spec(
+            "Downloads/old.jpg",
+            from_disk(120, None),
+            clean_image(),
+        ));
+        let w = World::new(specs);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.downloads_unopened").expect("a downloads row");
+        assert_eq!(row.items.len(), 2);
+        assert!(!row.reason.contains("You open"), "{}", row.reason);
+        assert!(!row.reason.contains("180"), "{}", row.reason);
+        assert!(row.reason.contains("seen opened"), "{}", row.reason);
+    }
+
+    #[test]
+    fn split_stretch_row_quotes_no_wrong_wait() {
+        // Screenshots in Documents and on the Desktop, one Keep on the
+        // Desktop group only: floors of 30 and 38 days (final review I1).
+        let mut specs: Vec<Spec> = (0..5)
+            .map(|i| {
+                shot(
+                    &format!("Documents/Screenshot r{i}.png"),
+                    from_disk(20, Some(10)),
+                    clean_image(),
+                )
+            })
+            .collect();
+        specs.push(shot(
+            "Documents/Screenshot a.png",
+            from_disk(200, None),
+            clean_image(),
+        ));
+        specs.push(shot(
+            "Desktop/Screenshot b.png",
+            from_disk(200, None),
+            clean_image(),
+        ));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        learning.record(
+            &GroupKey {
+                kind: KindGroup::Screenshots,
+                folder: full("Desktop"),
+            },
+            Decision::Keep,
+        );
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.screenshots").expect("a screenshots row");
+        assert_eq!(row.items.len(), 2);
+        assert!(!row.reason.contains("180"), "{}", row.reason);
+        assert!(row.reason.contains("seen opened"), "{}", row.reason);
+    }
+
+    #[test]
     fn installers_used_replaces_installers_old() {
         let dl = |rel: &str, u: Usage| {
             let mut s = spec(rel, u, None);

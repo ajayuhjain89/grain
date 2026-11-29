@@ -39,7 +39,7 @@
 //! its dates would make a used file look never opened.
 
 use super::features::{FileFeatures, FileKey, Usage};
-use super::floor::floor_for;
+use super::floor::{floor_for, is_installer_name};
 use super::kind::{is_renamed, kind_of, KindGroup, Scope};
 use crate::explain::Confidence;
 use crate::usage::PLAUSIBLE_USE;
@@ -489,14 +489,15 @@ pub fn candidates(
             scope.in_download_dir(&f.path),
             c.last_use.is_none(),
         );
-        let floor = if w.fallback { throwaway } else { None };
+        let mut floor = if w.fallback { throwaway } else { None };
         // An installer's job is done once used, and its reason never claims
         // an open Grain didn't see: no proof that its kind records use.
-        let needs_record = !(floor.is_some() && kind == KindGroup::Installers);
+        let installer = kind == KindGroup::Installers && is_installer_name(&f.name);
+        let needs_record = !(floor.is_some() && installer);
         if needs_record && !b.recorded(kind) {
             continue;
         }
-        let past = match floor {
+        let mut past = match floor {
             Some(days) => i64::from(days) * DAY,
             None => i64::from(past_days(w)) * DAY,
         };
@@ -527,11 +528,21 @@ pub fn candidates(
                 // Never opened: only with proof from its own kind and
                 // folder (its group). That proof keeps it Medium on the
                 // 180-day window too (user decision D1, 2026-11-14).
-                // A throwaway kind needs none on a learned window either:
-                // with Spotlight off, later opens are too rare to prove it
-                // (ruling, M5 part 1 Task 6); `recorded` still holds.
-                if throwaway.is_none() && b.used_after(&group, added) < PROOF {
-                    continue;
+                if floor.is_none() && b.used_after(&group, added) < PROOF {
+                    // With Spotlight off later opens are too rare to prove
+                    // it, so a short-lived kind (AI images, screenshots,
+                    // installers) is decided by its floor instead: never
+                    // sooner than the floor, worded as what Grain saw
+                    // (final review C1). Other downloads keep the proof.
+                    let short_lived =
+                        matches!(kind, KindGroup::AiImages | KindGroup::Screenshots) || installer;
+                    match throwaway.filter(|_| short_lived) {
+                        Some(days) => {
+                            floor = Some(days);
+                            past = past.max(i64::from(days) * DAY);
+                        }
+                        None => continue,
+                    }
                 }
                 (now - added, true, Confidence::Medium)
             }
@@ -797,20 +808,59 @@ mod tests {
     }
 
     #[test]
-    fn floor_kind_needs_no_proof_on_a_learned_window() {
+    fn floor_kind_without_proof_falls_back_to_its_floor() {
         // A learned 18-day window (past 36 days) from 20 reopened
-        // screenshots, all opened long before `never` arrived: no proof for
-        // it, yet a screenshot is a throwaway kind (ruling, Task 6).
+        // screenshots, all opened long before `never` arrived: no proof, so
+        // the floor decides it, with floor wording (final review C1).
         let mut files: Vec<FileFeatures> = history(20, |i| i as i64 + 1);
         let never = disk_shot("Documents/Screenshot n.png", 100, None);
         files.push(never.clone());
         let (b, c) = run(&files);
         assert!(!b.window(&docs()).fallback);
         let hit = find(&c, &never).expect("a never-opened screenshot past 36 days");
-        assert_eq!(hit.floor, None);
-        assert!(hit.never_opened);
+        assert_eq!(hit.floor, Some(30));
+        assert_eq!(hit.confidence, Confidence::Medium);
+        assert!(
+            hit.reason.starts_with("Grain hasn't seen this opened"),
+            "{}",
+            hit.reason
+        );
     }
 
+    #[test]
+    fn a_short_learned_window_never_beats_the_floor_without_proof() {
+        // 20 screenshots reopened within a day: a 1-day window, past 14
+        // days. A never-opened one 15 days old has no proof: the 30-day
+        // floor holds it back (final review C1).
+        let mut files: Vec<FileFeatures> = history(20, |_| 1);
+        let young = disk_shot("Documents/Screenshot y.png", 15, None);
+        let old = disk_shot("Documents/Screenshot o.png", 31, None);
+        files.push(young.clone());
+        files.push(old.clone());
+        let (b, c) = run(&files);
+        assert_eq!(b.window(&docs()).days, 1);
+        assert!(find(&c, &young).is_none());
+        assert_eq!(find(&c, &old).expect("past the floor").floor, Some(30));
+    }
+
+    #[test]
+    fn downloads_catch_all_keeps_its_proof_on_a_learned_window() {
+        // 20 PDFs in Downloads reopened long ago: a learned window. A
+        // never-opened PDF there with no later opens stays out (C1).
+        let mut files: Vec<FileFeatures> = (0..20)
+            .map(|i| {
+                pdf(shot(
+                    &format!("Downloads/Screenshot h{i}.png"),
+                    400,
+                    &[400 - (i + 1)],
+                ))
+            })
+            .collect();
+        let never = pdf(disk_shot("Downloads/Screenshot n.png", 200, None));
+        files.push(never.clone());
+        let (_, c) = run(&files);
+        assert!(find(&c, &never).is_none());
+    }
     #[test]
     fn often_opened_never_floor() {
         let mut files = recorded(ai);
