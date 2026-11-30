@@ -2,6 +2,21 @@
 
 Notable changes to Grain are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-11-30
+
+Suggestions work on Macs with Spotlight indexing off.
+
+### Fixed
+- With Spotlight indexing off, Suggestions showed almost nothing: Grain couldn't learn how you use your files, so it held back AI images, screenshots and installers for good. They now show up after a fixed wait.
+
+### Changed
+- Fixed waits when Grain hasn't learned your habits yet: AI images after 60 days unopened, screenshots after 30, installers in Downloads after 30, other downloads you never opened after 90, and downloads of 100 MB or more after 90 days unopened. Once Grain learns how long you keep a kind of file, it uses that instead.
+- Keep teaches Grain to wait longer for that kind of file, up to a year. Trash never makes it wait less.
+- Suggestions say only what Grain saw: "Grain hasn't seen this opened in 2 months", since a Quick Look, an upload or a drag leaves no trace when Spotlight is off. Installers say whether you opened them.
+- A big download you opened once joins the Downloads row with its own reason.
+- The note shown when Spotlight is off explains the fixed waits.
+- Everything that kept a file out before still does: renamed, tagged, filed, kept, and anything that looks personal.
+
 ## [0.2.2] - 2026-11-29
 
 A cleaner, quieter look, and fixes for things that felt broken.
@@ -56,6 +71,7 @@ The first public release.
 ### Command line
 - `grain` commands: `scan`, `accounting`, `categories`, `large`, `junk`, `dupes`, `suggestions`, `history`, `health`, `activity` and `bench`, each with `--json`.
 
+[0.2.3]: https://github.com/ajayuhjain89/grain/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ajayuhjain89/grain/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ajayuhjain89/grain/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ajayuhjain89/grain/releases/tag/v0.2.0
