@@ -376,7 +376,12 @@ mod smart {
                 home: VIRTUAL_HOME,
                 now: NOW,
             });
-            annotate(&mut suggestions, &out);
+            let multipliers: HashMap<GroupKey, f64> = out
+                .groups
+                .values()
+                .map(|g| (g.clone(), learning.multiplier(g)))
+                .collect();
+            annotate(&mut suggestions, &out, &multipliers);
             drop(store_dir);
             Outcome {
                 index,
@@ -858,6 +863,327 @@ mod smart {
         assert!(!o.suggested().contains(&o.node(bare)));
     }
 
+    // ------------------------------------------- fixed-rule floor (M5)
+    // Spotlight off, no learned windows (design 2026-11-29).
+
+    fn ai_img(rel: &str, usage: Usage) -> Spec {
+        spec(rel, usage, clean_image())
+    }
+
+    /// Five AI images opened recently: the kind records use, no window.
+    fn ai_recorded() -> Vec<Spec> {
+        (0..5)
+            .map(|i| {
+                ai_img(
+                    &format!("Downloads/ChatGPT Image r{i}.png"),
+                    from_disk(20, Some(10)),
+                )
+            })
+            .collect()
+    }
+
+    fn row_nodes(row: &Suggestion) -> HashSet<NodeId> {
+        row.items
+            .iter()
+            .filter_map(|it| match it.target {
+                ItemTarget::Node(id) => Some(id),
+                ItemTarget::Command(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spotlight_off_ai_images_row() {
+        let mut specs = ai_recorded();
+        let old: Vec<String> = [61, 100, 150, 200, 250, 280]
+            .iter()
+            .map(|d| format!("Downloads/ChatGPT Image o{d}.png"))
+            .collect();
+        for (rel, d) in old.iter().zip([61, 100, 150, 200, 250, 280]) {
+            specs.push(ai_img(rel, from_disk(d, None)));
+        }
+        let w = World::new(specs);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.ai_images").expect("an AI images row");
+        let want: HashSet<NodeId> = old.iter().map(|r| o.node(r)).collect();
+        assert_eq!(row_nodes(row), want);
+        assert_eq!(row.confidence, Confidence::Medium);
+        assert!(
+            row.reason
+                .starts_with("Grain suggests AI images it hasn't seen opened in 60 days."),
+            "{}",
+            row.reason
+        );
+        assert!(
+            row.reason
+                .contains("haven't been seen opened since they arrived"),
+            "{}",
+            row.reason
+        );
+    }
+
+    #[test]
+    fn spotlight_off_screenshots_row() {
+        let mut specs: Vec<Spec> = (0..5)
+            .map(|i| {
+                shot(
+                    &format!("Documents/Screenshot r{i}.png"),
+                    from_disk(20, Some(10)),
+                    clean_image(),
+                )
+            })
+            .collect();
+        specs.push(shot(
+            "Documents/Screenshot a.png",
+            from_disk(400, Some(31)),
+            clean_image(),
+        ));
+        specs.push(shot(
+            "Documents/Screenshot b.png",
+            from_disk(400, Some(60)),
+            clean_image(),
+        ));
+        let w = World::new(specs);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.screenshots").expect("a screenshots row");
+        assert_eq!(row.items.len(), 2);
+        assert!(
+            row.reason
+                .starts_with("Grain suggests screenshots it hasn't seen opened in 30 days."),
+            "{}",
+            row.reason
+        );
+    }
+
+    #[test]
+    fn spotlight_off_installers_row() {
+        let mut tool = spec("Downloads/Tool.dmg", from_disk(31, None), None);
+        tool.usage.where_from = Some("https://example.com/Tool.dmg".into());
+        // No download source: Unknown, never suggested (ruling F9).
+        let mine = spec("Downloads/Mine.dmg", from_disk(31, None), None);
+        let w = World::new(vec![tool, mine]);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.installers_used").expect("an installers row");
+        assert_eq!(row.items.len(), 1);
+        assert_eq!(
+            row.items[0].reason.as_deref(),
+            Some("Downloaded 1 month ago. Grain hasn't seen it opened.")
+        );
+        assert!(!o.suggested().contains(&o.node("Downloads/Mine.dmg")));
+        assert!(o.needs("Downloads/Mine.dmg"));
+    }
+
+    #[test]
+    fn spotlight_off_large_download_joins_downloads_row() {
+        let mut specs: Vec<Spec> = (0..5)
+            .map(|i| {
+                spec(
+                    &format!("Downloads/r{i}.mkv"),
+                    from_disk(20, Some(10)),
+                    None,
+                )
+            })
+            .collect();
+        let mut big = spec(
+            "Downloads/movie.mkv",
+            from_disk(200, Some(91)),
+            metadata_read(),
+        );
+        big.bytes = 100_000_000;
+        specs.push(big);
+        let w = World::new(specs);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.downloads_unopened").expect("a downloads row");
+        assert!(row_nodes(row).contains(&o.node("Downloads/movie.mkv")));
+    }
+
+    #[test]
+    fn floor_keeps_every_exclusion() {
+        let mut specs = ai_recorded();
+        let ok = "Downloads/ChatGPT Image ok.png";
+        specs.push(ai_img(ok, from_disk(200, None)));
+        let mut renamed = ai_img("Downloads/logo.png", from_disk(200, None));
+        renamed.meta.ai_source = true;
+        specs.push(renamed);
+        let mut tagged = ai_img("Downloads/ChatGPT Image t.png", from_disk(200, None));
+        tagged.meta.tags = vec!["Red".into()];
+        specs.push(tagged);
+        specs.push(ai_img(
+            "Downloads/Art/ChatGPT Image f.png",
+            from_disk(200, None),
+        ));
+        let kept = "Downloads/ChatGPT Image k.png";
+        specs.push(ai_img(kept, from_disk(200, None)));
+        let id = "Downloads/ChatGPT Image id.png";
+        specs.push(spec(
+            id,
+            from_disk(200, None),
+            text(&format!("Ref {}", aadhaar())),
+        ));
+        let w = World::new(specs);
+        let mut ov = w.overrides();
+        let o = w.run(&w.learning(), &ov);
+        let n = o.index.node(o.node(kept));
+        ov.keep(&ItemKey {
+            path: full(kept),
+            inode: n.inode,
+        });
+        let o = w.run(&w.learning(), &ov);
+        let got = o.suggested();
+        assert!(
+            got.contains(&o.node(ok)),
+            "the fixture suggests a plain one"
+        );
+        for rel in [
+            "Downloads/logo.png",
+            "Downloads/ChatGPT Image t.png",
+            "Downloads/Art/ChatGPT Image f.png",
+            kept,
+            id,
+        ] {
+            assert!(!got.contains(&o.node(rel)), "{rel} must not be suggested");
+        }
+        assert!(o.protected().contains(&o.node(id)));
+    }
+
+    fn ai_group() -> GroupKey {
+        GroupKey {
+            kind: KindGroup::AiImages,
+            folder: full("Downloads"),
+        }
+    }
+
+    #[test]
+    fn keep_stretches_the_floor() {
+        let mut specs = ai_recorded();
+        let a = "Downloads/ChatGPT Image a.png";
+        let b = "Downloads/ChatGPT Image b.png";
+        specs.push(ai_img(a, from_disk(80, None)));
+        specs.push(ai_img(b, from_disk(130, None)));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        let o = w.run(&learning, &w.overrides());
+        assert_eq!(o.row("smart.ai_images").unwrap().items.len(), 2);
+        // One Keep: 0.8, the floor becomes 75 days.
+        learning.record(&ai_group(), Decision::Keep);
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.ai_images").unwrap();
+        assert_eq!(row.items.len(), 2);
+        assert!(row.reason.contains("in 75 days."), "{}", row.reason);
+        // Three Keeps: 0.512, 117 days.
+        learning.record(&ai_group(), Decision::Keep);
+        learning.record(&ai_group(), Decision::Keep);
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.ai_images").unwrap();
+        assert_eq!(row_nodes(row), HashSet::from([o.node(b)]));
+        assert!(row.reason.contains("in 117 days."), "{}", row.reason);
+    }
+
+    #[test]
+    fn trash_never_shortens_the_floor() {
+        let mut specs = ai_recorded();
+        let young = "Downloads/ChatGPT Image y.png";
+        let old = "Downloads/ChatGPT Image o.png";
+        specs.push(ai_img(young, from_disk(50, None)));
+        specs.push(ai_img(old, from_disk(61, None)));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        for _ in 0..3 {
+            learning.record(&ai_group(), Decision::Trash);
+        }
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.ai_images").unwrap();
+        assert_eq!(row_nodes(row), HashSet::from([o.node(old)]));
+        assert!(row.reason.contains("in 60 days."), "{}", row.reason);
+    }
+
+    #[test]
+    fn hidden_beats_stretch() {
+        let mut specs = ai_recorded();
+        specs.push(ai_img(
+            "Downloads/ChatGPT Image z.png",
+            from_disk(300, None),
+        ));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        for _ in 0..4 {
+            learning.record(&ai_group(), Decision::Keep);
+        }
+        let o = w.run(&learning, &w.overrides());
+        assert!(o.row("smart.ai_images").is_none());
+    }
+
+    #[test]
+    fn mixed_kind_floor_row_says_only_what_grain_saw() {
+        // A PDF and a JPG in Downloads, both never opened, both on the
+        // 90-day floor: no habit, no "180 days" (final review I1).
+        let mut specs = Vec::new();
+        for i in 0..5 {
+            specs.push(spec(
+                &format!("Downloads/r{i}.pdf"),
+                from_disk(20, Some(10)),
+                text("hi"),
+            ));
+            specs.push(spec(
+                &format!("Downloads/r{i}.jpg"),
+                from_disk(20, Some(10)),
+                clean_image(),
+            ));
+        }
+        specs.push(spec("Downloads/old.pdf", from_disk(120, None), text("hi")));
+        specs.push(spec(
+            "Downloads/old.jpg",
+            from_disk(120, None),
+            clean_image(),
+        ));
+        let w = World::new(specs);
+        let o = w.run(&w.learning(), &w.overrides());
+        let row = o.row("smart.downloads_unopened").expect("a downloads row");
+        assert_eq!(row.items.len(), 2);
+        assert!(!row.reason.contains("You open"), "{}", row.reason);
+        assert!(!row.reason.contains("180"), "{}", row.reason);
+        assert!(row.reason.contains("seen opened"), "{}", row.reason);
+    }
+
+    #[test]
+    fn split_stretch_row_quotes_no_wrong_wait() {
+        // Screenshots in Documents and on the Desktop, one Keep on the
+        // Desktop group only: floors of 30 and 38 days (final review I1).
+        let mut specs: Vec<Spec> = (0..5)
+            .map(|i| {
+                shot(
+                    &format!("Documents/Screenshot r{i}.png"),
+                    from_disk(20, Some(10)),
+                    clean_image(),
+                )
+            })
+            .collect();
+        specs.push(shot(
+            "Documents/Screenshot a.png",
+            from_disk(200, None),
+            clean_image(),
+        ));
+        specs.push(shot(
+            "Desktop/Screenshot b.png",
+            from_disk(200, None),
+            clean_image(),
+        ));
+        let w = World::new(specs);
+        let mut learning = w.learning();
+        learning.record(
+            &GroupKey {
+                kind: KindGroup::Screenshots,
+                folder: full("Desktop"),
+            },
+            Decision::Keep,
+        );
+        let o = w.run(&learning, &w.overrides());
+        let row = o.row("smart.screenshots").expect("a screenshots row");
+        assert_eq!(row.items.len(), 2);
+        assert!(!row.reason.contains("180"), "{}", row.reason);
+        assert!(row.reason.contains("seen opened"), "{}", row.reason);
+    }
+
     #[test]
     fn installers_used_replaces_installers_old() {
         let dl = |rel: &str, u: Usage| {
@@ -875,12 +1201,18 @@ mod smart {
             // No download source: Unknown, never suggested (ruling F9).
             spec("Downloads/Mine.dmg", opened(420, &[400]), None),
         ];
-        // Four opened installers don't show the kind records use (user
-        // decision D1: 5 real opens); none is suggested.
+        // Fixed-rule floor (design 2026-11-29): an installer in Downloads
+        // waits 30 days with no proof that its kind records use, so four
+        // installers are enough. Fresh.pkg was opened 10 days ago: too soon.
         let w = World::new(specs.clone());
         let o = w.run(&w.learning(), &w.overrides());
-        assert!(o.row("smart.installers_used").is_none());
-        // A fifth, used recently (too young to suggest), does.
+        let row = o.row("smart.installers_used").expect("an installers row");
+        assert_eq!(row.items.len(), 1);
+        assert_eq!(
+            row.items[0].target,
+            ItemTarget::Node(o.node("Downloads/Tool.dmg"))
+        );
+        // A fifth, used recently (too young to suggest), changes nothing.
         let mut specs = specs;
         specs.push(dl("Downloads/Other.pkg", opened(30, &[20])));
         let w = World::new(specs);

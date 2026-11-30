@@ -37,10 +37,11 @@
 //! `suggest::build`.
 
 use super::baseline::{
-    age_words, candidates, habit, times_opened, Baselines, Candidate, GroupKey, Window,
+    age_words, candidates, floor_line, habit, times_opened, Baselines, Candidate, GroupKey, Window,
     MIN_REOPENED,
 };
 use super::features::{FeatureStore, FileFeatures, FileKey, SensitiveCategory};
+use super::floor::{is_installer_name, stretched, LARGE_DOWNLOAD};
 use super::kind::{has_default_name, kind_of, KindGroup, Scope};
 use super::learn::{score, Learning};
 use super::sensitive::{judge, Sensitivity};
@@ -102,6 +103,9 @@ pub struct ItemFacts {
     /// Seconds unused.
     pub idle: i64,
     pub never_opened: bool,
+    /// The fixed-rule floor in days that decided it, or `None` when a
+    /// learned window did (design 2026-11-29).
+    pub floor: Option<u32>,
 }
 
 /// What [`evaluate`] found.
@@ -136,6 +140,13 @@ pub struct SmartOutput {
     pub scores: HashMap<NodeId, f64>,
 }
 
+/// Whether an item decided by a floor (`floor`) has been idle (`idle`
+/// seconds) for less than that floor stretched by the group's learning
+/// multiplier `m`. Items a learned window decided are never under one.
+pub fn under_stretched_floor(floor: Option<u32>, idle: i64, m: f64) -> bool {
+    floor.is_some_and(|d| idle < i64::from(stretched(d, m)) * DAY)
+}
+
 /// The items of `findings` whose rules are on: what 3a owns.
 pub fn claimed_by(findings: &[Finding], rules: &RuleSet, overrides: &Overrides) -> HashSet<NodeId> {
     let known: HashSet<&str> = rules.rules.iter().map(|r| r.id.as_str()).collect();
@@ -146,21 +157,11 @@ pub fn claimed_by(findings: &[Finding], rules: &RuleSet, overrides: &Overrides) 
         .collect()
 }
 
-fn extension(name: &str) -> Option<String> {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => Some(ext.to_ascii_lowercase()),
-        _ => None,
-    }
-}
-
 /// The smart group a candidate belongs to, if any.
 pub fn group_of(scope: &Scope, f: &FileFeatures, c: &Candidate) -> Option<SmartGroup> {
     let in_downloads = scope.in_download_dir(&f.path);
     let kind = c.group.kind;
-    if kind == KindGroup::Installers
-        && in_downloads
-        && matches!(extension(&f.name).as_deref(), Some("dmg" | "pkg"))
-    {
+    if kind == KindGroup::Installers && in_downloads && is_installer_name(&f.name) {
         return Some(SmartGroup::InstallersUsed);
     }
     match kind {
@@ -169,7 +170,13 @@ pub fn group_of(scope: &Scope, f: &FileFeatures, c: &Candidate) -> Option<SmartG
         // Ruling F12: no frame of a screen recording is read.
         KindGroup::ScreenRecordings => None,
         KindGroup::Videos if c.idle >= VIDEO_IDLE_DAYS * DAY => Some(SmartGroup::VideosUnwatched),
-        _ if in_downloads && c.never_opened => Some(SmartGroup::DownloadsUnopened),
+        // A large download opened before joins the row on a floor only
+        // (design 2026-11-29); its own reason says when it was opened.
+        _ if in_downloads
+            && (c.never_opened || (c.floor.is_some() && f.key.size >= LARGE_DOWNLOAD)) =>
+        {
+            Some(SmartGroup::DownloadsUnopened)
+        }
         _ => None,
     }
 }
@@ -271,8 +278,17 @@ fn evidence(
     now: i64,
 ) -> Vec<Evidence> {
     let w = b.window(&c.group);
+    // A floor can be stretched by learning, so its line quotes no number.
+    let claim = if c.floor.is_some() {
+        format!(
+            "Grain hasn't learned how long you keep {}, so it uses a fixed wait.",
+            c.group.kind.plural()
+        )
+    } else {
+        habit(c.group.kind, w)
+    };
     let mut ev = vec![Evidence {
-        claim: habit(c.group.kind, w),
+        claim,
         source: if c.fallback { LAST_OPENED } else { "Spotlight" }.to_string(),
         reliable: true,
         observed_at: (!c.never_opened).then_some(now - c.idle),
@@ -320,6 +336,10 @@ pub fn evaluate(i: &SmartInput) -> SmartOutput {
             continue;
         };
         if !on.contains_key(&group) || i.learning.hidden(&c.group) {
+            continue;
+        }
+        // Keep clicks stretch a floor (design 2026-11-29, improvement 1).
+        if under_stretched_floor(c.floor, c.idle, i.learning.multiplier(&c.group)) {
             continue;
         }
         let Some(node) = live_node(i.index, f) else {
@@ -384,6 +404,7 @@ pub fn evaluate(i: &SmartInput) -> SmartOutput {
                         window: i.baselines.window(&c.group),
                         idle: c.idle,
                         never_opened: c.never_opened,
+                        floor: c.floor,
                     },
                 );
                 out.scores.insert(node, s);
@@ -495,6 +516,45 @@ pub fn group_reason(rule: Option<SmartGroup>, facts: &[&ItemFacts]) -> Option<St
         .iter()
         .all(|f| f.group.kind == first.group.kind && f.window == first.window);
     let one_folder = facts.iter().all(|f| f.group.folder == first.group.folder);
+    // Any floor item: say only what Grain saw (final review I1). One kind on
+    // one floor quotes it; anything mixed quotes no wait.
+    if facts.iter().any(|f| f.floor.is_some()) {
+        let same = facts
+            .iter()
+            .all(|f| f.floor == first.floor && f.group.kind == first.group.kind);
+        let one_kind = facts.iter().all(|f| f.group.kind == first.group.kind);
+        let (lead, quoted) = match first.floor.filter(|_| same) {
+            Some(days) => (floor_line(first.group.kind, days), true),
+            None => {
+                let what = if one_kind {
+                    first.group.kind.plural().to_string()
+                } else if rule == Some(SmartGroup::DownloadsUnopened) {
+                    "downloads".to_string()
+                } else {
+                    "files".to_string()
+                };
+                (
+                    format!("Grain suggests {what} it hasn't seen opened in a while."),
+                    false,
+                )
+            }
+        };
+        let tail = match (n, all_never, quoted) {
+            (1, true, _) => {
+                format!("This one hasn't been seen opened since it arrived {newest} ago.")
+            }
+            (_, true, _) => format!(
+                "These {n} haven't been seen opened since they arrived, the newest {newest} ago."
+            ),
+            (1, false, true) => "This one hasn't been seen opened in that time.".to_string(),
+            (_, false, true) => format!("These {n} haven't been seen opened in that time."),
+            (1, false, false) => format!("This one hasn't been seen opened in {newest}."),
+            (_, false, false) => {
+                format!("These {n} haven't been seen opened in at least {newest}.")
+            }
+        };
+        return Some(format!("{lead} {tail}"));
+    }
     let tail = match (n, all_never) {
         (1, true) => format!("This one hasn't been opened since it arrived {newest} ago."),
         (_, true) => {
@@ -543,7 +603,11 @@ pub fn group_reason(rule: Option<SmartGroup>, facts: &[&ItemFacts]) -> Option<St
 /// ruling 14), each item gets its own reason and times opened for the
 /// detail, and a row holding an iCloud-synced file says
 /// [`ICLOUD_CONSEQUENCE`] in its consequence.
-pub fn annotate(suggestions: &mut [Suggestion], out: &SmartOutput) {
+pub fn annotate(
+    suggestions: &mut [Suggestion],
+    out: &SmartOutput,
+    multipliers: &HashMap<GroupKey, f64>,
+) {
     for s in suggestions
         .iter_mut()
         .filter(|s| s.rule_id.starts_with(RULE_PREFIX))
@@ -560,7 +624,18 @@ pub fn annotate(suggestions: &mut [Suggestion], out: &SmartOutput) {
             .rule_id
             .strip_prefix(RULE_PREFIX)
             .and_then(SmartGroup::from_name);
-        let facts: Vec<&ItemFacts> = nodes.iter().filter_map(|n| out.facts.get(n)).collect();
+        // A floor is quoted as the user's clicks stretched it.
+        let owned: Vec<ItemFacts> = nodes
+            .iter()
+            .filter_map(|n| out.facts.get(n))
+            .map(|f| {
+                let mut f = f.clone();
+                let m = multipliers.get(&f.group).copied().unwrap_or(1.0);
+                f.floor = f.floor.map(|d| stretched(d, m));
+                f
+            })
+            .collect();
+        let facts: Vec<&ItemFacts> = owned.iter().collect();
         if let Some(r) = group_reason(rule, &facts) {
             s.reason = r;
         }
@@ -594,6 +669,7 @@ mod tests {
             },
             idle: idle_days * DAY,
             never_opened: never,
+            floor: None,
         }
     }
 

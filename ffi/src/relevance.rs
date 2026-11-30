@@ -299,6 +299,12 @@ impl Smart {
                     if learning.hidden(g) {
                         return None;
                     }
+                    // Keep clicks stretch a floor (design 2026-11-29).
+                    if let Some(f) = self.out.facts.get(&it.node) {
+                        if smart::under_stretched_floor(f.floor, f.idle, learning.multiplier(g)) {
+                            return None;
+                        }
+                    }
                     if stale
                         && checked::file_stamp(index, it.node) != self.stamps.get(&it.node).copied()
                     {
@@ -319,6 +325,17 @@ impl Smart {
             });
         }
         found
+    }
+
+    /// The learning multiplier of every group with a smart item, for
+    /// `smart::annotate` to quote stretched floors after the learning lock
+    /// is released (lock order: learning before overrides).
+    pub(crate) fn multipliers(&self, learning: &Learning) -> HashMap<GroupKey, f64> {
+        self.out
+            .groups
+            .values()
+            .map(|g| (g.clone(), learning.multiplier(g)))
+            .collect()
     }
 
     /// "Probably important to you" as the user sees it now: files still as

@@ -524,8 +524,8 @@ struct SpotlightNote: View {
 
     /// The rest, behind "Show how", before how to turn Spotlight on.
     static func more(fallback: Bool) -> String {
-        fallback ? "Suggestions from them go no higher than \u{201C}Fairly sure\u{201D}. Turning Spotlight on gives "
-            + "better ones."
+        fallback ? "Some suggestions use fixed waits instead of your habits, and go no higher than "
+            + "\u{201C}Fairly sure\u{201D}. With Spotlight on, Grain learns your habits sooner."
             : "Turning Spotlight on lets it suggest them."
     }
 
